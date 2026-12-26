@@ -5,15 +5,18 @@
  * 引擎可以在**运行时late-arrive**（宿主把 markdownlint 改成动态 import 后，引擎会比视图晚到），
  * 因此引擎单独占一个 compartment：到达后只需 reconfigure 一次 facet，不必重建视图。
  */
+import type { DocumentSnapshot } from "@md-editor/core";
 import { Compartment, Transaction, type StateEffect } from "@codemirror/state";
 
 import { markdownLintEngineFacet, type MarkdownLintEngine } from "../../lint/engine.ts";
+import { cancelDocumentLint } from "../../lint/pending-document-lint.ts";
 import { createRealtimeMarkdownLintExtension } from "../../lint/index.ts";
 import { rendererTransactionOrigin } from "../../origin.ts";
 import type { MarkdownLintPortResult, MarkdownLintTarget, RendererViewAdapter } from "../types.ts";
 import { createMarkdownLintClearEffects, recomputeViewMarkdownLint } from "./view-operations.ts";
 
 export interface MarkdownLintControllerOptions {
+  readonly initialSnapshot: DocumentSnapshot;
   readonly enabled: boolean;
   readonly engine: MarkdownLintEngine | undefined;
   readonly getView: () => RendererViewAdapter;
@@ -40,16 +43,31 @@ export class MarkdownLintController {
   /** 引擎 facet 的开关位：late-arrive 时只 reconfigure 这里。 */
   readonly engineCompartment = new Compartment();
 
+  #snapshot: DocumentSnapshot;
   #enabled: boolean;
   #engine: MarkdownLintEngine | undefined;
   readonly #getView: () => RendererViewAdapter;
   readonly #isDestroyed: () => boolean;
 
   constructor(options: MarkdownLintControllerOptions) {
+    this.#snapshot = options.initialSnapshot;
     this.#enabled = options.enabled;
     this.#engine = options.engine;
     this.#getView = options.getView;
     this.#isDestroyed = options.isDestroyed;
+  }
+
+  /** 同文重开、只更新修订号或另存为都可能复用相同文本，但原诊断已失效。 */
+  acceptSnapshot(snapshot: DocumentSnapshot): void {
+    const previous = this.#snapshot;
+    this.#snapshot = snapshot;
+    if (
+      previous.documentGeneration !== snapshot.documentGeneration ||
+      previous.contentRevision !== snapshot.contentRevision ||
+      previous.filePath !== snapshot.filePath
+    ) {
+      cancelDocumentLint(this.#getView(), "all");
+    }
   }
 
   get enabled(): boolean {
@@ -131,6 +149,7 @@ export class MarkdownLintController {
     }
 
     // 3) 事务成功后才落状态。
+    cancelDocumentLint(view, "markdown");
     this.#engine = target.engine;
     this.#enabled = target.enabled;
     return { status: "applied" };

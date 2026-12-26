@@ -30,7 +30,6 @@ import { isDiscardProtectionRequired } from "@md-editor/core";
 import { checkPendingDraft } from "./session-controller";
 import {
   copyDocumentAsHtml,
-  checkDocumentLinksAndLint,
   exportDocumentAsHtml,
   exportDocumentAsPdf,
   resolveExportStyling,
@@ -124,6 +123,7 @@ export function useDesktopEditorController({
     [fileService, refreshFolderForDocumentPathWithService],
   );
   const docActions = useDocumentActionsController({
+    enableMarkdownLint: settings.editor?.enableMarkdownLint,
     fileService,
     getRendererPorts,
     refreshFolderForDocumentPath,
@@ -135,6 +135,7 @@ export function useDesktopEditorController({
     showToast,
   });
   const {
+    checkLinks,
     createNewDocument,
     ensureDiscardAllowed,
     openDocument,
@@ -280,26 +281,7 @@ export function useDesktopEditorController({
         }
         return ok;
       },
-      checkLinks: async () => {
-        const activeDocSnapshot = runtime.document.getSnapshot();
-        const res = await checkDocumentLinksAndLint(
-          activeDocSnapshot.filePath,
-          activeDocSnapshot.markdown,
-          getRendererPorts,
-          settings.editor.enableMarkdownLint,
-        );
-        if (res.total === 0) {
-          showToast(t("toasts.checkLinksPassed"));
-        } else {
-          showToast(
-            t("toasts.checkLinksFound", {
-              errors: res.errors,
-              warnings: res.warnings,
-            }),
-          );
-        }
-        return true;
-      },
+      checkLinks,
       runMarkdownLint: async () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
@@ -705,6 +687,7 @@ export function useDesktopEditorController({
       toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
     }),
     [
+      checkLinks,
       createNewDocument,
       getRendererPorts,
       manualAiRequestController,

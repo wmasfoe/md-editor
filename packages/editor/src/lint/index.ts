@@ -1,8 +1,15 @@
 import { Facet, type Extension, type EditorState, type TransactionSpec } from "@codemirror/state";
-import { linter, lintKeymap, setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import {
+  forEachDiagnostic,
+  linter,
+  lintKeymap,
+  setDiagnostics,
+  type Diagnostic,
+} from "@codemirror/lint";
 import { EditorView, keymap } from "@codemirror/view";
+import { beginDocumentLint } from "./pending-document-lint.ts";
 import { runMarkdownLint } from "./markdown-lint.ts";
-import { runLinkValidation } from "./link-lint.ts";
+import { LINK_DIAGNOSTIC_SOURCE, runLinkValidation } from "./link-lint.ts";
 import { getActiveLintLocale, getClosePanelTooltipLabel } from "./markdown-lint-i18n.ts";
 import {
   clearMarkdownLintCommand,
@@ -325,22 +332,34 @@ export async function executeDocumentLint(
   view: { readonly state: EditorState; dispatch(spec: TransactionSpec): void },
   options: DocumentLinterOptions = {},
 ): Promise<readonly Diagnostic[]> {
-  const diagnostics: Diagnostic[] = [];
+  const state = view.state;
+  const checkMarkdown = options.enableMarkdownLint !== false;
+  const checkLinks = options.enableLinkCheck !== false && !!options.validateLinks;
+  const request = beginDocumentLint(view, checkMarkdown);
 
-  if (options.enableMarkdownLint !== false) {
-    const mdDiagnostics = runMarkdownLint(
-      view.state,
-      options.markdownlintConfig,
-      options.markdownlint,
-    );
-    diagnostics.push(...mdDiagnostics);
+  try {
+    const diagnostics = checkMarkdown
+      ? runMarkdownLint(state, options.markdownlintConfig, options.markdownlint)
+      : [];
+    if (checkLinks) {
+      const links = await runLinkValidation(state, options).catch((error: unknown) => {
+        request.assertCurrent();
+        throw error;
+      });
+      request.assertCurrent();
+      diagnostics.push(...links);
+    }
+
+    // 只替换本次实际检查的来源。保留等待期间其他来源产生的诊断及映射后的坐标。
+    const preserved: Diagnostic[] = [];
+    forEachDiagnostic(view.state, (diagnostic, from, to) => {
+      if (checkMarkdown && diagnostic.source === "markdownlint") return;
+      if (checkLinks && diagnostic.source === LINK_DIAGNOSTIC_SOURCE) return;
+      preserved.push({ ...diagnostic, from, to });
+    });
+    view.dispatch(setDiagnostics(view.state, [...preserved, ...diagnostics]));
+    return diagnostics;
+  } finally {
+    request.finish();
   }
-
-  if (options.enableLinkCheck !== false && options.validateLinks) {
-    const linkDiagnostics = await runLinkValidation(view.state, options);
-    diagnostics.push(...linkDiagnostics);
-  }
-
-  view.dispatch(setDiagnostics(view.state, diagnostics));
-  return diagnostics;
 }

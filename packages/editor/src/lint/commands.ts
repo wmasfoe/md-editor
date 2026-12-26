@@ -11,6 +11,7 @@ import {
   type Diagnostic,
 } from "@codemirror/lint";
 import type { EditorView } from "@codemirror/view";
+import { cancelDocumentLint } from "./pending-document-lint.ts";
 import { resolveMarkdownLintEngine, type MarkdownLintEngine } from "./engine.ts";
 import { authorizeWysiwygProtectedChange } from "../wysiwyg/state/change-authorization.ts";
 import { markdownRangeIndexField } from "../markdown/range-index.ts";
@@ -177,6 +178,7 @@ export function countActiveMarkdownLintDiagnostics(state: EditorState): number {
  * 清除当前编辑器的 MarkdownLint 规范检查状态（清除波浪线并关闭底部面板）
  */
 export function clearMarkdownLintCommand(view: EditorView): void {
+  cancelDocumentLint(view, "markdown");
   view.dispatch(clearMarkdownLintDiagnostics(view.state));
   if (typeof view.plugin === "function") {
     try {

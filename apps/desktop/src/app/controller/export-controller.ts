@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { ColorSchemeOverrides, EditorUiActionsContextValue } from "@md-editor/app-ui";
 import { compileThemeCss, resolveCodeFontStack, resolveProseFontStack } from "@md-editor/app-ui";
 import { validateMarkdownRelativeLinks } from "@md-editor/file-system";
+import type { DocumentState } from "@md-editor/core";
+import { t } from "@md-editor/i18n";
 import type { LinkDiagnosticItem } from "@md-editor/editor";
 import { resolvePreviewImageSrc } from "../../lib/markdown-preview";
 import { useFileTreeStore } from "../stores/file-tree-store";
@@ -349,16 +351,43 @@ async function probeLinkTargets(
 /**
  * 执行文档本地链接检查与 MarkdownLint 诊断，并投影至 CodeMirror 编辑器
  */
-export async function checkDocumentLinksAndLint(
-  documentPath: string | null,
-  markdown: string,
-  getRendererPorts: EditorUiActionsContextValue["getRendererPorts"],
-  enableMarkdownLint = true,
-): Promise<{ total: number; errors: number; warnings: number }> {
+export async function checkDocumentLinksAndLint({
+  document,
+  getRendererPorts,
+  enableMarkdownLint,
+  isActive,
+  showToast,
+}: {
+  document: DocumentState;
+  getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
+  enableMarkdownLint: boolean;
+  isActive: () => boolean;
+  showToast?: (message: string) => void;
+}): Promise<boolean> {
+  const snapshot = document.getSnapshot();
+  const documentPath = snapshot.filePath;
+  if (!documentPath && !enableMarkdownLint) return false;
+
   const access = getRendererPorts();
-  if (access.status !== "available") {
-    return { total: 0, errors: 0, warnings: 0 };
+  // 支持快照校验的端口在销毁、不同步或组合输入期间返回 null。
+  if (access.status !== "available" || access.ports.getDocumentMetrics?.(snapshot) === null) {
+    showToast?.(t("toasts.editorNotReady"));
+    return false;
   }
+
+  const isCurrent = () => {
+    if (!isActive()) return false;
+    const current = document.getSnapshot();
+    const renderer = getRendererPorts();
+    return (
+      renderer.status === "available" &&
+      renderer.ports === access.ports &&
+      current.documentGeneration === snapshot.documentGeneration &&
+      current.contentRevision === snapshot.contentRevision &&
+      current.filePath === documentPath &&
+      renderer.ports.getDocumentMetrics?.(current) !== null
+    );
+  };
 
   const validateLinks = async (text: string): Promise<readonly LinkDiagnosticItem[]> => {
     if (!documentPath) return [];
@@ -368,6 +397,8 @@ export async function checkDocumentLinksAndLint(
       workspaceRoot,
       probeTargets: (targets) => probeLinkTargets(workspaceRoot, targets),
     });
+    // 宿主可能已经切换路径或卸载，不能将旧目标交回仍存活的编辑器。
+    if (!isCurrent()) throw new DOMException("Link check cancelled", "AbortError");
     return items.map((d) => ({
       from: d.from,
       to: d.to,
@@ -377,18 +408,37 @@ export async function checkDocumentLinksAndLint(
     }));
   };
 
-  const diagnostics = await access.ports.runDocumentLint({
-    enableMarkdownLint,
-    enableLinkCheck: Boolean(documentPath),
-    validateLinks,
-  });
+  let diagnostics;
+  try {
+    diagnostics = await access.ports.runDocumentLint({
+      enableMarkdownLint,
+      enableLinkCheck: Boolean(documentPath),
+      validateLinks,
+    });
+  } catch (error) {
+    if (
+      !isCurrent() ||
+      (typeof error === "object" &&
+        error !== null &&
+        "name" in error &&
+        error.name === "AbortError")
+    )
+      return false;
+    console.warn("Document link check failed", error);
+    showToast?.(t("settings.updates.status.error"));
+    return false;
+  }
 
-  const errors = diagnostics.filter((d) => d.severity === "error").length;
-  const warnings = diagnostics.filter((d) => d.severity === "warning").length;
-
-  return {
-    total: diagnostics.length,
-    errors,
-    warnings,
-  };
+  if (!isCurrent()) return false;
+  if (diagnostics.length === 0) {
+    showToast?.(t(documentPath ? "toasts.checkLinksPassed" : "toasts.lintPassed"));
+  } else {
+    showToast?.(
+      t("toasts.checkLinksFound", {
+        errors: diagnostics.filter((d) => d.severity === "error").length,
+        warnings: diagnostics.filter((d) => d.severity === "warning").length,
+      }),
+    );
+  }
+  return true;
 }

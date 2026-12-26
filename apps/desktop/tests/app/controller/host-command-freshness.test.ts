@@ -11,7 +11,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@md-editor/i18n";
+import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import { createRendererTestHarness } from "@md-editor/editor/testing";
+import * as fileSystem from "@md-editor/file-system";
 import type { RuntimeFileService } from "@md-editor/file-system";
+import type * as ExportController from "../../../src/app/controller/export-controller";
 import type * as AppUi from "@md-editor/app-ui";
 
 const mocks = vi.hoisted(() => ({
@@ -24,9 +29,9 @@ const mocks = vi.hoisted(() => ({
   settings: null as unknown as Record<string, unknown>,
 }));
 
-vi.mock("../../../src/app/controller/export-controller", () => ({
+vi.mock("../../../src/app/controller/export-controller", async (importOriginal) => ({
+  ...(await importOriginal<typeof ExportController>()),
   copyDocumentAsHtml: vi.fn(async () => true),
-  checkDocumentLinksAndLint: vi.fn(),
   // 真实签名是 (documentPath, markdown, styling) —— 少一个参数就会把 markdown 读成 undefined。
   exportDocumentAsHtml: vi.fn(
     async (_path: string | null, markdown: string, styling: { marker?: string }) => {
@@ -71,7 +76,13 @@ vi.mock("../../../src/app/updates/update-bridge", () => ({ listenUpdateCommands:
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn() }));
 // 这两个函数必须是**稳定引用**：每次渲染都返回新对象会让 `commandActions` 的 useMemo
 // 每轮都重算，那样这条用例就测不到「依赖表是否漏项」了。
-const stableGetRendererPorts = () => ({ status: "unavailable" }) as never;
+const getViewModeState = () => ({ focus: false, typewriter: false });
+let ports: Pick<
+  CodeMirrorEditorPorts,
+  "runDocumentLint" | "getViewModeState" | "getDocumentMetrics"
+> | null = null;
+const stableGetRendererPorts = () =>
+  ports ? { status: "available", ports } : { status: "unavailable" };
 const stableJumpToMarkdownFragment = () => undefined;
 vi.mock("@md-editor/app-ui", async (importOriginal) => {
   const actual = await importOriginal<typeof AppUi>();
@@ -114,6 +125,7 @@ import { createDefaultSettings } from "../../../src/app/settings/app-settings";
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
 import { useDocumentUiStore } from "../../../src/app/stores/document-ui-store";
+import { useToastStore } from "../../../src/app/stores/toast-store";
 
 let root: Root;
 let controller: ReturnType<typeof useDesktopEditorController> | null = null;
@@ -140,6 +152,7 @@ async function mount(): Promise<void> {
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
+  ports = null;
   mocks.exportedMarkdown = [];
   mocks.exportedMarker = [];
   mocks.settings = createDefaultSettings() as unknown as Record<string, unknown>;
@@ -151,6 +164,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("host command handler freshness", () => {
@@ -245,4 +259,205 @@ describe("host command handler freshness", () => {
     });
     expect(mocks.exportedMarkdown.at(-1)).toBe("second\n");
   });
+});
+
+describe("file.checkLinks", () => {
+  const check = () => controller!.getCommandContext().actions?.checkLinks?.();
+
+  beforeEach(async () => {
+    await act(async () => {
+      runtime.document.replaceDocument(
+        { markdown: "note", savedMarkdown: "note", filePath: "/notes/test.md" },
+        { kind: "command", commandId: "test.open" },
+      );
+    });
+    mocks.showToast.mockClear();
+  });
+
+  it("reports a completed clean check", async () => {
+    ports = { getViewModeState, runDocumentLint: async () => [] };
+    expect(await check()).toBe(true);
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.checkLinksPassed"));
+  });
+
+  it("reports errors and warnings separately", async () => {
+    ports = {
+      getViewModeState,
+      runDocumentLint: async () => [
+        { from: 0, to: 1, severity: "error", message: "broken" },
+        { from: 1, to: 2, severity: "warning", message: "unreadable" },
+      ],
+    };
+    expect(await check()).toBe(true);
+    expect(mocks.showToast).toHaveBeenCalledWith(
+      t("toasts.checkLinksFound", { errors: 1, warnings: 1 }),
+    );
+  });
+
+  it("skips an untitled document when markdown lint is also disabled", async () => {
+    const settings = createDefaultSettings();
+    settings.editor = { ...settings.editor, enableMarkdownLint: false };
+    mocks.settings = settings as unknown as Record<string, unknown>;
+    await act(async () => {
+      runtime.document.replaceDocument(
+        { markdown: "note", savedMarkdown: "note", filePath: null },
+        { kind: "command", commandId: "test.untitled" },
+      );
+    });
+    const runDocumentLint = vi.fn().mockResolvedValue([]);
+    ports = { getViewModeState, runDocumentLint };
+    expect(await check()).toBe(false);
+    expect(runDocumentLint).not.toHaveBeenCalled();
+    expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+
+  it("does not start against a renderer that cannot represent the active document", async () => {
+    const runDocumentLint = vi.fn().mockResolvedValue([]);
+    ports = { getViewModeState, getDocumentMetrics: () => null, runDocumentLint };
+    expect(await check()).toBe(false);
+    expect(runDocumentLint).not.toHaveBeenCalled();
+    expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.checkLinksPassed"));
+  });
+
+  it("does not report success when the renderer is unavailable", async () => {
+    expect(await check()).toBe(false);
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.editorNotReady"));
+  });
+
+  it("reports validation failure through the real renderer and command dispatcher", async () => {
+    const error = new Error("probe unavailable");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const validate = vi
+      .spyOn(fileSystem, "validateMarkdownRelativeLinks")
+      .mockRejectedValueOnce(error);
+    const { renderer } = createRendererTestHarness({
+      initialSnapshot: runtime.document.getSnapshot(),
+      markdownlint: { lint: () => ({ content: [] }) },
+      onEditorChange() {},
+      onQueuedExternalEditReady() {},
+      onQueuedExternalEditCancelled() {},
+    });
+    ports = renderer;
+    try {
+      const handled = await runtime.commands.dispatch(
+        "file.checkLinks",
+        controller!.getCommandContext(),
+      );
+      expect(validate).toHaveBeenCalledOnce();
+      expect(handled).toBe(false);
+      expect(warning).toHaveBeenCalledWith(expect.any(String), error);
+      expect(mocks.showToast).toHaveBeenCalledTimes(1);
+      expect(mocks.showToast).toHaveBeenCalledWith(t("settings.updates.status.error"));
+    } finally {
+      renderer.destroy();
+    }
+  });
+
+  it("keeps save successful and quiet when its background check rejects", async () => {
+    await act(async () => {
+      runtime.document.applyEditorChange("edited", {
+        kind: "renderer",
+        clientId: "test",
+        sequence: 1,
+      });
+    });
+    vi.spyOn(fileService, "enqueueSaveJob").mockResolvedValueOnce({
+      status: "succeeded",
+      commit: "committed",
+      filePath: "/notes/test.md",
+      version: "sha256:saved",
+      warnings: [],
+    });
+    const error = new Error("validator unavailable");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const runDocumentLint = vi.fn().mockRejectedValueOnce(error);
+    ports = { getViewModeState, runDocumentLint };
+    await act(async () => {
+      await controller!.getCommandContext().actions?.saveDocument?.();
+    });
+    expect(useToastStore.getState().toast).toBeNull();
+    expect(runDocumentLint).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledWith(expect.any(String), error);
+    expect(runtime.document.getSnapshot().persistenceStatus.kind).toBe("verified");
+    expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+
+  it("stays silent when the check is cancelled", async () => {
+    ports = {
+      getViewModeState,
+      runDocumentLint: async () => {
+        throw new DOMException("cancelled", "AbortError");
+      },
+    };
+    expect(await check()).toBe(false);
+    expect(mocks.showToast).not.toHaveBeenCalled();
+  });
+
+  it.each(["replacement", "edit", "path", "ports", "unmount"])(
+    "discards a delayed result after %s",
+    async (reason) => {
+      let finish!: () => void;
+      ports = {
+        getViewModeState,
+        runDocumentLint: () =>
+          new Promise((resolve) => {
+            finish = () => resolve([]);
+          }),
+      };
+      const pending = check();
+      await act(async () => {
+        if (reason === "replacement") {
+          runtime.document.replaceDocument(
+            { markdown: "note", savedMarkdown: "note", filePath: "/notes/test.md" },
+            { kind: "command", commandId: "test.reopen" },
+          );
+        } else if (reason === "edit") {
+          runtime.document.applyEditorChange("editing", {
+            kind: "renderer",
+            clientId: "test",
+            sequence: 1,
+          });
+          runtime.document.applyEditorChange("note", {
+            kind: "renderer",
+            clientId: "test",
+            sequence: 2,
+          });
+        } else if (reason === "path") {
+          const snapshot = runtime.document.getSnapshot();
+          runtime.document.setDocumentPath({
+            expectedGeneration: snapshot.documentGeneration,
+            expectedStateRevision: snapshot.stateRevision,
+            filePath: "/elsewhere/test.md",
+          });
+        } else if (reason === "ports") {
+          ports = { getViewModeState, runDocumentLint: async () => [] };
+        } else {
+          root.render(null);
+        }
+      });
+      finish();
+      expect(await pending).toBe(false);
+      expect(mocks.showToast).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["success", "failure"])(
+    "ignores an older %s after a newer request completes",
+    async (result) => {
+      let finish!: () => void;
+      const run = vi.fn<CodeMirrorEditorPorts["runDocumentLint"]>().mockResolvedValue([]);
+      run.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            finish = () => (result === "success" ? resolve([]) : reject(new Error("stale")));
+          }),
+      );
+      ports = { getViewModeState, runDocumentLint: run };
+      const pending = check();
+      expect(await check()).toBe(true);
+      finish();
+      expect(await pending).toBe(false);
+      expect(mocks.showToast).toHaveBeenCalledTimes(1);
+    },
+  );
 });
