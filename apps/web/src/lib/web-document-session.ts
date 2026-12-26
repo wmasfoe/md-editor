@@ -5,7 +5,12 @@ import { compareEntries, type FileSystemFileHandleLike } from "./web-directory";
 import { WebEntryMutation } from "./web-entry-mutation";
 import { WebRecovery, type RecoveryCopy } from "./web-recovery";
 import { WebFileIO } from "./web-file-io";
-import { readHandle, type FileTarget, type WebFileSystem } from "./web-file-system";
+import {
+  readHandle,
+  type CreatedFile,
+  type FileTarget,
+  type WebFileSystem,
+} from "./web-file-system";
 import { clearSavedDraft, saveDraft } from "./web-settings";
 
 function findFirstMd(node: MarkdownFileTreeNode): string | null {
@@ -24,7 +29,8 @@ async function sameDocument(a: FileTarget | null, b: FileTarget): Promise<boolea
   return (await compareEntries(a.handle, b.handle)) === "same";
 }
 
-type OpenRequest = { kind: "folder" } | { kind: "single" } | { kind: "tree"; path: string };
+type OpenRequest =
+  { kind: "folder" } | { kind: "single" } | { kind: "tree"; path: string; created?: CreatedFile };
 
 /** Web 宿主只管理句柄、选择顺序和写入顺序。正文、脏状态和检查点均由 core 持有。 */
 export class WebDocumentSession {
@@ -90,6 +96,8 @@ export class WebDocumentSession {
         return readHandle(handle);
       };
       const tree = path ? this.fs.treeTarget(path, folder ?? undefined) : null;
+      const created = request.kind === "tree" ? request.created : null;
+      if (created && tree) await this.fs.verifyCreated(created, tree.handle);
       const opened = tree
         ? { target: tree, content: (await read(tree.handle))?.content }
         : await this.fs.openSingleFile(read);
@@ -105,6 +113,10 @@ export class WebDocumentSession {
         : null;
       if (recovery?.newerInput || (same && started && before.contentRevision > started.revision))
         return false;
+      if (created && tree) {
+        if (content !== "") throw new Error(t("toasts.externalChangeLoadFailed"));
+        await this.fs.verifyCreated(created, tree.handle);
+      }
       if (!current() || !validRead()) return false;
       const result = this.document.replaceDocument(
         {
@@ -204,10 +216,10 @@ export class WebDocumentSession {
     const current = this.beginChoice();
     this.creating = true;
     try {
-      const path = await this.fs.createItem(parentPath, name, kind);
+      const created = await this.fs.createItem(parentPath, name, kind);
       // 已删除条目的正文仍可能有待取回的输入，同名新建不能自动解除隔离。
-      if (kind !== "markdown" || !current() || this.blocked) return false;
-      return this.open({ kind: "tree", path });
+      if (!created || !current() || this.blocked) return false;
+      return this.open({ kind: "tree", path: created.path, created });
     } finally {
       this.creating = false;
     }

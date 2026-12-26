@@ -153,35 +153,41 @@ export class WebEntryMutation {
     bytes: ArrayBuffer,
     check: () => void,
   ) {
-    if ((await compareEntries(source, destination)) !== "different") throw changed();
-    await verify(this.parent, name, destination);
-    // getFileHandle(create) 并非排他创建。若在探测与创建之间出现有内容的文件，不得截断。
-    if ((await (await destination.getFile()).arrayBuffer()).byteLength) throw changed();
+    const verifyPair = async () => {
+      await verify(this.parent, this.name, source);
+      await verify(this.parent, name, destination);
+      if ((await compareEntries(source, destination)) !== "different") throw changed();
+      check();
+    };
+    const original = new Uint8Array(bytes);
+    const verifyContent = async (entry: FileSystemFileHandleLike, expected: Uint8Array) => {
+      const actual = new Uint8Array(await (await entry.getFile()).arrayBuffer());
+      if (actual.length !== expected.length || actual.some((byte, i) => byte !== expected[i]))
+        throw changed();
+    };
+    const empty = new Uint8Array();
+    // 非排他创建不能证明空目标的归属。在每个可中止的阶段检查可观察到的变化。
+    await verifyPair();
+    await verifyContent(destination, empty);
     check();
     const stream = await destination.createWritable();
     try {
-      // 获得写流时可能等过权限提示。再次排除期间被替换或写入的目标。
-      await verify(this.parent, name, destination);
-      if ((await (await destination.getFile()).arrayBuffer()).byteLength) throw changed();
+      await verifyPair();
+      await verifyContent(destination, empty);
       check();
       await stream.write(bytes);
-      check();
+      await verifyContent(source, original);
+      await verifyContent(destination, empty);
+      await verifyPair();
       await stream.close();
     } catch (error) {
       await stream.abort?.().catch(() => {});
       throw error;
     }
-    // close 只确认流已提交。还要排除原地更新，以及同路径重新出现的别名。
-    for (const entry of [destination, source]) {
-      const actual = new Uint8Array(await (await entry.getFile()).arrayBuffer());
-      const original = new Uint8Array(bytes);
-      if (actual.length !== original.length || actual.some((byte, i) => byte !== original[i]))
-        throw changed();
-    }
-    await verify(this.parent, name, destination);
-    await verify(this.parent, this.name, source);
-    if ((await compareEntries(source, destination)) !== "different") throw changed();
-    check();
+    // close 内部无法插入检查。提交后必须重新核对内容和目录绑定才能删除源。
+    await verifyContent(destination, original);
+    await verifyContent(source, original);
+    await verifyPair();
     await this.parent.removeEntry(this.name);
   }
 
