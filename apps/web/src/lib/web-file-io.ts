@@ -79,7 +79,8 @@ export class WebFileIO {
     target: WritableTarget,
     canWrite: () => Promise<boolean>,
   ) {
-    const attempt = this.recovery.begin(target.handle, ++this.sequence, document.getSnapshot());
+    this.sequence++;
+    const attempt = this.recovery.begin(target.handle, document.getSnapshot());
     const execution = executeDocumentSave(document, async (checkpoint) => {
       const earlier = this.waitForEntry(target.handle);
       if (!(await canWrite()))
@@ -94,10 +95,10 @@ export class WebFileIO {
       return writeCheckpoint(target, checkpoint.markdownLf);
     });
     const done = execution.then(
-      async ({ outcome, settlement }) => {
+      ({ outcome, settlement }) => {
         const skip = outcome.status === "failed" && outcome.phase === "validation";
         const confirmed = outcome.status === "succeeded";
-        await this.recovery.finish(
+        this.recovery.finish(
           attempt,
           confirmed
             ? "confirmed"
@@ -107,8 +108,8 @@ export class WebFileIO {
         );
         return confirmed || settlement.status === "superseded";
       },
-      async () => {
-        await this.recovery.finish(attempt, "ignored");
+      () => {
+        this.recovery.finish(attempt, "ignored");
         return false;
       },
     );

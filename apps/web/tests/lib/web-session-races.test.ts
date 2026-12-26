@@ -646,7 +646,7 @@ it("reconciles an unverified wrapper with a newer confirmed alias once compariso
   a.text = "A";
   await single();
   expect(state.getSnapshot()).toMatchObject({ markdown: "A", isDirty: false });
-  expect(session.recovery.copies()).toEqual([]);
+  expect(session.recovery.copies()).toMatchObject([{ markdown: "obsolete", conflict: true }]);
 });
 
 it("keeps the old copy if the later confirmation proves to be for a different namesake", async () => {
@@ -685,4 +685,93 @@ it("keeps the original directory label on detached and renamed recovery copies",
       conflict: true,
     },
   ]);
+});
+
+it.each(["denied", "cancel", "unchanged", "edited"] as const)(
+  "does not settle an independent failed copy by a later %s save",
+  async (retry) => {
+    const { a, session, single, edit, state } = await setup();
+    await single();
+    edit("keep me");
+    a.failure = "denied";
+    await expect(session.save()).rejects.toThrow("a.md");
+    a.comparison = "throws";
+    const next = wrapper(a, "a.md");
+    if (retry === "cancel")
+      next.createWritable = async () => {
+        throw new DOMException("cancel", "AbortError");
+      };
+    vi.stubGlobal("window", { showOpenFilePicker: async () => [next] });
+    await session.open({ kind: "single" });
+    expect(state.getSnapshot().markdown).toBe("A");
+    a.comparison = "normal";
+    if (retry === "edited") edit("separate");
+    if (retry === "denied") a.failure = "denied";
+    await session.save().catch(() => {});
+    await session.open({ kind: "single" });
+    expect(session.recovery.copies()).toContainEqual(
+      expect.objectContaining({ markdown: "keep me", conflict: true }),
+    );
+    expect(state.getSnapshot()).toMatchObject({
+      markdown: retry === "edited" ? "separate" : "A",
+      isDirty: false,
+    });
+    a.text = "keep me";
+    await session.open({ kind: "single" });
+    expect(session.recovery.copies()).toEqual([]);
+  },
+);
+
+it.each(["missing", "throws", "normal"] as const)(
+  "retains input after a pending save on switch (%s)",
+  async (mode) => {
+    const { a, session, single, edit, state, tree } = await setup();
+    if (mode === "missing") a.comparison = mode;
+    await single();
+    edit("older");
+    a.failure = "close";
+    const close = latch();
+    a.close = close.promise;
+    const pending = session.save().catch(() => {});
+    await a.entered.promise;
+    edit("latest");
+    if (mode === "normal") await tree("b.md");
+    close.resolve();
+    await pending;
+    a.comparison = mode;
+    await single();
+    expect(
+      state.getSnapshot().markdown === "latest" ||
+        session.recovery.copies().some((c) => c.markdown === "latest"),
+    ).toBe(true);
+    expect(a.writes).toEqual([]);
+  },
+);
+
+it("does not use a deleted B confirmation after A is moved into the old path", async () => {
+  const { a, b, session, tree, edit, state, root, files } = await setup();
+  await tree();
+  edit("recover A");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  a.comparison = "throws";
+  await tree("b.md");
+  edit("confirmed B");
+  await session.save();
+  a.comparison = "normal";
+  await session.delete("/Root/b.md");
+  const lookup = root.getFileHandle.bind(root);
+  root.getFileHandle = async (name, options) => {
+    if (options?.create) {
+      b.text = "";
+      files.set(name, b);
+    }
+    return lookup(name, options);
+  };
+  await session.rename("/Root/a.md", "b.md");
+  await tree("b.md");
+  expect(
+    state.getSnapshot().markdown === "recover A" ||
+      session.recovery.copies().some((c) => c.markdown === "recover A"),
+  ).toBe(true);
 });

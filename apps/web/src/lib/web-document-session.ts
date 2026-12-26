@@ -67,6 +67,7 @@ export class WebDocumentSession {
 
   public async open(request: OpenRequest): Promise<boolean> {
     const current = this.beginChoice();
+    const started = this.recovery.latest(this.document.getSnapshot());
     try {
       const folder = request.kind === "folder" ? await this.fs.pickDirectory() : null;
       if (!current() || (request.kind === "folder" && !folder)) return false;
@@ -102,7 +103,8 @@ export class WebDocumentSession {
       const recovery = target.handle
         ? await this.recovery.prepare(target.handle, content, before)
         : null;
-      if (recovery?.newerInput) return false;
+      if (recovery?.newerInput || (same && started && before.contentRevision > started.revision))
+        return false;
       if (!current() || !validRead()) return false;
       const result = this.document.replaceDocument(
         {
@@ -121,7 +123,7 @@ export class WebDocumentSession {
         },
       );
       if (result.status !== "applied") return false;
-      this.recovery.leave(before);
+      this.recovery.leave(before, started);
       recovery?.commit(result.snapshot);
       this.pendingRename = null;
       this.blocked = false;
@@ -245,7 +247,7 @@ export class WebDocumentSession {
       const migrate = await this.recovery.prepareMutation(mutation);
       await mutation.apply(current, source);
       try {
-        await migrate();
+        await migrate(source && !newName && bound() ? this.document.getSnapshot() : undefined);
         if (!source || !target?.handle || !bound()) return false;
         this.blocked = true;
         if (!newName) {
