@@ -45,6 +45,11 @@ The state machine also handles:
 - external edits from plugins or AI, which reserve the document first and fail if it changed meanwhile (`reserveExternalEdit`, `finalizeExternalEdit`);
 - saves, tracked as checkpoints so a late result cannot mark a newer edit as saved (`beginSave`, `settleSave`).
 
+For [saving to disk](./USAGE.md#save-to-disk), pass a destination to
+`executeDocumentSave(document, save, destination)`. A `current-path` must exactly match
+the document's current path. Use `prompt` for Save As or an untitled document. A stale
+path or a document switch during destination capture rejects the save before any write.
+
 ## Commands and keymaps
 
 ```typescript

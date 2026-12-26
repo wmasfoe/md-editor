@@ -132,7 +132,12 @@ export function makeSavePort(
 export function saveCurrent(document: DocumentState, save: DocumentSavePort, versionFor: (path: string) => string) {
   const path = document.getSnapshot().filePath;
   const destination: SaveDestination = path
-    ? { kind: "current-path", path, expectedVersion: versionFor(path) }
+    ? {
+        kind: "current-path",
+        path,
+        // Read the version while core captures the destination and checks document identity.
+        get expectedVersion() { return versionFor(path); },
+      }
     : { kind: "prompt" };
   return executeDocumentSave(document, save, destination);
 }
@@ -141,6 +146,13 @@ export function saveAs(document: DocumentState, save: DocumentSavePort) {
   return executeDocumentSave(document, save, { kind: "prompt", suggestedPath: "notes.md" });
 }
 ```
+
+`executeDocumentSave` reads each field of the selected branch once, including inherited getters
+and non-enumerable properties, then freezes a plain copy. The `current-path` value must exactly
+match the current document's non-empty path. Use `prompt` for untitled documents or Save As.
+If the path mismatches or a getter replaces the document, the promise rejects before core
+allocates a checkpoint or calls the port. Catch the rejection and recheck the active document.
+Low-level `beginSave` also copies the destination, but callers manage path matching themselves.
 
 Omit `expectedVersion` if your platform has no version token. If the target changed or disappeared,
 return a `conflict` before writing. Report a successful write with its actual `filePath`, any new

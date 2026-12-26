@@ -1,3 +1,4 @@
+import { freezeSaveDestination } from "./save-destination.ts";
 import type { DocumentState } from "./types/document.ts";
 import type { DocumentSnapshot } from "./types/snapshot.ts";
 import type {
@@ -25,17 +26,19 @@ export async function executeDocumentSave(
   save: DocumentSavePort,
   destination: SaveDestination,
 ): Promise<DocumentSaveExecution> {
-  // Reject stale JavaScript callers before reserving a checkpoint or invoking a write port.
-  if (
-    destination?.kind !== "prompt" &&
-    (destination?.kind !== "current-path" ||
-      typeof destination.path !== "string" ||
-      !destination.path)
-  ) {
-    throw new TypeError("A prompt or current-path save destination is required.");
+  // Capture all host values before the final identity check. A getter can
+  // synchronously switch documents, even to a new generation at the same path.
+  const { documentGeneration } = document.getSnapshot();
+  const target = freezeSaveDestination(destination);
+  const latest = document.getSnapshot();
+  if (latest.documentGeneration !== documentGeneration) {
+    throw new Error("The document changed while reading the save destination.");
   }
-  const { filePath: previousPath } = document.getSnapshot();
-  const checkpoint = document.beginSave(destination);
+  const previousPath = latest.filePath;
+  if (target.kind === "current-path" && target.path !== previousPath) {
+    throw new TypeError("The save destination must match the current document path.");
+  }
+  const checkpoint = document.beginSave(target);
   let outcome: SaveOutcome;
   try {
     // Invoke before the first await: native adapters must synchronously acquire their FIFO slot.

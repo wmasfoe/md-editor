@@ -64,9 +64,15 @@ modern JavaScript APIs, including `Array.prototype.toSorted`; server rendering
 should mount the editor on the client. Older WebViews require host-provided
 polyfills and separate compatibility testing.
 
-`@md-editor/plugin-sdk` and the other runtime dependencies are installed
-automatically. Syntax plugins such as math and Mermaid are separate integrations;
-they are not required to use the core editor.
+The editor installs its own runtime dependencies. If your code imports media viewer types
+or other contracts from `@md-editor/plugin-sdk/syntax`, explicitly install
+`@md-editor/plugin-sdk` as a direct dependency, even for type-only imports. Match the SDK
+range in the installed editor’s `dependencies` (for this version, `npm install @md-editor/plugin-sdk@^0.10.0`).
+Strict package layouts can hide transitive dependencies from your code.
+
+If you publish declarations for a style port from the unstable `/internals` entry, annotate
+the export with `ReturnType<typeof createDocumentStylePort>`. See the
+[0.x migration examples](./USAGE.md#0x-migration). Math and Mermaid remain optional integrations.
 
 Most hosts use the React component `CodeMirrorEditor` from `@md-editor/editor/react`, which wraps the bridge below. To mount it yourself, create a bridge with a `DocumentState` from `@md-editor/core`:
 
