@@ -10,15 +10,15 @@ type WritableTarget = Exclude<FileTarget, { kind: "import" }>;
 async function writeCheckpoint(
   target: WritableTarget,
   markdown: string,
-  verify?: () => Promise<void>,
+  verify: (phase: "before-stream" | "before-close") => Promise<void>,
 ): Promise<SaveOutcome> {
   let stream;
   try {
     // createWritable 在用户保存时检查写权限。拒绝时不能改走目录或下载。
-    if (verify) await verify();
+    await verify("before-stream");
     stream = await target.handle.createWritable();
     await stream.write(markdown);
-    if (verify) await verify();
+    await verify("before-close");
   } catch (error) {
     if (stream) await stream.abort?.().catch(() => {});
     if (!stream && error instanceof Error && error.name === "AbortError") {
@@ -100,7 +100,7 @@ export class WebFileIO {
           phase: "validation",
           errorCode: t("toasts.editorNotReady"),
         };
-      const verify = this.recovery.beforeWrite(attempt, verifyOriginal);
+      const verify = this.recovery.beforeWrite(attempt, checkpoint.markdownLf, verifyOriginal);
       return writeCheckpoint(target, checkpoint.markdownLf, verify);
     });
     const done = execution.then(

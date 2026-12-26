@@ -17,6 +17,7 @@ function latch() {
 function diskFile(text: string) {
   return {
     text,
+    raw: null as Uint8Array | null,
     reads: 0,
     writes: [] as string[],
     read: null as Promise<void> | null,
@@ -40,7 +41,7 @@ function wrapper(entry: Entry, name: string) {
             return other.entry === entry;
           },
     async getFile() {
-      const file = new File([entry.text], name);
+      const file = new File([entry.raw?.slice().buffer ?? entry.text], name);
       entry.reads++;
       const read = entry.read;
       entry.read = null;
@@ -67,6 +68,7 @@ function wrapper(entry: Entry, name: string) {
           await close;
           if (failure === "close") throw new Error("rejected");
           entry.text = value;
+          entry.raw = null;
           entry.writes.push(value);
           if (failure === "unknown") throw new Error("lost acknowledgement");
         },
@@ -366,6 +368,163 @@ it.each([false, true])(
     await session.save();
     expect(a.writes).toEqual(["in editor"]);
     expect(b.writes).toEqual([]);
+  },
+);
+
+it.each([
+  "unchanged",
+  "external bytes",
+  "same-byte replacement",
+  "unverifiable binding",
+  "late refusal",
+] as const)("keeps the original binding and baseline until close (%s)", async (change) => {
+  const { a, b, edit, files, fs, root, session, state, tree } = await setup();
+  await tree();
+  const active = fs.getDirectory()!.files.get("/Root/a.md")!;
+  const comparison = vi.spyOn(active, "isSameEntry").mockRejectedValue(new Error("unavailable"));
+  const openStream = active.createWritable.bind(active);
+  const abort = vi.fn(async () => {});
+  const firstRefusal = change === "late refusal" ? null : "/Root/b.md";
+  const refusal = firstRefusal
+    ? await session.rename(firstRefusal).catch((error: Error) => error.message)
+    : "";
+  expect(guidance.test(refusal ?? "")).toBe(firstRefusal !== null);
+  const lateRefusal = vi.fn();
+  vi.spyOn(active, "createWritable").mockImplementationOnce(async () => {
+    const stream = await openStream();
+    return {
+      ...stream,
+      abort,
+      async write(data) {
+        await stream.write(data);
+        comparison.mockRestore();
+        if (change === "external bytes" || change === "late refusal") a.text = "external";
+        if (change === "same-byte replacement") files.set("a.md", diskFile("A"));
+        if (change === "unverifiable binding") {
+          vi.spyOn(root, "getFileHandle").mockRejectedValueOnce(new Error("unavailable"));
+        }
+        if (change === "late refusal") {
+          await session.rename("/Root/a.md").catch((error: Error) => lateRefusal(error.message));
+        }
+      },
+    };
+  });
+  edit("local A");
+  const error = await session.save().catch((reason: Error) => reason.message);
+  const saved = change === "unchanged";
+  expect(typeof error === "string").toBe(!saved);
+  expect(lateRefusal.mock.calls.map(([message]) => guidance.test(message))).toEqual(
+    change === "late refusal" ? [true] : [],
+  );
+  expect(abort).toHaveBeenCalledTimes(saved ? 0 : 1);
+  expect(a.writes).toEqual(saved ? ["local A"] : []);
+  expect(b.writes).toEqual([]);
+  expect(files.get("a.md")!.text).toBe(
+    saved ? "local A" : ["late refusal", "external bytes"].includes(change) ? "external" : "A",
+  );
+  expect(state.getSnapshot()).toMatchObject({ markdown: "local A", isDirty: !saved });
+  expect(session.recovery.copies()).toMatchObject(
+    saved ? [] : [{ markdown: "local A", conflict: true }],
+  );
+});
+
+it("rechecks a later independent save after the fallback comparison recovers", async () => {
+  const { a, edit, fs, session, tree } = await setup();
+  await tree();
+  const active = fs.getDirectory()!.files.get("/Root/a.md")!;
+  const comparison = vi.spyOn(active, "isSameEntry").mockRejectedValue(new Error("unavailable"));
+  const openStream = active.createWritable.bind(active);
+  vi.spyOn(active, "createWritable").mockImplementationOnce(async () => {
+    comparison.mockRestore();
+    return openStream();
+  });
+  await expect(session.rename("/Root/b.md")).rejects.toThrow(guidance);
+  edit("first save");
+  await session.save();
+  const reads = a.reads;
+  a.text = "external before ordinary save";
+  edit("ordinary save");
+  await session.save();
+  expect(a.writes).toEqual(["first save", "ordinary save"]);
+  expect(a.reads).toBe(reads);
+});
+
+it.each([false, true])(
+  "settles a late failure safely when reopening before departure verification (refused=%s)",
+  async (refused) => {
+    const { a, edit, session, single, state, tree } = await setup();
+    await single();
+    const close = latch();
+    const compared = latch();
+    const verify = latch();
+    a.close = close.promise;
+    a.failure = "close";
+    edit("submitted draft");
+    const saving = session.save().catch((error: Error) => error.message);
+    await a.entered.promise;
+    const refusal = refused
+      ? await session.rename("/Root/a.md").catch((error: Error) => error.message)
+      : "";
+    expect(guidance.test(refusal ?? "")).toBe(refused);
+    const compare = WebEntryMutation.prototype.sourcePath;
+    const gate = vi
+      .spyOn(WebEntryMutation.prototype, "sourcePath")
+      .mockImplementation(async function (this: WebEntryMutation, handle) {
+        compared.resolve();
+        await verify.promise;
+        return compare.call(this, handle);
+      });
+    const leaving = tree("b.md");
+    try {
+      await (refused ? compared.promise : leaving);
+      expect(state.getSnapshot()).toMatchObject({ markdown: "B", isDirty: false });
+      close.resolve();
+      expect(await saving).toContain("rejected");
+      await tree();
+      expect(state.getSnapshot()).toMatchObject({
+        markdown: refused ? "A" : "submitted draft",
+        isDirty: !refused,
+      });
+      edit("reopened session");
+    } finally {
+      close.resolve();
+      verify.resolve();
+      await leaving;
+      gate.mockRestore();
+    }
+    expect(state.getSnapshot()).toMatchObject({ markdown: "reopened session", isDirty: true });
+    expect(a.writes).toEqual([]);
+    expect(session.recovery.copies()[0]).toMatchObject({ markdown: "submitted draft" });
+    expect(session.recovery.copies()[0].conflict ?? false).toBe(refused);
+  },
+);
+
+it.each(["plain", "valid replacement character", "added BOM", "invalid UTF-8"] as const)(
+  "restores a failed draft only for the exact committed UTF-8 baseline (%s)",
+  async (variant) => {
+    const { a, edit, session, state, tree } = await setup();
+    await tree();
+    const submitted = variant === "plain" ? "confirmed" : "confirmed \ufffd";
+    edit(submitted);
+    await session.save();
+    edit("later draft");
+    a.failure = "close";
+    await expect(session.save()).rejects.toThrow("rejected");
+    await tree("b.md");
+    const encoder = new TextEncoder();
+    if (variant === "added BOM") a.raw = encoder.encode("\ufeff" + submitted);
+    if (variant === "invalid UTF-8") {
+      a.raw = Uint8Array.from([...encoder.encode("confirmed "), 0xff]);
+    }
+    await tree();
+    const trusted = variant === "plain" || variant === "valid replacement character";
+    expect(state.getSnapshot()).toMatchObject({
+      markdown: trusted ? "later draft" : submitted,
+      isDirty: trusted,
+    });
+    expect(a.writes).toEqual([submitted]);
+    expect(session.recovery.copies()[0]).toMatchObject({ markdown: "later draft" });
+    expect(session.recovery.copies()[0].conflict ?? false).toBe(!trusted);
   },
 );
 

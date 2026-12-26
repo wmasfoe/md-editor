@@ -143,7 +143,7 @@ export class WebDocumentSession {
       const departure = this.recovery.leave(
         leaving,
         started,
-        target.handle ? { handle: target.handle, content } : undefined,
+        target.handle ? { handle: target.handle, content, raw: opened.raw } : undefined,
       );
       recovery?.commit(result.snapshot);
       this.blocked = false;
