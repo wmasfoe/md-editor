@@ -11,6 +11,7 @@
  */
 
 import { normalizeLineEndings, type Markdown } from "@md-editor/shared";
+import { freezeSaveDestination } from "./save-destination.ts";
 import {
   externalEditReservationBrand,
   type DocumentListenerErrorContext,
@@ -34,7 +35,6 @@ import {
   type RendererMutationOrigin,
   type RendererSyncDeliveryResult,
   type RendererSyncPort,
-  type SaveDestination,
   type SettleSaveResult,
 } from "./types/index.ts";
 
@@ -100,13 +100,6 @@ function freezeTransition(transition: DocumentTransition): DocumentTransition {
     return Object.freeze({ ...transition, fields: Object.freeze([...transition.fields]) });
   }
   return Object.freeze({ ...transition });
-}
-
-/**
- * 冻结目标落盘位置对象
- */
-function freezeDestination(destination: SaveDestination): SaveDestination {
-  return Object.freeze({ ...destination });
 }
 
 /**
@@ -630,6 +623,15 @@ export function createDocumentState(
           "Save checkpoints cannot start during notification or a reserved external edit.",
         );
       }
+      // Direct callers may supply accessors too. Capture before allocating a
+      // sequence, while leaving current-path policy to executeDocumentSave.
+      const { documentGeneration } = currentSnapshot;
+      const target = freezeSaveDestination(destination);
+      if (currentSnapshot.documentGeneration !== documentGeneration || blockedMutation()) {
+        throw new DocumentProtocolInvariantError(
+          "Document changed or became busy during save capture.",
+        );
+      }
       saveSequence += 1;
       const checkpoint: DocumentSaveCheckpoint = Object.freeze({
         id: `document:${instanceId}:save:${saveSequence}`,
@@ -637,7 +639,7 @@ export function createDocumentState(
         documentGeneration: currentSnapshot.documentGeneration,
         contentRevision: currentSnapshot.contentRevision,
         markdownLf: currentSnapshot.markdown,
-        destination: freezeDestination(destination),
+        destination: target,
       });
       saveRecords.set(checkpoint.id, { checkpoint, settled: false });
       return checkpoint;

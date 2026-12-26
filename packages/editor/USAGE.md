@@ -31,6 +31,35 @@ complete export map. For the reference list, jump to [API map](#api-map).
 | `DocumentSnapshot`, `DocumentStateEvent`, `EditorMode`, `ModePortResult`, `ModeReceipt`, `ModeRequest`, `RendererExternalEditReceipt`, `RendererSyncResult` from `/internals` | Import directly from `@md-editor/core`. |
 | `installCodeBlockLineNumberGeometryFixture` and `CodeMirrorEditorTestingProbe` from `/react/testing` | Import the fixture and `RendererTestingProbe` from `@md-editor/editor/testing`. Keep using `inspectCodeMirrorEditorForTesting(ports)` from `/react/testing`. |
 
+When importing media viewer types directly, add `@md-editor/plugin-sdk` to your own
+dependencies. Strict dependency layouts only expose the editor’s copy to the editor.
+Use the SDK range declared in your installed `@md-editor/editor` package. For this version run
+`npm install @md-editor/plugin-sdk@^0.10.0`.
+
+<!-- readme-check -->
+```ts
+import { createDefaultSyntaxPluginHostPorts } from "@md-editor/editor";
+import type { MediaViewerOpenOptions, MediaViewerHandle } from "@md-editor/plugin-sdk/syntax";
+
+export function preview(
+  request: MediaViewerOpenOptions,
+  translate: (key: string, fallback: string) => string,
+): MediaViewerHandle | undefined {
+  return createDefaultSyntaxPluginHostPorts(translate).openMediaViewer?.(request);
+}
+```
+
+For libraries that already use the unstable `/internals` entry and emit declarations, annotate
+exported style ports explicitly. Otherwise TypeScript may report TS4023 while trying to name
+the private return type.
+
+<!-- readme-check -->
+```ts
+import { createDocumentStylePort } from "@md-editor/editor/internals";
+
+export const styles: ReturnType<typeof createDocumentStylePort> = createDocumentStylePort(document);
+```
+
 See the [core migration notes](../core/USAGE.md#0x-migration) for host commands, save targets and subscriptions.
 
 ## Pick an integration level
