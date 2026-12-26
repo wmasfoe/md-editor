@@ -42,6 +42,11 @@ interface MermaidDomRenderState {
   readonly refresh: () => void;
 }
 
+interface MermaidViewerOwner {
+  handle: MediaViewerHandle | undefined;
+  closed: boolean;
+}
+
 interface MermaidThemeObserverState {
   readonly observer: MutationObserver;
   readonly widgets: Set<HTMLElement>;
@@ -209,8 +214,16 @@ export class MermaidBlockWidget extends WidgetType {
     let renderErrorMessage: (() => string) | undefined;
     let disposed = false;
     // This closure belongs to the DOM, so reprojecting the widget keeps its viewer owner.
-    let closeOwnedViewer: ((replacement?: MediaViewerHandle) => void) | undefined;
+    let activeViewer: MermaidViewerOwner | undefined;
     let openingViewer = false;
+
+    const forgetViewer = (owner: MermaidViewerOwner): MediaViewerHandle | undefined => {
+      const handle = owner.handle;
+      owner.handle = undefined;
+      owner.closed = true;
+      if (activeViewer === owner) activeViewer = undefined;
+      return handle;
+    };
 
     const refresh = (): void => {
       const ports = readHostPorts();
@@ -311,9 +324,7 @@ export class MermaidBlockWidget extends WidgetType {
       refresh,
       dispose: () => {
         disposed = true;
-        const close = closeOwnedViewer;
-        closeOwnedViewer = undefined;
-        close?.();
+        if (activeViewer) forgetViewer(activeViewer)?.close({ restoreFocus: false });
       },
       render: (nextIsDark) => {
         const generation = ++renderState.generation;
@@ -381,19 +392,13 @@ export class MermaidBlockWidget extends WidgetType {
         return;
       }
 
-      let handle: MediaViewerHandle | undefined;
-      let closed = false;
-      const close = (replacement?: MediaViewerHandle) => {
-        if (closed) return;
-        closed = true;
-        const opened = handle;
-        handle = undefined;
-        if (opened !== replacement) opened?.close({ restoreFocus: false });
-      };
-
+      const previous = activeViewer;
+      const previousHandle = previous?.handle;
+      let owner: MermaidViewerOwner = { handle: undefined, closed: false };
+      let opened: MediaViewerHandle;
       openingViewer = true;
       try {
-        const opened = ports.openMediaViewer({
+        opened = ports.openMediaViewer({
           document: doc,
           host: wrapper,
           content: { kind: "svg", svg, label: text("diagramLabel", "Mermaid 图表") },
@@ -402,29 +407,35 @@ export class MermaidBlockWidget extends WidgetType {
           zoomPan: {},
           takeFocus: true,
           restoreFocus: () => {
-            if (closed) return;
-            closed = true;
-            handle = undefined;
-            if (closeOwnedViewer === close) {
-              closeOwnedViewer = undefined;
-              if (!disposed && !openingViewer) view.focus();
-            }
+            if (owner.closed) return;
+            const restoreFocus = activeViewer === owner && !disposed && !openingViewer;
+            forgetViewer(owner);
+            if (restoreFocus) view.focus();
           },
         });
-        if (!closed) handle = opened;
       } finally {
         openingViewer = false;
       }
 
-      if (disposed) {
-        // A host can synchronously unmount the widget while opening its viewer.
-        close();
+      if (previous && opened === previousHandle) {
+        // A host may notify through either open call when it reuses a live handle.
+        const closedDuringOpen = owner.closed || previous.closed;
+        owner = previous;
+        if (closedDuringOpen) {
+          forgetViewer(owner);
+          if (!disposed) view.focus();
+        }
         return;
       }
-      const previous = closeOwnedViewer;
-      closeOwnedViewer = closed ? undefined : close;
+      if (!owner.closed) owner.handle = opened;
+      if (disposed) {
+        // A host can synchronously unmount the widget while opening its viewer.
+        forgetViewer(owner)?.close({ restoreFocus: false });
+        return;
+      }
+      activeViewer = owner.closed ? undefined : owner;
       // Let the opener transfer focus within the modal stack before retiring the old handle.
-      previous?.(handle);
+      if (previous) forgetViewer(previous)?.close({ restoreFocus: false });
     };
 
     container.addEventListener("click", (event) => {
