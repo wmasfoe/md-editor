@@ -12,6 +12,7 @@ import { markdownRangeIndexField, type MarkdownRangeIndex } from "../../markdown
 import { of as referenceOf } from "../../markdown/reference-definition-sync.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField } from "../../mode.ts";
+import { syntaxPluginProjectionInputsChanged } from "../../plugins/editor-messages.ts";
 import { isPlainTextInput } from "../input/plain-text-input.ts";
 import { setCodeBlockLineNumbersEffect } from "../projections/code-block-projection.ts";
 import {
@@ -151,7 +152,9 @@ export const wysiwygProjectionField = StateField.define<WysiwygProjectionState>(
       ? mapCompositionGuardRanges(compositionGuardRanges, transaction)
       : compositionGuardRanges;
     const typedBoundary = computeTypedBoundary(previous.typedBoundary, transaction);
-    const effectsChanged =
+    const projectionInputsChanged =
+      (syntaxPluginProjectionInputsChanged(transaction) &&
+        !isCompositionInputTransaction(transaction)) ||
       selectedAtomIds !== previous.selectedAtomIds ||
       compositionGuardRanges !== previous.compositionGuardRanges ||
       transaction.effects.some((effect) => effect.is(setCodeBlockLineNumbersEffect)) ||
@@ -180,7 +183,7 @@ export const wysiwygProjectionField = StateField.define<WysiwygProjectionState>(
       return compileProjection(transaction.state, [], [], null, nextVisibleRanges);
     }
 
-    if (mode !== previous.mode || effectsChanged) {
+    if (mode !== previous.mode || projectionInputsChanged) {
       return compileProjection(
         transaction.state,
         selectedAtomIds,

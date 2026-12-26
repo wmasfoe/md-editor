@@ -4,6 +4,7 @@
   <title>Syntax plugin translation</title>
   <main id="editors"></main>
   <script type="module">
+    import { Compartment, EditorState, StateEffect } from "@codemirror/state";
     import { Decoration, EditorView } from "@codemirror/view";
     import { createDocumentState } from "@md-editor/core";
     import { createCodeMirrorEditorBridge } from "@md-editor/editor";
@@ -34,6 +35,8 @@
       },
     };
     const plugins = [mermaidPlugin, independentPlugin];
+    const calls = [];
+    let languageLabel = "English";
 
     class HostPorts {
       #label;
@@ -46,10 +49,38 @@
         return this.#label;
       }
     }
+
+    class SourcePorts extends HostPorts {
+      revealCodeBlockSource() {
+        calls.push(["source", this.translateEditorMessage()]);
+      }
+
+      openMediaViewer() {
+        calls.push(["viewer", this.translateEditorMessage()]);
+        return { close() {} };
+      }
+    }
+
+    class GraphPorts extends SourcePorts {
+      canOpenGraphicalCodeBlockEditor() {
+        return Boolean(this.translateEditorMessage());
+      }
+
+      openGraphicalCodeBlockEditor() {
+        calls.push(["graph", this.translateEditorMessage()]);
+        return true;
+      }
+    }
+
     const hosts = {
       empty: Object.freeze({}),
       first: Object.freeze(new HostPorts("First host")),
       second: Object.freeze(new HostPorts("Second host")),
+      live: Object.freeze({ translateEditorMessage: () => languageLabel }),
+      sourceA: Object.freeze(new SourcePorts("Source A")),
+      sourceB: Object.freeze(new SourcePorts("Source B")),
+      graphA: Object.freeze(new GraphPorts("Graph A")),
+      graphB: Object.freeze(new GraphPorts("Graph B")),
     };
     const editors = new Map();
     function options(entry) {
@@ -97,6 +128,8 @@
         }
         entry.content = parent.querySelector(".cm-content");
         entry.view = EditorView.findFromDOM(entry.content);
+        entry.readOnly = new Compartment();
+        entry.view.dispatch({ effects: StateEffect.appendConfig.of(entry.readOnly.of([])) });
         entry.ports.setSelection(8, 8);
       },
       suggest(id) {
@@ -106,25 +139,27 @@
           items: [{ id: "word", from: 0, to: 3, originalText: "old", text: "new" }],
         });
       },
-      update(id, host, top) {
+      update(id, host, top, language) {
         const entry = editors.get(id);
         const { view, doc } = entry;
         const state = view.state;
         const snapshot = doc.getSnapshot();
-        Object.assign(entry, { host, top });
+        Object.assign(entry, { host, top, language: language ?? entry.language });
         render(entry);
         return { sameState: state === view.state, sameDocument: snapshot === doc.getSnapshot() };
       },
-      reproject(id) {
-        const { ports, view } = editors.get(id);
-        const selection = view.state.selection.main;
-        const source = view.state.doc.toString();
-        for (const token of ["flowchart", "~~plugin~~"]) {
-          const pos = source.indexOf(token) + 3;
-          ports.setSelection(pos, pos);
-        }
-        ports.setSelection(selection.from, selection.to);
+      setLanguage(id, language, label) {
+        languageLabel = label;
+        return editors.get(id).ports.setLanguage(language).status;
       },
+      transaction(id) {
+        editors.get(id).view.dispatch({});
+      },
+      readOnly(id, locked) {
+        const { view, readOnly } = editors.get(id);
+        view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(locked)) });
+      },
+      calls: () => calls.slice(),
       snapshot(id) {
         const { view, ports, doc, parent, content, host } = editors.get(id);
         const raw = view.state.facet(syntaxPluginHostPortsFacet);
