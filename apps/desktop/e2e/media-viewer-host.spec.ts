@@ -259,8 +259,8 @@ for (const scenario of [
 
 // Keep the original event so defaultPrevented is read after dispatch, even if
 // the viewer stops propagation before the simulated host sees the event.
-async function observeHostKeys(page: Page) {
-  const state = await page.evaluateHandle(() => {
+async function observeHostKeys(page: Page, consumeEscape = true) {
+  const state = await page.evaluateHandle((consume) => {
     let last: KeyboardEvent;
     const escapes: boolean[] = [];
     window.addEventListener(
@@ -273,7 +273,7 @@ async function observeHostKeys(page: Page) {
     window.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       escapes.push(event.defaultPrevented);
-      if (!event.defaultPrevented) event.preventDefault();
+      if (consume && !event.defaultPrevented) event.preventDefault();
     });
     return () => ({
       key: last.key,
@@ -281,7 +281,7 @@ async function observeHostKeys(page: Page) {
       prevented: last.defaultPrevented,
       escapes,
     });
-  });
+  }, consumeEscape);
   return () => state.evaluate((read) => read());
 }
 
@@ -495,5 +495,91 @@ for (const order of ["before", "closed", "removed", "dismissed"]) {
     expect((await readKeys()).escapes).toEqual([]);
     await expect(viewer).toHaveCount(0);
     if (order === "before") await expect(page.locator("#native:modal")).toHaveCount(1);
+  });
+}
+
+// The upper viewer opens independently. Its opener cannot tell us whether
+// the host dialog that used to be below both viewers has since moved above.
+for (const [change, key] of [
+  ["tab-to-body", "Escape"],
+  ["remove-button", "Escape"],
+  ["remove-button", "Tab"],
+  ["remove-button", "Shift+Tab"],
+  ["replace-dialog", "Escape"],
+  ["reattach-dialog", "Escape"],
+  ["same-turn", "Escape"],
+]) {
+  test(`host dialog lifetime after viewer teardown: ${change}, ${key}`, async ({ page }) => {
+    await page.goto("/e2e/fixtures/media-viewer-host.html");
+    const natural = change === "tab-to-body";
+    const readKeys = await observeHostKeys(page, !natural);
+    const viewer = page.locator(".cm-md-media-viewer");
+    const native = page.locator("#native");
+    const nested = page.locator("#nested");
+    const upper = page.locator("#open-custom");
+    await native.evaluate((dialog: HTMLDialogElement) => dialog.showModal());
+    await page.locator("#open-default").evaluate((button: HTMLButtonElement) => button.click());
+    if (change !== "same-turn" && change !== "reattach-dialog")
+      await native.evaluate((dialog: HTMLDialogElement) => dialog.close());
+    await page.keyboard.press("Tab");
+    await expect(viewer.locator("button")).toBeFocused();
+    await upper.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(viewer).toHaveCount(2);
+    if (change === "same-turn") {
+      await upper.dispatchEvent("destroy-viewer");
+      // Dispatch before mutation callbacks run, with a stale target inside A.
+      const passed = await native.evaluate((dialog: HTMLDialogElement) => {
+        dialog.close();
+        dialog.showModal();
+        return document
+          .querySelector(".cm-md-media-viewer")!
+          .dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+          );
+      });
+      expect(passed).toBe(true);
+    } else {
+      await native.evaluate((dialog: HTMLDialogElement, mode) => {
+        if (mode === "replace-dialog") {
+          const replacement = dialog.cloneNode(true) as HTMLDialogElement;
+          dialog.replaceWith(replacement);
+          dialog = replacement;
+        }
+        if (mode === "reattach-dialog") {
+          dialog.remove();
+          dialog.removeAttribute("open");
+          document.body.append(dialog);
+        }
+        dialog.showModal();
+      }, change);
+      await upper.dispatchEvent("destroy-viewer");
+    }
+    await expect(viewer).toHaveCount(1);
+    await expect(nested).toBeFocused();
+    const focuses = await viewer.evaluateHandle((element) => {
+      let count = 0;
+      element.addEventListener("focusin", () => count++);
+      return () => count;
+    });
+    await page.keyboard.press(natural ? "Tab" : "q");
+    expect((await readKeys()).prevented).toBe(false);
+    if (!natural) await nested.evaluate((button) => button.remove());
+    // Tab can leave the page while activeElement already falls back to BODY.
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await page.keyboard.press(key);
+    const result = await readKeys();
+    expect(result.trusted).toBe(true);
+    if (key === "Escape") expect(result.escapes).toEqual([false]);
+    else expect(result.prevented).toBe(false);
+    await expect(viewer).toHaveCount(1);
+    if (natural) await expect(native).not.toHaveAttribute("open");
+    else {
+      await expect(page.locator("#native:modal")).toHaveCount(1);
+      await native.evaluate((dialog) => dialog.remove());
+    }
+    expect(await focuses.evaluate((read) => read())).toBe(0);
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+    expect((await readKeys()).escapes).toEqual(result.escapes);
   });
 }
