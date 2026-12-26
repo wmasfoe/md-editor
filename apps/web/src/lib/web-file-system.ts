@@ -2,6 +2,7 @@ import type { MarkdownFolder } from "@md-editor/file-system";
 import { t } from "@md-editor/i18n";
 import {
   scanDirectory,
+  lookupEntry,
   type DirectorySnapshot,
   type FileSystemDirectoryHandleLike,
   type FileSystemFileHandleLike,
@@ -498,11 +499,14 @@ export class WebFileSystem {
     const cleanName = name.trim();
     const newPath = `${resolvedParent}/${cleanName}`;
 
+    if (!cleanName) throw new Error(t("fileTree.errors.nameEmpty"));
+    if (await lookupEntry(parentHandle, cleanName))
+      throw new Error(t("fileTree.errors.alreadyExists"));
     if (kind === "markdown") {
+      // 新建文件本身就是空的。create 也可能取得并发创建的既有条目，绝不打开写流截断。
       const fileHandle = await parentHandle.getFileHandle(cleanName, { create: true });
-      const writable = await fileHandle.createWritable();
-      await writable.write("");
-      await writable.close();
+      if ((await fileHandle.getFile()).size > 0)
+        throw new Error(t("fileTree.errors.alreadyExists"));
     } else {
       await parentHandle.getDirectoryHandle(cleanName, { create: true });
     }

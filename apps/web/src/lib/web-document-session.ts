@@ -35,6 +35,7 @@ export class WebDocumentSession {
   private readonly io: WebFileIO;
   private mutation: WebEntryMutation | null = null;
   private blocked = false;
+  private creating = false;
   private pendingRename: FileTarget | null = null;
 
   constructor(
@@ -196,6 +197,20 @@ export class WebDocumentSession {
     this.pendingRename = null;
   }
 
+  public async createItem(parentPath: string, name: string, kind: "markdown" | "directory") {
+    if (this.mutation || this.creating) throw new Error(t("toasts.editorNotReady"));
+    const current = this.beginChoice();
+    this.creating = true;
+    try {
+      const path = await this.fs.createItem(parentPath, name, kind);
+      // 已删除条目的正文仍可能有待取回的输入，同名新建不能自动解除隔离。
+      if (kind !== "markdown" || !current() || this.blocked) return false;
+      return this.open({ kind: "tree", path });
+    } finally {
+      this.creating = false;
+    }
+  }
+
   public async rename(path: string, name: string) {
     const trimmed = name.trim();
     if (trimmed === path.split("/").pop()) return;
@@ -211,7 +226,7 @@ export class WebDocumentSession {
     this.syncRenamedPath();
     const directory = this.fs.getDirectory();
     if (!directory) return false;
-    if (this.mutation) throw new Error(t("toasts.editorNotReady"));
+    if (this.mutation || this.creating) throw new Error(t("toasts.editorNotReady"));
     const mutation = new WebEntryMutation(directory, path, newName);
     this.mutation = mutation;
     this.cancelChoice();

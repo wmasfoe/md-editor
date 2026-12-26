@@ -297,16 +297,12 @@ function MainWebEditorApp({
   const handleCreateItem = useCallback(
     async (parentPath: string, name: string, kind: "markdown" | "directory") => {
       try {
-        const current = session.beginChoice();
-        const newPath = await webFileSystem.createItem(parentPath, name, kind);
-        if (kind === "markdown" && current()) {
-          await handleOpenFile(newPath);
-        }
+        if (await session.createItem(parentPath, name, kind)) setOpenedAsset(null);
       } catch (err: unknown) {
         showToast(t("fileTree.errors.createFailed", { error: getErrorMessage(err) }));
       }
     },
-    [session, handleOpenFile, showToast, t],
+    [session, showToast, t],
   );
 
   // 重命名文件或目录
