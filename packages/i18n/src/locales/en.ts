@@ -815,6 +815,7 @@ export const en: TranslationSchema = {
       "view.showGraph": "Show Document Relations",
       "ai.continueWriting": "AI Continue Writing",
       "ai.fixGrammar": "AI Grammar & Polish Fix",
+      "editor.editGraphicalCodeBlock": "Edit Code Block Graphically",
       "editor.find": "Find in Document",
       "editor.replace": "Replace in Document",
       "format.bold": "Bold",

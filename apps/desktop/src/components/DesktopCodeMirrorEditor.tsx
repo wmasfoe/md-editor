@@ -118,17 +118,10 @@ export function DesktopCodeMirrorEditor({
       return;
     }
     const overrides = Object.fromEntries(settings.shortcuts.map((s) => [s.id, s.key]));
-    const effective = new Map(
-      resolveKeymaps(
-        createBuiltInKeymaps().filter((keymap) => keymap.owner === "editor"),
-        overrides,
-      ),
+    const effective = resolveKeymaps(
+      createBuiltInKeymaps().filter((keymap) => keymap.owner === "editor"),
+      overrides,
     );
-    // Search commands are registered separately from the built-in editor keymap.
-    for (const id of ["editor.find", "editor.replace"]) {
-      const key = overrides[id];
-      if (key) effective.set(id, key);
-    }
     ports.setKeymaps(effective);
   }, [ports, settings.shortcuts]);
 

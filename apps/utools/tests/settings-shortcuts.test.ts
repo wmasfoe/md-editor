@@ -7,6 +7,15 @@ import {
 import { UTOOLS_SHORTCUTS } from "../src/components/settings-shortcuts";
 
 describe("uTools settings shortcuts", () => {
+  it("distinguishes graphical editing from paste back", () => {
+    expect(UTOOLS_SHORTCUTS.find((item) => item.id === "editor.editGraphicalCodeBlock")?.key).toBe(
+      "⌘ / Ctrl + Shift + Enter",
+    );
+    expect(UTOOLS_SHORTCUTS.find((item) => item.id === "window.pasteBack")?.key).toBe(
+      "⌘ / Ctrl + Enter",
+    );
+  });
+
   it("classifies every item into one of four groups with no empty group hidden unexpectedly", () => {
     const ids = new Set<string>();
     for (const item of UTOOLS_SHORTCUTS) {

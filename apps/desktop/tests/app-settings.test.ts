@@ -100,6 +100,7 @@ describe("app settings", () => {
     expect(settings.shortcuts.map((shortcut) => shortcut.id)).toEqual([
       "editor.find",
       "editor.replace",
+      "editor.editGraphicalCodeBlock",
       "format.bold",
       "format.italic",
       "format.strikethrough",
@@ -772,7 +773,7 @@ describe("app settings", () => {
 describe("默认快捷键占用守卫（S8）", () => {
   it("设置模板与命令键位表提供相同的默认 ID 与有效按键", () => {
     const keymaps = mergedBuiltInKeymaps(createBuiltInKeymaps());
-    expect(DEFAULT_SHORTCUT_TEMPLATES).toHaveLength(37);
+    expect(DEFAULT_SHORTCUT_TEMPLATES).toHaveLength(38);
     const effectiveKeyById = new Map(
       keymaps.map((keymap) => [keymap.id, normalizeShortcutKey(keymap.key)] as const),
     );
@@ -839,7 +840,7 @@ describe("默认快捷键占用守卫（S8）", () => {
   it("显式清空（空串）保存与重载仍保持解绑，不回落默认键位", () => {
     const cleared = createDefaultSettings();
     cleared.shortcuts = cleared.shortcuts.map((shortcut) =>
-      shortcut.id === "format.bold" || shortcut.id === "editor.find"
+      ["format.bold", "editor.find", "editor.editGraphicalCodeBlock"].includes(shortcut.id)
         ? { ...shortcut, key: "" }
         : shortcut,
     );
@@ -848,6 +849,7 @@ describe("默认快捷键占用守卫（S8）", () => {
     const byId = new Map(reloaded.shortcuts.map((shortcut) => [shortcut.id, shortcut.key]));
     expect(byId.get("format.bold")).toBe("");
     expect(byId.get("editor.find")).toBe("");
+    expect(byId.get("editor.editGraphicalCodeBlock")).toBe("");
     expect(byId.get("format.italic")).toBe(
       DEFAULT_SHORTCUT_TEMPLATES.find((template) => template.id === "format.italic")?.defaultKey,
     );

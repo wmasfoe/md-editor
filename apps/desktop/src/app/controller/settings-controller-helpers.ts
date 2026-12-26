@@ -3,6 +3,13 @@
  * @description 设置控制器内部的快捷键校验与取消错误识别纯函数。
  */
 
+import { isMacPlatform } from "../../lib/keyboard";
+import { DESKTOP_GRAPH_KEYMAPS } from "../runtime/graph-commands";
+import {
+  COMMAND_PALETTE_SHORTCUT,
+  CONTINUE_WRITING_ALIAS,
+  MAC_MENU_ONLY_SHORTCUTS,
+} from "../settings/shortcuts/defaults";
 import { keyboardShortcutLabel, normalizeShortcutKey } from "../settings/app-settings";
 import type { ShortcutSetting } from "../settings/app-settings";
 
@@ -40,9 +47,7 @@ export function validateShortcutDrafts(input: {
     }
     normalizedShortcuts.push({ ...shortcut, key });
   }
-  const duplicate = findDuplicateShortcut(
-    normalizedShortcuts.map((s) => s.key).filter((key) => key !== ""),
-  );
+  const duplicate = findDuplicateShortcut(normalizedShortcuts);
   if (duplicate) {
     return {
       ok: false,
@@ -66,12 +71,20 @@ export function isLocalModelDownloadCancel(error: unknown): boolean {
   return error instanceof Error ? error.message.includes(message) : String(error).includes(message);
 }
 
-function findDuplicateShortcut(shortcuts: readonly string[]): string | null {
-  const seen = new Set<string>();
-  for (const key of shortcuts) {
+function findDuplicateShortcut(shortcuts: readonly ShortcutSetting[]): string | null {
+  // Include non-editable commands: otherwise the native menu/window can consume a valid-looking remap.
+  const reserved = [
+    ...DESKTOP_GRAPH_KEYMAPS,
+    { id: "ai.continueWriting", key: CONTINUE_WRITING_ALIAS },
+    { id: "commandPalette.open", key: COMMAND_PALETTE_SHORTCUT },
+    ...(isMacPlatform() ? MAC_MENU_ONLY_SHORTCUTS : []),
+  ];
+  const seen = new Map(reserved.map(({ id, key }) => [normalizeShortcutKey(key), id]));
+  for (const { id, key } of shortcuts) {
     if (!key) continue;
-    if (seen.has(key)) return key;
-    seen.add(key);
+    const owner = seen.get(key);
+    if (owner && owner !== id) return key;
+    seen.set(key, id);
   }
   return null;
 }

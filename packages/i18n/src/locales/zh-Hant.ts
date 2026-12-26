@@ -792,6 +792,7 @@ export const zhHant: TranslationSchema = {
       "view.showGraph": "顯示文件關係",
       "ai.continueWriting": "AI 續寫",
       "ai.fixGrammar": "AI 語法與潤色修復",
+      "editor.editGraphicalCodeBlock": "以圖形方式編輯程式碼區塊",
       "editor.find": "文件內尋找",
       "editor.replace": "文件內取代",
       "format.bold": "粗體 (Bold)",

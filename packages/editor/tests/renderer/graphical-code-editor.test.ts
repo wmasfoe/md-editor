@@ -1131,7 +1131,57 @@ describe("graphical code editor", () => {
       }
     });
 
-    it("rejects multiple shortcut plugins and opens neither", () => {
+    it.each([
+      ["alpha", false],
+      ["beta", false],
+      ["alpha", true],
+      ["beta", true],
+    ] as const)("routes %s by live fence language (reverse=%s)", async (language, reverse) => {
+      const mounts = { alpha: vi.fn(), beta: vi.fn() };
+      const plugins = (["alpha", "beta"] as const).map((id) => ({
+        id,
+        name: id,
+        graphicalEditor: { ...provider(mounts[id]), id },
+        graphicalEditorShortcut: { language: id.toUpperCase() },
+      }));
+      if (reverse) plugins.reverse();
+      const host = setup(plugins, "~~~AlPhA beta\nfirst\n~~~\n\n```Beta alpha\nsecond\n```");
+      host.view.dispatch({
+        selection: { anchor: host.markdown.indexOf(language === "alpha" ? "first" : "second") },
+      });
+      const coordinator = shortcutCoordinatorFor(host, plugins);
+      try {
+        expect(coordinator.openShortcut()).toBe(true);
+        await vi.waitFor(() => expect(mounts[language]).toHaveBeenCalledOnce());
+        expect(mounts[language === "alpha" ? "beta" : "alpha"]).not.toHaveBeenCalled();
+      } finally {
+        coordinator.destroy();
+      }
+    });
+
+    it.each(["beta", undefined])(
+      "rejects a duplicate provider id even when its other declaration is %s",
+      (language) => {
+        const plugins = ["mermaid", language].map((name, index) => ({
+          id: String(index),
+          name: String(index),
+          graphicalEditor: provider(vi.fn()),
+          ...(name ? { graphicalEditorShortcut: { language: name } } : {}),
+        }));
+        const host = setup(plugins);
+        host.view.dispatch({ selection: { anchor: host.markdown.indexOf("flowchart") } });
+        const coordinator = shortcutCoordinatorFor(host, plugins);
+        try {
+          expect(coordinator.openShortcut()).toBe(false);
+          for (const plugin of plugins)
+            expect(plugin.graphicalEditor.inspect).not.toHaveBeenCalled();
+        } finally {
+          coordinator.destroy();
+        }
+      },
+    );
+
+    it("rejects multiple shortcut plugins for the same language and opens neither", () => {
       const firstMount = vi.fn();
       const secondMount = vi.fn();
       const firstProvider = { ...provider(firstMount), id: "provider.first" };

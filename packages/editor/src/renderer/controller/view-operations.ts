@@ -379,7 +379,7 @@ export function applyEditorKeymapOverrides(
   view: RendererViewAdapter,
   /** `[格式化命令, 内置命令]`：一次 dispatch 同时重配两处，避免叠加两帧。 */
   compartments: readonly [formatting: Compartment, editor: Compartment],
-  editMermaid: () => boolean,
+  editGraphicalCodeBlock: () => boolean,
   onToggleSourceMode: (() => boolean) | undefined,
   customKeymaps: ReadonlyMap<string, string>,
   openFind: () => boolean,
@@ -387,7 +387,7 @@ export function applyEditorKeymapOverrides(
 ) {
   const effects = editorKeymapOverrideEffects(
     compartments,
-    editMermaid,
+    editGraphicalCodeBlock,
     onToggleSourceMode,
     customKeymaps,
     openFind,
@@ -401,7 +401,7 @@ export function applyEditorKeymapOverrides(
 /** Reapply the authoritative table when an editor state is rebuilt. */
 export function editorKeymapOverrideEffects(
   compartments: readonly [formatting: Compartment, editor: Compartment],
-  editMermaid: () => boolean,
+  editGraphicalCodeBlock: () => boolean,
   onToggleSourceMode: (() => boolean) | undefined,
   customKeymaps: ReadonlyMap<string, string>,
   openFind: () => boolean,
@@ -411,9 +411,12 @@ export function editorKeymapOverrideEffects(
     compartments[0].reconfigure(createMarkdownFormattingKeymap(customKeymaps)),
     compartments[1].reconfigure(
       createEditorKeymapExtension({
-        editMermaid,
+        editGraphicalCodeBlock,
         onToggleSourceMode,
         // 覆盖表是**权威表**：查不到该 id 就是"用户解绑了"，必须传空串（不回退默认）。
+        graphicalEditorKey: normalizeCodeMirrorKey(
+          customKeymaps.get("editor.editGraphicalCodeBlock")?.trim() ?? "",
+        ),
         toggleSourceKey: normalizeCodeMirrorKey(customKeymaps.get("view.toggleSource") ?? ""),
         findKey: normalizeCodeMirrorKey(customKeymaps.get("editor.find") ?? ""),
         replaceKey: normalizeCodeMirrorKey(customKeymaps.get("editor.replace") ?? ""),

@@ -8,6 +8,7 @@
  * 静音不弹窗不试震（浏览器静音启动、无 dialog、无 navigator.vibrate / 听写触感调用）。
  */
 import { expect, test, type Page } from "@playwright/test";
+import { loadDoc, MOD_KEY, readDoc, setCaret } from "./editor-e2e-helpers";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
@@ -169,6 +170,45 @@ test.describe("desktop settings progressive disclosure", () => {
     });
     expect(guard.dialogs).toEqual([]);
     expect(await guard.vibrateCalls()).toBe(0);
+  });
+
+  test("graphical shortcut records, persists and unbinds without capturing a window command", async ({
+    page,
+  }) => {
+    await openSettings(page);
+    const input = page.locator("[data-shortcut-input='editor.editGraphicalCodeBlock']");
+    const dialog = page.locator(".md-editor-graphical-code-editor");
+    const save = async () => {
+      await page.getByRole("button", { name: "保存", exact: true }).click();
+      await expect(page.locator(SETTINGS_SHELL)).toHaveCount(0);
+    };
+    await openSettingsTab(page, "快捷键");
+    await expect(input).toHaveValue(/Shift\+Enter$/);
+    await input.press(MOD_KEY + "+Shift+y");
+    await expect(input).toHaveValue(/Shift\+Y$/);
+    await save();
+
+    const source = "~~~mermaid\nflowchart TD\n  A --> B\n~~~";
+    await loadDoc(page, source);
+    await setCaret(page, source.indexOf("flowchart"));
+    await page.keyboard.press(MOD_KEY + "+Shift+Enter");
+    await expect(dialog).toHaveCount(0);
+    await page.keyboard.press(MOD_KEY + "+Shift+y");
+    await expect(dialog).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("settings.open"));
+    await openSettingsTab(page, "快捷键");
+    await expect(input).toHaveValue(/Shift\+Y$/);
+    await input.press("Backspace");
+    await expect(input).toHaveValue("");
+    await save();
+    await setCaret(page, source.indexOf("flowchart"));
+    await page.keyboard.press(MOD_KEY + "+Shift+y");
+    await page.keyboard.press(MOD_KEY + "+Shift+Enter");
+    await expect(dialog).toHaveCount(0);
+    expect(await readDoc(page)).toBe(source);
   });
 
   test("shortcut panel styles, keyboard, search, Esc priority, recording guard, counts and reset-all confirm", async ({

@@ -4,6 +4,7 @@ import { CommandPalette } from "./CommandPalette";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
+import { COMMAND_PALETTE_SHORTCUT } from "../app/settings/shortcuts/defaults";
 import { matchesRuntimeKeymap } from "../lib/keyboard";
 import { createTableMarkdown } from "../app/controller/table-markdown";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
@@ -112,7 +113,7 @@ export function DesktopModals() {
   // 会把 chord 错锁成 metaKey，导致 Linux/Windows 上 Ctrl+K 打不开面板。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (matchesRuntimeKeymap(event, "Mod-k")) {
+      if (!event.defaultPrevented && matchesRuntimeKeymap(event, COMMAND_PALETTE_SHORTCUT)) {
         event.preventDefault();
         setIsCommandPaletteOpen((open) => !open);
       }

@@ -241,7 +241,7 @@ export class CodeMirrorRendererController {
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
       finishComposition: () => finishComposition(this.#documentProtocolContext()),
       commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
-      editMermaid: () => this.#graphicalCodeEditors.openShortcut(),
+      editGraphicalCodeBlock: () => this.#graphicalCodeEditors.openShortcut(),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
       handleViewUpdate: (update) => this.#handleViewUpdate(update),

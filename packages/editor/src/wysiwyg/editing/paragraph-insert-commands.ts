@@ -5,7 +5,7 @@
  * ## 为什么需要这一层
  * - `Mod-Enter` 此前落到 `@codemirror/commands` 默认键位 `insertBlankLine`：只在行尾插一个
  *   `\n`，Markdown 中只会形成软换行 / 容器 lazy continuation，而不是独立段落；
- * - `Mod-Shift-Enter` 在非 Mermaid 场景无人接管，直接落到浏览器原生换行，行为不一致。
+ * - `Mod-Shift-Enter` 在非图形编辑场景无人接管，直接落到浏览器原生换行，行为不一致。
  *
  * ## 语义
  * - 普通正文段落：定位整段首/末行（软换行续行不拆开），在段后/段前补齐空白分隔行，
@@ -438,7 +438,7 @@ export const insertParagraphAbove: StateCommand = (target) => runParagraphInsert
 /**
  * 挂载到 WYSIWYG 投影扩展的键位（`Prec.high`）：
  * - `Prec.highest` 的链接 / HTML 源码 / AI 建议键位先运行；
- * - 根键位的 `editMermaid`（同 `Prec.high` 但挂在投影扩展之前）先于本键位；
+ * - 根键位的 `editGraphicalCodeBlock`（同 `Prec.high` 但挂在投影扩展之前）先于本键位；
  * - 仅在非 IME 合成中时接管，其余场景返回 false 放行。
  */
 export const paragraphInsertKeymap: Extension = Prec.high(

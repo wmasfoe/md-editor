@@ -129,6 +129,9 @@ test.describe("uTools settings progressive disclosure", () => {
     await openSettings(page);
     await openTab(page, "快捷键速查");
 
+    await expect(page.locator("[data-shortcut-row='editor.editGraphicalCodeBlock']")).toContainText(
+      "图形化编辑代码块",
+    );
     await expect(page.locator("[data-shortcut-group]")).toHaveCount(4);
     const documentsToggle = page.locator("[data-shortcut-group-toggle='documents']");
     const formatToggle = page.locator("[data-shortcut-group-toggle='format']");
@@ -266,4 +269,21 @@ test.describe("uTools settings progressive disclosure", () => {
     expect(guard.dialogs).toEqual([]);
     expect(await guard.vibrateCalls()).toBe(0);
   });
+});
+
+test("paste back leaves the graphical shortcut to the editor", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "设置", exact: true })).toBeVisible();
+  // Capture the host operation without accessing a real uTools window or clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(window, "utools", {
+      configurable: true,
+      value: { hideMainWindowPasteText: () => (document.body.dataset.pasted = "true") },
+    });
+  });
+  const mod = await page.evaluate(() => (/Mac/.test(navigator.platform) ? "Meta" : "Control"));
+  await page.keyboard.press(mod + "+Shift+Enter");
+  expect(await page.locator("body").getAttribute("data-pasted")).toBeNull();
+  await page.keyboard.press(mod + "+Enter");
+  await expect(page.locator("body")).toHaveAttribute("data-pasted", "true");
 });

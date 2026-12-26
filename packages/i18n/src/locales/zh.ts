@@ -791,6 +791,7 @@ export const zh = {
       "view.showGraph": "显示文档关系",
       "ai.continueWriting": "AI 续写",
       "ai.fixGrammar": "AI 语法与润色修复",
+      "editor.editGraphicalCodeBlock": "图形化编辑代码块",
       "editor.find": "文档内查找",
       "editor.replace": "文档内替换",
       "format.bold": "加粗 (Bold)",

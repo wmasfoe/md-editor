@@ -8,7 +8,7 @@
  * - 新段空行隔离（进入 CommonMark 为独立 `<p>`、无软换行）；
  * - 立即 Backspace 与单次撤销精确恢复原文档与选区；
  * - 源码模式 / 代码块 / 表格 / frontmatter / HTML / MDX / IME 组合 / 多选区门控；
- * - 既有 Prec.highest 链接 Mod-Enter 与 editMermaid Mod-Shift-Enter 优先级。
+ * - 既有 Prec.highest 链接 Mod-Enter 与 editGraphicalCodeBlock Mod-Shift-Enter 优先级。
  */
 import { history, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
@@ -648,10 +648,10 @@ describe("门控与既有快捷键优先级", () => {
     expect(result.handled).toBe(true);
   });
 
-  it("Mermaid 块 Mod-Shift-Enter 仍优先执行 editMermaid；其返回 false 时才落到上方新段", () => {
+  it("Mermaid 块 Mod-Shift-Enter 仍优先执行 editGraphicalCodeBlock；其返回 false 时才落到上方新段", () => {
     const mermaidDoc = "```mermaid\nflowchart TD\n  A --> B\n```";
-    let editMermaidCalls = 0;
-    const createMermaidState = (editMermaid: () => boolean): EditorState => {
+    let editGraphicalCodeBlockCalls = 0;
+    const createMermaidState = (editGraphicalCodeBlock: () => boolean): EditorState => {
       const diagnostics = new WysiwygDiagnostics();
       return EditorState.create({
         doc: mermaidDoc,
@@ -663,7 +663,7 @@ describe("门控与既有快捷键优先级", () => {
           editorModeField,
           markdownRangeIndexField,
           createEditorKeymapExtension({
-            editMermaid,
+            editGraphicalCodeBlock,
             onToggleSourceMode: () => true,
           }),
           createWysiwygProjectionExtensions(["blocks", "headings", "inline-styles", "links"]),
@@ -672,20 +672,20 @@ describe("门控与既有快捷键优先级", () => {
     };
 
     const handledByMermaid = createMermaidState(() => {
-      editMermaidCalls += 1;
+      editGraphicalCodeBlockCalls += 1;
       return true;
     });
     const mermaidResult = dispatchChord(handledByMermaid, "Mod-Shift-Enter");
     expect(mermaidResult.handled).toBe(true);
-    expect(editMermaidCalls).toBe(1);
+    expect(editGraphicalCodeBlockCalls).toBe(1);
     expect(mermaidResult.state.doc.toString()).toBe(mermaidDoc);
 
     const fallbackState = createMermaidState(() => {
-      editMermaidCalls += 1;
+      editGraphicalCodeBlockCalls += 1;
       return false;
     });
     const fallbackResult = dispatchChord(fallbackState, "Mod-Shift-Enter");
-    expect(editMermaidCalls).toBe(2);
+    expect(editGraphicalCodeBlockCalls).toBe(2);
     // 光标位于 Mermaid 代码块内：新段命令让路，仍不改文档。
     expect(fallbackResult.handled).toBe(false);
     expect(fallbackResult.state.doc.toString()).toBe(mermaidDoc);
