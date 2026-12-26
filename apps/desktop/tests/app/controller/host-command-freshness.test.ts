@@ -11,7 +11,10 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { t } from "@md-editor/i18n";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { createI18nScope, t } from "@md-editor/i18n";
+import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { createDocumentState, type EditorActionHandlers } from "@md-editor/core";
 import { createCodeMirrorEditorBridge, type CodeMirrorEditorPorts } from "@md-editor/editor";
@@ -28,6 +31,7 @@ import {
   exportDocumentAsPdf,
 } from "../../../src/app/controller/export-controller";
 import type * as AppUi from "@md-editor/app-ui";
+import { getBlockInsertionReadOnlyNotice } from "../../../src/app/controller/block-insertion-feedback";
 
 // Keep the callbacks from each render so we can replay a late confirmation after cancellation.
 let tableDialog: InsertTableDialogProps;
@@ -309,6 +313,16 @@ describe("host command handler freshness", () => {
 
 describe("block insertion dialogs", () => {
   let editor: CodeMirrorEditorPorts;
+  let view: EditorView;
+  const focus = vi.fn();
+  const readonly = new Compartment();
+  const history = () => {
+    const { markdown, undoDepth, redoDepth } = inspectCodeMirrorEditorForTesting(editor);
+    return { markdown, undoDepth, redoDepth };
+  };
+  const setReadOnly = (readOnly: boolean) => {
+    view.dispatch({ effects: readonly.reconfigure(EditorState.readOnly.of(readOnly)) });
+  };
   const open = async (id: "table.insert" | "mdx.openComponentMenu") => {
     await act(async () => {
       await controller!.dispatchCommand(id);
@@ -320,6 +334,7 @@ describe("block insertion dialogs", () => {
     vi.stubGlobal("requestAnimationFrame", () => 0);
     const doc = createDocumentState({ markdown: "draft" });
     const parent = document.body.appendChild(document.createElement("div"));
+    parent.dataset.desktopEditorRoot = "";
     const bridge = createCodeMirrorEditorBridge({
       parent,
       document: doc,
@@ -327,7 +342,18 @@ describe("block insertion dialogs", () => {
       onQueuedExternalEditResult() {},
     });
     editor = bridge.ports;
-    ports = editor;
+    view = EditorView.findFromDOM(parent)!;
+    view.dispatch({
+      effects: StateEffect.appendConfig.of(readonly.of(EditorState.readOnly.of(false))),
+    });
+    focus.mockReset();
+    ports = {
+      ...editor,
+      focus: () => {
+        focus();
+        editor.focus();
+      },
+    } as CodeMirrorEditorPorts;
     await act(async () => {
       root.render(createElement(Probe, { dialogs: true }));
     });
@@ -339,7 +365,7 @@ describe("block insertion dialogs", () => {
   });
 
   it.each(["table.insert", "mdx.openComponentMenu"] as const)(
-    "discards late confirms and closes after cancelling and reopening %s",
+    "discards confirmation and close from an outstanding request replaced by %s",
     async (id) => {
       const capture = () => {
         const table = tableDialog;
@@ -362,19 +388,27 @@ describe("block insertion dialogs", () => {
       await open(id);
       const old = capture();
       expect(old.open).toBe(true);
-      await act(async () => old.close());
-      expect(useDocumentUiStore.getState().pendingBlockInsertion).toBeNull();
+      const oldRequest = useDocumentUiStore.getState().pendingBlockInsertion;
       editor.setSelection(0, 5);
       await open(id);
       const current = capture();
       const request = useDocumentUiStore.getState().pendingBlockInsertion!;
+      expect(request).not.toBe(oldRequest);
+      expect(current.open).toBe(true);
       editor.setSelection(0, 0);
+      setReadOnly(true);
+      const before = { selection: editor.getSelectionSnapshot(), ...history() };
+      mocks.showToast.mockClear();
       act(() => {
         expect(old.confirm()).toBe(false);
+        old.close();
       });
-      await act(async () => old.close());
       expect(useDocumentUiStore.getState().pendingBlockInsertion).toBe(request);
-      expect(editor.undo()).toBe(false);
+      expect(capture().open).toBe(true);
+      expect({ selection: editor.getSelectionSnapshot(), ...history() }).toEqual(before);
+      expect(mocks.showToast).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+      setReadOnly(false);
       act(() => {
         expect(current.confirm()).toBe(true);
       });
@@ -388,6 +422,46 @@ describe("block insertion dialogs", () => {
       expect(editor.undo()).toBe(false);
     },
   );
+
+  it.each([false, true])(
+    "syncs a transaction-mapped selection only when the first returned focus is the editor (%s)",
+    async (returnsToEditor) => {
+      editor.setSelection(1, 4);
+      await open("table.insert");
+      view.dispatch({ changes: { from: 0, insert: "edit " } });
+      const mapped = editor.getSelectionSnapshot();
+      expect(mapped).toMatchObject({ anchor: 6, head: 9, text: "raf" });
+      const before = history();
+      await act(async () => tableDialog.onClose());
+
+      const other = document.body.appendChild(document.createElement("button"));
+      try {
+        const firstFocus = returnsToEditor ? view.contentDOM : other;
+        firstFocus.focus();
+        expect(document.activeElement).toBe(firstFocus);
+        expect(focus).toHaveBeenCalledTimes(returnsToEditor ? 1 : 0);
+        view.contentDOM.focus();
+        expect(document.activeElement).toBe(view.contentDOM);
+        expect(focus).toHaveBeenCalledTimes(returnsToEditor ? 1 : 0);
+        expect(editor.getSelectionSnapshot()).toEqual(mapped);
+        expect(history()).toEqual(before);
+      } finally {
+        other.remove();
+      }
+    },
+  );
+
+  it.each([
+    ["zh", "文档处于只读状态，无法插入内容。"],
+    ["zh-Hant", "文件處於唯讀狀態，無法插入內容。"],
+    ["en", "This document is read-only. Insertion is unavailable."],
+    ["ja", "ドキュメントは読み取り専用のため、挿入できません。"],
+  ] as const)("localizes the read-only notice in %s", (locale, message) => {
+    const i18n = createI18nScope().ensureI18nInitialized(locale);
+    expect(getBlockInsertionReadOnlyNotice(i18n, editor)).toBeNull();
+    setReadOnly(true);
+    expect(getBlockInsertionReadOnlyNotice(i18n, editor)).toBe(message);
+  });
 
   it.each(["   ", 42])("keeps the MDX missing-template notice for %j", async (snippet) => {
     await open("mdx.openComponentMenu");

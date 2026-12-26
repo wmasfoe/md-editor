@@ -211,7 +211,11 @@ export function DesktopCodeMirrorEditor({
   }, [proseFontFamily, codeFontFamily]);
 
   return (
-    <div data-dictation-editor-root className="flex min-h-0 flex-1 flex-col">
+    <div
+      data-desktop-editor-root
+      data-dictation-editor-root
+      className="flex min-h-0 flex-1 flex-col"
+    >
       <AppEditor
         document={runtime.document}
         plugins={activePlugins}
