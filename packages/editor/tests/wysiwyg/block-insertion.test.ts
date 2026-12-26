@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { redo } from "@codemirror/commands";
+import { redo, redoDepth, undoDepth } from "@codemirror/commands";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createDocumentState, type EditorMode } from "@md-editor/core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -56,6 +57,49 @@ function expectRejectedWithoutSideEffects(
 }
 
 describe.each(["source", "wysiwyg"] as const)("insertBlock in %s", (mode) => {
+  it("rejects a captured range if the document becomes read-only before confirmation", () => {
+    const { ports, doc, view } = open("sample", mode);
+    // Keep a redo entry: a rejected edit must not clear existing history.
+    view.dispatch({ changes: { from: 6, insert: "!" } });
+    expect(ports.undo()).toBe(true);
+    ports.setSelection(2, 4);
+    const target = ports.getSelectionSnapshot();
+    expect(target.text).toBe("mp");
+    ports.setSelection(5, 1);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+    const before = doc.getSnapshot();
+    const selection = ports.getSelectionSnapshot();
+    expect(redoDepth(view.state)).toBe(1);
+    expect(ports.insertBlock(block, target)).toEqual({ status: "rejected" });
+    expect(doc.getSnapshot()).toEqual(before);
+    expect(view.state.doc.toString()).toBe("sample");
+    expect(ports.getSelectionSnapshot()).toEqual(selection);
+    expect(undoDepth(view.state)).toBe(0);
+    expect(redoDepth(view.state)).toBe(1);
+  });
+
+  it("permits programmatic insertion when only DOM editing is disabled", () => {
+    const { ports, doc, view } = open("sample", mode);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.editable.of(false)) });
+    expect(view.state.facet(EditorView.editable)).toBe(false);
+    expect(view.state.readOnly).toBe(false);
+    ports.setSelection(2, 4);
+    expect(ports.insertBlock(block, ports.getSelectionSnapshot()).status).toBe("applied");
+    expect(doc.getSnapshot().markdown).toBe("sa\n\n" + inserted + "\n\nle");
+    expect(ports.undo()).toBe(true);
+    expect(doc.getSnapshot().markdown).toBe("sample");
+  });
+
+  it.each([
+    ["deferred-code", "```md\ninside\n```"],
+    ["table", "| Header |\n| --- |\n| inside |"],
+  ] as const)("refuses partial replacement inside %s", (kind, raw) => {
+    const context = open(raw, mode);
+    expect(context.view.state.field(markdownRangeIndexField).byKind(kind)).toHaveLength(1);
+    const from = raw.indexOf("inside");
+    expectRejectedWithoutSideEffects(context, block, from, from + 3);
+  });
+
   it.each([
     ["", 0, 0, inserted],
     ["tail", 0, 0, inserted + "\n\ntail"],

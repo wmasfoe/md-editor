@@ -334,6 +334,9 @@ export function insertBlock(
   const plan = planBlockInsertion(context.view.state, from, to, markdown);
   if (plan.status !== "planned") return { status: plan.status };
   if (plan.insert === text) return { status: "noop" };
+  // The document can become read-only while a host dialog is open. Disabling
+  // DOM editing alone still permits programmatic changes.
+  if (context.view.state.readOnly) return { status: "rejected" };
   return context.commitIsolatedEdit({
     changes: { from, to, insert: plan.insert },
     userEvent: "edit.insertBlock",
