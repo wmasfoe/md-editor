@@ -12,7 +12,7 @@
 
 import { normalizeLineEndings, type Markdown } from "@md-editor/shared";
 import { freezeSaveDestination } from "./save-destination.ts";
-import { captureSaveOutcome } from "./save-outcome.ts";
+import { captureSaveOutcome, freezeSaveCheckpoint, reportSettledOutcome } from "./save-outcome.ts";
 import {
   externalEditReservationBrand,
   type DocumentListenerErrorContext,
@@ -36,6 +36,7 @@ import {
   type RendererMutationOrigin,
   type RendererSyncDeliveryResult,
   type RendererSyncPort,
+  type SaveOutcome,
   type SettleSaveResult,
 } from "./types/index.ts";
 
@@ -596,7 +597,7 @@ export function createDocumentState(
         );
       }
       saveSequence += 1;
-      const checkpoint: DocumentSaveCheckpoint = Object.freeze({
+      const checkpoint = freezeSaveCheckpoint({
         id: `document:${instanceId}:save:${saveSequence}`,
         sequence: saveSequence,
         documentGeneration: currentSnapshot.documentGeneration,
@@ -628,71 +629,81 @@ export function createDocumentState(
       // 读取宿主字段时只锁住同一检查点，保留它对较早请求的阻塞作用。
       saveStates.set(checkpoint, "capturing");
       const outcome = captureSaveOutcome(checkpoint, hostOutcome);
-      if (saveStates.get(checkpoint) !== "capturing") return { status: "duplicate" };
-      if (checkpoint.documentGeneration !== currentSnapshot.documentGeneration) {
-        saveStates.set(checkpoint, "settled");
-        return { status: "stale-generation" };
-      }
-      const busy = blockedMutation();
-      if (busy) {
-        saveStates.set(checkpoint, "pending");
-        return busy;
-      }
-
-      saveStates.set(checkpoint, "settled");
-      pendingSaveSequences.delete(checkpoint.sequence);
-      const barrier = Math.max(authoritativeSaveSequence, verificationBarrierSequence ?? 0);
-      if (
-        (outcome.status === "indeterminate" || outcome.status === "succeeded") &&
-        checkpoint.sequence <= barrier
-      ) {
-        return { status: "superseded", authoritativeSequence: barrier };
-      }
-
-      if (outcome.status === "indeterminate") {
-        verificationBarrierSequence = checkpoint.sequence;
-        // 迟到的未知结果只淘汰它之前的成功，更晚的候选仍可解除验证保护。
-        if (deferredSave && deferredSave.checkpoint.sequence < checkpoint.sequence) {
-          deferredSave = null;
-        }
-        const persistenceStatus: PersistenceStatus = {
-          kind: "verification-required",
-          checkpointId: checkpoint.id,
-          sequence: checkpoint.sequence,
-          ...(outcome.candidatePath === undefined ? {} : { candidatePath: outcome.candidatePath }),
-        };
-        const nextSnapshot = createSnapshot({
-          ...currentSnapshot,
-          stateRevision: currentSnapshot.stateRevision + 1,
-          persistenceStatus,
-        });
-        commit(nextSnapshot, {
-          kind: "save-verification-required",
-          checkpointId: checkpoint.id,
-          sequence: checkpoint.sequence,
-          rendererDisposition: "noop",
-        });
-        return { status: "verification-required", checkpointId: checkpoint.id };
-      }
-
-      if (outcome.status === "succeeded") {
-        const candidate = { checkpoint, filePath: outcome.filePath };
-        const blockingSequence = highestPendingSequenceAfter(checkpoint.sequence);
-        if (blockingSequence !== null) {
-          if (!deferredSave || checkpoint.sequence > deferredSave.checkpoint.sequence) {
-            deferredSave = candidate;
-          }
-          return { status: "deferred", blockedBySequence: blockingSequence };
-        }
-        return applyAuthoritativeCandidate(candidate);
-      }
-
-      if (deferredSave && highestPendingSequenceAfter(deferredSave.checkpoint.sequence) === null) {
-        return applyAuthoritativeCandidate(deferredSave, checkpoint.id);
-      }
-      return { status: "settled-no-state-change" };
+      const settlement = finishCapturedSave(checkpoint, outcome);
+      reportSettledOutcome(checkpoint, outcome);
+      return settlement;
     },
   };
+
+  /** 宿主读取可以同步换代、申请独占编辑或结算其他保存，必须重新检查后再裁决。 */
+  function finishCapturedSave(
+    checkpoint: DocumentSaveCheckpoint,
+    outcome: SaveOutcome,
+  ): SettleSaveResult {
+    if (saveStates.get(checkpoint) !== "capturing") return { status: "duplicate" };
+    if (checkpoint.documentGeneration !== currentSnapshot.documentGeneration) {
+      saveStates.set(checkpoint, "settled");
+      return { status: "stale-generation" };
+    }
+    const busy = blockedMutation();
+    if (busy) {
+      saveStates.set(checkpoint, "pending");
+      return busy;
+    }
+
+    saveStates.set(checkpoint, "settled");
+    pendingSaveSequences.delete(checkpoint.sequence);
+    const barrier = Math.max(authoritativeSaveSequence, verificationBarrierSequence ?? 0);
+    if (
+      (outcome.status === "indeterminate" || outcome.status === "succeeded") &&
+      checkpoint.sequence <= barrier
+    ) {
+      return { status: "superseded", authoritativeSequence: barrier };
+    }
+
+    if (outcome.status === "indeterminate") {
+      verificationBarrierSequence = checkpoint.sequence;
+      // 迟到的未知结果只淘汰它之前的成功，更晚的候选仍可解除验证保护。
+      if (deferredSave && deferredSave.checkpoint.sequence < checkpoint.sequence) {
+        deferredSave = null;
+      }
+      const persistenceStatus: PersistenceStatus = {
+        kind: "verification-required",
+        checkpointId: checkpoint.id,
+        sequence: checkpoint.sequence,
+        ...(outcome.candidatePath === undefined ? {} : { candidatePath: outcome.candidatePath }),
+      };
+      const nextSnapshot = createSnapshot({
+        ...currentSnapshot,
+        stateRevision: currentSnapshot.stateRevision + 1,
+        persistenceStatus,
+      });
+      commit(nextSnapshot, {
+        kind: "save-verification-required",
+        checkpointId: checkpoint.id,
+        sequence: checkpoint.sequence,
+        rendererDisposition: "noop",
+      });
+      return { status: "verification-required", checkpointId: checkpoint.id };
+    }
+
+    if (outcome.status === "succeeded") {
+      const candidate = { checkpoint, filePath: outcome.filePath };
+      const blockingSequence = highestPendingSequenceAfter(checkpoint.sequence);
+      if (blockingSequence !== null) {
+        if (!deferredSave || checkpoint.sequence > deferredSave.checkpoint.sequence) {
+          deferredSave = candidate;
+        }
+        return { status: "deferred", blockedBySequence: blockingSequence };
+      }
+      return applyAuthoritativeCandidate(candidate);
+    }
+
+    if (deferredSave && highestPendingSequenceAfter(deferredSave.checkpoint.sequence) === null) {
+      return applyAuthoritativeCandidate(deferredSave, checkpoint.id);
+    }
+    return { status: "settled-no-state-change" };
+  }
 
   return state;
 }

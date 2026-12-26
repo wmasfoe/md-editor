@@ -1,5 +1,5 @@
 import { freezeSaveDestination } from "./save-destination.ts";
-import { settleExecution, uncertainSaveOutcome } from "./save-outcome.ts";
+import { settleWithCapture, uncertainSaveOutcome } from "./save-outcome.ts";
 import type { DocumentState } from "./types/document.ts";
 import type { DocumentSnapshot } from "./types/snapshot.ts";
 import type {
@@ -47,8 +47,11 @@ export async function executeDocumentSave(
   } catch (error) {
     outcome = uncertainSaveOutcome(checkpoint, error);
   }
-  const result = settleExecution(document, checkpoint, outcome);
-  return Object.freeze({ checkpoint, previousPath, ...result });
+  const { settlement, captured } = settleWithCapture(checkpoint, () =>
+    document.settleSave(checkpoint, outcome),
+  );
+  // 自建状态机或未进入捕获阶段的请求没有快照，保留端口结果且不再读取其字段。
+  return Object.freeze({ checkpoint, previousPath, settlement, outcome: captured ?? outcome });
 }
 
 export function isDiscardProtectionRequired(snapshot: DocumentSnapshot): boolean {
