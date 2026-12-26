@@ -265,6 +265,371 @@ describe.each(["direct", "execute"])("%s save settlement", (api) => {
 });
 
 describe("settlement input isolation", () => {
+  it.each(["sync", "promise", "thenable"] as const)(
+    "settles the value delivered by a %s port",
+    async (mode) => {
+      const document = createDraft();
+      const saved = success("/saved.md");
+      const result = await executeDocumentSave(
+        document,
+        () => {
+          if (mode === "sync") return saved;
+          if (mode === "promise") return Promise.resolve(saved);
+          // oxlint-disable-next-line unicorn/no-thenable -- Exercise non-native promise assimilation.
+          return { ...cancel, then: (resolve: (value: SaveOutcome) => void) => resolve(saved) };
+        },
+        prompt,
+      );
+      expect(result.settlement.status).toBe("applied");
+      expect(result.outcome).toEqual(saved);
+      expect(document.getSnapshot()).toMatchObject({ filePath: saved.filePath, isDirty: false });
+    },
+  );
+
+  it("checks the generation again after observing an optional field descriptor", async () => {
+    const document = createDraft();
+    let nested!: SettleSaveResult;
+    const result = await executeDocumentSave(
+      document,
+      (checkpoint) =>
+        new Proxy(
+          { ...success(target.path), version: undefined },
+          {
+            getOwnPropertyDescriptor(input, key) {
+              if (key === "version") {
+                nested = document.settleSave(checkpoint, success("/nested.md"));
+                document.replaceDocument(
+                  { markdown: "draft", savedMarkdown: "B", filePath: "/b.md" },
+                  open,
+                );
+              }
+              return Reflect.getOwnPropertyDescriptor(input, key);
+            },
+          },
+        ),
+      target,
+    );
+    expect(nested.status).toBe("duplicate");
+    expect(result.settlement.status).toBe("stale-generation");
+    expect(document.getSnapshot()).toMatchObject({
+      filePath: "/b.md",
+      savedMarkdown: "B",
+      isDirty: true,
+    });
+  });
+
+  it("cannot let a proxy settle its own unknown write as a success", async () => {
+    const document = createDraft();
+    const attempts: SettleSaveResult[] = [];
+    // The wrapper forwards only public beginSave arguments. Settlement still returns a snapshot.
+    const state: DocumentState = {
+      ...document,
+      beginSave: (destination) => document.beginSave(destination),
+    };
+    const result = await executeDocumentSave(
+      state,
+      (checkpoint) => {
+        function reenter() {
+          attempts.push(document.settleSave(checkpoint, success(target.path)));
+        }
+        return new Proxy(unknown, {
+          ownKeys(input) {
+            reenter();
+            return Reflect.ownKeys(input);
+          },
+          getOwnPropertyDescriptor(input, key) {
+            reenter();
+            return Reflect.getOwnPropertyDescriptor(input, key);
+          },
+          get(input, key) {
+            if (key === "status") reenter();
+            return Reflect.get(input, key);
+          },
+        });
+      },
+      target,
+    );
+    expect(result.settlement.status).toBe("verification-required");
+    expect(result.outcome).toEqual(unknown);
+    expect(attempts).toEqual([{ status: "duplicate" }, { status: "duplicate" }]);
+    expect(document.getSnapshot()).toMatchObject({ savedMarkdown: "base", isDirty: true });
+    expect(isDiscardProtectionRequired(document.getSnapshot())).toBe(true);
+  });
+
+  it.each(["stale-generation", "duplicate", "forged"] as const)(
+    "does not reflect on a proxy for a %s checkpoint",
+    async (status) => {
+      const document = createDraft();
+      const calls: string[] = [];
+      const state = {
+        ...document,
+        beginSave() {
+          const checkpoint = document.beginSave(target);
+          return status === "forged" ? { ...checkpoint } : checkpoint;
+        },
+      };
+      const pending = executeDocumentSave(
+        state,
+        (checkpoint) => {
+          if (status === "duplicate") document.settleSave(checkpoint, cancel);
+          if (status === "stale-generation") document.replaceDocument({ markdown: "next" }, open);
+          return new Proxy(unknown, {
+            ownKeys(input) {
+              calls.push("ownKeys");
+              return Reflect.ownKeys(input);
+            },
+            getOwnPropertyDescriptor(input, key) {
+              calls.push("descriptor");
+              return Reflect.getOwnPropertyDescriptor(input, key);
+            },
+            get(input, key) {
+              // Promise resolution looks up then independently of the save protocol.
+              if (key !== "then") calls.push(String(key));
+              return Reflect.get(input, key);
+            },
+          });
+        },
+        target,
+      );
+      const result = await pending.then(
+        (execution) => execution.settlement.status,
+        (error: Error) => error.message,
+      );
+      expect(result).toContain(status === "forged" ? "does not belong" : status);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it("keeps public argument tuples cloneable and protects a clean document after an unknown write", async () => {
+    const document = createDocumentState({ markdown: "saved", filePath: target.path });
+    const save = vi.fn(() => ({ ...unknown, candidatePath: target.path }));
+    const custom: DocumentState = {
+      ...document,
+      beginSave(...args) {
+        const copy = structuredClone(args);
+        expect(copy).toEqual([target]);
+        return document.beginSave(...copy);
+      },
+      settleSave(checkpoint, ...args) {
+        // Clone the payload while forwarding the original identity token.
+        const copy = structuredClone(args);
+        expect(copy).toHaveLength(1);
+        return document.settleSave(checkpoint, ...copy);
+      },
+    };
+    const result = await executeDocumentSave(custom, save, target);
+    expect(save).toHaveBeenCalledOnce();
+    expect(result.outcome).toEqual({ ...unknown, candidatePath: target.path });
+    expect(result.settlement).toStrictEqual({
+      status: "verification-required",
+      checkpointId: result.checkpoint.id,
+    });
+    expect(structuredClone(result.settlement)).toStrictEqual(result.settlement);
+    expect(document.getSnapshot().isDirty).toBe(false);
+    expect(isDiscardProtectionRequired(document.getSnapshot())).toBe(true);
+  });
+
+  it.each(["return", "throw"])("clears the checkpoint subscription on %s", async (exit) => {
+    const inner = createDraft();
+    let checkpoint!: DocumentSaveCheckpoint;
+    // Inspect the short-lived subscription directly, without relying on GC timing.
+    let channel!: WeakMap<DocumentSaveCheckpoint, SaveOutcome | undefined>;
+    const document: DocumentState = {
+      ...inner,
+      settleSave(cp, outcome) {
+        expect(channel.has(cp)).toBe(true);
+        const result = inner.settleSave(cp, outcome);
+        expect(channel.get(cp)).toEqual(success(target.path));
+        if (exit === "throw") throw new Error("wrapper failed");
+        return result;
+      },
+    };
+    const save = vi.fn((cp: DocumentSaveCheckpoint) => {
+      checkpoint = cp;
+      const key = Symbol.for("@md-editor/core/checkpoint-capture/v1");
+      channel = Object.getOwnPropertyDescriptor(cp, key)?.value;
+      return success(target.path);
+    });
+    const pending = executeDocumentSave(document, save, prompt);
+    expect(channel.has(checkpoint)).toBe(false);
+    const result = await pending.then(
+      (execution) => execution.outcome,
+      (error: Error) => error.message,
+    );
+    expect(result).toEqual(exit === "throw" ? "wrapper failed" : success(target.path));
+    expect(channel.has(checkpoint)).toBe(false);
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it("allows a custom checkpoint and settlement that refuse reflection", async () => {
+    const inner = createDraft();
+    const opaque = {
+      getOwnPropertyDescriptor(): never {
+        throw new Error("no reflection");
+      },
+    };
+    const checkpoint = new Proxy({ ...inner.beginSave(prompt) }, opaque);
+    const settlement = new Proxy({ status: "settled-no-state-change" } as const, opaque);
+    const document: DocumentState = {
+      ...inner,
+      beginSave: () => checkpoint,
+      settleSave: () => settlement,
+    };
+    const result = await executeDocumentSave(document, () => cancel, prompt);
+    expect(result.outcome).toBe(cancel);
+    expect(result.settlement).toBe(settlement);
+  });
+
+  it("shares the capture across core instances through both public forwarding methods", async () => {
+    // Keep the statically imported executor, but load the document with a fresh module cache.
+    vi.resetModules();
+    const other = await import("../src/index.ts");
+    expect(other.createDocumentState).not.toBe(createDocumentState);
+    const inner = other.createDocumentState({
+      markdown: "draft",
+      savedMarkdown: "base",
+      filePath: target.path,
+    });
+    const document: DocumentState = {
+      ...inner,
+      beginSave: (destination) => inner.beginSave(destination),
+      settleSave: (checkpoint, outcome) => inner.settleSave(checkpoint, outcome),
+    };
+    const unreadable = await executeDocumentSave(
+      document,
+      () => ({
+        ...success(target.path),
+        get version(): string {
+          throw new Error("version unavailable");
+        },
+      }),
+      target,
+    );
+    expect(unreadable.settlement.status).toBe("verification-required");
+    expect(unreadable.outcome).toEqual({
+      ...unknown,
+      candidatePath: target.path,
+      errorCode: "version unavailable",
+    });
+    expect(document.getSnapshot()).toMatchObject({ savedMarkdown: "base", isDirty: true });
+
+    const path = vi.fn(() => "/two.md").mockReturnValueOnce("/one.md");
+    const saved = await executeDocumentSave(
+      document,
+      () => ({
+        ...success(target.path),
+        get filePath() {
+          return path();
+        },
+      }),
+      prompt,
+    );
+    expect(saved.settlement.status).toBe("applied");
+    expect(saved.outcome).toEqual(success("/one.md"));
+    expect(document.getSnapshot()).toMatchObject({ filePath: "/one.md", isDirty: false });
+    expect(path).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the settled copy when the port later mutates its original result", async () => {
+    const document = createDraft();
+    const original = { ...success(target.path), warnings: [{ code: "note", message: "initial" }] };
+    const custom: DocumentState = {
+      ...document,
+      beginSave: (destination) => document.beginSave(destination),
+      settleSave: (checkpoint, outcome) =>
+        document.settleSave(checkpoint, structuredClone(outcome)),
+    };
+    const result = await executeDocumentSave(custom, () => original, prompt);
+    original.filePath = "/after.md";
+    original.warnings[0]!.message = "changed";
+    expect(result.outcome).toEqual({
+      ...success(target.path),
+      warnings: [{ code: "note", message: "initial" }],
+    });
+  });
+
+  it("supports a custom document that copies the outcome before settling", async () => {
+    const document = createDraft();
+    const path = vi.fn(() => "/two.md").mockReturnValueOnce("/one.md");
+    const custom: DocumentState = {
+      ...document,
+      settleSave(checkpoint, outcome) {
+        const copy = { ...outcome };
+        expect("filePath" in outcome).toBe(true);
+        expect(Object.hasOwn(outcome, "reason")).toBe(false);
+        expect(copy).toEqual(success("/one.md"));
+        return document.settleSave(checkpoint, copy);
+      },
+    };
+    const result = await executeDocumentSave(
+      custom,
+      () => Object.defineProperty({ ...success(target.path) }, "filePath", { get: path }),
+      prompt,
+    );
+    expect(result.outcome).toEqual(success("/one.md"));
+    expect(path).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { status: "succeeded", commit: "committed", filePath: "/one.md", warnings: [] },
+    { ...success("/one.md"), version: undefined },
+    success("/two.md"),
+    cancel,
+    { status: "failed", commit: "not-committed", phase: "rename", errorCode: "denied" },
+    { status: "conflict", commit: "not-committed", reason: "target-changed", filePath: "/a.md" },
+    unknown,
+    { ...unknown, candidatePath: undefined },
+    { ...unknown, candidatePath: "/unsure.md" },
+  ] as const)("lets a custom document clone a $status result before settlement", async (input) => {
+    const document = createDraft();
+    const read = vi.fn(() => input.status);
+    let copy!: SaveOutcome;
+    const custom: DocumentState = {
+      ...document,
+      settleSave(checkpoint, outcome) {
+        expect(Object.keys(outcome)).toEqual(Object.keys(input));
+        expect("version" in outcome).toBe("version" in input);
+        expect("candidatePath" in outcome).toBe("candidatePath" in input);
+        copy = structuredClone(outcome);
+        return document.settleSave(checkpoint, copy);
+      },
+    };
+    const result = await executeDocumentSave(
+      custom,
+      () => Object.freeze(Object.defineProperty({ ...input }, "status", { get: read })),
+      prompt,
+    );
+    expect(copy).toStrictEqual(input);
+    expect(result.outcome).toStrictEqual(copy);
+    expect(read).toHaveBeenCalledOnce();
+    expect(result.settlement.status).toBe(
+      input.status === "succeeded"
+        ? "applied"
+        : input.status === "indeterminate"
+          ? "verification-required"
+          : "settled-no-state-change",
+    );
+  });
+
+  it.each(["stale-generation", "duplicate"] as const)(
+    "skips host accessors when execution is already %s",
+    async (status) => {
+      const document = createDraft();
+      const read = vi.fn(() => "cancelled" as const);
+      const result = await executeDocumentSave(
+        document,
+        (checkpoint) => {
+          if (status === "duplicate") document.settleSave(checkpoint, cancel);
+          else document.replaceDocument({ markdown: "next" }, open);
+          return Object.defineProperty({ ...cancel }, "status", { get: read });
+        },
+        target,
+      );
+      expect(result.settlement.status).toBe(status);
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
+
   it("returns the captured values without exposing host accessors to consumers", async () => {
     const document = createDraft();
     const path = vi.fn((): string => target.path);
@@ -399,5 +764,112 @@ describe("settlement input isolation", () => {
     expect(result).toEqual({ status: "busy", activeOperationId: "editing" });
     document.releaseExternalEdit(reservation, "cancelled");
     expect(document.settleSave(cp, success(target.path)).status).toBe("applied");
+  });
+});
+
+describe.each(["spread", "structuredClone"])("settlement copied with %s", (copy) => {
+  function forward(inner: DocumentState): DocumentState {
+    return {
+      ...inner,
+      beginSave: (destination) => inner.beginSave(destination),
+      settleSave(checkpoint, outcome) {
+        const result = inner.settleSave(checkpoint, outcome);
+        return copy === "spread" ? { ...result } : structuredClone(result);
+      },
+    };
+  }
+
+  it("returns the path captured once by another core instance", async () => {
+    vi.resetModules();
+    const other = await import("../src/index.ts");
+    expect(other.createDocumentState).not.toBe(createDocumentState);
+    const document = forward(other.createDocumentState({ markdown: "draft" }));
+    const path = vi.fn(() => "/two.md").mockReturnValueOnce("/one.md");
+    const outcome = Object.defineProperty({ ...success(target.path) }, "filePath", { get: path });
+    const result = await executeDocumentSave(document, () => outcome, prompt);
+    expect(result.outcome).toEqual(success("/one.md"));
+    expect(document.getSnapshot().filePath).toBe("/one.md");
+    expect(path).toHaveBeenCalledOnce();
+    expect(structuredClone(result.checkpoint)).toStrictEqual(result.checkpoint);
+  });
+
+  it("reports an unreadable version as unknown on a clean document", async () => {
+    const document = forward(createDocumentState({ markdown: "saved", filePath: target.path }));
+    const save = vi.fn(() => ({
+      ...success("/one.md"),
+      get version(): string {
+        throw new Error("version unavailable");
+      },
+    }));
+    const result = await executeDocumentSave(document, save, prompt);
+    expect(save).toHaveBeenCalledOnce();
+    expect(result.settlement.status).toBe("verification-required");
+    expect(result.outcome.status).toBe("indeterminate");
+    expect(result.outcome.commit).toBe("unknown");
+    expect(document.getSnapshot().isDirty).toBe(false);
+    expect(isDiscardProtectionRequired(document.getSnapshot())).toBe(true);
+  });
+
+  it("isolates the path and warnings from later port mutations", async () => {
+    const original = { ...success(target.path), warnings: [{ code: "note", message: "initial" }] };
+    const result = await executeDocumentSave(forward(createDraft()), () => original, prompt);
+    original.filePath = "/after.md";
+    original.warnings[0]!.message = "changed";
+    expect(result.outcome).toEqual({
+      ...success(target.path),
+      warnings: [{ code: "note", message: "initial" }],
+    });
+  });
+
+  it("returns the cancellation even when it promotes a nested earlier save", async () => {
+    const document = forward(createDraft());
+    const earlier = document.beginSave(prompt);
+    let nested!: SettleSaveResult;
+    const status = vi.fn(() => {
+      nested = document.settleSave(earlier, success("/first.md"));
+      return cancel.status;
+    });
+    const outcome = Object.defineProperty({ ...cancel }, "status", { get: status });
+    const result = await executeDocumentSave(document, () => outcome, prompt);
+    expect(result.settlement).toEqual({
+      status: "promoted",
+      authoritativeCheckpointId: earlier.id,
+      triggeredByCheckpointId: result.checkpoint.id,
+    });
+    expect(result.outcome).toEqual(cancel);
+    expect(status).toHaveBeenCalledOnce();
+    expect(nested.status).toBe("deferred");
+  });
+
+  it("keeps the capture when reading the path switches documents", async () => {
+    const document = forward(createDraft());
+    const path = vi.fn(() => {
+      document.replaceDocument({ markdown: "next", filePath: "/next.md" }, open);
+      return "/previous.md";
+    });
+    const outcome = Object.defineProperty({ ...success(target.path) }, "filePath", { get: path });
+    const result = await executeDocumentSave(document, () => outcome, prompt);
+    expect(result.settlement.status).toBe("stale-generation");
+    expect(result.outcome).toEqual(success("/previous.md"));
+    expect(path).toHaveBeenCalledOnce();
+    expect(document.getSnapshot().filePath).toBe("/next.md");
+  });
+
+  it.each(["duplicate", "stale-generation"])("skips an already %s result", async (status) => {
+    const document = forward(createDraft());
+    const path = vi.fn(() => "/unused.md");
+    const outcome = Object.defineProperty({ ...success(target.path) }, "filePath", { get: path });
+    const result = await executeDocumentSave(
+      document,
+      (checkpoint) => {
+        if (status === "duplicate") document.settleSave(checkpoint, cancel);
+        else document.replaceDocument({ markdown: "next" }, open);
+        return outcome;
+      },
+      prompt,
+    );
+    expect(result.settlement.status).toBe(status);
+    expect(result.outcome).toBe(outcome);
+    expect(path).not.toHaveBeenCalled();
   });
 });

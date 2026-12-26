@@ -72,6 +72,10 @@ Inkpoint 的命令 id 和默认 chord 沿用现有值。快捷键覆盖表和 Ru
 | editor 样式、语言、诊断及媒体类型 | 用主题、样式配置、语言查询与真实 lint 结果。媒体请求类型从 `@md-editor/plugin-sdk/syntax` 导入，翻译交给 `createDefaultSyntaxPluginHostPorts(translate)`。 |
 | editor/internals 文档和渲染协议、editor/react/testing 的夹具与探针 | 分别直接从 `@md-editor/core` 和 `@md-editor/editor/testing` 导入。 |
 
+宿主保存端口应返回字段稳定的普通 `SaveOutcome`。调用 `executeDocumentSave` 时由它统一结算，勿在代理、属性访问器或保存端口中抢先结算同一检查点。
+
+包装内置 `DocumentState` 时，将 `beginSave` 返回的原检查点对象透传给 `settleSave`。结算返回值无需保持对象身份，包装层可以返回它的副本，也可另存一份用于日志，均不影响结算。即使执行器与内置状态机来自同版本 core 的两个副本，执行器也能返回状态机实际读取的结果快照。
+
 下列 ID 和回调从 core 的内置命令和 `EditorActionHandlers` 迁至 Inkpoint 的私有宿主表。第三方用 `runtime.commands.register` 按能力注册，执行时从本次分发上下文读取文档。
 
 | 命令 ID | 原回调 | 宿主职责 |

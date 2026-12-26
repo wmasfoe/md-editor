@@ -160,6 +160,16 @@ return a `conflict` before writing. Report a successful write with its actual `f
 A thrown write error yields `indeterminate` and requires verification. Core tracks intervening edits
 and out-of-order completions. Use `isDiscardProtectionRequired(document.getSnapshot())` before closing.
 
+Return a plain, stable `SaveOutcome` from the port. Avoid getters and later mutations, including
+changes to the warnings array. When using `executeDocumentSave`, let it handle settlement.
+Never try to settle the same checkpoint early from a proxy trap, a getter or the save port.
+
+When wrapping the built-in `DocumentState`, pass the original checkpoint returned by `beginSave`
+through to `settleSave`. Only the checkpoint must retain its identity. A wrapper may return a
+copy of the settlement or keep a separate copy for logging. When the built-in state machine reads
+the outcome, the returned `outcome` reflects the values it used, even if the executor and state
+machine come from separate copies of the same core version.
+
 ### Register commands and shortcuts
 
 Commands describe *what* can be done; keymaps describe *which chord* triggers it. Both are plain
