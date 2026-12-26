@@ -23,7 +23,21 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
 
   constructor(input: RendererViewFactoryInput) {
     this.#view = new EditorView({ state: input.state, parent: input.parent });
+    this.#view.contentDOM.addEventListener("keydown", this.#guardImeModifiedEnter, true);
   }
+
+  #guardImeModifiedEnter = (event: KeyboardEvent): void => {
+    if (
+      event.target === this.#view.contentDOM &&
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey) &&
+      (event.isComposing || event.keyCode === 229 || this.isComposing)
+    ) {
+      // Skip both the structured paragraph keymap and CodeMirror's fallback,
+      // while leaving the browser free to commit the IME composition.
+      event.stopImmediatePropagation();
+    }
+  };
 
   get state(): EditorState {
     return this.#view.state;
@@ -166,6 +180,7 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
   }
 
   destroy(): void {
+    this.#view.contentDOM.removeEventListener("keydown", this.#guardImeModifiedEnter, true);
     this.#view.destroy();
   }
 }

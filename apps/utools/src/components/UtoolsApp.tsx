@@ -343,6 +343,8 @@ export function UtoolsApp() {
       if (matchesRuntimeKeymap(e, "Mod-Enter")) {
         // 共享 Mod 接受 Ctrl 或 Meta。贴回会隐藏窗口，须排除另一平台的键（含两键同按）。
         if (isMacPlatform() ? e.ctrlKey : e.metaKey) return;
+        // 合成刚开始时，单个 keydown 可能还没有 IME 标志。
+        if (rendererPortsRef.current?.isComposing()) return;
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
