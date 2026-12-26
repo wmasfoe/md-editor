@@ -11,6 +11,7 @@ complete export map. For the reference list, jump to [API map](#api-map).
   - [Handle images, links and clipboard](#handle-images-links-and-clipboard)
   - [Turn on Markdown lint](#turn-on-markdown-lint)
   - [Show inline suggestions](#show-inline-suggestions)
+  - [Handle read-only edits](#handle-read-only-edits)
   - [Register a host command without React](#register-a-host-command-without-react)
   - [Add syntax plugins](#add-syntax-plugins)
   - [Remap shortcuts](#remap-shortcuts)
@@ -267,6 +268,22 @@ committed replacement into one undo step. An unchanged replacement returns `noop
 Give each `applyExternalEdit` submission a unique `operationId`. If it returns
 `queued-composition`, await `result.settled` before treating the edit as applied. The
 bridge also calls `onQueuedExternalEditResult` once with the same final result and ID.
+
+### Handle read-only edits
+
+The editor checks CodeMirror’s `EditorState.readOnly` when committing a confirmed edit in
+both source and WYSIWYG modes. `EditorView.editable.of(false)` alone controls DOM input
+and still permits programmatic commands.
+
+- If the document becomes read-only before confirmation, an otherwise valid `insertBlock`,
+  `applySelectionReplacement` or `applyCjkTypographyPlan` write returns `{ status: "rejected" }`.
+  Existing validation results such as `stale`, `invalid-block`, `composing` and `noop` still apply.
+  The refused write leaves the selection and undo/redo history intact.
+- `acceptSuggestion()` returns `false` and keeps the queue. The acceptance callback stays
+  silent. A graphical editor keeps its draft if Apply cannot write.
+- Formatting, paragraph insertion and indentation shortcuts cannot make those edits while
+  locked. Link opening, bracket navigation and movement between existing table cells still
+  work. Tab can leave the last cell without adding a row or committing pending cell text.
 
 ### Register a host command without React
 
