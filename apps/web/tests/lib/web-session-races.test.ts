@@ -449,6 +449,169 @@ it("rechecks a later independent save after the fallback comparison recovers", a
   expect(a.reads).toBe(reads);
 });
 
+async function setupInterruptedOriginalCheck(hold?: Promise<void>) {
+  const fixture = await setup();
+  const { fs, root, session, tree, edit } = fixture;
+  await tree();
+  const active = fs.getDirectory()!.files.get("/Root/a.md")!;
+  const comparison = vi.spyOn(active, "isSameEntry").mockRejectedValue(new Error("unavailable"));
+  const getHandle = root.getFileHandle.bind(root);
+  let lookupAvailable = true;
+  const lookup = vi.spyOn(root, "getFileHandle").mockImplementation(async (name, options) => {
+    if (name === "a.md" && !lookupAvailable) throw new Error("original lookup unavailable");
+    return getHandle(name, options);
+  });
+  const openStream = active.createWritable.bind(active);
+  const abort = vi.fn(async () => {});
+  const staged = latch();
+  const stream = vi.spyOn(active, "createWritable").mockImplementationOnce(async () => {
+    const writable = await openStream();
+    return {
+      ...writable,
+      abort,
+      async write(data) {
+        await writable.write(data);
+        comparison.mockRestore();
+        lookupAvailable = false;
+        staged.resolve();
+        await hold;
+      },
+    };
+  });
+  await expect(session.rename("/Root/b.md")).rejects.toThrow(guidance);
+  edit("first local");
+  return {
+    ...fixture,
+    abort,
+    lookup,
+    staged,
+    stream,
+    restoreLookup: () => {
+      lookupAvailable = true;
+    },
+  };
+}
+
+it.each(["outage", "same bytes", "external bytes", "replacement"] as const)(
+  "revalidates the original on unchanged and edited retries after the candidate was excluded (%s)",
+  async (condition) => {
+    const { a, b, abort, lookup, stream, files, edit, restoreLookup, session, state } =
+      await setupInterruptedOriginalCheck();
+    await expect(session.save()).rejects.toThrow(/verify|核实/i);
+    expect(abort).toHaveBeenCalledOnce();
+    const disk = condition === "external bytes" || condition === "outage" ? "external A" : "A";
+    a.text = disk;
+    const before = lookup.mock.calls.length;
+    await expect(session.save()).rejects.toThrow(/verify|核实/i);
+    expect(lookup.mock.calls.slice(before).map(([name]) => name)).toEqual(["a.md"]);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "first local", isDirty: true });
+    expect(stream).toHaveBeenCalledOnce();
+    if (condition !== "outage") restoreLookup();
+    if (condition === "replacement") files.set("a.md", diskFile("A"));
+    edit("latest local");
+    const result = await session.save().catch((error: Error) => error.message);
+    const saved = condition === "same bytes";
+    expect(typeof result === "string").toBe(!saved);
+    expect(stream).toHaveBeenCalledTimes(saved ? 2 : 1);
+    expect(a.writes).toEqual(saved ? ["latest local"] : []);
+    expect(b.writes).toEqual([]);
+    expect(files.get("a.md")!.text).toBe(saved ? "latest local" : disk);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "latest local", isDirty: !saved });
+    expect(session.recovery.copies()[0]?.markdown).toBe(saved ? "first local" : "latest local");
+  },
+);
+
+it("retries a standalone target when its original tree alias can be verified", async () => {
+  const { a, edit, session, single, state } = await setup();
+  await single();
+  a.comparison = "throws";
+  await expect(session.rename("/Root/a.md")).rejects.toThrow(guidance);
+  edit("standalone A");
+  await expect(session.save()).rejects.toThrow(/verify|核实/i);
+  expect(a.writes).toEqual([]);
+  a.comparison = "normal";
+  await session.save();
+  expect(a.writes).toEqual(["standalone A"]);
+  expect(state.getSnapshot()).toMatchObject({ markdown: "standalone A", isDirty: false });
+});
+
+it("revalidates queued saves after an interrupted original check", async () => {
+  const release = latch();
+  const { a, staged, stream, edit, session, state } = await setupInterruptedOriginalCheck(
+    release.promise,
+  );
+  const first = session.save().catch((error: Error) => error.message);
+  await staged.promise;
+  edit("queued local");
+  const second = session.save().catch((error: Error) => error.message);
+  a.text = "stable external";
+  release.resolve();
+  expect(await first).toMatch(/verify|核实/i);
+  expect(await second).toMatch(/verify|核实/i);
+  expect(stream).toHaveBeenCalledOnce();
+  expect(a.writes).toEqual([]);
+  expect(a.text).toBe("stable external");
+  expect(state.getSnapshot()).toMatchObject({ markdown: "queued local", isDirty: true });
+  expect(session.recovery.copies()).toMatchObject([{ markdown: "queued local", conflict: true }]);
+});
+
+it.each([false, true])(
+  "keeps newer verification across a guarded close receipt (external=%s)",
+  async (external) => {
+    const { a, edit, fs, session, state, tree } = await setup();
+    await tree();
+    const active = fs.getDirectory()!.files.get("/Root/a.md")!;
+    const comparison = vi.spyOn(active, "isSameEntry").mockRejectedValue(new Error("unavailable"));
+    const openStream = active.createWritable.bind(active);
+    const entered = latch();
+    const release = latch();
+    const streams = vi.spyOn(active, "createWritable").mockImplementationOnce(async () => {
+      const writable = await openStream();
+      comparison.mockRestore();
+      return {
+        ...writable,
+        async close() {
+          entered.resolve();
+          await release.promise;
+          await writable.close();
+          if (external) a.text = "external after v1";
+        },
+      };
+    });
+    await expect(session.rename("/Root/b.md")).rejects.toThrow(guidance);
+    edit("v1");
+    const first = session.save();
+    await entered.promise;
+    await expect(session.rename("/Root/b.md")).rejects.toThrow(guidance);
+    edit("v2");
+    const second = session.save().catch((error: Error) => error.message);
+    release.resolve();
+    await first;
+    expect(typeof (await second) === "string").toBe(external);
+    expect(streams).toHaveBeenCalledTimes(external ? 1 : 2);
+    expect(a.writes).toEqual(external ? ["v1"] : ["v1", "v2"]);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "v2", isDirty: external });
+  },
+);
+
+it("retains the latest guarded draft on departure without attaching its check to the new session", async () => {
+  const { a, b, edit, session, state, tree } = await setupInterruptedOriginalCheck();
+  await expect(session.save()).rejects.toThrow(/verify|核实/i);
+  a.text = "external A";
+  edit("latest A");
+  await tree("b.md");
+  edit("new B");
+  await session.save();
+  expect(b.writes).toEqual(["new B"]);
+  expect(a.writes).toEqual([]);
+  expect(session.recovery.copies()[0]).toMatchObject({ markdown: "latest A", conflict: true });
+  await tree();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "external A", isDirty: false });
+  edit("explicitly reopened A");
+  await session.save();
+  expect(a.writes).toEqual(["explicitly reopened A"]);
+});
+
 it.each([false, true])(
   "settles a late failure safely when reopening before departure verification (refused=%s)",
   async (refused) => {
