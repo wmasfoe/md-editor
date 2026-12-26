@@ -176,13 +176,35 @@ it("keeps frozen host ports and their receivers while localizing each editor ind
 
   expect(first.originalLabel()).toBe("shared original");
   expect(second.originalLabel()).toBe("shared original");
-  await first.render("ja", { syntaxPluginHostPorts: Object.freeze(new HostPorts("new original")) });
+  const replacement = Object.freeze(new HostPorts("new original"));
+  expect(first.view.state.facet(syntaxPluginHostPortsFacet)).toBe(hostPorts);
+  await first.render("en", { syntaxPluginHostPorts: replacement });
   expect(first.originalLabel()).toBe("new original");
   expect(second.originalLabel()).toBe("shared original");
 
   const installedPorts = first.view.state.facet(syntaxPluginHostPortsFacet);
-  expect(installedPorts).toBe(hostPorts);
+  expect(installedPorts).toBe(replacement);
   expect(second.view.state.facet(syntaxPluginHostPortsFacet)).toBe(hostPorts);
   installedPorts.revealCodeBlockSource?.({ recordId: "fence" });
-  expect(revealed.mock.calls).toEqual([["shared original", "fence"]]);
+  expect(revealed.mock.calls).toEqual([["new original", "fence"]]);
+
+  const stateWithReplacement = first.view.state;
+  await first.render("en", { syntaxPluginHostPorts: replacement });
+  expect(first.view.state).toBe(stateWithReplacement);
+});
+
+it("leaves a top-level translator replacement to the next editor transaction", async () => {
+  const syntaxPluginHostPorts = Object.freeze({});
+  const { render, originalLabel, view } = await mount({
+    syntaxPluginHostPorts,
+    translateEditorMessage: translated("before"),
+  });
+  const initialState = view.state;
+  await render("en", { syntaxPluginHostPorts, translateEditorMessage: translated("after") });
+  expect(view.state).toBe(initialState);
+  expect(originalLabel()).toBe("before");
+
+  view.dispatch({});
+  expect(originalLabel()).toBe("after");
+  expect(view.state.facet(syntaxPluginHostPortsFacet)).toBe(syntaxPluginHostPorts);
 });

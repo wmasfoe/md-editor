@@ -22,7 +22,12 @@ import {
   createMarkdownLanguageSupport,
 } from "../../markdown/code-languages.ts";
 import { M1_MARKDOWN_EXTENSIONS } from "../../markdown/extensions.ts";
-import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
+import {
+  syntaxPluginHostPortsFacet,
+  syntaxPluginTranslatorFacet,
+  type SyntaxPluginHostPorts,
+  type SyntaxPluginRegistry,
+} from "@md-editor/plugin-sdk/syntax";
 import {
   markdownRangeIndexField,
   mdxAutoModeFacet,
@@ -33,12 +38,7 @@ import { createModeExtensions, editorModeField } from "../../mode.ts";
 import { normalizeLineEndings } from "@md-editor/shared";
 import type { DocumentSnapshot } from "@md-editor/core";
 
-import type {
-  EditorMessageTranslator,
-  SyntaxPluginHostPorts,
-  SyntaxPluginRegistry,
-} from "@md-editor/plugin-sdk/syntax";
-import { editorMessageTranslatorFacet } from "../../plugins/editor-messages.ts";
+import { syntaxPluginHostPortsCompartment } from "../../plugins/syntax-plugin-ports.ts";
 import { blockToolbarExtension } from "../../wysiwyg/blocks/block-toolbar.ts";
 import { codeBlockSelectionExtension } from "../../wysiwyg/editing/code-block-selection.ts";
 import { initialCodeBlockLineNumbersFacet } from "../../wysiwyg/projections/code-block-projection.ts";
@@ -80,10 +80,8 @@ export interface RootExtensionContext {
   readonly handleViewUpdate: (update: ViewUpdate) => void;
   readonly options: CodeMirrorRendererOptions;
   readonly startComposition: () => void;
-  readonly syntaxPluginHostPorts: SyntaxPluginHostPorts;
   readonly syntaxRegistry: SyntaxPluginRegistry;
   readonly syntaxRegistryCompartment: Compartment;
-  readonly translateEditorMessage: EditorMessageTranslator | undefined;
   readonly wysiwygDiagnostics: WysiwygDiagnostics;
 }
 export function createRootExtensions(context: RootExtensionContext): readonly Extension[] {
@@ -104,9 +102,10 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       }),
     ),
     context.syntaxRegistryCompartment.of(syntaxPluginRegistryFacet.of(context.syntaxRegistry)),
-    // 语法插件宿主端口：以 facet 值注入渲染器能力，插件不再 import 渲染器。
-    syntaxPluginHostPortsFacet.of(context.syntaxPluginHostPorts),
-    editorMessageTranslatorFacet.of(context.translateEditorMessage),
+    syntaxPluginTranslatorFacet.compute([syntaxPluginHostPortsFacet], (state) => {
+      const ports = state.facet(syntaxPluginHostPortsFacet);
+      return ports.translateEditorMessage?.bind(ports) ?? context.options.translateEditorMessage;
+    }),
     codeBlockTokenHighlighting,
     provideWysiwygDiagnostics(context.wysiwygDiagnostics),
     context.options.resolveImagePreview
@@ -174,6 +173,7 @@ export function createInitialEditorState(input: {
   readonly markdownLintEnabled: boolean;
   readonly markdownLanguageCompartment: Compartment;
   readonly syntaxRegistry: SyntaxPluginRegistry;
+  readonly syntaxPluginHostPorts: SyntaxPluginHostPorts;
   readonly useNativeCodeLanguages: boolean;
   readonly wysiwygDiagnostics: WysiwygDiagnostics;
   readonly suggestionLabelsCompartment: Compartment;
@@ -203,6 +203,9 @@ export function createInitialEditorState(input: {
     selection: input.selection,
     extensions: [
       ...input.rootExtensions,
+      syntaxPluginHostPortsCompartment.of(
+        syntaxPluginHostPortsFacet.of(input.syntaxPluginHostPorts),
+      ),
       input.markdownLanguageCompartment.of(markdownLanguage),
       input.suggestionLabelsCompartment.of(suggestionLabelsFacet.of(input.suggestionLabels)),
       initialCodeBlockLineNumbersFacet.of(input.codeBlockLineNumbers),

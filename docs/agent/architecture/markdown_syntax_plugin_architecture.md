@@ -163,6 +163,30 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
 
 内置图片及默认插件查看器使用原生模态，`takeFocus: false` 由浏览器在模态内选择初始焦点。显式 `backgroundRoot` 优先，缺省沿 host 祖先链查找 body 直属容器，保留原有 inert 状态。建议替换的原文无障碍标签复用 `translateEditorMessage` 的 `editor.suggestion.originalTextAria`，宿主切换语言时同步更新 `language`。
 
+**翻译迁移 / Translation migration**
+
+插件原先若从 `syntaxPluginHostPortsFacet` 读取 `translateEditorMessage`，请改为从
+`@md-editor/plugin-sdk/syntax` 导入 `syntaxPluginTranslatorFacet`。有效译者按当前宿主端口、
+编辑器顶层译者的优先级解析。插件仍提供自己的默认文案。媒体查看等可选能力继续从原端口 facet 读取，
+并以宿主对象为接收者调用。React 替换端口对象后，现有视图的端口 facet 会读到新引用。
+
+If a plugin used `syntaxPluginHostPortsFacet` to read `translateEditorMessage`, import
+`syntaxPluginTranslatorFacet` from `@md-editor/plugin-sdk/syntax` for message lookup. The editor
+uses the current host translator first and the editor-level translator second. Keep the plugin's
+own default copy for editors without a translator. Use the raw host facet for optional capabilities
+such as the media viewer, and call those methods on their host object. A React port replacement
+updates the raw facet in the existing view.
+
+```ts
+import type { EditorState } from "@codemirror/state";
+import { syntaxPluginTranslatorFacet } from "@md-editor/plugin-sdk/syntax";
+
+export function diagramLabel(state: EditorState): string {
+  const fallback = "流程图 / Flowchart";
+  return state.facet(syntaxPluginTranslatorFacet)?.("myPlugin.diagramLabel", fallback) ?? fallback;
+}
+```
+
 ### 6.1 语法契约与 AST 拦截
 - **语法范畴**：标准 Fenced Code Block 代码块，以 ` ```mermaid ` 作为开头定界符；
 - **Lezer Block 拦截**：在 `before: "FencedCode"` 位置挂载解析器，仅当代码块 info 标签以 `mermaid` 开头时提升为 `MermaidBlock` 语法树节点；未加载插件或破坏标记时天然保持为普通代码块（`FencedCode`），零破坏、零丢失。

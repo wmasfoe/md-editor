@@ -504,4 +504,10 @@ export const syntaxPluginHostPortsFacet: Facet<SyntaxPluginHostPorts, SyntaxPlug
     combine: (values) => values[0] ?? {},
   });
 
+/** Effective translator for this editor. If absent, use the plugin's default message. */
+export const syntaxPluginTranslatorFacet = Facet.define<
+  EditorMessageTranslator | undefined,
+  EditorMessageTranslator | undefined
+>({ combine: (translators) => translators[0] });
+
 export { SyntaxPluginRegistry, type PluginRegistrationOrigin } from "./syntax-registry.ts";

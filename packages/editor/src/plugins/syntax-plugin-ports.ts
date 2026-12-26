@@ -12,10 +12,29 @@
  * - 不想要浮层的宿主传 `of({})`，插件据此优雅降级。
  */
 
-import type { SyntaxPluginHostPorts } from "@md-editor/plugin-sdk/syntax";
+import { Compartment, Transaction } from "@codemirror/state";
+import {
+  syntaxPluginHostPortsFacet,
+  type SyntaxPluginHostPorts,
+} from "@md-editor/plugin-sdk/syntax";
 
 import { CalloutFooterWidget, CalloutHeaderWidget } from "../wysiwyg/widgets/callout-widget.ts";
 import { closeMediaViewerFor, openMediaViewer } from "../media-viewer/index.ts";
+import type { RendererViewAdapter } from "../renderer/types.ts";
+
+// The compartment is a configuration key. Its value belongs to each EditorState.
+export const syntaxPluginHostPortsCompartment = new Compartment();
+
+export function setViewSyntaxPluginHostPorts(
+  view: RendererViewAdapter,
+  ports: SyntaxPluginHostPorts,
+) {
+  if (view.state.facet(syntaxPluginHostPortsFacet) === ports) return;
+  view.dispatch({
+    effects: syntaxPluginHostPortsCompartment.reconfigure(syntaxPluginHostPortsFacet.of(ports)),
+    annotations: Transaction.addToHistory.of(false),
+  });
+}
 
 /**
  * 渲染器默认端口实现（延迟构造以利 tree-shake：未使用媒体查看器的宿主不会引入该模块）。
