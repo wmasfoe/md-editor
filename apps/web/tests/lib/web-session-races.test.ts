@@ -982,3 +982,138 @@ it("keeps newer input and a late failure after a confirmed version", async () =>
   expect(session.recovery.copies().map((copy) => copy.markdown)).toEqual(["v3", "pending"]);
   expect(a.text).toBe("v2");
 });
+
+it.each(["before", "write", "close", "close-error", "close-both"] as const)(
+  "guards an active source conflict at %s until explicit reopen",
+  async (stage) => {
+    const { session, a, tree, single, edit, state, root, files, created } = await setup();
+    await single();
+    edit("unsaved");
+    const entered = latch();
+    const gate = latch();
+    const lookup = root.getFileHandle.bind(root);
+    root.getFileHandle = async (name, options) => {
+      const handle = await lookup(name, options);
+      if (options?.create) {
+        const create = handle.createWritable;
+        handle.createWritable = async () => {
+          const stream = await create();
+          const pause = async () => {
+            entered.resolve();
+            await gate.promise;
+          };
+          return {
+            async write(data) {
+              await stream.write(data);
+              if (stage === "write") await pause();
+            },
+            async close() {
+              if (stage.startsWith("close")) await pause();
+              if (stage === "close-error") throw new Error("close failed");
+              await stream.close();
+              if (stage === "close-both") created.text = "external-destination";
+            },
+          };
+        };
+      }
+      return handle;
+    };
+    if (stage === "before") a.text = "external-source";
+    const move = session.rename("/Root/a.md", "c.md").catch((e: Error) => e);
+    if (stage !== "before") {
+      await entered.promise;
+      a.text = "external-source";
+      edit("during copy");
+      const queued = session.save().catch((e: Error) => e);
+      gate.resolve();
+      await queued;
+    }
+    expect(await move).toBeInstanceOf(Error);
+    expect(state.getSnapshot()).toMatchObject({
+      filePath: "a.md",
+      isDirty: true,
+      markdown: stage === "before" ? "unsaved" : "during copy",
+    });
+    await expect(session.save()).rejects.toThrow("a.md");
+    edit("latest");
+    await expect(session.save()).rejects.toThrow("a.md");
+    expect(a.writes).toEqual([]);
+    expect(a.text).toBe("external-source");
+    expect(files.get("c.md")?.text).toBe(
+      stage === "before"
+        ? undefined
+        : stage === "close"
+          ? "A"
+          : stage === "close-both"
+            ? "external-destination"
+            : "",
+    );
+    expect(created.writes).toEqual(stage === "close" || stage === "close-both" ? ["A"] : []);
+    expect(await tree()).toBe(true);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "external-source", isDirty: false });
+    expect(session.recovery.copies()).toContainEqual(
+      expect.objectContaining({ markdown: "latest", conflict: true }),
+    );
+    edit("reviewed");
+    await session.save();
+    expect(a.writes).toEqual(["reviewed"]);
+  },
+);
+
+it("leaves a namesake writable after a source conflict and retains the latest unsaved copy", async () => {
+  const { session, a, b, tree, single, edit } = await setup();
+  await tree();
+  a.text = "external";
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("a.md");
+  edit("later");
+  await single(b, "a.md");
+  edit("other");
+  await session.save();
+  expect(a.text).toBe("external");
+  expect(b.writes).toEqual(["other"]);
+  expect(session.recovery.copies()).toMatchObject([{ markdown: "later", conflict: true }]);
+});
+
+it("copies the original UTF-8 bytes including BOM and CRLF without writing editor edits", async () => {
+  const { session, a, tree, edit, root, state } = await setup();
+  a.text = "\ufeff原稿\r\n";
+  await tree();
+  edit("draft");
+  const lookup = root.getFileHandle.bind(root);
+  let payload: Uint8Array | undefined;
+  root.getFileHandle = async (name, options) => {
+    const h = await lookup(name, options);
+    if (options?.create) {
+      const create = h.createWritable;
+      h.createWritable = async () => {
+        const stream = await create();
+        return {
+          ...stream,
+          async write(data) {
+            if (typeof data === "string") throw new Error("expected raw bytes");
+            payload = new Uint8Array(data);
+            await stream.write(new TextDecoder("utf-8", { ignoreBOM: true }).decode(data));
+          },
+        };
+      };
+    }
+    return h;
+  };
+  await session.rename("/Root/a.md", "c.md");
+  expect(payload).toEqual(new TextEncoder().encode(a.text));
+  expect(state.getSnapshot()).toMatchObject({
+    filePath: "/Root/c.md",
+    markdown: "draft",
+    isDirty: true,
+  });
+});
+
+it("detects a byte-only change to the active source before creating a copy", async () => {
+  const { session, a, tree, files } = await setup();
+  await tree();
+  a.text = "\ufeffA";
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("a.md");
+  expect(files.has("c.md")).toBe(false);
+  await expect(session.save()).rejects.toThrow("a.md");
+  expect(a.writes).toEqual([]);
+});

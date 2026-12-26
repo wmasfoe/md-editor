@@ -89,14 +89,16 @@ export class WebFileIO {
     const attempt = this.recovery.begin(target.handle, document.getSnapshot());
     const execution = executeDocumentSave(document, async (checkpoint) => {
       const earlier = this.waitForEntry(target.handle);
-      if (!(await canWrite()))
+      const allowed = await canWrite();
+      if (allowed) await earlier;
+      // 排队期间可能已发现活动源冲突，不能凭入队时的许可打开流。
+      if (!allowed || this.recovery.conflictsWith(target.handle, attempt.generation))
         return {
           status: "failed",
           commit: "not-committed",
           phase: "validation",
           errorCode: t("toasts.editorNotReady"),
         };
-      await earlier;
       const verify = this.recovery.beforeWrite(attempt);
       return writeCheckpoint(target, checkpoint.markdownLf, verify);
     });
