@@ -121,3 +121,89 @@ for (const command of ["table.insert", "mdx.openComponentMenu"]) {
     });
   });
 }
+
+function captureOpeningFields(page: Page, selector: string) {
+  return page.evaluateHandle((query) => {
+    const openings: { values: string[]; firstFocused: boolean }[] = [];
+    let previous: HTMLInputElement | undefined;
+    // Sample the first visible commit, before locator retries could hide a late focus change.
+    new MutationObserver(() => {
+      const inputs = [...document.querySelectorAll<HTMLInputElement>(query)];
+      const first = inputs[0];
+      if (first && first !== previous && first.getClientRects().length > 0) {
+        openings.push({
+          values: inputs.map((input) => input.value),
+          firstFocused: document.activeElement === first,
+        });
+      }
+      previous = first;
+    }).observe(document.body, { childList: true, subtree: true });
+    return openings;
+  }, selector);
+}
+
+test("MDX accepts the first Enter after cancelling and reopening", async ({ page }) => {
+  await openFullApp(page);
+  const before = "replace me";
+  await loadDoc(page, before);
+  await select(page, 0, before.length);
+  const diagnostics = () =>
+    page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer);
+  const original = await diagnostics();
+  const opening = await captureOpeningFields(page, '[role="dialog"] input[placeholder*="MDX"]');
+  const search = page.getByPlaceholder(/MDX/);
+
+  await page.keyboard.press(`${MOD_KEY}+Shift+m`);
+  await search.waitFor();
+  await page.keyboard.type("no-matching-draft");
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+  expect(await readDoc(page)).toBe(before);
+  await expect(page.locator(".cm-content")).toBeFocused();
+  const cancelled = await diagnostics();
+  expect(cancelled?.selectionRanges).toEqual(original?.selectionRanges);
+  expect(cancelled?.undoDepth).toBe(original?.undoDepth);
+
+  await page.keyboard.press(`${MOD_KEY}+Shift+m`);
+  await search.waitFor();
+  await page.keyboard.press("Enter");
+  await expect(search).toBeHidden();
+  expect((await readDoc(page)).match(/<Callout /gu)).toHaveLength(1);
+  expect(await opening.jsonValue()).toEqual([
+    { values: [""], firstFocused: true },
+    { values: [""], firstFocused: true },
+  ]);
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await page.keyboard.press(`${MOD_KEY}+z`);
+  await expect.poll(() => readDoc(page)).toBe(before);
+});
+
+for (const [columns, rows] of [
+  [2, 3],
+  [1, 100],
+]) {
+  test(`table accepts immediate ${columns}×${rows} input and undoes once`, async ({ page }) => {
+    await openFullApp(page);
+    await loadDoc(page, "");
+    await select(page, 0);
+    const selector = '[role="dialog"] input[type="number"]';
+    const opening = await captureOpeningFields(page, selector);
+    const fields = page.locator(selector);
+
+    await page.keyboard.press(`${MOD_KEY}+Alt+t`);
+    await fields.first().waitFor();
+    await page.keyboard.type(String(columns));
+    await page.keyboard.press("Tab");
+    await page.keyboard.press(`${MOD_KEY}+a`);
+    await page.keyboard.type(String(rows));
+    await page.keyboard.press("Enter");
+    await expect(fields.first()).toBeHidden();
+    const lines = (await readDoc(page)).split("\n").filter((line) => line.startsWith("|"));
+    expect(lines).toHaveLength(rows + 1);
+    expect(lines[0]).toBe("|" + "     |".repeat(columns));
+    expect(await opening.jsonValue()).toEqual([{ values: ["3", "4"], firstFocused: true }]);
+    await expect(page.locator(".cm-content")).toBeFocused();
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    await expect.poll(() => readDoc(page)).toBe("");
+  });
+}

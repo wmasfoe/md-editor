@@ -1,11 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-} from "react";
+import { useCallback, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
 import { useTranslation } from "@md-editor/i18n";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "@md-editor/app-ui";
@@ -20,20 +13,7 @@ export function InsertTableDialog({ open, onClose, onConfirm }: InsertTableDialo
   const { t } = useTranslation();
   const [cols, setCols] = useState("3");
   const [rows, setRows] = useState("4");
-  const colsInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      setCols("3");
-      setRows("4");
-      const frame = requestAnimationFrame(() => {
-        colsInputRef.current?.focus();
-        colsInputRef.current?.select();
-      });
-      return () => cancelAnimationFrame(frame);
-    }
-    return undefined;
-  }, [open]);
+  const selectedColumnsOnOpen = useRef(false);
 
   const handleSubmit = useCallback(
     (event?: FormEvent) => {
@@ -68,7 +48,14 @@ export function InsertTableDialog({ open, onClose, onConfirm }: InsertTableDialo
               <label className="flex items-center gap-2 text-[13px] font-medium text-[var(--theme-text)]">
                 <span>{t("insertTable.columns", { defaultValue: "列" })}</span>
                 <input
-                  ref={colsInputRef}
+                  autoFocus
+                  data-autofocus
+                  onFocus={(event) => {
+                    // Select the default before the first keystroke, once per request.
+                    if (selectedColumnsOnOpen.current) return;
+                    selectedColumnsOnOpen.current = true;
+                    event.currentTarget.select();
+                  }}
                   type="number"
                   min={1}
                   max={100}

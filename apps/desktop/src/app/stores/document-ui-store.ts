@@ -21,6 +21,7 @@ export interface DocumentUiStore {
   hasActiveDocument: boolean;
   openedAsset: OpenedAsset | null;
   pendingBlockInsertion: PendingBlockInsertion | null;
+  blockInsertionSequence: number;
   isHistoryDrawerOpen: boolean;
   pendingDraft: PendingDraftInfo | null;
   setHasActiveDocument: StoreStateSetter<boolean>;
@@ -41,6 +42,7 @@ export const useDocumentUiStore = create<DocumentUiStore>((set, get) => ({
   hasActiveDocument: false,
   openedAsset: null,
   pendingBlockInsertion: null,
+  blockInsertionSequence: 0,
   isHistoryDrawerOpen: false,
   pendingDraft: null,
   setHasActiveDocument: (value) =>
@@ -51,7 +53,11 @@ export const useDocumentUiStore = create<DocumentUiStore>((set, get) => ({
     set((state) => ({
       openedAsset: typeof value === "function" ? value(state.openedAsset) : value,
     })),
-  openBlockInsertion: (request) => set({ pendingBlockInsertion: request }),
+  openBlockInsertion: (request) =>
+    set((state) => ({
+      pendingBlockInsertion: request,
+      blockInsertionSequence: state.blockInsertionSequence + 1,
+    })),
   // A delayed close from a cancelled dialog must not dismiss a newer request.
   closeBlockInsertion: (request) => {
     if (get().pendingBlockInsertion === request) set({ pendingBlockInsertion: null });
