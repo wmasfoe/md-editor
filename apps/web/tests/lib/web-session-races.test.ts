@@ -4,6 +4,14 @@ import { WebDocumentSession } from "../../src/lib/web-document-session";
 import { WebFileSystem } from "../../src/lib/web-file-system";
 import { scanDirectory, type FileSystemDirectoryHandleLike } from "../../src/lib/web-directory";
 
+function latch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((release) => {
+    resolve = release;
+  });
+  return { promise, resolve };
+}
+
 // Each picker and rescan returns fresh wrappers over the same in-memory entries.
 function diskFile(text: string) {
   return {
@@ -12,7 +20,7 @@ function diskFile(text: string) {
     writes: [] as string[],
     read: null as Promise<void> | null,
     close: null as Promise<void> | null,
-    entered: Promise.withResolvers<void>(),
+    entered: latch(),
     failure: "" as "" | "denied" | "close" | "unknown",
     comparison: "normal" as "normal" | "missing" | "throws",
   };
@@ -116,7 +124,7 @@ it.each(["normal", "throws", "missing"] as const)(
     a.comparison = comparison;
     await single();
     edit("one");
-    const gate = Promise.withResolvers<void>();
+    const gate = latch();
     a.close = gate.promise;
     const first = session.save();
     await a.entered.promise;
@@ -137,7 +145,7 @@ it("rejects an old snapshot even when the later write has left the queue", async
   const { a, tree, single, session, edit, state } = await setup();
   await tree();
   edit("new");
-  const gate = Promise.withResolvers<void>();
+  const gate = latch();
   a.read = gate.promise;
   const open = single();
   await vi.waitFor(() => expect(a.reads).toBe(2));
@@ -151,7 +159,7 @@ it("retains verification after a lost acknowledgement overlaps a reopen", async 
   const { a, tree, single, session, edit, state } = await setup();
   await tree();
   edit("new");
-  const gate = Promise.withResolvers<void>();
+  const gate = latch();
   a.close = gate.promise;
   a.failure = "unknown";
   const save = session.save().catch((error) => error);
@@ -172,7 +180,7 @@ it.each(["denied", "close", "unknown"] as const)(
     const { a, b, tree, single, session, edit, state } = await setup();
     await tree();
     edit("keep A");
-    const gate = Promise.withResolvers<void>();
+    const gate = latch();
     a.close = gate.promise;
     a.failure = failure;
     const save = session.save().catch((error) => error);
@@ -197,7 +205,7 @@ it("serializes tree migration with a standalone write and binds future saves to 
   const { a, files, created, single, session, edit, state } = await setup();
   await single();
   edit("one");
-  const gate = Promise.withResolvers<void>();
+  const gate = latch();
   a.close = gate.promise;
   const save = session.save();
   await a.entered.promise;
@@ -226,7 +234,7 @@ it.each(["a.md", "b.md"])("never overwrites or removes a rename collision: %s", 
 it.each(["a.md", "c.md"])("preserves source if %s changes during copy", async (name) => {
   const { files, created, session, tree } = await setup();
   await tree();
-  const gate = Promise.withResolvers<void>();
+  const gate = latch();
   created.close = gate.promise;
   const move = session.rename("/Root/a.md", "c.md").catch(() => {});
   await created.entered.promise;
@@ -240,12 +248,12 @@ it.each(["a.md", "c.md"])("preserves source if %s changes during copy", async (n
 it("blocks opening source and destination during a copy of an inactive file", async () => {
   const { b, created, session, tree, single, state } = await setup();
   await tree();
-  const gate = Promise.withResolvers<void>();
+  const gate = latch();
   created.close = gate.promise;
   const move = session.rename("/Root/b.md", "c.md");
   await created.entered.promise;
-  await tree("b.md");
-  await single(created, "c.md");
+  await expect(tree("b.md")).rejects.toThrow("b.md");
+  await expect(single(created, "c.md")).rejects.toThrow("c.md");
   expect.soft(state.getSnapshot().markdown).toBe("A");
   gate.resolve();
   await move;
@@ -264,7 +272,7 @@ it("refuses to truncate a populated destination that appeared during creation", 
 it("preserves a source modified in place while the copy closes", async () => {
   const { a, created, files, session, tree } = await setup();
   await tree();
-  const gate = Promise.withResolvers<void>();
+  const gate = latch();
   created.close = gate.promise;
   const move = session.rename("/Root/a.md", "c.md").catch(() => {});
   await created.entered.promise;
@@ -354,8 +362,8 @@ it.each([false, true])(
 it("blocks a standalone child save and reopen during a recursive delete", async () => {
   const { a, session, single, fs, state } = await nested();
   await single(a);
-  const gate = Promise.withResolvers<void>(),
-    started = Promise.withResolvers<void>();
+  const gate = latch(),
+    started = latch();
   fs.getDirectory()!.root.removeEntry = async () => {
     started.resolve();
     await gate.promise;
@@ -363,7 +371,7 @@ it("blocks a standalone child save and reopen during a recursive delete", async 
   const remove = session.delete("/Root/sub");
   await started.promise;
   await session.save().catch(() => {});
-  expect(await single(a)).toBe(false);
+  await expect(single(a)).rejects.toThrow("a.md");
   gate.resolve();
   await remove;
   expect(a.writes).toEqual([]);
@@ -381,8 +389,8 @@ it("protects standalone children that are absent from the rendered Markdown tree
   await fs.refreshDirectory();
   await single(a, "note.txt");
   edit("unsaved");
-  const gate = Promise.withResolvers<void>(),
-    started = Promise.withResolvers<void>();
+  const gate = latch(),
+    started = latch();
   fs.getDirectory()!.root.removeEntry = async () => {
     started.resolve();
     await gate.promise;
@@ -399,7 +407,7 @@ it("protects standalone children that are absent from the rendered Markdown tree
 it("does not finish a pending copy by deleting the source after a document switch", async () => {
   const { files, created, session, tree, state } = await setup();
   await tree();
-  const gate = Promise.withResolvers<void>();
+  const gate = latch();
   created.close = gate.promise;
   const move = session.rename("/Root/a.md", "c.md").catch(() => {});
   await created.entered.promise;
@@ -416,8 +424,8 @@ it("keeps an established standalone alias locked when moving the parent makes co
   vi.stubGlobal("window", { showOpenFilePicker: async () => [alias] });
   await session.open({ kind: "single" });
   edit("dirty");
-  const gate = Promise.withResolvers<void>(),
-    started = Promise.withResolvers<void>();
+  const gate = latch(),
+    started = latch();
   folder.move = async (name) => {
     folder.name = name;
     alias.isSameEntry = async () => false;

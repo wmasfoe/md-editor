@@ -74,7 +74,10 @@ export class WebDocumentSession {
 
       let validRead = current;
       const read = async (handle: FileSystemFileHandleLike) => {
-        if (this.mutation && !(await this.mutation.allows(handle))) return null;
+        if (this.mutation && !(await this.mutation.allows(handle))) {
+          // 用户已完成选择。明确告知忙碌条目，避免误以为编辑器已经切换到它。
+          throw new Error(`${handle.name} · ${t("editor.diagram.readOnly")}`);
+        }
         validRead = await this.io.readGuard(handle, this.target?.handle ?? null);
         if (!validRead() || !current()) return null;
         return readHandle(handle);
