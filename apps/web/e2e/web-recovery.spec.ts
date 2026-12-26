@@ -71,14 +71,26 @@ for (const colorScheme of ["light", "dark"] as const) {
         await page.keyboard.press("ControlOrMeta+a");
         await page.keyboard.insertText("Later edit");
       }
-      const summary = page.locator("summary").filter({ hasText: /cop(y|ies)/i });
+      const summary = page.getByRole("button", { name: /Unsaved copies/ });
       await expect(summary).toBeVisible({ timeout: 2500 });
-      await summary.press("Enter");
-      await expect(page.getByText(/reload or close/i)).toBeVisible();
-      const button = page.getByRole("button", { name: /Export.*a\.md.*#1/ });
+      await page.keyboard.press("Escape");
+      for (let index = 0; index < 60; index++) {
+        if (await summary.evaluate((node) => node === document.activeElement)) break;
+        await page.keyboard.press("Tab");
+      }
+      await expect(summary).toBeFocused();
+      await page.keyboard.press("Enter");
+      const region = page.getByRole("region", { name: "Unsaved copies" });
+      await expect(region.getByText(/disappear when you reload or close/i)).toBeVisible();
+      const group = region.getByRole("group", {
+        name: moved ? "Root/a.md → Root/c.md #1" : "a.md #1",
+        exact: true,
+      });
+      const button = group.getByRole("button", { name: /Export.*a\.md.*#1/ });
       if (moved) await expect(button).toContainText("c.md");
       await expect(button).toBeVisible();
-      await button.focus();
+      await page.keyboard.press("Tab");
+      await expect(button).toBeFocused();
       const metrics = await button.evaluate((node) => {
         const panel = node.closest("details")!;
         const rect = panel.getBoundingClientRect();

@@ -531,6 +531,21 @@ function MainWebEditorApp({
           />
         ) : null}
 
+        {/* 从文件树按 Tab 可先到达恢复入口，避免进入编辑器后触发缩进。 */}
+        {(toastMessage || copies.length > 0) && (
+          <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col items-center gap-2">
+            {toastMessage && (
+              <div
+                role="status"
+                className="max-w-full rounded-xl bg-[var(--theme-surface)] px-4 py-2 text-xs font-medium text-[var(--theme-title)] shadow-[var(--theme-shadow)] [overflow-wrap:anywhere]"
+              >
+                {toastMessage}
+              </div>
+            )}
+            {copies.length > 0 && <WebRecoveryCopies copies={copies} />}
+          </div>
+        )}
+
         {/* 编辑区 */}
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--theme-surface)]">
           {/* 侧栏收起悬浮唤起手柄 */}
@@ -557,21 +572,6 @@ function MainWebEditorApp({
           )}
         </main>
       </div>
-
-      {/* 浮动胶囊 Toast 提示 */}
-      {(toastMessage || copies.length > 0) && (
-        <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col items-center gap-2">
-          {toastMessage && (
-            <div
-              role="status"
-              className="max-w-full rounded-xl bg-[var(--theme-surface)] px-4 py-2 text-xs font-medium text-[var(--theme-title)] shadow-[var(--theme-shadow)] [overflow-wrap:anywhere]"
-            >
-              {toastMessage}
-            </div>
-          )}
-          {copies.length > 0 && <WebRecoveryCopies copies={copies} />}
-        </div>
-      )}
 
       {/* 设置面板 */}
       <WebSettingsDialog

@@ -6,6 +6,7 @@ type Snapshot = ReturnType<DocumentState["getSnapshot"]>;
 export interface RecoveryCopy {
   readonly sequence: number;
   readonly name: string;
+  readonly origin: string;
   readonly markdown: string;
   readonly destination?: string;
   readonly conflict?: boolean;
@@ -41,8 +42,8 @@ export class WebRecovery {
 
   private isolate(item: Attempt) {
     if (!this.failed.delete(item)) return;
-    const { sequence, name, markdown, destination } = item;
-    this.detached.add({ sequence, name, markdown, destination, conflict: true });
+    const { sequence, name, origin, markdown, destination } = item;
+    this.detached.add({ sequence, name, origin, markdown, destination, conflict: true });
   }
 
   public begin(handle: Handle, sequence: number, snapshot: Snapshot): Attempt {
@@ -50,6 +51,7 @@ export class WebRecovery {
       handle,
       sequence,
       name: handle.name,
+      origin: snapshot.filePath ?? handle.name,
       markdown: snapshot.markdown,
       generation: snapshot.documentGeneration,
       revision: snapshot.contentRevision,

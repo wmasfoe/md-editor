@@ -665,3 +665,24 @@ it("keeps the old copy if the later confirmation proves to be for a different na
   expect(session.recovery.copies()).toMatchObject([{ markdown: "still needed", conflict: true }]);
   expect(a.writes).toEqual([]);
 });
+
+it("keeps the original directory label on detached and renamed recovery copies", async () => {
+  const { a, session, tree, edit, created } = await setup();
+  await tree();
+  edit("failed");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await tree("b.md");
+  await session.rename("/Root/a.md", "c.md");
+  created.text = "external";
+  await tree("c.md");
+  expect(session.recovery.copies()).toMatchObject([
+    {
+      origin: "/Root/a.md",
+      destination: "/Root/c.md",
+      name: "a.md",
+      markdown: "failed",
+      conflict: true,
+    },
+  ]);
+});
