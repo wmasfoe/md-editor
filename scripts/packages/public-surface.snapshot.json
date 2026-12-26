@@ -1318,8 +1318,8 @@
     },
     "@md-editor/plugin-sdk/syntax": {
       "budget": {
-        "total": 50,
-        "values": 10
+        "total": 51,
+        "values": 11
       },
       "exports": [
         {
@@ -1521,6 +1521,10 @@
         {
           "name": "SyntaxPluginRegistry",
           "kind": "both"
+        },
+        {
+          "name": "syntaxPluginTranslatorFacet",
+          "kind": "value"
         }
       ]
     },

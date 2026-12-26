@@ -33,13 +33,16 @@ import type {
 } from "@md-editor/core";
 import { WysiwygDiagnostics } from "../diagnostics.ts";
 import type { RendererTransactionOrigin } from "../origin.ts";
-import type {
-  GraphicalCodeBlockEditorRequest,
-  MarkdownSyntaxPlugin,
+import {
+  syntaxPluginHostPortsFacet,
+  syntaxPluginTranslatorFacet,
+  SyntaxPluginRegistry,
+  type GraphicalCodeBlockEditorRequest,
+  type MarkdownSyntaxPlugin,
+  type SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
-import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
-import { resolveEditorMessageTranslator } from "../plugins/editor-messages.ts";
+import { setViewSyntaxPluginHostPorts } from "../plugins/syntax-plugin-ports.ts";
 import {
   suggestionLabelsFacet,
   type SuggestionInput,
@@ -213,14 +216,14 @@ export class CodeMirrorRendererController {
       getView: () => this.#view,
       isDestroyed: () => this.#destroyed,
     });
-    const initialPlugins = options.plugins ?? [];
-    this.#syntaxRegistry = new SyntaxPluginRegistry(initialPlugins);
-    const translateEditorMessage = resolveEditorMessageTranslator(options);
+    this.#syntaxRegistry = new SyntaxPluginRegistry(options.plugins ?? []);
     this.#graphicalCodeEditors = new GraphicalCodeEditorCoordinator({
       view: () => this.#view,
       registry: this.#syntaxRegistry,
       parent: options.parent,
-      translateEditorMessage,
+      defaultTranslateEditorMessage: options.translateEditorMessage,
+      translateEditorMessage: (key, fallback) =>
+        this.#view.state.facet(syntaxPluginTranslatorFacet)?.(key, fallback) ?? fallback,
       getDocumentState: () => ({
         documentGeneration: this.#documentGeneration,
         contentRevision: this.#contentRevision,
@@ -229,14 +232,6 @@ export class CodeMirrorRendererController {
       isBusy: () => this.#isGraphicalEditBusy(),
       isComposing: () => this.isComposing,
       isDestroyed: () => this.#destroyed,
-      isDark: () => {
-        const root = options.parent.ownerDocument.documentElement;
-        return (
-          root.classList.contains("dark") ||
-          root.dataset.theme === "dark" ||
-          root.dataset.themeScheme === "dark"
-        );
-      },
     });
     this.#rootExtensions = createRootExtensions({
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
@@ -248,10 +243,8 @@ export class CodeMirrorRendererController {
       handleViewUpdate: (update) => this.#handleViewUpdate(update),
       options,
       startComposition: () => startComposition(this.#documentProtocolContext()),
-      syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(options.syntaxPluginHostPorts),
       syntaxRegistry: this.#syntaxRegistry,
       syntaxRegistryCompartment: this.#syntaxRegistryCompartment,
-      translateEditorMessage,
       wysiwygDiagnostics: this.#wysiwygDiagnostics,
     });
 
@@ -335,6 +328,11 @@ export class CodeMirrorRendererController {
 
   setMdxMode(enabled: MdxModePolicy): MdxModePortResult {
     return applyMdxMode(this.#view, enabled, this.#destroyed);
+  }
+
+  setSyntaxPluginHostPorts(ports: SyntaxPluginHostPorts | undefined): void {
+    if (!this.#destroyed)
+      setViewSyntaxPluginHostPorts(this.#view, this.#graphicalCodeEditors.hostPorts(ports));
   }
 
   setLanguage(language: string | undefined): MarkdownLintPortResult {
@@ -544,6 +542,9 @@ export class CodeMirrorRendererController {
       markdownLintEnabled: this.#markdownLint.enabled,
       markdownLanguageCompartment: this.#markdownLanguageCompartment,
       syntaxRegistry: this.#syntaxRegistry,
+      syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(
+        this.#view?.state.facet(syntaxPluginHostPortsFacet) ?? this.#options.syntaxPluginHostPorts,
+      ),
       useNativeCodeLanguages: this.#controllerOptions.useNativeCodeLanguages,
       wysiwygDiagnostics: this.#wysiwygDiagnostics,
       suggestionLabelsCompartment: this.#suggestionLabelsCompartment,

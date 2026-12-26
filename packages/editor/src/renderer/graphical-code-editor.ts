@@ -62,11 +62,12 @@ export interface GraphicalCodeEditorCoordinatorContext {
   readonly registry: SyntaxPluginRegistry;
   readonly parent: HTMLElement;
   readonly translateEditorMessage?: EditorMessageTranslator | undefined;
+  readonly defaultTranslateEditorMessage?: EditorMessageTranslator | undefined;
   readonly getDocumentState: GraphicalCodeEditorContext["getDocumentState"];
   readonly isBusy: () => boolean;
   readonly isComposing: () => boolean;
   readonly isDestroyed: () => boolean;
-  readonly isDark: () => boolean;
+  readonly isDark?: () => boolean;
 }
 
 const activeDialogs = new WeakSet<HTMLElement>();
@@ -75,15 +76,20 @@ const activeDialogs = new WeakSet<HTMLElement>();
 export class GraphicalCodeEditorCoordinator {
   readonly #context: GraphicalCodeEditorCoordinatorContext;
   readonly #abortController = new AbortController();
+  readonly #defaultHostPorts: SyntaxPluginHostPorts;
 
   constructor(context: GraphicalCodeEditorCoordinatorContext) {
     this.#context = context;
+    this.#defaultHostPorts = this.#createDefaultHostPorts(context.defaultTranslateEditorMessage);
   }
 
   hostPorts(override?: SyntaxPluginHostPorts): SyntaxPluginHostPorts {
-    if (override) return override;
+    return override ?? this.#defaultHostPorts;
+  }
+
+  #createDefaultHostPorts(translate: EditorMessageTranslator | undefined): SyntaxPluginHostPorts {
     return {
-      ...createDefaultSyntaxPluginHostPorts(this.#context.translateEditorMessage),
+      ...createDefaultSyntaxPluginHostPorts(translate),
       openGraphicalCodeBlockEditor: (request) => this.open(request),
       canOpenGraphicalCodeBlockEditor: (state, recordId) => {
         const record = findTarget(state, recordId);
@@ -216,7 +222,16 @@ export class GraphicalCodeEditorCoordinator {
       isBusy: this.#context.isBusy,
       isComposing: this.#context.isComposing,
       isDestroyed: this.#context.isDestroyed,
-      isDark: this.#context.isDark,
+      isDark:
+        this.#context.isDark ??
+        (() => {
+          const root = this.#context.parent.ownerDocument.documentElement;
+          return (
+            root.classList.contains("dark") ||
+            root.dataset.theme === "dark" ||
+            root.dataset.themeScheme === "dark"
+          );
+        }),
       signal: this.#abortController.signal,
     });
   }

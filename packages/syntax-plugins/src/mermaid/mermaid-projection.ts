@@ -2,6 +2,7 @@ import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import {
   syntaxPluginHostPortsFacet,
+  syntaxPluginTranslatorFacet,
   type MarkdownRangeRecord,
   type SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
@@ -156,8 +157,14 @@ export class MermaidBlockWidget extends WidgetType {
     // 插件不 import 任何宿主实现；宿主未提供时优雅降级（不显示「放大」入口）。
     const readHostPorts = (): SyntaxPluginHostPorts => view.state.facet(syntaxPluginHostPortsFacet);
     const hostPorts = readHostPorts();
+    const readTranslator = () => {
+      const ports = readHostPorts();
+      return (
+        view.state.facet(syntaxPluginTranslatorFacet) ?? ports.translateEditorMessage?.bind(ports)
+      );
+    };
     const text = (key: string, fallback: string): string =>
-      readHostPorts().translateEditorMessage?.(`editor.mermaid.${key}`, fallback) ?? fallback;
+      readTranslator()?.(`editor.mermaid.${key}`, fallback) ?? fallback;
     // 外层包装承载悬浮工具栏：滚动层有 overflow-x:auto，绝对定位的工具栏若放在层内会被裁剪
     const wrapper = doc.createElement("div");
     wrapper.className = "cm-md-mermaid-block";
@@ -359,7 +366,7 @@ export class MermaidBlockWidget extends WidgetType {
 
     if (canEditFence) {
       void mermaidGraphicalEditor
-        .inspect(this.code, hostPorts.translateEditorMessage?.bind(hostPorts))
+        .inspect(this.code, readTranslator())
         .then((result) => {
           // CodeMirror may create widget DOM before inserting it into the live view.
           // The detached button still belongs to this widget; updating it here avoids
