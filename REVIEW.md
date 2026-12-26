@@ -1,21 +1,37 @@
-# 公共编辑器 API 评审提示
+# 公开 API 评审要求
 
-供审查人和审查 bot 讨论公共编辑器 API 的边界。按改动的上下文和证据取舍。这些问题只供参考，本身没有否决权，也不构成必填清单、自动门禁或 CI 规则。
+新增或扩充公开 API 时，PR 必须给出以下证据。即使导出名和数量不变，新增字段、改变可选性、扩展联合分支、修改参数、返回值或回调也适用。已有能力能满足需求时，直接组合使用。无法证明缺口时，暂不扩大公开接口。
 
-## 评审时可以问
+1. **说明具体需求。** 谁在什么输入和状态下需要什么结果？给出一个脱离 Inkpoint 的宿主用例，用领域通用名称说明操作、输入与结果。
+2. **复现现有方案的局限。** 先尝试宿主或 `app-ui` 编排、命令与快捷键注册、插件或已有端口。贴出最小公开 API 调用或组合、复现步骤、期望与实际结果。指出哪一步编译失败、写错了什么，或漏掉了哪次通知。
+3. **解释职责归属。** 哪些实时状态或事务边界只有这一层掌握？宿主或插件为什么无法独立保证所需行为？只公开补齐缺口所需的能力，产品流程、文案和反馈留在宿主。
+4. **评估兼容性。** 核对旧调用、第三方实现、联合穷举和回调时序。说明现有用法是否仍然有效。如有破坏性变更，给出替代调用和迁移示例。附上可复跑的测试命令。
 
-1. 第三方宿主离开 Inkpoint 的产品流程和术语，能否从公开接口和示例理解怎么调用、会发生什么？
-2. 换掉或移除按钮、弹窗等 UI 后，这项操作的编辑语义是否依然成立？
-3. 现有能力能否组合出这项操作，并保留原有的行为约定？
-4. 语法结构、当前选区、编辑事务或执行结果，是否只有持有实时文档状态的编辑器才能可靠判断？
-5. 客户端调整确认、反馈或其他接入策略时，会不会迫使公共 API 跟着改？
+## 示例：在引用中插入表格
 
-## 边界示例
+第三方笔记应用要把任务表插入原选区。宿主注册命令，在打开选择器前用 `const target = ports.getSelectionSnapshot()` 捕获目标。确认原请求仍有效后，宿主按所选行列数和转义规则把表头与空行写成 Markdown 字符串，调用 `ports.insertBlock(markdown, target)`。旧调用传入的表格对象改由宿主序列化。换模板无需新增联合分支。见[无 React 宿主示例](./packages/editor/USAGE.md#register-a-host-command-without-react)。
 
-- 听写和 MCP 可以把待写入的文本交给同一个选区替换能力，由编辑器校验目标并提交事务。听写识别和 MCP 确认流程各由接入方处理。
-- 插入表格的接口可以接收明确的行列数，由编辑器处理插入位置和光标。宿主可以用选择弹窗收集参数，也可以直接调用。
-- 编辑器处理建议的采纳并报告结果，宿主再决定是否显示提示、播放反馈或记录业务事件。
+用正文 `> left right` 对照两种写法。每次从原文开始，先用 `ports.setSelection(6, 6)` 定位到 `left` 后，再捕获快照。令 `markdown` 为 `"| A | B |\n| --- | --- |\n| a | b |"`。
 
-## 核实证据
+- `ports.applySelectionReplacement({ ...target, originalText: target.text, replacement: markdown })` 返回 `applied`，首行却变成 `> left| A | B |`，后续行缺少引用前缀。
+- `ports.insertBlock(markdown, target)` 依据实时语法处理引用或列表容器。此例中表格独立成块，每行保留 `>`，一次 `ports.undo()` 恢复原文。编辑器在提交时校验实例、文档代际、版本与原文，把正文和光标变更放入同一事务。若确认前同一编辑器实例已替换文档，使用原快照会返回 `stale`，不写入、不增加撤销记录。
 
-查看操作实际改了什么、最终返回什么，以及失败、取消或延迟执行时的表现。涉及状态和通知时，检查两个编辑器实例是否互相影响，以及成功、失败、重试或延迟结算时的回调次数是否符合约定。结合对应测试和公共示例验证契约。若涉及公开入口，核对包产物中的导入方式和示例中的调用是否一致。[Core 使用示例](./packages/core/USAGE.md) · [Editor 使用示例](./packages/editor/USAGE.md)
+## 验证与审阅
+
+CI 比对正式入口的声明签名和导出清单，检查依赖方向，并验证示例和打包消费者。**评审人判断需求是否成立、能力应归哪一层**。产品词黑名单、引用次数或 CI 通过都不能代替该判断。涉及回调时，核实成功、取消、失败、重试和延迟结算的调用次数与实例隔离。
+
+```sh
+pnpm --filter @md-editor/editor exec vitest run tests/wysiwyg/block-insertion.test.ts
+pnpm test:docs && pnpm verify:packages
+pnpm lint:structure && pnpm test:structure && pnpm test:packages
+```
+
+确认契约变更符合预期后再更新快照。逐项对照需求审阅差异，检查是否意外暴露了其他成员，按[公开 API 矩阵](./docs/agent/architecture/public_api_extensibility_matrix.md)核对入口预算，再重跑包测试。
+
+```sh
+node scripts/packages/public-surface.mjs
+git diff HEAD -- scripts/packages/public-surface.snapshot.json scripts/packages/public-contracts.snap
+# 评审已提交的 PR 时，用实际目标分支替换 main
+git diff main...HEAD -- scripts/packages/public-surface.snapshot.json scripts/packages/public-contracts.snap
+pnpm test:packages
+```
