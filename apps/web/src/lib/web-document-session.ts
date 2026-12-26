@@ -2,7 +2,7 @@ import type { DocumentState } from "@md-editor/core";
 import { t } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { compareEntries, type FileSystemFileHandleLike } from "./web-directory";
-import { WebEntryMutation, sourceConflictError } from "./web-entry-mutation";
+import { WebEntryMutation, renameGuidance, sourceConflictError } from "./web-entry-mutation";
 import { WebRecovery, type RecoveryCopy } from "./web-recovery";
 import { WebFileIO } from "./web-file-io";
 import {
@@ -42,7 +42,6 @@ export class WebDocumentSession {
   private mutation: WebEntryMutation | null = null;
   private blocked = false;
   private creating = false;
-  private pendingRename: FileTarget | null = null;
 
   constructor(
     private readonly document: DocumentState,
@@ -137,7 +136,6 @@ export class WebDocumentSession {
       if (result.status !== "applied") return false;
       this.recovery.leave(before, started);
       recovery?.commit(result.snapshot);
-      this.pendingRename = null;
       this.blocked = false;
       this.target = target;
       this.generation = result.snapshot.documentGeneration;
@@ -158,7 +156,6 @@ export class WebDocumentSession {
     );
     if (result.status !== "applied") return false;
     this.recovery.leave(before);
-    this.pendingRename = null;
     this.blocked = false;
     this.target = null;
     this.generation = result.snapshot.documentGeneration;
@@ -167,7 +164,6 @@ export class WebDocumentSession {
   }
 
   public async save() {
-    this.syncRenamedPath();
     const target = this.target;
     const snapshot = this.document.getSnapshot();
     if (
@@ -193,28 +189,6 @@ export class WebDocumentSession {
     );
   }
 
-  // 磁盘操作已经完成，但 core 可能正忙。保留迁移结果，下次保存先重试元数据，
-  // 在路径得到确认之前，不能再用已删除的旧句柄或按名称猜测新目标。
-  private syncRenamedPath() {
-    const pending = this.pendingRename;
-    if (!pending) return;
-    const snapshot = this.document.getSnapshot();
-    const result = this.document.setDocumentPath({
-      filePath: pending.path,
-      expectedGeneration: this.generation,
-      expectedStateRevision: snapshot.stateRevision,
-      origin: { kind: "command", commandId: "file.rename" },
-    });
-    if (
-      (result.status !== "applied" && result.status !== "noop") ||
-      result.snapshot.filePath !== pending.path
-    ) {
-      throw new Error("Document path update failed: " + result.status);
-    }
-    this.target = pending;
-    this.pendingRename = null;
-  }
-
   public async createItem(parentPath: string, name: string, kind: "markdown" | "directory") {
     if (this.mutation || this.creating) throw new Error(t("toasts.editorNotReady"));
     const current = this.beginChoice();
@@ -229,23 +203,33 @@ export class WebDocumentSession {
     }
   }
 
-  public async rename(path: string, name: string) {
-    const trimmed = name.trim();
-    if (trimmed === path.split("/").pop()) return;
-    if (!trimmed) throw new Error(t("fileTree.errors.nameEmpty"));
-    await this.mutate(path, trimmed);
+  public async rename(path: string, name?: string) {
+    if (name !== undefined) {
+      const trimmed = name.trim();
+      if (trimmed === path.split("/").pop()) return;
+      if (!trimmed) throw new Error(t("fileTree.errors.nameEmpty"));
+    }
+    // 不改变打开代次或干扰在途保存。只在之后的显式保存中检查相关原件。
+    const directory = this.fs.getDirectory();
+    const target = this.target;
+    if (
+      directory &&
+      target?.handle &&
+      (directory.files.has(path) || directory.directories.has(path)) &&
+      (target.kind === "tree"
+        ? target.path === path || target.path.startsWith(path + "/")
+        : target.handle.name === path.split("/").pop() || directory.directories.has(path))
+    ) {
+      this.recovery.guardNextSave(new WebEntryMutation(directory, path, name ?? ""));
+    }
+    throw new Error(renameGuidance());
   }
 
   public async delete(path: string) {
-    return this.mutate(path);
-  }
-
-  private async mutate(path: string, newName?: string) {
-    this.syncRenamedPath();
     const directory = this.fs.getDirectory();
     if (!directory) return false;
     if (this.mutation || this.creating) throw new Error(t("toasts.editorNotReady"));
-    const mutation = new WebEntryMutation(directory, path, newName);
+    const mutation = new WebEntryMutation(directory, path);
     this.mutation = mutation;
     this.cancelChoice();
     const target = this.target;
@@ -260,53 +244,23 @@ export class WebDocumentSession {
       const source =
         !this.blocked && target?.handle ? await mutation.sourcePath(target.handle) : null;
       if (!(await writes) || !current()) throw new Error(t("toasts.externalChangeUnreadable"));
-      const migrate = await this.recovery.prepareMutation(mutation);
-      const active = source && target?.handle;
-      if (active && newName && this.recovery.conflictsWith(active, before.documentGeneration))
-        throw sourceConflictError(active.name);
-      await mutation.apply(
-        current,
-        source,
-        active
-          ? {
-              baseline: () => this.recovery.sourceBytes(active),
-              conflict: () => {
-                if (bound()) this.recovery.protectSource(active, this.document.getSnapshot());
-                return sourceConflictError(active.name);
-              },
-            }
-          : undefined,
-      );
+      const onDeleted = await this.recovery.prepareDeletion(mutation);
+      await mutation.apply(current, source);
       try {
-        await migrate(source && !newName && bound() ? this.document.getSnapshot() : undefined);
+        onDeleted(source && bound() ? this.document.getSnapshot() : undefined);
         if (!source || !target?.handle || !bound()) return false;
         this.blocked = true;
-        if (!newName) {
-          // 删除只结束已确认的绑定，不应清空浏览器中另一份草稿。
-          if (before.contentRevision !== this.document.getSnapshot().contentRevision) return false;
-          const result = this.document.replaceDocument(
-            { markdown: "# Untitled\n\n", filePath: null, replaceIntent: "different" },
-            { kind: "command", commandId: "file.delete" },
-          );
-          if (result.status !== "applied") return false;
-          this.target = null;
-          this.blocked = false;
-          this.generation = result.snapshot.documentGeneration;
-          return true;
-        }
-        const moved = await mutation.survivingFile(source);
-        if (!bound()) return false;
-        const pathAfterMove = target.kind === "single" ? moved.path.split("/").pop()! : moved.path;
-        this.pendingRename = {
-          ...target,
-          path: pathAfterMove,
-          handle: moved.handle ?? target.handle,
-        };
-        if (moved.handle) this.recovery.moveBaseline(target.handle, moved.handle);
-        this.blocked = !moved.handle;
-        this.syncRenamedPath();
-        if (this.blocked) throw new Error(t("toasts.externalChangeUnreadable"));
-        return false;
+        // 删除只结束已确认的绑定，不应清空浏览器中另一份草稿。
+        if (before.contentRevision !== this.document.getSnapshot().contentRevision) return false;
+        const result = this.document.replaceDocument(
+          { markdown: "# Untitled\n\n", filePath: null, replaceIntent: "different" },
+          { kind: "command", commandId: "file.delete" },
+        );
+        if (result.status !== "applied") return false;
+        this.target = null;
+        this.blocked = false;
+        this.generation = result.snapshot.documentGeneration;
+        return true;
       } finally {
         if (this.fs.getDirectory()?.root === directory.root) await this.fs.refreshDirectory();
       }

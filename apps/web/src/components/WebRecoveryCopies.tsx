@@ -59,9 +59,7 @@ export function WebRecoveryCopies({ copies }: { copies: readonly RecoveryCopy[] 
           {copies
             .toSorted((a, b) => a.sequence - b.sequence)
             .map((copy) => {
-              const origin = copy.origin.replace(/^\//, "");
-              const destination = copy.destination?.replace(/^\//, "");
-              const label = [origin, destination].filter(Boolean).join(" → ");
+              const label = copy.origin.replace(/^\//, "");
               return (
                 <div role="group" key={copy.sequence} aria-label={`${label} #${copy.sequence}`}>
                   <button

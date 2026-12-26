@@ -37,7 +37,7 @@ export interface WebFileTreePanelProps {
     name: string,
     kind: "markdown" | "directory",
   ) => Promise<void>;
-  readonly onRenameItem: (node: MarkdownFileTreeNode, newName: string) => Promise<void>;
+  readonly onRenameItem: (node: MarkdownFileTreeNode) => Promise<void>;
   readonly onDeleteItem: (node: MarkdownFileTreeNode) => Promise<void>;
 }
 
@@ -61,9 +61,6 @@ export function WebFileTreePanel({
   const [inlineAction, setInlineAction] = useState<{
     parentPath: string;
     kind: "markdown" | "directory";
-    defaultValue?: string;
-    isRename?: boolean;
-    targetNode?: MarkdownFileTreeNode;
   } | null>(null);
   const [inputVal, setInputVal] = useState("");
   const collapsedRootRef = useRef<string | null>(null);
@@ -157,13 +154,7 @@ export function WebFileTreePanel({
   const submitInlineAction = async () => {
     if (!inlineAction) return;
     const name = inputVal.trim();
-    if (name) {
-      if (inlineAction.isRename && inlineAction.targetNode) {
-        await onRenameItem(inlineAction.targetNode, name);
-      } else {
-        await onCreateItem(inlineAction.parentPath, name, inlineAction.kind);
-      }
-    }
+    if (name) await onCreateItem(inlineAction.parentPath, name, inlineAction.kind);
     setInlineAction(null);
     setInputVal("");
   };
@@ -239,8 +230,7 @@ export function WebFileTreePanel({
     const paddingLeft = 12 + depth * 16;
 
     if (isDir) {
-      const isInlineCreatingHere =
-        inlineAction && !inlineAction.isRename && inlineAction.parentPath === node.path;
+      const isInlineCreatingHere = inlineAction?.parentPath === node.path;
 
       return (
         <div key={node.path} className="select-none">
@@ -304,31 +294,6 @@ export function WebFileTreePanel({
     }
 
     // 文件节点
-    const isInlineRenaming = inlineAction?.isRename && inlineAction.targetNode?.path === node.path;
-
-    if (isInlineRenaming) {
-      return (
-        <div
-          key={node.path}
-          className="flex h-8 items-center px-2"
-          style={{ paddingLeft: paddingLeft + 16 }}
-        >
-          <input
-            type="text"
-            autoFocus
-            value={inputVal}
-            onChange={(e) => setInputVal(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void submitInlineAction();
-              if (e.key === "Escape") setInlineAction(null);
-            }}
-            onBlur={() => void submitInlineAction()}
-            className="h-6 w-full rounded border border-[var(--theme-primary)] bg-[var(--theme-surface)] px-1.5 text-xs text-[var(--theme-title)] shadow-sm outline-none"
-          />
-        </div>
-      );
-    }
-
     return (
       <div
         key={node.path}
@@ -392,7 +357,7 @@ export function WebFileTreePanel({
       {/* 树主体 */}
       <div className="flex-1 space-y-0.5">
         {/* 根目录下的行内新建输入框 */}
-        {inlineAction && !inlineAction.isRename && inlineAction.parentPath === folder.rootPath && (
+        {inlineAction?.parentPath === folder.rootPath && (
           <div className="flex h-8 items-center px-2">
             <input
               type="text"
@@ -458,15 +423,7 @@ export function WebFileTreePanel({
             });
             setInputVal("new-folder");
           }}
-          onRename={(node) => {
-            setInlineAction({
-              parentPath: "",
-              kind: "markdown",
-              isRename: true,
-              targetNode: node,
-            });
-            setInputVal(node.name);
-          }}
+          onRename={onRenameItem}
           onDelete={(node) => {
             if (window.confirm(t("web.deleteNodeConfirm", { name: node.name }))) {
               void onDeleteItem(node);

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDocumentState } from "@md-editor/core";
 import { WebDocumentSession } from "../../src/lib/web-document-session";
 import { WebFileSystem } from "../../src/lib/web-file-system";
+import { WebEntryMutation } from "../../src/lib/web-entry-mutation";
 import { scanDirectory, type FileSystemDirectoryHandleLike } from "../../src/lib/web-directory";
 
 function latch() {
@@ -201,7 +202,9 @@ it.each(["denied", "close", "unknown"] as const)(
   },
 );
 
-it("serializes tree migration with a standalone write and binds future saves to the surviving copy", async () => {
+const guidance = /file manager|文件管理器|檔案管理員|ファイルマネージャー/i;
+
+it("keeps a closing standalone write and subsequent saves on the original entry", async () => {
   const { a, files, created, single, session, edit, state } = await setup();
   await single();
   edit("one");
@@ -210,76 +213,76 @@ it("serializes tree migration with a standalone write and binds future saves to 
   const save = session.save();
   await a.entered.promise;
   const move = session.rename("/Root/a.md", "c.md");
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect.soft(files.has("c.md")).toBe(false);
-  gate.resolve();
-  await Promise.all([save, move]);
-  expect(created.text).toBe("one");
-  expect(files.has("a.md")).toBe(false);
-  expect(state.getSnapshot().filePath).toBe("c.md");
   edit("two");
+  gate.resolve();
+  await expect(move).rejects.toThrow(guidance);
+  await save;
+  expect(files.has("c.md")).toBe(false);
+  expect(files.get("a.md")).toBe(a);
+  expect(state.getSnapshot()).toMatchObject({ filePath: "a.md", markdown: "two", isDirty: true });
   await session.save();
-  expect(created.writes).toEqual(["one", "two"]);
+  expect(a.writes).toEqual(["one", "two"]);
+  expect(created.writes).toEqual([]);
 });
 
 it.each(["a.md", "b.md"])("never overwrites or removes a rename collision: %s", async (name) => {
   const { a, b, files, session, tree } = await setup();
   await tree();
-  await session.rename("/Root/a.md", name).catch(() => {});
+  const result = await session.rename("/Root/a.md", name).catch((error: Error) => error.message);
+  const refusal = expect.stringMatching(guidance);
+  expect(result).toEqual(name === "a.md" ? undefined : refusal);
   expect(files.get("a.md")).toBe(a);
   expect(files.get("b.md")).toBe(b);
   expect([...a.writes, ...b.writes]).toEqual([]);
 });
 
-it.each(["a.md", "c.md"])("preserves source if %s changes during copy", async (name) => {
-  const { files, created, session, tree } = await setup();
+// A name-only move can overwrite another entry even after a successful absence check.
+// Check the session and the lower file-operation boundary independently.
+it.each(["absent", "move", "reject"] as const)(
+  "rejects %s capability without touching the disk",
+  async (mode) => {
+    const { fs, root, a, session, tree, files, state, edit } = await setup();
+    await tree();
+    edit("draft");
+    const snapshot = state.getSnapshot();
+    const source = fs.getDirectory()!.files.get("/Root/a.md")!;
+    const move = vi.fn(async () => {
+      if (mode === "reject") throw new Error("denied");
+      files.delete("a.md");
+    });
+    if (mode !== "absent") Object.assign(source, { move });
+    const read = vi.spyOn(source, "getFile");
+    const write = vi.spyOn(source, "createWritable");
+    const lookup = vi.spyOn(root, "getFileHandle");
+    const remove = vi.spyOn(root, "removeEntry");
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    const mutation = new WebEntryMutation(fs.getDirectory()!, "/Root/a.md", "c.md");
+    await expect(mutation.apply(() => true, "/Root/a.md")).rejects.toThrow(guidance);
+    for (const method of [read, write, lookup, remove, move]) expect(method).not.toHaveBeenCalled();
+    expect(files.get("a.md")).toBe(a);
+    expect(files.has("c.md")).toBe(false);
+    expect(state.getSnapshot()).toBe(snapshot);
+  },
+);
+
+it("leaves independent opens available after rejecting an inactive rename", async () => {
+  const { session, tree, state, single, created, files } = await setup();
   await tree();
-  const gate = latch();
-  created.close = gate.promise;
-  const move = session.rename("/Root/a.md", "c.md").catch(() => {});
-  await created.entered.promise;
-  files.set(name, diskFile("replaced"));
-  gate.resolve();
-  await move;
-  expect(files.has("a.md")).toBe(true);
-  expect(files.get(name)?.text).toBe("replaced");
+  await expect(session.rename("/Root/b.md", "c.md")).rejects.toThrow(guidance);
+  expect(state.getSnapshot().markdown).toBe("A");
+  expect(files.has("c.md")).toBe(false);
+  expect(await tree("b.md")).toBe(true);
+  expect(await single(created, "c.md")).toBe(true);
 });
 
-it("blocks opening source and destination during a copy of an inactive file", async () => {
-  const { b, created, session, tree, single, state } = await setup();
-  await tree();
-  const gate = latch();
-  created.close = gate.promise;
-  const move = session.rename("/Root/b.md", "c.md");
-  await created.entered.promise;
-  await expect(tree("b.md")).rejects.toThrow("b.md");
-  await expect(single(created, "c.md")).rejects.toThrow("c.md");
-  expect.soft(state.getSnapshot().markdown).toBe("A");
-  gate.resolve();
-  await move;
-  expect(created.text).toBe(b.text);
-});
-
-it("refuses to truncate a populated destination that appeared during creation", async () => {
+it("never truncates a populated destination", async () => {
   const { created, files, session, tree } = await setup();
   await tree();
   created.text = "not empty";
-  await session.rename("/Root/a.md", "c.md").catch(() => {});
+  files.set("c.md", created);
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
   expect(created.text).toBe("not empty");
   expect(files.has("a.md")).toBe(true);
-});
-
-it("preserves a source modified in place while the copy closes", async () => {
-  const { a, created, files, session, tree } = await setup();
-  await tree();
-  const gate = latch();
-  created.close = gate.promise;
-  const move = session.rename("/Root/a.md", "c.md").catch(() => {});
-  await created.entered.promise;
-  a.text = "external change";
-  gate.resolve();
-  await move;
-  expect(files.get("a.md")?.text).toBe("external change");
 });
 
 async function nested() {
@@ -343,18 +346,25 @@ it("deletes a refreshed replacement without clearing the unrelated editor", asyn
 });
 
 it.each([false, true])(
-  "resolves the moved child and blocks an unverified replacement (%s)",
+  "does not move a parent or adopt a replacement child (replaced=%s)",
   async (replaced) => {
-    const { a, b, session, state, folder, replace } = await nested();
-    if (replaced)
-      folder.move = async (name: string) => {
-        folder.name = name;
-        replace();
-      };
-    await session.rename("/Root/sub", "new").catch(() => {});
-    await session.save().catch(() => {});
-    expect(state.getSnapshot()).toMatchObject({ filePath: "/Root/new/a.md", isDirty: replaced });
-    expect(a.writes).toEqual(replaced ? [] : ["in editor"]);
+    const { a, b, session, state, folder, replace, fs, removed } = await nested();
+    const move = vi.spyOn(folder, "move");
+    if (replaced) {
+      replace();
+      await fs.refreshDirectory();
+    }
+    const before = state.getSnapshot();
+    await expect(session.rename("/Root/sub", "new")).rejects.toThrow(guidance);
+    await expect(
+      new WebEntryMutation(fs.getDirectory()!, "/Root/sub", "new").apply(() => true, null),
+    ).rejects.toThrow(guidance);
+    expect(move).not.toHaveBeenCalled();
+    expect(removed()).toBe(false);
+    expect(state.getSnapshot()).toBe(before);
+    expect(state.getSnapshot()).toMatchObject({ filePath: "/Root/sub/a.md", isDirty: true });
+    await session.save();
+    expect(a.writes).toEqual(["in editor"]);
     expect(b.writes).toEqual([]);
   },
 );
@@ -404,41 +414,31 @@ it("protects standalone children that are absent from the rendered Markdown tree
   expect(state.getSnapshot().filePath).toBeNull();
 });
 
-it("does not finish a pending copy by deleting the source after a document switch", async () => {
-  const { files, created, session, tree, state } = await setup();
+it("does not cancel an in-flight open or remove its source on rename refusal", async () => {
+  const { session, tree, b, files, state } = await setup();
   await tree();
   const gate = latch();
-  created.close = gate.promise;
-  const move = session.rename("/Root/a.md", "c.md").catch(() => {});
-  await created.entered.promise;
-  await tree("b.md");
+  b.read = gate.promise;
+  const open = tree("b.md");
+  await vi.waitFor(() => expect(b.reads).toBe(1));
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
   gate.resolve();
-  await move;
+  expect(await open).toBe(true);
   expect(files.has("a.md")).toBe(true);
   expect(state.getSnapshot()).toMatchObject({ markdown: "B", filePath: "/Root/b.md" });
 });
 
-it("keeps an established standalone alias locked when moving the parent makes comparisons stale", async () => {
-  const { a, session, state, folder, edit } = await nested();
-  const alias = wrapper(a, "a.md");
-  vi.stubGlobal("window", { showOpenFilePicker: async () => [alias] });
-  await session.open({ kind: "single" });
+it("keeps a standalone alias untouched on a refused parent rename", async () => {
+  const { a, session, state, folder, edit, single } = await nested();
+  await single();
   edit("dirty");
-  const gate = latch(),
-    started = latch();
-  folder.move = async (name) => {
-    folder.name = name;
-    alias.isSameEntry = async () => false;
-    started.resolve();
-    await gate.promise;
-  };
-  const move = session.rename("/Root/sub", "new");
-  await started.promise;
-  await session.save().catch(() => {});
-  gate.resolve();
-  await move;
+  const move = vi.spyOn(folder, "move");
+  await expect(session.rename("/Root/sub", "new")).rejects.toThrow(guidance);
+  expect(move).not.toHaveBeenCalled();
   expect(a.writes).toEqual([]);
-  expect(state.getSnapshot().isDirty).toBe(true);
+  expect(state.getSnapshot()).toMatchObject({ filePath: "a.md", isDirty: true });
+  await session.save();
+  expect(a.writes).toEqual(["dirty"]);
 });
 
 it("keeps external bytes and makes the failed checkpoint separately retrievable", async () => {
@@ -469,7 +469,7 @@ it("never resurrects a verified checkpoint after the disk changes", async () => 
   expect(session.recovery.copies()).toEqual([]);
 });
 
-it("preserves later input on reopen and follows a failed file across a copy rename", async () => {
+it("preserves later input on reopen and keeps a failed file on its original path", async () => {
   const { a, session, single, edit, tree, state } = await setup();
   await single();
   edit("failed");
@@ -481,8 +481,8 @@ it("preserves later input on reopen and follows a failed file across a copy rena
   a.failure = "denied";
   await expect(session.save()).rejects.toThrow("a.md");
   await tree("b.md");
-  await session.rename("/Root/a.md", "c.md");
-  await tree("c.md");
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+  await tree();
   expect(state.getSnapshot()).toMatchObject({
     markdown: "later",
     savedMarkdown: "A",
@@ -538,40 +538,34 @@ it("distinguishes failed copies with the same name and clears only the confirmed
   expect(b.writes).toEqual(["failed B"]);
 });
 
-it("checks for denied permission before creating a copy destination", async () => {
-  const { root, session, tree, files } = await setup();
-  Object.assign(root, { queryPermission: async () => "denied" });
-  await tree();
-  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
-  expect([...files.keys()]).toEqual(["a.md", "b.md"]);
-});
-
-it.each(["empty", "changed"])(
-  "preserves a competing %s destination when the stream is denied",
-  async (kind) => {
-    const { root, session, tree, files, a } = await setup();
+it.each(["granted", "denied", "prompt"])(
+  "never requests permissions or creates a rename target (%s)",
+  async (permission) => {
+    const { root, session, tree, files } = await setup();
+    const queryPermission = vi.fn(async () => permission);
+    const requestPermission = vi.fn();
+    Object.assign(root, { queryPermission, requestPermission });
     await tree();
-    const original = root.getFileHandle.bind(root);
-    const other = diskFile("");
-    root.getFileHandle = async (name, options) => {
-      if (!options?.create) return original(name);
-      // The non-exclusive create can return someone else's newly created empty file.
-      files.set(name, other);
-      const handle = await original(name);
-      handle.createWritable = async () => {
-        if (kind === "changed") other.text = "external";
-        throw new DOMException("no permission", "NotAllowedError");
-      };
-      return handle;
-    };
-    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(
-      /c\.md.*(remain|残留|残って)/,
-    );
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    expect(queryPermission).not.toHaveBeenCalled();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect([...files.keys()]).toEqual(["a.md", "b.md"]);
+  },
+);
+
+it.each(["", "changed"])(
+  "keeps a competing destination intact on repeated attempts (%j)",
+  async (content) => {
+    const { session, tree, files, a } = await setup();
+    await tree();
+    const other = diskFile(content);
+    files.set("c.md", other);
+    for (let i = 0; i < 2; i++)
+      await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
     expect(files.get("c.md")).toBe(other);
-    expect(other.text).toBe(kind === "empty" ? "" : "external");
+    expect(other.text).toBe(content);
     expect(files.get("a.md")).toBe(a);
     expect(other.writes).toEqual([]);
-    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(/.+/);
   },
 );
 
@@ -609,25 +603,16 @@ it("does not rebind a deleted editor when the same name is created again", async
   expect(state.getSnapshot()).toMatchObject({ markdown: "typed during deletion", isDirty: true });
 });
 
-it("preserves changes to a destination made while acquiring the copy stream", async () => {
-  const { root, session, tree, files, a, created } = await setup();
+it("does not consume a denial intended for the next explicit save", async () => {
+  const { a, session, edit, tree, files } = await setup();
   await tree();
-  const original = root.getFileHandle.bind(root);
-  root.getFileHandle = async (name, options) => {
-    const handle = await original(name, options);
-    if (options?.create) {
-      const create = handle.createWritable;
-      handle.createWritable = async () => {
-        created.text = "external";
-        return create();
-      };
-    }
-    return handle;
-  };
-  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
+  edit("draft");
+  a.failure = "denied";
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
   expect(files.get("a.md")).toBe(a);
-  expect(created.text).toBe("external");
-  expect(created.writes).toEqual([]);
+  expect(files.has("c.md")).toBe(false);
+  await expect(session.save()).rejects.toThrow("a.md");
+  expect(a.writes).toEqual([]);
 });
 
 it("reconciles an unverified wrapper with a newer confirmed alias once comparison recovers", async () => {
@@ -666,20 +651,20 @@ it("keeps the old copy if the later confirmation proves to be for a different na
   expect(a.writes).toEqual([]);
 });
 
-it("keeps the original directory label on detached and renamed recovery copies", async () => {
-  const { a, session, tree, edit, created } = await setup();
+it("keeps the original directory label on detached recovery copies after refusal", async () => {
+  const { a, session, tree, edit } = await setup();
   await tree();
   edit("failed");
   a.failure = "denied";
   await expect(session.save()).rejects.toThrow("a.md");
   await tree("b.md");
-  await session.rename("/Root/a.md", "c.md");
-  created.text = "external";
-  await tree("c.md");
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+  a.text = "external";
+  await tree();
   expect(session.recovery.copies()).toMatchObject([
     {
       origin: "/Root/a.md",
-      destination: "/Root/c.md",
+
       name: "a.md",
       markdown: "failed",
       conflict: true,
@@ -748,7 +733,7 @@ it.each(["missing", "throws", "normal"] as const)(
   },
 );
 
-it("does not use a deleted B confirmation after A is moved into the old path", async () => {
+it("does not use a deleted B confirmation on refused rename and explicit path reuse", async () => {
   const { a, b, session, tree, edit, state, root, files } = await setup();
   await tree();
   edit("recover A");
@@ -768,8 +753,10 @@ it("does not use a deleted B confirmation after A is moved into the old path", a
     }
     return lookup(name, options);
   };
-  await session.rename("/Root/a.md", "b.md");
-  await tree("b.md");
+  await expect(session.rename("/Root/a.md", "b.md")).rejects.toThrow(guidance);
+  expect(files.has("b.md")).toBe(false);
+  expect(await session.createItem("/Root", "b.md", "markdown")).toBe(true);
+  expect(state.getSnapshot().markdown).toBe("");
   expect(
     state.getSnapshot().markdown === "recover A" ||
       session.recovery.copies().some((c) => c.markdown === "recover A"),
@@ -845,65 +832,34 @@ it("checks the recovered baseline again before retrying, without discarding eith
   expect(session.recovery.copies()).toMatchObject([{ markdown: "failed", conflict: true }]);
 });
 
-it.each(["destination", "source", "swapped"] as const)(
-  "aborts before copy close when %s changes during write",
-  async (stage) => {
-    const { session, tree, root, files, created, a } = await setup();
+it.each(["denied", "close", "unknown"] as const)(
+  "retains a %s recovery checkpoint through a refused rename",
+  async (failure) => {
+    const { a, session, tree, edit, files, state } = await setup();
     await tree();
-    const abort = vi.fn(async () => {});
-    const lookup = root.getFileHandle.bind(root);
-    root.getFileHandle = async (name, options) => {
-      const handle = await lookup(name, options);
-      if (options?.create) {
-        const create = handle.createWritable;
-        handle.createWritable = async () => {
-          const stream = await create();
-          return {
-            ...stream,
-            abort,
-            async write(data) {
-              await stream.write(data);
-              if (stage === "destination") created.text = "external";
-              if (stage === "source") a.text = "source changed";
-              if (stage === "swapped") files.set(name, diskFile(""));
-            },
-          };
-        };
-      }
-      return handle;
-    };
-    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
-    expect(abort).toHaveBeenCalledOnce();
-    expect(created.writes).toEqual([]);
+    edit("failed");
+    a.failure = failure;
+    await expect(session.save()).rejects.toThrow("a.md");
+    const copies = session.recovery.copies();
+    expect(copies).toMatchObject([{ markdown: "failed", origin: "/Root/a.md" }]);
+    edit("latest");
+    const before = state.getSnapshot();
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    expect(state.getSnapshot()).toBe(before);
+    expect(session.recovery.copies()).toEqual(copies);
+    expect(files.has("c.md")).toBe(false);
     expect(files.get("a.md")).toBe(a);
-    expect(files.get("c.md")?.text).toBe(stage === "destination" ? "external" : "");
+    expect(a.writes).toEqual(failure === "unknown" ? ["failed"] : []);
   },
 );
 
-it("requires matching destination bytes after close before removing the source", async () => {
-  const { session, tree, root, files, created, a } = await setup();
-  await tree();
-  const lookup = root.getFileHandle.bind(root);
-  root.getFileHandle = async (name, options) => {
-    const handle = await lookup(name, options);
-    if (options?.create) {
-      const create = handle.createWritable;
-      handle.createWritable = async () => {
-        const stream = await create();
-        return {
-          ...stream,
-          async close() {
-            await stream.close();
-            created.text = "changed after close";
-          },
-        };
-      };
-    }
-    return handle;
-  };
-  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("c.md");
-  expect(files.get("a.md")).toBe(a);
-  expect(files.get("c.md")?.text).toBe("changed after close");
+it("refuses a directory rename without a move method even at the operation boundary", async () => {
+  const { folder, fs, removed } = await nested();
+  Reflect.deleteProperty(folder, "move");
+  const op = new WebEntryMutation(fs.getDirectory()!, "/Root/sub", "new");
+  await expect(op.apply(() => true, null)).rejects.toThrow(guidance);
+  expect(removed()).toBe(false);
+  expect(folder.name).toBe("sub");
 });
 
 it("aborts a retry if its recovered baseline changes while writing", async () => {
@@ -983,74 +939,151 @@ it("keeps newer input and a late failure after a confirmed version", async () =>
   expect(a.text).toBe("v2");
 });
 
-it.each(["before", "write", "close", "close-error", "close-both"] as const)(
-  "guards an active source conflict at %s until explicit reopen",
-  async (stage) => {
-    const { session, a, tree, single, edit, state, root, files, created } = await setup();
-    await single();
+it.each(["tree", "standalone", "inactive", "draft", "unopened"] as const)(
+  "never starts a copy or changes the %s document on rename",
+  async (mode) => {
+    const { session, a, b, tree, single, edit, state, root, files, created } = await setup();
+    if (mode === "tree") await tree();
+    if (mode === "standalone") await single();
+    if (mode === "inactive") await tree("b.md");
+    if (mode === "draft") session.newDraft("untitled", "file.newDraft");
     edit("unsaved");
-    const entered = latch();
-    const gate = latch();
-    const lookup = root.getFileHandle.bind(root);
-    root.getFileHandle = async (name, options) => {
-      const handle = await lookup(name, options);
-      if (options?.create) {
-        const create = handle.createWritable;
-        handle.createWritable = async () => {
-          const stream = await create();
-          const pause = async () => {
-            entered.resolve();
-            await gate.promise;
-          };
-          return {
-            async write(data) {
-              await stream.write(data);
-              if (stage === "write") await pause();
-            },
-            async close() {
-              if (stage.startsWith("close")) await pause();
-              if (stage === "close-error") throw new Error("close failed");
-              await stream.close();
-              if (stage === "close-both") created.text = "external-destination";
-            },
-          };
-        };
-      }
-      return handle;
-    };
-    if (stage === "before") a.text = "external-source";
-    const move = session.rename("/Root/a.md", "c.md").catch((e: Error) => e);
-    if (stage !== "before") {
-      await entered.promise;
-      a.text = "external-source";
-      edit("during copy");
-      const queued = session.save().catch((e: Error) => e);
-      gate.resolve();
-      await queued;
-    }
-    expect(await move).toBeInstanceOf(Error);
-    expect(state.getSnapshot()).toMatchObject({
-      filePath: "a.md",
-      isDirty: true,
-      markdown: stage === "before" ? "unsaved" : "during copy",
-    });
-    await expect(session.save()).rejects.toThrow("a.md");
+    const before = state.getSnapshot();
+    const remove = vi.spyOn(root, "removeEntry");
+    const lookup = vi.spyOn(root, "getFileHandle");
+    a.text = "external-source";
+    const request = session.rename("/Root/a.md", "c.md");
+    expect(state.getSnapshot()).toBe(before);
     edit("latest");
-    await expect(session.save()).rejects.toThrow("a.md");
-    expect(a.writes).toEqual([]);
+    await expect(request).rejects.toThrow(guidance);
+    expect(state.getSnapshot()).toMatchObject({
+      markdown: "latest",
+      isDirty: true,
+      filePath: before.filePath,
+    });
+    expect(remove).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(files.get("a.md")).toBe(a);
+    expect(files.has("c.md")).toBe(false);
     expect(a.text).toBe("external-source");
-    expect(files.get("c.md")?.text).toBe(
-      stage === "before"
-        ? undefined
-        : stage === "close"
-          ? "A"
-          : stage === "close-both"
-            ? "external-destination"
-            : "",
-    );
-    expect(created.writes).toEqual(stage === "close" || stage === "close-both" ? ["A"] : []);
+    expect([...a.writes, ...created.writes, ...b.writes]).toEqual([]);
     expect(await tree()).toBe(true);
     expect(state.getSnapshot()).toMatchObject({ markdown: "external-source", isDirty: false });
+    edit("reviewed");
+    await session.save();
+    expect(a.writes).toEqual(["reviewed"]);
+  },
+);
+
+it("leaves a namesake writable and retains a failed recovery copy", async () => {
+  const { session, a, b, tree, single, edit } = await setup();
+  await tree();
+  edit("failed");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  a.text = "external";
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+  edit("later");
+  await single(b, "a.md");
+  edit("other");
+  await session.save();
+  expect(a.text).toBe("external");
+  expect(b.writes).toEqual(["other"]);
+  expect(session.recovery.copies()).toContainEqual(
+    expect.objectContaining({ markdown: "later", conflict: true }),
+  );
+});
+
+it.each(["\ufeff原稿\r\n", "\ufeffA"])(
+  "keeps original UTF-8 bytes and dirty input (%j)",
+  async (bytes) => {
+    const { session, a, tree, edit, files, state } = await setup();
+    if (bytes.endsWith("\n")) a.text = bytes;
+    await tree();
+    a.text = bytes;
+    edit("draft");
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    expect(files.has("c.md")).toBe(false);
+    expect(a.text).toBe(bytes);
+    expect(a.writes).toEqual([]);
+    expect(state.getSnapshot()).toMatchObject({
+      filePath: "/Root/a.md",
+      markdown: "draft",
+      isDirty: true,
+    });
+  },
+);
+
+for (const from of ["tree", "single"] as const) {
+  for (const refreshed of [true, false]) {
+    it.each(["a.md", "c.md"])(
+      "never adopts a replacement at %s (" + from + ", refreshed=" + refreshed + ")",
+      async (replaced) => {
+        const { session, tree, single, edit, state, fs, root, files, created, a } = await setup();
+        if (from === "tree") await tree();
+        else await single();
+        edit("draft");
+        files.set("c.md", created);
+        const replacement = diskFile("unrelated");
+        files.set("archive.md", files.get(replaced)!);
+        files.set(replaced, replacement);
+        if (refreshed) await fs.refreshDirectory();
+        const remove = vi.spyOn(root, "removeEntry");
+        const rename = session.rename("/Root/a.md", "c.md");
+        edit("latest");
+        await expect(rename).rejects.toThrow(guidance);
+        expect(remove).not.toHaveBeenCalled();
+        expect(created.writes).toEqual([]);
+        expect(files.get("a.md")).toBe(replaced === "a.md" ? replacement : a);
+        expect(files.get("c.md")).toBe(replaced === "c.md" ? replacement : created);
+        expect(state.getSnapshot()).toMatchObject({
+          filePath: from === "tree" ? "/Root/a.md" : "a.md",
+          markdown: "latest",
+          isDirty: true,
+        });
+        expect(a.writes).toEqual([]);
+        // A rescan before the request identifies the other entry as unrelated.
+        // Without it the original binding must be checked again before saving.
+        const changed = !refreshed && replaced === "a.md";
+        const error = await session.save().catch((reason: Error) => reason.message);
+        const blocked = expect.stringContaining("a.md");
+        expect(error).toEqual(changed ? blocked : undefined);
+        expect(a.writes).toEqual(changed ? [] : ["latest"]);
+        expect(replacement.text).toBe("unrelated");
+        expect(replacement.writes).toEqual([]);
+        await single(replacement);
+        expect(state.getSnapshot()).toMatchObject({ markdown: "unrelated", isDirty: false });
+      },
+    );
+  }
+}
+
+it.each(["clean", "dirty", "alias", "byte-only"] as const)(
+  "blocks an explicit save after a refused rename with external changes (%s)",
+  async (mode) => {
+    const { a, tree, single, session, state, edit, files } = await setup();
+    if (mode === "alias") await single();
+    else await tree();
+    if (mode !== "clean") edit("draft");
+    const before = state.getSnapshot();
+    a.text = mode === "byte-only" ? "\ufeffA" : "external";
+    await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+    expect(state.getSnapshot()).toBe(before);
+    const one = session.save();
+    edit("latest");
+    const two = session.save();
+    const results = await Promise.allSettled([one, two]);
+    expect(results.some((result) => result.status === "rejected")).toBe(true);
+    await expect(session.save()).rejects.toThrow("a.md");
+    expect(a.writes).toEqual([]);
+    expect(a.text).toBe(mode === "byte-only" ? "\ufeffA" : "external");
+    expect(files.has("c.md")).toBe(false);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "latest", isDirty: true });
+    await tree();
+    expect(state.getSnapshot()).toMatchObject({
+      markdown: mode === "byte-only" ? "A" : "external",
+      isDirty: false,
+    });
     expect(session.recovery.copies()).toContainEqual(
       expect.objectContaining({ markdown: "latest", conflict: true }),
     );
@@ -1060,147 +1093,64 @@ it.each(["before", "write", "close", "close-error", "close-both"] as const)(
   },
 );
 
-it("leaves a namesake writable after a source conflict and retains the latest unsaved copy", async () => {
-  const { session, a, b, tree, single, edit } = await setup();
+it("aborts an explicit write after refusal if the original changes while writing", async () => {
+  const { a, tree, session, fs, state, edit } = await setup();
   await tree();
-  a.text = "external";
-  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("a.md");
-  edit("later");
-  await single(b, "a.md");
-  edit("other");
-  await session.save();
-  expect(a.text).toBe("external");
-  expect(b.writes).toEqual(["other"]);
-  expect(session.recovery.copies()).toMatchObject([{ markdown: "later", conflict: true }]);
-});
-
-it("copies the original UTF-8 bytes including BOM and CRLF without writing editor edits", async () => {
-  const { session, a, tree, edit, root, state } = await setup();
-  a.text = "\ufeff原稿\r\n";
-  await tree();
-  edit("draft");
-  const lookup = root.getFileHandle.bind(root);
-  let payload: Uint8Array | undefined;
-  root.getFileHandle = async (name, options) => {
-    const h = await lookup(name, options);
-    if (options?.create) {
-      const create = h.createWritable;
-      h.createWritable = async () => {
-        const stream = await create();
-        return {
-          ...stream,
-          async write(data) {
-            if (typeof data === "string") throw new Error("expected raw bytes");
-            payload = new Uint8Array(data);
-            await stream.write(new TextDecoder("utf-8", { ignoreBOM: true }).decode(data));
-          },
-        };
-      };
-    }
-    return h;
-  };
-  await session.rename("/Root/a.md", "c.md");
-  expect(payload).toEqual(new TextEncoder().encode(a.text));
-  expect(state.getSnapshot()).toMatchObject({
-    filePath: "/Root/c.md",
-    markdown: "draft",
-    isDirty: true,
-  });
-});
-
-it("detects a byte-only change to the active source before creating a copy", async () => {
-  const { session, a, tree, files } = await setup();
-  await tree();
-  a.text = "\ufeffA";
-  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow("a.md");
-  expect(files.has("c.md")).toBe(false);
-  await expect(session.save()).rejects.toThrow("a.md");
-  expect(a.writes).toEqual([]);
-});
-
-it.each([
-  ["staged", "a.md", "a.md"],
-  ["staged", "a.md", "c.md"],
-  ["staged", "c.md", "a.md"],
-  ["staged", "c.md", "c.md"],
-  ["committed", "a.md", "a.md"],
-  ["committed", "a.md", "c.md"],
-  ["committed", "c.md", "a.md"],
-  ["committed", "c.md", "c.md"],
-] as const)(
-  "rechecks %s bindings after reading %s when %s is replaced",
-  async (phase, read, replaced) => {
-    const { session, tree, single, edit, state, fs, root, files, created, a } = await setup();
-    await tree();
-    edit("draft");
-    const captured = latch();
-    const resume = latch();
-    const abort = vi.fn(async () => {});
-    const remove = vi.spyOn(root, "removeEntry");
-    const source = fs.getDirectory()!.files.get("/Root/a.md")!;
-    const lookup = root.getFileHandle.bind(root);
-    root.getFileHandle = async (name, options) => {
-      const handle = await lookup(name, options);
-      if (!options?.create) return handle;
-      const entry = read === "a.md" ? source : handle;
-      // Pause an acquired snapshot once, leaving the original handle valid under its new name.
-      const holdSnapshot = () => {
-        const get = entry.getFile.bind(entry);
-        entry.getFile = async () => {
-          entry.getFile = get;
-          const file = await get();
-          const bytes = file.arrayBuffer.bind(file);
-          file.arrayBuffer = async () => {
-            captured.resolve();
-            await resume.promise;
-            return bytes();
-          };
-          return file;
-        };
-      };
-      const open = handle.createWritable;
-      handle.createWritable = async () => {
-        const stream = await open();
-        return {
-          abort,
-          async write(data) {
-            await stream.write(data);
-            if (phase === "staged") holdSnapshot();
-          },
-          async close() {
-            await stream.close();
-            if (phase === "committed") holdSnapshot();
-          },
-        };
-      };
-      return handle;
+  edit("local");
+  const handle = fs.getDirectory()!.files.get("/Root/a.md")!;
+  const create = handle.createWritable.bind(handle);
+  const abort = vi.fn(async () => {});
+  handle.createWritable = async () => {
+    const stream = await create();
+    return {
+      ...stream,
+      abort,
+      async write(data) {
+        await stream.write(data);
+        a.text = "X";
+        edit("newer");
+      },
     };
+  };
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+  await expect(session.save()).rejects.toThrow("a.md");
+  expect(abort).toHaveBeenCalledOnce();
+  expect(a.text).toBe("X");
+  expect(a.writes).toEqual([]);
+  expect(state.getSnapshot()).toMatchObject({ markdown: "newer", isDirty: true });
+  await expect(session.save()).rejects.toThrow("a.md");
+  expect(session.recovery.copies()).toMatchObject([{ markdown: "newer", conflict: true }]);
+});
 
-    const move = session.rename("/Root/a.md", "c.md");
-    await captured.promise;
-    const replacement = diskFile("unrelated");
-    files.set("archive.md", files.get(replaced)!);
-    files.set(replaced, replacement);
-    edit("latest");
-    resume.resolve();
-    await expect(move).rejects.toThrow("c.md");
-    expect(remove).not.toHaveBeenCalled();
-    expect(abort).toHaveBeenCalledTimes(phase === "staged" ? 1 : 0);
-    expect(created.writes).toEqual(phase === "staged" ? [] : ["A"]);
-    expect(files.get("a.md")).toBe(replaced === "a.md" ? replacement : a);
-    expect(files.get("c.md")).toBe(replaced === "c.md" ? replacement : created);
-    expect(replacement.text).toBe("unrelated");
-    expect(state.getSnapshot()).toMatchObject({
-      filePath: "/Root/a.md",
-      markdown: "latest",
-      isDirty: true,
-    });
-    if (replaced !== "a.md") return;
-    await expect(session.save()).rejects.toThrow("a.md");
-    expect(a.writes).toEqual([]);
-    expect(replacement.writes).toEqual([]);
-    await single(replacement);
-    expect(state.getSnapshot()).toMatchObject({ markdown: "unrelated", isDirty: false });
-    expect(session.recovery.copies()).toMatchObject([{ markdown: "latest", conflict: true }]);
-  },
-);
+it("retains the guard for an explicit save queued behind a pending successful write", async () => {
+  const { a, tree, session, fs, state, edit } = await setup();
+  await tree();
+  edit("v1");
+  const pending = latch();
+  const entered = latch();
+  const handle = fs.getDirectory()!.files.get("/Root/a.md")!;
+  const create = handle.createWritable.bind(handle);
+  handle.createWritable = async () => {
+    const stream = await create();
+    return {
+      ...stream,
+      async close() {
+        entered.resolve();
+        await pending.promise;
+        await stream.close();
+        a.text = "XX";
+      },
+    };
+  };
+  const one = session.save();
+  await entered.promise;
+  await expect(session.rename("/Root/a.md", "c.md")).rejects.toThrow(guidance);
+  edit("v2");
+  const two = session.save();
+  pending.resolve();
+  await one;
+  await expect(two).rejects.toThrow("a.md");
+  expect(a.writes).toEqual(["v1"]);
+  expect(a.text).toBe("XX");
+  expect(state.getSnapshot()).toMatchObject({ markdown: "v2", isDirty: true });
+});

@@ -104,7 +104,11 @@ export class WebFileIO {
     });
     const done = execution.then(
       ({ outcome, settlement }) => {
-        const skip = outcome.status === "failed" && outcome.phase === "validation";
+        const current = document.getSnapshot();
+        const conflict =
+          attempt.guard && attempt.conflict && current.documentGeneration === attempt.generation;
+        if (conflict) this.recovery.protectSource(target.handle, current, attempt);
+        const skip = conflict || (outcome.status === "failed" && outcome.phase === "validation");
         const confirmed = outcome.status === "succeeded";
         this.recovery.finish(
           attempt,

@@ -36,7 +36,7 @@ export interface WebSidebarProps {
     name: string,
     kind: "markdown" | "directory",
   ) => Promise<void>;
-  readonly onRenameItem: (node: MarkdownFileTreeNode, newName: string) => Promise<void>;
+  readonly onRenameItem: (node: MarkdownFileTreeNode) => Promise<void>;
   readonly onDeleteItem: (node: MarkdownFileTreeNode) => Promise<void>;
 }
 
