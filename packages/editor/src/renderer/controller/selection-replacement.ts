@@ -31,6 +31,7 @@ import {
 } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
 import type { DocumentProtocolContext } from "./document-protocol.ts";
+import type { IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { normalizeLineEndings } from "@md-editor/shared";
 import { planBlockInsertion } from "../../wysiwyg/editing/block-insertion.ts";
 
@@ -322,6 +323,16 @@ function validateSelectionTarget(
   return null;
 }
 
+// A document can become read-only after the host captures a selection.
+// Check at commit time, after validation and no-op detection. Disabling DOM
+// editing alone still permits programmatic changes.
+function commitSelectionEdit(
+  context: SelectionReplacementPortContext,
+  spec: IsolatedEditSpec,
+): boolean {
+  return !context.view.state.readOnly && context.commitIsolatedEdit(spec);
+}
+
 export function insertBlock(
   context: SelectionReplacementPortContext,
   markdown: string,
@@ -334,10 +345,7 @@ export function insertBlock(
   const plan = planBlockInsertion(context.view.state, from, to, markdown);
   if (plan.status !== "planned") return { status: plan.status };
   if (plan.insert === text) return { status: "noop" };
-  // The document can become read-only while a host dialog is open. Disabling
-  // DOM editing alone still permits programmatic changes.
-  if (context.view.state.readOnly) return { status: "rejected" };
-  return context.commitIsolatedEdit({
+  return commitSelectionEdit(context, {
     changes: { from, to, insert: plan.insert },
     userEvent: "edit.insertBlock",
     selection: { anchor: plan.anchor },
@@ -356,7 +364,7 @@ export function applySelectionReplacement(
   if (replacement === request.originalText) return { status: "noop" };
   const highlightToken = request.highlightInserted && replacement.length > 0 ? {} : null;
   const insertedTo = request.from + replacement.length;
-  const committed = context.commitIsolatedEdit({
+  const committed = commitSelectionEdit(context, {
     changes: { from: request.from, to: request.to, insert: replacement },
     userEvent: "edit.selectionReplacement",
     selection: { anchor: insertedTo },
