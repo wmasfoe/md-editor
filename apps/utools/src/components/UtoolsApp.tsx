@@ -339,7 +339,8 @@ export function UtoolsApp() {
         return;
       }
 
-      if (e.key === "Enter") {
+      // 仅贴回速查表里的 Mod-Enter，保留输入法确认和编辑器的 Mod-Shift-Enter 图形编辑。
+      if (matchesRuntimeKeymap(e, "Mod-Enter")) {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
