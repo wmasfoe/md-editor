@@ -251,9 +251,9 @@ export function collectPublicSurface({
     surface[entry.id] = exported;
   }
 
-  const contracts =
+  const declarations =
     includeContracts && !problems.length ? describeContracts(program, entries) : undefined;
-  return { surface, problems, program, checker, contracts };
+  return { surface, problems, program, checker, ...declarations };
 }
 
 /** 汇总口径：与 PRD 中"值/类型"计数保持一致。 */
