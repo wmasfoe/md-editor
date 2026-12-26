@@ -59,6 +59,8 @@ export function commitTableCell(
   if (current === change.insert) {
     return true;
   }
+  // Tab can move focus after the document locks, triggering a second commit on blur.
+  if (view.state.readOnly) return false;
   view.dispatch({
     changes: { from: change.from, to: change.to, insert: change.insert },
     annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
@@ -109,6 +111,7 @@ export function insertTableBodyRow(
   recordId: string,
   afterBodyIndex: number,
 ): boolean {
+  if (view.state.readOnly) return false;
   const record = view.state.field(markdownRangeIndexField).get(recordId);
   const table = record?.tableBlock;
   if (!record || !table) {
