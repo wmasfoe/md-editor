@@ -935,3 +935,50 @@ it("aborts a retry if its recovered baseline changes while writing", async () =>
   expect(a.text).toBe("external change");
   expect(a.writes).toEqual([]);
 });
+
+it.each(["confirmed", "independent"] as const)(
+  "uses the last confirmed revision when leaving during a delayed read (%s)",
+  async (mode) => {
+    const { a, b, session, tree, single, edit, state } = await setup();
+    await tree();
+    edit("v1");
+    a.failure = "denied";
+    await expect(session.save()).rejects.toThrow("a.md");
+    if (mode === "independent") {
+      a.comparison = "throws";
+      await single();
+      a.comparison = "normal";
+    }
+    edit("v2");
+    const gate = latch();
+    b.read = gate.promise;
+    const open = tree("b.md");
+    await vi.waitFor(() => expect(b.reads).toBe(1));
+    await session.save();
+    expect(state.getSnapshot()).toMatchObject({ markdown: "v2", isDirty: false });
+    gate.resolve();
+    await open;
+    expect(state.getSnapshot().markdown).toBe("B");
+    expect(session.recovery.copies().map((copy) => copy.markdown)).toEqual(
+      mode === "independent" ? ["v1"] : [],
+    );
+  },
+);
+
+it("keeps newer input and a late failure after a confirmed version", async () => {
+  const { a, session, tree, edit } = await setup();
+  await tree();
+  edit("v2");
+  await session.save();
+  edit("pending");
+  const close = latch();
+  a.close = close.promise;
+  a.failure = "close";
+  const save = session.save().catch((error) => error);
+  edit("v3");
+  await tree("b.md");
+  close.resolve();
+  await save;
+  expect(session.recovery.copies().map((copy) => copy.markdown)).toEqual(["v3", "pending"]);
+  expect(a.text).toBe("v2");
+});
