@@ -181,11 +181,21 @@ export function CodeMirrorEditor({
       throw new Error("CodeMirrorEditor requires a mounted host element.");
     }
 
+    // The bridge captures its ports once. Resolve both translators at call time so
+    // the existing language transaction sees replacements and removals alike.
+    const hostPorts = callbacksRef.current.syntaxPluginHostPorts;
+    const translate: EditorMessageTranslator = (key, fallback) => {
+      const current = callbacksRef.current;
+      const translator =
+        current.syntaxPluginHostPorts?.translateEditorMessage ?? current.translateEditorMessage;
+      return translator?.(key, fallback) ?? fallback;
+    };
     const bridge = createCodeMirrorEditorBridge({
       parent,
       injectStyles,
       styleNonce,
-      syntaxPluginHostPorts: callbacksRef.current.syntaxPluginHostPorts,
+      // Omitted ports enable renderer defaults, while an explicit {} disables them.
+      syntaxPluginHostPorts: hostPorts && { ...hostPorts, translateEditorMessage: translate },
       focusDimOpacity: callbacksRef.current.focusDimOpacity,
       markdownlint: callbacksRef.current.markdownlint,
       document,
@@ -221,8 +231,7 @@ export function CodeMirrorEditor({
       suggestionLabels: callbacksRef.current.suggestionLabels,
       enableMarkdownLint: callbacksRef.current.enableMarkdownLint,
       language: callbacksRef.current.language,
-      translateEditorMessage: (key, fallback) =>
-        callbacksRef.current.translateEditorMessage?.(key, fallback) ?? fallback,
+      translateEditorMessage: translate,
     });
     bridgeRef.current = bridge;
     callbacksRef.current.onRendererPortsChange?.(bridge.ports);
