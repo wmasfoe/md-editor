@@ -3,7 +3,6 @@ import type {
   DirectorySnapshot,
   FileSystemDirectoryHandleLike,
   FileSystemFileHandleLike,
-  FileSystemHandleLike,
 } from "./web-directory";
 import { compareEntries, lookupEntry } from "./web-directory";
 
@@ -23,26 +22,33 @@ export function renameGuidance() {
   return guidance[getCurrentLocale()];
 }
 
-export function sourceConflictError(name?: string) {
+export type SourceCheckFailure = "changed" | "rebound" | "unverified";
+type EntryRelation = Awaited<ReturnType<typeof compareEntries>>;
+
+export function sourceConflictError(name?: string, failure: SourceCheckFailure = "changed") {
   const instructions = {
     en: "Saving is blocked. Export any edits, then reopen the file to review it.",
     zh: "已停止保存。请先导出未保存的修改，再重新打开文件核对。",
     "zh-Hant": "已停止儲存。請先匯出未儲存的修改，再重新開啟檔案核對。",
     ja: "保存を停止しました。変更をエクスポートしてから、ファイルを開き直して確認してください。",
   };
-  const message = [name, t("externalConflict.title"), instructions[getCurrentLocale()]]
-    .filter(Boolean)
-    .join(" · ");
+  const unverified = {
+    en: "The original file could not be verified.",
+    zh: "无法核实原文件。",
+    "zh-Hant": "無法核實原始檔案。",
+    ja: "元のファイルを確認できませんでした。",
+  };
+  const locale = getCurrentLocale();
+  const title = failure === "changed" ? t("externalConflict.title") : unverified[locale];
+  const message = [name, title, instructions[locale]].filter(Boolean).join(" · ");
   return new Error(message);
 }
 
-async function verify(
-  parent: FileSystemDirectoryHandleLike,
-  name: string,
-  expected: FileSystemHandleLike,
-) {
-  const actual = await lookupEntry(parent, name);
-  if (!actual || (await compareEntries(expected, actual)) !== "same") throw changed();
+async function compareBinding(expected: Entry, actual: Entry | null): Promise<EntryRelation> {
+  if (!actual || actual.kind !== expected.kind) return "different";
+  const relation = await compareEntries(expected, actual);
+  // 旧包装无法比较时，尝试从刚查得的句柄验证原条目。
+  return relation === "unknown" ? compareEntries(actual, expected) : relation;
 }
 
 async function descendant(parent: FileSystemDirectoryHandleLike, relative: string) {
@@ -52,6 +58,19 @@ async function descendant(parent: FileSystemDirectoryHandleLike, relative: strin
     entry = await lookupEntry(entry, part);
   }
   return entry?.kind === "file" ? entry : null;
+}
+
+export async function verifyTreeFile(
+  root: FileSystemDirectoryHandleLike,
+  path: string,
+  handle: FileSystemFileHandleLike,
+) {
+  try {
+    const relative = path.split("/").slice(2).join("/");
+    return await compareBinding(handle, await descendant(root, relative));
+  } catch {
+    return "unknown";
+  }
 }
 
 /** 保存拒绝改名的源证据，也用于显式删除时核验绑定。 */
@@ -89,11 +108,18 @@ export class WebEntryMutation {
   }
 
   public async sourcePath(handle: FileSystemFileHandleLike) {
+    const path = await this.findSourcePath(handle);
+    if (path === undefined) throw changed();
+    return path;
+  }
+
+  // null 表示已排除，undefined 表示仍缺少身份依据。
+  private async findSourcePath(handle: FileSystemFileHandleLike) {
     const locked = this.aliases.get(handle);
     if (locked) return locked;
     if (this.source.kind === "file") {
       const relation = await compareEntries(handle, this.source);
-      if (relation === "unknown") throw changed();
+      if (relation === "unknown") return undefined;
       if (relation === "different") return null;
       this.aliases.set(handle, this.path);
       return this.path;
@@ -123,8 +149,7 @@ export class WebEntryMutation {
         return path;
       }
     }
-    if (unknown) throw changed();
-    return null;
+    return unknown ? undefined : null;
   }
 
   public async allows(handle: FileSystemFileHandleLike) {
@@ -136,27 +161,34 @@ export class WebEntryMutation {
   }
 
   // 拒绝改名不会读写磁盘。之后若用户显式保存，先确认原路径仍属于活动条目。
-  public async matchesSource(handle: FileSystemFileHandleLike) {
-    const activePath = await this.sourcePath(handle);
-    if (!activePath) return false;
-    await this.verifyBinding(activePath);
-    return true;
+  public async checkSource(handle: FileSystemFileHandleLike) {
+    try {
+      const activePath = await this.findSourcePath(handle);
+      if (activePath === undefined) return "unknown";
+      if (activePath === null) return "different";
+      const binding = await this.checkBinding(activePath);
+      if (binding === "different") return "changed";
+      return binding === "same" ? "same" : "unverified";
+    } catch {
+      return "unverified";
+    }
   }
 
-  private async verifyBinding(activePath: string | null) {
-    await verify(this.parent, this.name, this.source);
+  private async checkBinding(activePath: string | null): Promise<EntryRelation> {
+    const source = await compareBinding(this.source, await lookupEntry(this.parent, this.name));
+    if (source !== "same") return source;
     if (activePath && this.source.kind === "directory") {
       const child = await descendant(this.source, activePath.slice(this.path.length + 1));
       const expected = this.files?.get(activePath) ?? this.resolvedFiles.get(activePath);
-      if (!child || !expected || (await compareEntries(expected, child)) !== "same")
-        throw changed();
+      return expected ? compareBinding(expected, child) : "unknown";
     }
+    return "same";
   }
 
   public async apply(current: () => boolean, activePath: string | null) {
     // 即使绕过会话直接传入新名字，也不能落入按名删除的分支。
     if (this.newName !== undefined) throw new Error(renameGuidance());
-    await this.verifyBinding(activePath);
+    if ((await this.checkBinding(activePath)) !== "same") throw changed();
     if (!current()) throw changed();
     await this.parent.removeEntry(this.name, { recursive: this.source.kind === "directory" });
   }

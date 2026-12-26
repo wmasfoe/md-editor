@@ -2,7 +2,12 @@ import type { DocumentState } from "@md-editor/core";
 import { t } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { compareEntries, type FileSystemFileHandleLike } from "./web-directory";
-import { WebEntryMutation, renameGuidance, sourceConflictError } from "./web-entry-mutation";
+import {
+  WebEntryMutation,
+  renameGuidance,
+  sourceConflictError,
+  verifyTreeFile,
+} from "./web-entry-mutation";
 import { WebRecovery, type RecoveryCopy } from "./web-recovery";
 import { WebFileIO } from "./web-file-io";
 import {
@@ -183,15 +188,19 @@ export class WebDocumentSession {
       saveDraft(snapshot.markdown);
       return;
     }
-    if (this.recovery.conflictsWith(target.handle, snapshot.documentGeneration)) {
-      this.recovery.protectSource(target.handle, snapshot);
-      throw sourceConflictError(target.handle.name);
+    const conflict = this.recovery.conflictsWith(target.handle, snapshot.documentGeneration);
+    if (conflict) {
+      this.recovery.protectSource(target.handle, snapshot, undefined, conflict);
+      throw sourceConflictError(target.handle.name, conflict);
     }
     const mutation = this.mutation;
     return this.io.save(
       this.document,
       target,
       async () => !mutation || mutation.allows(target.handle),
+      target.kind === "tree"
+        ? () => verifyTreeFile(target.root, target.path, target.handle)
+        : undefined,
     );
   }
 
