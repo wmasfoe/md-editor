@@ -311,6 +311,32 @@ afterEach(() => {
 });
 
 describe("external conflict review lifecycle", () => {
+  it("binds the disk version to the checkpoint before enqueueing and omits it for Save As", async () => {
+    const begin = vi.spyOn(mocks.document, "beginSave");
+    mocks.outcome = {
+      status: "cancelled",
+      commit: "not-committed",
+      phase: "dialog",
+      reason: "dialog-cancelled",
+    };
+    try {
+      await act(async () => {
+        await saveDocument!(false);
+      });
+      await act(async () => {
+        await saveDocument!(true);
+      });
+      expect(begin).toHaveBeenNthCalledWith(1, {
+        kind: "current-path",
+        path: FILE,
+        expectedVersion: OPENED_VERSION,
+      });
+      expect(begin).toHaveBeenNthCalledWith(2, { kind: "prompt", suggestedPath: FILE });
+    } finally {
+      begin.mockRestore();
+    }
+  });
+
   it("suppresses repeated watcher events while the review is actually open", async () => {
     await notifyExternalWrite();
     expect(openReview()).toMatchObject({ filePath: FILE, reason: "overlapping-edits" });

@@ -88,21 +88,25 @@ export class WebFileIO {
   ) {
     this.sequence++;
     const attempt = this.recovery.begin(target.handle, document.getSnapshot());
-    const execution = executeDocumentSave(document, async (checkpoint) => {
-      const earlier = this.waitForEntry(target.handle);
-      const allowed = await canWrite();
-      if (allowed) await earlier;
-      // 排队期间可能已发现活动源冲突，不能凭入队时的许可打开流。
-      if (!allowed || this.recovery.conflictsWith(target.handle, attempt.generation))
-        return {
-          status: "failed",
-          commit: "not-committed",
-          phase: "validation",
-          errorCode: t("toasts.editorNotReady"),
-        };
-      const verify = this.recovery.beforeWrite(attempt, checkpoint.markdownLf, verifyOriginal);
-      return writeCheckpoint(target, checkpoint.markdownLf, verify);
-    });
+    const execution = executeDocumentSave(
+      document,
+      async (checkpoint) => {
+        const earlier = this.waitForEntry(target.handle);
+        const allowed = await canWrite();
+        if (allowed) await earlier;
+        // 排队期间可能已发现活动源冲突，不能凭入队时的许可打开流。
+        if (!allowed || this.recovery.conflictsWith(target.handle, attempt.generation))
+          return {
+            status: "failed",
+            commit: "not-committed",
+            phase: "validation",
+            errorCode: t("toasts.editorNotReady"),
+          };
+        const verify = this.recovery.beforeWrite(attempt, checkpoint.markdownLf, verifyOriginal);
+        return writeCheckpoint(target, checkpoint.markdownLf, verify);
+      },
+      { kind: "current-path", path: target.path },
+    );
     const done = execution.then(
       ({ outcome, settlement }) => {
         const current = document.getSnapshot();
