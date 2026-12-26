@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { HOST_COMMANDS, type HostCommandActionHandlers } from "@md-editor/app-ui";
+import type { EditorActionHandlers } from "@md-editor/core";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
+
+type DesktopActions = EditorActionHandlers & HostCommandActionHandlers;
 
 /**
  * 桌面运行期的**真实装配**：域内特性 + 宿主特性 + 块操作特性。
@@ -12,10 +15,10 @@ import { runtime } from "../../../src/app/runtime/editor-runtime";
  *    而不是模块里最后发布的那一份。
  */
 describe("desktop host command wiring", () => {
-  it("注册了全部宿主命令", () => {
-    const ids = new Set(runtime.commands.list().map((command) => command.id));
+  it("命令面板中每个宿主命令只注册一次", () => {
+    const ids = runtime.commands.listByPlacement("command-palette").map(({ id }) => id);
     for (const command of HOST_COMMANDS) {
-      expect(ids.has(command.id), `${command.id} 未注册进桌面运行期`).toBe(true);
+      expect(ids.filter((id) => id === command.id)).toEqual([command.id]);
     }
   });
 
@@ -68,7 +71,7 @@ describe("desktop host command wiring", () => {
     const afterDoc = "after";
     let currentDoc = beforeDoc;
     const seen: string[] = [];
-    const makeActions = (): HostCommandActionHandlers => ({
+    const makeActions = (): DesktopActions => ({
       // 真实处理器读的是「当下」的文档与设置，而不是渲染期捕获的那一份
       saveDocument: () => {
         seen.push(currentDoc);
@@ -117,7 +120,7 @@ describe("desktop host command wiring", () => {
     const handler = vi.fn();
     await runtime.commands.dispatch("app.about", {
       document: runtime.document,
-      actions: { openAbout: handler } as HostCommandActionHandlers,
+      actions: { openAbout: handler } as DesktopActions,
     });
     expect(handler).toHaveBeenCalledTimes(1);
 

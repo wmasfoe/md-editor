@@ -134,25 +134,25 @@ describe("command dispatch/list contract", () => {
       keymaps: createKeymapRegistry(),
     });
     const empty = createContext({});
-    expect(await builtin.dispatch("edit.cjkTypography", empty)).toBe(false);
+    expect(await builtin.dispatch("lint.run", empty)).toBe(false);
     expect(builtin.listAvailable(empty, "command-palette").map((c) => c.id)).not.toContain(
-      "edit.cjkTypography",
+      "lint.run",
     );
     expect(
-      await builtin.dispatch("edit.cjkTypography", {
+      await builtin.dispatch("lint.run", {
         ...empty,
-        actions: { openCjkTypography: "not-a-function" as never },
+        actions: { runMarkdownLint: "not-a-function" as never },
       }),
     ).toBe(false);
     expect(
       builtin
-        .listAvailable({ ...empty, actions: { openCjkTypography: () => false } }, "command-palette")
+        .listAvailable({ ...empty, actions: { runMarkdownLint: () => false } }, "command-palette")
         .map((c) => c.id),
-    ).toContain("edit.cjkTypography");
+    ).toContain("lint.run");
     expect(
-      await builtin.dispatch("edit.cjkTypography", {
+      await builtin.dispatch("lint.run", {
         ...empty,
-        actions: { openCjkTypography: () => false },
+        actions: { runMarkdownLint: () => false },
       }),
     ).toBe(false);
   });

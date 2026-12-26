@@ -368,15 +368,8 @@ describe("built-in feature registry", () => {
     features.register(createBuiltInEditorFeature());
     features.activateAll({ commands, keymaps });
 
-    // 域内内置命令清单：宿主自有命令（file.new/open/save、settings.open、app.about、
-    // view.toggleSidebarPrimary、ai.*）与产品插入 UI（表格/MDX/Mermaid）已移交应用层，
-    // core 不再认识这些 id。
+    // 默认特性只负责视图和 Markdown lint，其余域内命令由各自特性注册。
     expect(commands.list().map((command) => command.id)).toEqual([
-      "file.exportHtml",
-      "file.exportPdf",
-      "edit.copyAsHtml",
-      "file.checkLinks",
-      "edit.cjkTypography",
       "view.toggleSource",
       "view.toggleFocusMode",
       "view.toggleTypewriterMode",
@@ -394,6 +387,11 @@ describe("built-in feature registry", () => {
       "file.save",
       "file.saveAs",
       "file.history",
+      "file.exportHtml",
+      "file.exportPdf",
+      "edit.copyAsHtml",
+      "file.checkLinks",
+      "edit.cjkTypography",
       "settings.open",
       "app.about",
       "view.toggleSidebarPrimary",

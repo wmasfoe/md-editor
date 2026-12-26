@@ -19,6 +19,10 @@ import { createRendererTestHarness } from "@md-editor/editor/testing";
 import * as fileSystem from "@md-editor/file-system";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import type * as ExportController from "../../../src/app/controller/export-controller";
+import {
+  exportDocumentAsHtml,
+  exportDocumentAsPdf,
+} from "../../../src/app/controller/export-controller";
 import type * as AppUi from "@md-editor/app-ui";
 
 const mocks = vi.hoisted(() => ({
@@ -158,6 +162,11 @@ async function mount(liveToasts = false): Promise<void> {
   await act(async () => root.render(createElement(Probe, { liveToasts })));
 }
 
+// 宿主动作不属于 core 的 CommandContext 类型，走实际注册表取本次分发的处理器和结果。
+function dispatchHostCommand(id: string) {
+  return runtime.commands.dispatch(id, controller!.getCommandContext());
+}
+
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
@@ -218,12 +227,22 @@ describe("host command handler freshness", () => {
     expect(await actions?.runMarkdownLint?.()).toBe(false);
     expect(await actions?.fixAllMarkdownLint?.()).toBe(false);
     expect(await actions?.clearMarkdownLint?.()).toBe(false);
-    expect(actions?.insertMermaidFlowchart?.()).toBe(false);
-    expect(actions?.insertMermaidSequence?.()).toBe(false);
+    expect(await dispatchHostCommand("insert.mermaid.flowchart")).toBe(false);
+    expect(await dispatchHostCommand("insert.mermaid.sequence")).toBe(false);
     expect(actions?.toggleFocusMode?.()).toBe(false);
     expect(actions?.toggleTypewriterMode?.()).toBe(false);
     expect(await actions?.toggleSourceMode?.()).toBe(false);
-    expect(await actions?.openCjkTypography?.()).toBe(false);
+    expect(await dispatchHostCommand("edit.cjkTypography")).toBe(false);
+  });
+
+  it.each([
+    ["file.exportHtml", exportDocumentAsHtml],
+    ["file.exportPdf", exportDocumentAsPdf],
+  ] as const)("取消 %s 后返回未处理，且不显示成功或失败提示", async (id, exportDocument) => {
+    vi.mocked(exportDocument).mockResolvedValueOnce({ success: false, message: "已取消导出" });
+    expect(await dispatchHostCommand(id)).toBe(false);
+    expect(exportDocument).toHaveBeenCalledOnce();
+    expect(mocks.showToast).not.toHaveBeenCalled();
   });
 
   it("restores the dedicated MDX missing-template notice for empty snippets", async () => {
