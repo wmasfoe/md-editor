@@ -1,4 +1,3 @@
-import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 /**
  * @file types.ts
  * @description `renderer/` 子模块共享的类型契约（渲染器公开接口、视图适配器协议、测试探针）。
@@ -273,8 +272,8 @@ export interface CodeMirrorRenderer {
   /** D-2：切换打字机模式，返回切换后状态 */
   toggleTypewriterMode(): boolean;
   getSelectionSnapshot(): EditorSelectionSnapshot;
-  /** Insert a block at the captured selection, as one undoable edit. */
-  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
+  /** Insert Markdown at the captured selection, as one undoable edit. */
+  insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /** Optional read-only metadata for hosts that guard multi-cursor edits. */
   getSelectionRangeCount?(): number;
   /** Optional read-only caret rect for hosts that position non-blocking overlays. */

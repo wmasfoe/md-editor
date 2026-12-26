@@ -6,8 +6,8 @@ import { markdownRangeIndexField } from "@md-editor/editor/internals";
 import { afterEach, describe, expect, it } from "vitest";
 import { mermaidPlugin } from "../../src/mermaid/index.ts";
 
-const table = { kind: "table", rows: 2, columns: 2 } as const;
-const markdownFragment = { kind: "markdown", markdown: "## Inserted" } as const;
+const table = "|     |     |\n| --- | --- |\n|     |     |";
+const markdownFragment = "## Inserted";
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const dispose of cleanups.splice(0)) dispose();
@@ -151,28 +151,11 @@ describe.each(["source", "wysiwyg"] as const)("real mermaid fence insertion in %
   });
 
   it("allows replacing the whole mermaid fence with markdown or a table", () => {
-    const replacements = [
-      [markdownFragment, "## Inserted"],
-      [{ kind: "table", rows: 1, columns: 2, headers: ["A", "B"] }, "| A | B |\n| --- | --- |"],
-    ] as const satisfies ReadonlyArray<
-      readonly [
-        (
-          | typeof markdownFragment
-          | {
-              readonly kind: "table";
-              readonly rows: number;
-              readonly columns: number;
-              readonly headers: readonly string[];
-            }
-        ),
-        string,
-      ]
-    >;
     for (const [raw, suffix] of [
       ["```mermaid\nflowchart TD\n A-->B\n```", "\n\nAfter"],
       ["```mermaid\nflowchart TD\n A-->B", ""],
     ] as const) {
-      for (const [candidate, expectedBlock] of replacements) {
+      for (const candidate of [markdownFragment, table]) {
         const markdown = `Before\n\n${raw}${suffix}`;
         const context = open(markdown, mode);
         const record = mermaidRecords(context.view)[0]!;
@@ -180,7 +163,7 @@ describe.each(["source", "wysiwyg"] as const)("real mermaid fence insertion in %
         expect(
           context.ports.insertBlock(candidate, context.ports.getSelectionSnapshot()).status,
         ).toBe("applied");
-        const replaced = `Before\n\n${expectedBlock}${suffix}`;
+        const replaced = `Before\n\n${candidate}${suffix}`;
         expect(context.doc.getSnapshot().markdown).toBe(replaced);
         expect(mermaidRecords(context.view)).toHaveLength(0);
         expect(context.ports.undo()).toBe(true);

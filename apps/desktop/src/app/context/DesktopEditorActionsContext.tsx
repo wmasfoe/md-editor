@@ -1,6 +1,6 @@
 import { createContext, use } from "react";
 import type { CommandContext } from "@md-editor/core";
-import type { InsertBlockInput } from "@md-editor/editor";
+import type { PendingBlockInsertion } from "../stores/document-ui-store";
 import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
@@ -21,7 +21,7 @@ export interface DesktopEditorActions {
   readonly openRecentFile: (path: string) => Promise<void>;
   readonly openWysiwygLink: (href: string) => Promise<void>;
   readonly runEditorUpdateAction: () => Promise<void>;
-  readonly insertBlock: (block: InsertBlockInput) => boolean;
+  readonly insertBlock: (request: PendingBlockInsertion, markdown: string) => boolean;
   /**
    * 应用待确认的中文排版计划（对话框「应用」按钮）。
    *

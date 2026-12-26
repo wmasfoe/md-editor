@@ -7,22 +7,6 @@ import {
 } from "../../markdown/line-break-container-prefix.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { isWysiwygChangeAllowed } from "../state/change-protection.ts";
-import { serializeTableRow } from "./table-editing.ts";
-
-export type InsertBlockInput =
-  | {
-      readonly kind: "table";
-      /** Total rows, including the header. */
-      readonly rows: number;
-      readonly columns: number;
-      /** Optional header labels in the host's language. Omitted labels stay blank. */
-      readonly headers?: readonly string[];
-    }
-  | { readonly kind: "markdown"; readonly markdown: string };
-
-const MAX_TABLE_DIMENSION = 100;
-// Match the desktop table template: empty cells keep a three-space placeholder.
-const EMPTY_TABLE_CELL = "   ";
 
 const UNSPLITTABLE_BLOCKS: ReadonlySet<string> = new Set([
   "deferred-code",
@@ -39,42 +23,6 @@ const CONTAINERS: ReadonlySet<string> = new Set([
   "list-item-ordered",
   "list-item-unordered",
 ]);
-
-function renderBlock(block: InsertBlockInput): string | null {
-  if (!block || typeof block !== "object") return null;
-  switch (block.kind) {
-    case "markdown": {
-      if (typeof block.markdown !== "string") return null;
-      const markdown = normalizeLineEndings(block.markdown).replace(/^\n+|\n+$/gu, "");
-      return markdown.trim() ? markdown : null;
-    }
-    case "table": {
-      const { rows, columns, headers } = block;
-      if (
-        ![rows, columns].every(
-          (size) => Number.isInteger(size) && size >= 1 && size <= MAX_TABLE_DIMENSION,
-        ) ||
-        (headers !== undefined &&
-          (!Array.isArray(headers) ||
-            headers.length > columns ||
-            headers.some((label) => typeof label !== "string")))
-      )
-        return null;
-      const serializeRow = (cells: readonly string[]): string =>
-        `| ${cells
-          .map((cell) => (cell === "" ? EMPTY_TABLE_CELL : serializeTableRow([cell], false)))
-          .join(" | ")} |`;
-      const labels = Array.from({ length: columns }, (_, index) =>
-        (headers?.[index] ?? "").replace(/[\r\n]+/gu, " "),
-      );
-      const delimiter = serializeTableRow(Array<string>(columns).fill("---"), true);
-      const body = serializeRow(Array<string>(columns).fill(""));
-      return [serializeRow(labels), delimiter, ...Array<string>(rows - 1).fill(body)].join("\n");
-    }
-    default:
-      return null;
-  }
-}
 
 type BlockPlan =
   | { readonly status: "invalid-block" | "unsupported-position" }
@@ -200,10 +148,12 @@ export function planBlockInsertion(
   state: EditorState,
   from: number,
   to: number,
-  block: InsertBlockInput,
+  fragment: string,
 ): BlockPlan {
-  const body = renderBlock(block);
-  if (body === null) return { status: "invalid-block" };
+  // JavaScript callers can bypass the port type. Only strip boundary newlines:
+  // indentation and trailing spaces can carry Markdown semantics.
+  if (typeof fragment !== "string" || !fragment.trim()) return { status: "invalid-block" };
+  const body = normalizeLineEndings(fragment).replace(/^\n+|\n+$/gu, "");
   const index = state.field(markdownRangeIndexField);
   const { doc } = state;
   const line = doc.lineAt(from);

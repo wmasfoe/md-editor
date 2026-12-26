@@ -18,7 +18,6 @@ import type {
   MarkdownSyntaxPlugin,
 } from "@md-editor/plugin-sdk/syntax";
 import type { SuggestionInput, SuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
-import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 import type {
   EditorSelectionSnapshot,
   SelectionReplacementRequest,
@@ -133,8 +132,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     getSelectionRangeCount: () => (protocol.destroyed ? 0 : readSelectionRangeCount(protocol.view)),
     getSelectionClientRect: () =>
       protocol.destroyed ? null : readSelectionClientRect(protocol.view),
-    insertBlock: (block: InsertBlockInput, snapshot: EditorSelectionSnapshot) =>
-      insertBlock(protocol, block, snapshot),
+    insertBlock: (markdown: string, snapshot: EditorSelectionSnapshot) =>
+      insertBlock(protocol, markdown, snapshot),
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
       applySelectionReplacement(protocol, request),
     planCjkTypography: () => planCjkTypography(protocol),

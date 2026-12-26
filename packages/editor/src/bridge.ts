@@ -1,4 +1,3 @@
-import type { InsertBlockInput } from "./wysiwyg/editing/block-insertion.ts";
 import type { DocumentMetrics } from "./markdown/document-metrics.ts";
 import {
   switchEditorModeSafely,
@@ -116,8 +115,8 @@ export interface CodeMirrorEditorPorts {
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
   ): DocumentMetrics | null;
   getSelectionSnapshot(): EditorSelectionSnapshot;
-  /** Insert a block at the captured selection, as one undoable edit. */
-  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
+  /** Insert Markdown at the captured selection, as one undoable edit. */
+  insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /**
    * Optional read-only metadata for hosts that guard multi-cursor edits.
    * Existing third-party port objects remain valid without implementing it.

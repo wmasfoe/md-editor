@@ -5,6 +5,7 @@ import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
 import { matchesRuntimeKeymap } from "../lib/keyboard";
+import { createTableMarkdown } from "../app/controller/table-markdown";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { mdxComponents, runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
@@ -87,6 +88,8 @@ export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
   const { pendingBlockInsertion, closeBlockInsertion, isHistoryDrawerOpen, closeHistoryDrawer } =
     useDocumentUiStore();
+  const mdxRequest = pendingBlockInsertion?.source === "mdx" ? pendingBlockInsertion : null;
+  const tableRequest = pendingBlockInsertion?.source === "table" ? pendingBlockInsertion : null;
   const { showToast } = useToastStore();
   const {
     dispatchCommand,
@@ -134,19 +137,26 @@ export function DesktopModals() {
 
       {/* MDX 组件插入面板 */}
       <MdxComponentMenu
-        open={pendingBlockInsertion?.kind === "markdown"}
+        open={mdxRequest !== null}
         plugins={mdxComponents.listInsertable()}
-        onClose={closeBlockInsertion}
+        onClose={() => {
+          if (mdxRequest) closeBlockInsertion(mdxRequest);
+        }}
         onInsert={(plugin) =>
-          insertBlock({ kind: "markdown", markdown: plugin.insert?.createSnippet() ?? "" })
+          mdxRequest !== null && insertBlock(mdxRequest, plugin.insert?.createSnippet() ?? "")
         }
       />
 
       {/* 插入表格对话框 */}
       <InsertTableDialog
-        open={pendingBlockInsertion?.kind === "table"}
-        onClose={closeBlockInsertion}
-        onConfirm={(columns, rows) => insertBlock({ kind: "table", columns, rows })}
+        open={tableRequest !== null}
+        onClose={() => {
+          if (tableRequest) closeBlockInsertion(tableRequest);
+        }}
+        onConfirm={(columns, rows) => {
+          const markdown = createTableMarkdown(columns, rows);
+          return tableRequest !== null && markdown !== null && insertBlock(tableRequest, markdown);
+        }}
       />
 
       {/* 本地 MCP 桥：读取审批与替换评审（评审前绝不改文档） */}

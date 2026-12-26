@@ -13,8 +13,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { EditorActionHandlers } from "@md-editor/core";
-import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import { createDocumentState, type EditorActionHandlers } from "@md-editor/core";
+import { createCodeMirrorEditorBridge, type CodeMirrorEditorPorts } from "@md-editor/editor";
+import type { InsertTableDialogProps } from "../../../src/components/InsertTableDialog";
+import type { MdxComponentMenuProps } from "../../../src/components/MdxComponentMenu";
+import { DesktopModals } from "../../../src/components/DesktopModals";
+import { DesktopEditorActionsContext } from "../../../src/app/context/DesktopEditorActionsContext";
 import { createRendererTestHarness } from "@md-editor/editor/testing";
 import * as fileSystem from "@md-editor/file-system";
 import type { RuntimeFileService } from "@md-editor/file-system";
@@ -24,6 +28,26 @@ import {
   exportDocumentAsPdf,
 } from "../../../src/app/controller/export-controller";
 import type * as AppUi from "@md-editor/app-ui";
+
+// Keep the callbacks from each render so we can replay a late confirmation after cancellation.
+let tableDialog: InsertTableDialogProps;
+let mdxMenu: MdxComponentMenuProps;
+vi.mock("../../../src/components/InsertTableDialog", () => ({
+  InsertTableDialog: (props: InsertTableDialogProps) => {
+    tableDialog = props;
+    return null;
+  },
+}));
+vi.mock("../../../src/components/MdxComponentMenu", () => ({
+  MdxComponentMenu: (props: MdxComponentMenuProps) => {
+    mdxMenu = props;
+    return null;
+  },
+}));
+vi.mock("../../../src/components/CommandPalette", () => ({ CommandPalette: () => null }));
+vi.mock("../../../src/components/updates/UpdateNoticeDialog", () => ({
+  UpdateNoticeDialog: () => null,
+}));
 
 const mocks = vi.hoisted(() => ({
   showToast: vi.fn(),
@@ -149,13 +173,20 @@ const fileService = {
   }),
 } as unknown as RuntimeFileService;
 
-function Probe({ liveToasts }: { liveToasts: boolean }) {
+function Probe({ liveToasts = false, dialogs = false }: { liveToasts?: boolean; dialogs?: boolean }) {
   const { toast, showToast } = useToast();
   controller = useDesktopEditorController({
     fileService,
     showToast: liveToasts ? showToast : mocks.showToast,
   });
-  return liveToasts ? createElement(EditorToast, { toast }) : null;
+  if (liveToasts) return createElement(EditorToast, { toast });
+  return dialogs
+    ? createElement(
+        DesktopEditorActionsContext.Provider,
+        { value: controller },
+        createElement(DesktopModals),
+      )
+    : null;
 }
 
 async function mount(liveToasts = false): Promise<void> {
@@ -245,30 +276,6 @@ describe("host command handler freshness", () => {
     expect(mocks.showToast).not.toHaveBeenCalled();
   });
 
-  it("restores the dedicated MDX missing-template notice for empty snippets", async () => {
-    useDocumentUiStore.getState().openBlockInsertion({
-      kind: "markdown",
-      target: {
-        clientId: "test",
-        documentGeneration: 1,
-        contentRevision: 0,
-        from: 0,
-        to: 0,
-        text: "",
-        head: 0,
-        anchor: 0,
-      },
-    });
-    try {
-      expect(controller?.insertBlock({ kind: "markdown", markdown: "   " })).toBe(false);
-      expect(mocks.showToast).toHaveBeenCalledTimes(1);
-      expect(mocks.showToast).toHaveBeenCalledWith("该 MDX 组件没有可插入模板。");
-      expect(useDocumentUiStore.getState().pendingBlockInsertion?.kind).toBe("markdown");
-    } finally {
-      useDocumentUiStore.getState().closeBlockInsertion();
-    }
-  });
-
   it("文档变化后，宿主命令处理器读到新文档（不读渲染期捕获的旧快照）", async () => {
     await act(async () => {
       runtime.document.replaceDocument(
@@ -291,6 +298,115 @@ describe("host command handler freshness", () => {
       await controller?.dispatchCommand("file.exportHtml");
     });
     expect(mocks.exportedMarkdown.at(-1)).toBe("second\n");
+  });
+});
+
+describe("block insertion dialogs", () => {
+  let editor: CodeMirrorEditorPorts;
+  const open = async (id: "table.insert" | "mdx.openComponentMenu") => {
+    await act(async () => {
+      await controller!.dispatchCommand(id);
+    });
+  };
+
+  beforeEach(async () => {
+    // jsdom has no layout engine for CodeMirror measurement frames.
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const doc = createDocumentState({ markdown: "draft" });
+    const parent = document.body.appendChild(document.createElement("div"));
+    const bridge = createCodeMirrorEditorBridge({
+      parent,
+      document: doc,
+      onSyncError() {},
+      onQueuedExternalEditResult() {},
+    });
+    editor = bridge.ports;
+    ports = editor;
+    await act(async () => {
+      root.render(createElement(Probe, { dialogs: true }));
+    });
+    return () => {
+      bridge.destroy();
+      parent.remove();
+      act(() => useDocumentUiStore.setState({ pendingBlockInsertion: null }));
+    };
+  });
+
+  it.each(["table.insert", "mdx.openComponentMenu"] as const)(
+    "discards late confirms and closes after cancelling and reopening %s",
+    async (id) => {
+      const capture = () => {
+        const table = tableDialog;
+        const mdx = mdxMenu;
+        const plugin = mdx.plugins.find((item) => item.component.name === "Callout")!;
+        return id === "table.insert"
+          ? {
+              open: table.open,
+              close: table.onClose,
+              confirm: () => table.onConfirm(2, 2),
+              markdown: "|     |     |\n| --- | --- |\n|     |     |",
+            }
+          : {
+              open: mdx.open,
+              close: mdx.onClose,
+              confirm: () => mdx.onInsert(plugin),
+              markdown: plugin.insert!.createSnippet(),
+            };
+      };
+      await open(id);
+      const old = capture();
+      expect(old.open).toBe(true);
+      await act(async () => old.close());
+      expect(useDocumentUiStore.getState().pendingBlockInsertion).toBeNull();
+      editor.setSelection(0, 5);
+      await open(id);
+      const current = capture();
+      const request = useDocumentUiStore.getState().pendingBlockInsertion!;
+      editor.setSelection(0, 0);
+      act(() => {
+        expect(old.confirm()).toBe(false);
+      });
+      await act(async () => old.close());
+      expect(useDocumentUiStore.getState().pendingBlockInsertion).toBe(request);
+      expect(editor.undo()).toBe(false);
+      act(() => {
+        expect(current.confirm()).toBe(true);
+      });
+      const end = current.markdown.length;
+      expect(editor.getSelectionSnapshot().head).toBe(end);
+      editor.setSelection(0, end);
+      expect(editor.getSelectionSnapshot().text).toBe(current.markdown);
+      expect(editor.undo()).toBe(true);
+      editor.setSelection(0, 5);
+      expect(editor.getSelectionSnapshot().text).toBe("draft");
+      expect(editor.undo()).toBe(false);
+    },
+  );
+
+  it.each(["   ", 42])("keeps the MDX missing-template notice for %j", async (snippet) => {
+    await open("mdx.openComponentMenu");
+    const plugin = mdxMenu.plugins[0]!;
+    expect(
+      mdxMenu.onInsert({
+        ...plugin,
+        insert: { ...plugin.insert!, createSnippet: () => snippet as string },
+      }),
+    ).toBe(false);
+    expect(mocks.showToast).toHaveBeenCalledTimes(1);
+    expect(mocks.showToast).toHaveBeenCalledWith("该 MDX 组件没有可插入模板。");
+    expect(mdxMenu.open).toBe(true);
+    expect(editor.undo()).toBe(false);
+  });
+
+  it("refuses invalid dimensions and stale table targets", async () => {
+    await open("table.insert");
+    expect(tableDialog.open).toBe(true);
+    expect(tableDialog.onConfirm(101, 2)).toBe(false);
+    expect(editor.undo()).toBe(false);
+    expect(editor.insertBlock("changed", editor.getSelectionSnapshot()).status).toBe("applied");
+    expect(tableDialog.onConfirm(2, 2)).toBe(false);
+    expect(mocks.showToast).toHaveBeenCalledWith(t("toasts.blockInsertionStale"));
+    expect(tableDialog.open).toBe(true);
   });
 });
 
