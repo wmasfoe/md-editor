@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { createBuiltInKeymaps, createCommandRegistry, createKeymapRegistry } from "@md-editor/core";
+import {
+  createBuiltInKeymaps,
+  createCommandRegistry,
+  createDocumentState,
+  createKeymapRegistry,
+  type EditorActionHandlers,
+} from "@md-editor/core";
 import {
   HOST_COMMAND_KEYMAPS,
   HOST_COMMANDS,
@@ -15,6 +21,15 @@ const normalizeChord = (key: string) => key.toLowerCase();
 /** 类型守卫用例共用的处理器桩。 */
 const stubHandler = () => undefined;
 
+// 这些命令由宿主自行决定是否提供，不应占用默认键位。
+const DOCUMENT_COMMANDS = [
+  ["file.exportHtml", "exportHtml", "Export as HTML", "文件", "web"],
+  ["file.exportPdf", "exportPdf", "Export as PDF", "文件", "打印"],
+  ["edit.copyAsHtml", "copyAsHtml", "Copy as HTML", "编辑", "富文本"],
+  ["file.checkLinks", "checkLinks", "Check Document Links & Lint", "工具", "链接"],
+  ["edit.cjkTypography", "openCjkTypography", "Normalize CJK Typography", "编辑", "排版"],
+] as const;
+
 /**
  * 期望的 id ↔ 动作对照表。
  *
@@ -29,6 +44,7 @@ const EXPECTED_ID_ACTION_PAIRS: readonly (readonly [string, keyof HostCommandAct
   ["file.save", "saveDocument"],
   ["file.saveAs", "saveDocumentAs"],
   ["file.history", "openDocumentHistory"],
+  ...DOCUMENT_COMMANDS.map(([id, action]) => [id, action] as const),
   ["settings.open", "openSettings"],
   ["app.about", "openAbout"],
   ["view.toggleSidebarPrimary", "toggleSidebarPrimary"],
@@ -45,12 +61,12 @@ function allHostHandlers(
   overrides: Partial<
     Record<keyof HostCommandActionHandlers, () => boolean | void | Promise<boolean | void>>
   > = {},
-): HostCommandActionHandlers {
+): EditorActionHandlers & HostCommandActionHandlers {
   const handlers: Record<string, () => boolean | void | Promise<boolean | void>> = {};
   for (const [, action] of EXPECTED_ID_ACTION_PAIRS) {
     handlers[action] = overrides[action] ?? (() => undefined);
   }
-  return handlers as HostCommandActionHandlers;
+  return handlers;
 }
 
 /** 建一份「已注册」的宿主命令注册表，供多条用例复用。 */
@@ -82,6 +98,11 @@ describe("宿主命令清单", () => {
     );
     expect(unbound.toSorted()).toEqual([
       "app.about",
+      "edit.cjkTypography",
+      "edit.copyAsHtml",
+      "file.checkLinks",
+      "file.exportHtml",
+      "file.exportPdf",
       "file.history",
       "file.openRecent",
       "insert.mermaid.flowchart",
@@ -150,7 +171,7 @@ describe("宿主命令清单", () => {
 });
 
 describe("createHostCommandsFeature", () => {
-  it("注册 16 条命令与 11 条键位，并且都声明了命令面板放置", () => {
+  it("注册完整宿主命令与键位清单，所有命令都声明了命令面板放置", () => {
     const { commands, keymaps } = setupHostCommands();
 
     expect(
@@ -199,7 +220,7 @@ describe("createHostCommandsFeature", () => {
     expect(palette[0].group).toBe("AI");
   });
 
-  it("表驱动：16 个 id 各自只调用自己的处理器一次（id ↔ action 不串线）", async () => {
+  it("表驱动：每个 id 各自只调用自己的处理器一次（id ↔ action 不串线）", async () => {
     const { commands } = setupHostCommands();
     const calls: string[] = [];
     const handlers: Record<string, () => void> = {};
@@ -211,11 +232,49 @@ describe("createHostCommandsFeature", () => {
       calls.length = 0;
       await commands.dispatch(id, {
         document: undefined as never,
-        actions: handlers as HostCommandActionHandlers,
+        actions: handlers,
       });
       expect(calls, `${id} 应恰好触发它自己的处理器`).toEqual([id]);
     }
   });
+
+  it.each(DOCUMENT_COMMANDS)(
+    "%s 只在处理器可用时展示一次，按本次上下文分发并保留未处理结果",
+    async (id, action, title, group, keyword) => {
+      const { commands } = setupHostCommands();
+      const first = createDocumentState({ markdown: "first" });
+      const second = createDocumentState({ markdown: "second" });
+      const seen: string[] = [];
+      const context = (document: typeof first, result: boolean | Promise<boolean>) => ({
+        document,
+        actions: allHostHandlers({
+          [action]: () => {
+            seen.push(document.getSnapshot().markdown);
+            return result;
+          },
+        }),
+      });
+      const initial = context(first, false);
+      const entries = commands.listAvailable(initial, "command-palette").filter((c) => c.id === id);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        title,
+        group,
+        keywords: expect.arrayContaining([keyword]),
+      });
+      expect(await commands.dispatch(id, initial)).toBe(false);
+      expect(await commands.dispatch(id, context(second, Promise.resolve(true)))).toBe(true);
+      expect(await commands.dispatch(id, context(second, Promise.resolve(false)))).toBe(false);
+
+      // 卸载或失效的处理器不能回退到上一次分发的文档。
+      for (const actions of [undefined, { [action]: "invalid" }]) {
+        const inactive = { document: second, actions };
+        expect(commands.listAvailable(inactive, "command-palette")).toEqual([]);
+        expect(await commands.dispatch(id, inactive)).toBe(false);
+      }
+      expect(seen).toEqual(["first", "second", "second"]);
+    },
+  );
 
   it("处理器绑定在**本次** dispatch 的 context 上：两次分发各用各的处理器", async () => {
     const { commands } = setupHostCommands();
@@ -224,13 +283,13 @@ describe("createHostCommandsFeature", () => {
 
     await commands.dispatch("file.save", {
       document: undefined as never,
-      actions: { saveDocument: first } as HostCommandActionHandlers,
+      actions: allHostHandlers({ saveDocument: first }),
     });
     expect(first).toHaveBeenCalledTimes(1);
 
     await commands.dispatch("file.save", {
       document: undefined as never,
-      actions: { saveDocument: second } as HostCommandActionHandlers,
+      actions: allHostHandlers({ saveDocument: second }),
     });
     expect(second).toHaveBeenCalledTimes(1);
     // 旧上下文不得被复用（这正是「模块级最后发布的那一份」会犯的错）
@@ -248,7 +307,7 @@ describe("createHostCommandsFeature", () => {
     expect(
       await commands.dispatch("app.about", {
         ...context,
-        actions: { openAbout: "not a function" } as unknown as HostCommandActionHandlers,
+        actions: allHostHandlers({ openAbout: "not a function" as never }),
       }),
     ).toBe(false);
     expect(commands.listAvailable(context, "command-palette").map((command) => command.id)).toEqual(
