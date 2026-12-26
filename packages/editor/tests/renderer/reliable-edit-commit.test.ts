@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { redo } from "@codemirror/commands";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { redo, redoDepth, undoDepth } from "@codemirror/commands";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { createDocumentState } from "@md-editor/core";
+import { createDocumentState, type EditorMode } from "@md-editor/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createCodeMirrorEditorBridge,
@@ -18,8 +18,9 @@ afterEach(() => {
 function setup(
   markdown = "中文ABC",
   onSettled?: (result: CodeMirrorEditorExternalEditSettlement) => void,
+  mode?: EditorMode,
 ) {
-  const state = createDocumentState({ markdown });
+  const state = createDocumentState({ markdown, mode });
   const parent = document.body.appendChild(document.createElement("div"));
   const accepted = vi.fn();
   const onSyncError = vi.fn();
@@ -78,6 +79,97 @@ function selectionWrite(ports: ReturnType<typeof setup>["ports"], replacement: s
   const target = ports.getSelectionSnapshot();
   return { ...target, originalText: target.text, replacement };
 }
+
+describe.each(["source", "wysiwyg"] as const)("selection replacement in %s", (mode) => {
+  it("rejects writes after the target becomes read-only without changing selection or history", () => {
+    const { ports, state, view } = setup("sample", undefined, mode);
+    view.dispatch({ changes: { from: 6, insert: "!" } });
+    expect(ports.undo()).toBe(true);
+    ports.setSelection(2, 4);
+    const request = { ...selectionWrite(ports, "BLOCK"), highlightInserted: true };
+    expect(request.originalText).toBe("mp");
+    ports.setSelection(5, 1);
+    const lock = new Compartment();
+    view.dispatch({ effects: StateEffect.appendConfig.of(lock.of(EditorState.readOnly.of(true))) });
+    const before = state.getSnapshot();
+    const viewBefore = view.state;
+    const selection = ports.getSelectionSnapshot();
+    expect(redoDepth(viewBefore)).toBe(1);
+
+    for (const replacement of ["BLOCK", ""]) {
+      expect(ports.applySelectionReplacement({ ...request, replacement })).toEqual({
+        status: "rejected",
+      });
+    }
+    expect(state.getSnapshot()).toBe(before);
+    expect(view.state).toBe(viewBefore);
+    expect(view.state.doc.toString()).toBe("sample");
+    expect(ports.getSelectionSnapshot()).toEqual(selection);
+    expect(undoDepth(view.state)).toBe(0);
+    expect(redoDepth(view.state)).toBe(1);
+    expect(view.contentDOM.querySelector("[data-insertion-highlight]")).toBeNull();
+
+    // The same snapshot is still valid after unlocking, even with DOM input disabled.
+    view.dispatch({ effects: lock.reconfigure(EditorView.editable.of(false)) });
+    expect(view.state.facet(EditorView.editable)).toBe(false);
+    expect(ports.applySelectionReplacement(request).status).toBe("applied");
+    expect(state.getSnapshot().markdown).toBe("saBLOCKle");
+    expect(view.contentDOM.querySelector("[data-insertion-highlight]")?.textContent).toBe("BLOCK");
+    expect(ports.undo()).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("sample");
+    expect(ports.undo()).toBe(false);
+  });
+
+  it("keeps an earlier highlight when a new write is rejected", () => {
+    const { ports, view } = setup("Sample", undefined, mode);
+    ports.setSelection(0, 1);
+    expect(
+      ports.applySelectionReplacement({
+        ...selectionWrite(ports, "s"),
+        highlightInserted: true,
+      }).status,
+    ).toBe("applied");
+    ports.setSelection(2, 4);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+    const mark = view.contentDOM.querySelector("[data-insertion-highlight]");
+    expect(mark?.textContent).toBe("s");
+    expect(
+      ports.applySelectionReplacement({
+        ...selectionWrite(ports, "new"),
+        highlightInserted: true,
+      }),
+    ).toEqual({ status: "rejected" });
+    expect(view.contentDOM.querySelector("[data-insertion-highlight]")).toBe(mark);
+    expect(undoDepth(view.state)).toBe(1);
+  });
+
+  it("preserves validation precedence and never queues a replacement during composition", async () => {
+    const { ports, view, state, composition, settlements } = setup("sample", undefined, mode);
+    ports.setSelection(2, 4);
+    const request = selectionWrite(ports, "next");
+    const lock = new Compartment();
+    view.dispatch({ effects: StateEffect.appendConfig.of(lock.of(EditorState.readOnly.of(true))) });
+    const before = state.getSnapshot();
+    expect(ports.applySelectionReplacement({ ...request, replacement: "mp" })).toEqual({
+      status: "noop",
+    });
+    composition("start");
+    expect(ports.applySelectionReplacement({ ...request, originalText: "xx" })).toEqual({
+      status: "stale",
+      reason: "original-text",
+    });
+    expect(ports.applySelectionReplacement(request)).toEqual({ status: "composing" });
+    view.dispatch({ effects: lock.reconfigure([]) });
+    composition("end");
+    // Let the DOM flush and the renderer’s composition-end microtask finish.
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(ports.isComposing()).toBe(false);
+    expect(state.getSnapshot()).toBe(before);
+    expect(view.state.doc.toString()).toBe("sample");
+    expect(undoDepth(view.state)).toBe(0);
+    expect(settlements).toEqual([]);
+  });
+});
 
 describe("confirmed document edits", () => {
   it("rejects reserved selection, typography and suggestion writes before changing view or history", () => {
