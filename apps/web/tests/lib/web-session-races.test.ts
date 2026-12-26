@@ -1,0 +1,434 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createDocumentState } from "@md-editor/core";
+import { WebDocumentSession } from "../../src/lib/web-document-session";
+import { WebFileSystem } from "../../src/lib/web-file-system";
+import { scanDirectory, type FileSystemDirectoryHandleLike } from "../../src/lib/web-directory";
+
+// Each picker and rescan returns fresh wrappers over the same in-memory entries.
+function diskFile(text: string) {
+  return {
+    text,
+    reads: 0,
+    writes: [] as string[],
+    read: null as Promise<void> | null,
+    close: null as Promise<void> | null,
+    entered: Promise.withResolvers<void>(),
+    failure: "" as "" | "denied" | "close" | "unknown",
+    comparison: "normal" as "normal" | "missing" | "throws",
+  };
+}
+type Entry = ReturnType<typeof diskFile>;
+function wrapper(entry: Entry, name: string) {
+  return {
+    entry,
+    name,
+    kind: "file" as const,
+    isSameEntry:
+      entry.comparison === "missing"
+        ? undefined
+        : async (other: { entry: Entry }) => {
+            if (entry.comparison === "throws") throw new Error("comparison unavailable");
+            return other.entry === entry;
+          },
+    async getFile() {
+      const file = new File([entry.text], name);
+      entry.reads++;
+      const read = entry.read;
+      entry.read = null;
+      const readText = file.text.bind(file);
+      file.text = async () => {
+        await read;
+        return readText();
+      };
+      return file;
+    },
+    async createWritable() {
+      const close = entry.close;
+      const failure = entry.failure;
+      entry.close = null;
+      entry.failure = "";
+      if (failure === "denied") throw new Error("denied");
+      let value = "";
+      return {
+        async write(data: string | ArrayBuffer) {
+          value = typeof data === "string" ? data : new TextDecoder().decode(data);
+        },
+        async close() {
+          entry.entered.resolve();
+          await close;
+          if (failure === "close") throw new Error("rejected");
+          entry.text = value;
+          entry.writes.push(value);
+          if (failure === "unknown") throw new Error("lost acknowledgement");
+        },
+      };
+    },
+  };
+}
+
+async function setup() {
+  const a = diskFile("A");
+  const b = diskFile("B");
+  const files = new Map([
+    ["a.md", a],
+    ["b.md", b],
+  ]);
+  const created = diskFile("");
+  const root = {
+    name: "Root",
+    kind: "directory",
+    async *entries() {
+      for (const [name, entry] of files) yield [name, wrapper(entry, name)];
+    },
+    async getFileHandle(name: string, options?: { create?: boolean }) {
+      if (!files.has(name) && options?.create) files.set(name, created);
+      const entry = files.get(name);
+      if (!entry) throw new DOMException(name, "NotFoundError");
+      return wrapper(entry, name);
+    },
+    async removeEntry(name: string) {
+      files.delete(name);
+    },
+  };
+  const fs = new WebFileSystem();
+  fs.commitDirectory(await scanDirectory(root as unknown as FileSystemDirectoryHandleLike));
+  const state = createDocumentState({ markdown: "draft" });
+  const session = new WebDocumentSession(state, fs);
+  const tree = (name = "a.md") => session.open({ kind: "tree", path: "/Root/" + name });
+  const picker = vi.fn();
+  vi.stubGlobal("window", { showOpenFilePicker: picker });
+  const single = (entry = a, name = "a.md") => {
+    picker.mockResolvedValueOnce([wrapper(entry, name)]);
+    return session.open({ kind: "single" });
+  };
+  let sequence = 0;
+  const edit = (value: string) =>
+    state.applyEditorChange(value, { kind: "renderer", clientId: "test", sequence: ++sequence });
+  return { a, b, files, created, state, session, tree, single, edit, root, fs };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it.each(["normal", "throws", "missing"] as const)(
+  "waits for earlier closes across wrappers (%s)",
+  async (comparison) => {
+    const { a, single, session, edit, state } = await setup();
+    a.comparison = comparison;
+    await single();
+    edit("one");
+    const gate = Promise.withResolvers<void>();
+    a.close = gate.promise;
+    const first = session.save();
+    await a.entered.promise;
+    const reopen = single();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect.soft(a.reads).toBe(1);
+    edit("two");
+    const second = session.save();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gate.resolve();
+    await Promise.all([first, second, reopen]);
+    expect(a.writes).toEqual(["one", "two"]);
+    expect(state.getSnapshot()).toMatchObject({ markdown: "two", isDirty: false });
+  },
+);
+
+it("rejects an old snapshot even when the later write has left the queue", async () => {
+  const { a, tree, single, session, edit, state } = await setup();
+  await tree();
+  edit("new");
+  const gate = Promise.withResolvers<void>();
+  a.read = gate.promise;
+  const open = single();
+  await vi.waitFor(() => expect(a.reads).toBe(2));
+  await session.save();
+  gate.resolve();
+  await open;
+  expect(state.getSnapshot()).toMatchObject({ markdown: "new", savedMarkdown: "new" });
+});
+
+it("retains verification after a lost acknowledgement overlaps a reopen", async () => {
+  const { a, tree, single, session, edit, state } = await setup();
+  await tree();
+  edit("new");
+  const gate = Promise.withResolvers<void>();
+  a.close = gate.promise;
+  a.failure = "unknown";
+  const save = session.save().catch((error) => error);
+  await a.entered.promise;
+  const open = single();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  gate.resolve();
+  await Promise.all([save, open]);
+  expect(state.getSnapshot()).toMatchObject({
+    markdown: "new",
+    persistenceStatus: { kind: "verification-required" },
+  });
+});
+
+it.each(["denied", "close", "unknown"] as const)(
+  "recovers a late %s checkpoint only on explicit reopen of the right entry",
+  async (failure) => {
+    const { a, b, tree, single, session, edit, state } = await setup();
+    await tree();
+    edit("keep A");
+    const gate = Promise.withResolvers<void>();
+    a.close = gate.promise;
+    a.failure = failure;
+    const save = session.save().catch((error) => error);
+    await tree("b.md");
+    gate.resolve();
+    expect((await save).message).toContain("a.md");
+    expect(state.getSnapshot()).toMatchObject({ markdown: "B", isDirty: false });
+    await single(b);
+    expect(state.getSnapshot().markdown).toBe("B");
+    await single(a);
+    expect(state.getSnapshot()).toMatchObject({
+      markdown: "keep A",
+      savedMarkdown: a.text,
+      isDirty: failure !== "unknown",
+    });
+    expect(b.writes).toEqual([]);
+    expect(a.writes).toEqual(failure === "unknown" ? ["keep A"] : []);
+  },
+);
+
+it("serializes tree migration with a standalone write and binds future saves to the surviving copy", async () => {
+  const { a, files, created, single, session, edit, state } = await setup();
+  await single();
+  edit("one");
+  const gate = Promise.withResolvers<void>();
+  a.close = gate.promise;
+  const save = session.save();
+  await a.entered.promise;
+  const move = session.rename("/Root/a.md", "c.md");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect.soft(files.has("c.md")).toBe(false);
+  gate.resolve();
+  await Promise.all([save, move]);
+  expect(created.text).toBe("one");
+  expect(files.has("a.md")).toBe(false);
+  expect(state.getSnapshot().filePath).toBe("c.md");
+  edit("two");
+  await session.save();
+  expect(created.writes).toEqual(["one", "two"]);
+});
+
+it.each(["a.md", "b.md"])("never overwrites or removes a rename collision: %s", async (name) => {
+  const { a, b, files, session, tree } = await setup();
+  await tree();
+  await session.rename("/Root/a.md", name).catch(() => {});
+  expect(files.get("a.md")).toBe(a);
+  expect(files.get("b.md")).toBe(b);
+  expect([...a.writes, ...b.writes]).toEqual([]);
+});
+
+it.each(["a.md", "c.md"])("preserves source if %s changes during copy", async (name) => {
+  const { files, created, session, tree } = await setup();
+  await tree();
+  const gate = Promise.withResolvers<void>();
+  created.close = gate.promise;
+  const move = session.rename("/Root/a.md", "c.md").catch(() => {});
+  await created.entered.promise;
+  files.set(name, diskFile("replaced"));
+  gate.resolve();
+  await move;
+  expect(files.has("a.md")).toBe(true);
+  expect(files.get(name)?.text).toBe("replaced");
+});
+
+it("blocks opening source and destination during a copy of an inactive file", async () => {
+  const { b, created, session, tree, single, state } = await setup();
+  await tree();
+  const gate = Promise.withResolvers<void>();
+  created.close = gate.promise;
+  const move = session.rename("/Root/b.md", "c.md");
+  await created.entered.promise;
+  await tree("b.md");
+  await single(created, "c.md");
+  expect.soft(state.getSnapshot().markdown).toBe("A");
+  gate.resolve();
+  await move;
+  expect(created.text).toBe(b.text);
+});
+
+it("refuses to truncate a populated destination that appeared during creation", async () => {
+  const { created, files, session, tree } = await setup();
+  await tree();
+  created.text = "not empty";
+  await session.rename("/Root/a.md", "c.md").catch(() => {});
+  expect(created.text).toBe("not empty");
+  expect(files.has("a.md")).toBe(true);
+});
+
+it("preserves a source modified in place while the copy closes", async () => {
+  const { a, created, files, session, tree } = await setup();
+  await tree();
+  const gate = Promise.withResolvers<void>();
+  created.close = gate.promise;
+  const move = session.rename("/Root/a.md", "c.md").catch(() => {});
+  await created.entered.promise;
+  a.text = "external change";
+  gate.resolve();
+  await move;
+  expect(files.get("a.md")?.text).toBe("external change");
+});
+
+async function nested() {
+  const { a, b, session, state, tree, edit, fs, single } = await setup();
+  let child = a;
+  let removed = false;
+  const folder = {
+    name: "sub",
+    kind: "directory",
+    async *entries() {
+      yield ["a.md", wrapper(child, "a.md")];
+    },
+    async move(name: string) {
+      this.name = name;
+    },
+  };
+  const root = {
+    kind: "directory",
+    name: "Root",
+    async *entries() {
+      if (!removed) yield [folder.name, folder];
+    },
+    async removeEntry() {
+      removed = true;
+    },
+  };
+  fs.commitDirectory(await scanDirectory(root as unknown as FileSystemDirectoryHandleLike));
+  await tree("sub/a.md");
+  edit("in editor");
+  return {
+    a,
+    b,
+    session,
+    state,
+    tree,
+    fs,
+    single,
+    folder,
+    replace: () => {
+      child = b;
+    },
+    edit,
+    removed: () => removed,
+  };
+}
+
+it("keeps a dirty editor when an unrefreshed child was replaced before deletion", async () => {
+  const { replace, state, session } = await nested();
+  replace();
+  await session.delete("/Root/sub").catch(() => {});
+  expect(state.getSnapshot()).toMatchObject({ markdown: "in editor", isDirty: true });
+});
+
+it("deletes a refreshed replacement without clearing the unrelated editor", async () => {
+  const { replace, state, fs, session, removed } = await nested();
+  replace();
+  await fs.refreshDirectory();
+  await session.delete("/Root/sub");
+  expect(removed()).toBe(true);
+  expect(state.getSnapshot()).toMatchObject({ markdown: "in editor", isDirty: true });
+});
+
+it.each([false, true])(
+  "resolves the moved child and blocks an unverified replacement (%s)",
+  async (replaced) => {
+    const { a, b, session, state, folder, replace } = await nested();
+    if (replaced)
+      folder.move = async (name: string) => {
+        folder.name = name;
+        replace();
+      };
+    await session.rename("/Root/sub", "new").catch(() => {});
+    await session.save().catch(() => {});
+    expect(state.getSnapshot()).toMatchObject({ filePath: "/Root/new/a.md", isDirty: replaced });
+    expect(a.writes).toEqual(replaced ? [] : ["in editor"]);
+    expect(b.writes).toEqual([]);
+  },
+);
+
+it("blocks a standalone child save and reopen during a recursive delete", async () => {
+  const { a, session, single, fs, state } = await nested();
+  await single(a);
+  const gate = Promise.withResolvers<void>(),
+    started = Promise.withResolvers<void>();
+  fs.getDirectory()!.root.removeEntry = async () => {
+    started.resolve();
+    await gate.promise;
+  };
+  const remove = session.delete("/Root/sub");
+  await started.promise;
+  await session.save().catch(() => {});
+  expect(await single(a)).toBe(false);
+  gate.resolve();
+  await remove;
+  expect(a.writes).toEqual([]);
+  expect(state.getSnapshot().filePath).toBeNull();
+});
+
+it("protects standalone children that are absent from the rendered Markdown tree", async () => {
+  const { a, session, single, fs, state, folder, edit } = await nested();
+  folder.entries = async function* () {
+    yield ["note.txt", wrapper(a, "note.txt")];
+  };
+  Object.assign(folder, {
+    resolve: async (handle: { entry: Entry }) => (handle.entry === a ? ["note.txt"] : null),
+  });
+  await fs.refreshDirectory();
+  await single(a, "note.txt");
+  edit("unsaved");
+  const gate = Promise.withResolvers<void>(),
+    started = Promise.withResolvers<void>();
+  fs.getDirectory()!.root.removeEntry = async () => {
+    started.resolve();
+    await gate.promise;
+  };
+  const remove = session.delete("/Root/sub");
+  await started.promise;
+  await session.save().catch(() => {});
+  gate.resolve();
+  await remove;
+  expect(a.writes).toEqual([]);
+  expect(state.getSnapshot().filePath).toBeNull();
+});
+
+it("does not finish a pending copy by deleting the source after a document switch", async () => {
+  const { files, created, session, tree, state } = await setup();
+  await tree();
+  const gate = Promise.withResolvers<void>();
+  created.close = gate.promise;
+  const move = session.rename("/Root/a.md", "c.md").catch(() => {});
+  await created.entered.promise;
+  await tree("b.md");
+  gate.resolve();
+  await move;
+  expect(files.has("a.md")).toBe(true);
+  expect(state.getSnapshot()).toMatchObject({ markdown: "B", filePath: "/Root/b.md" });
+});
+
+it("keeps an established standalone alias locked when moving the parent makes comparisons stale", async () => {
+  const { a, session, state, folder, edit } = await nested();
+  const alias = wrapper(a, "a.md");
+  vi.stubGlobal("window", { showOpenFilePicker: async () => [alias] });
+  await session.open({ kind: "single" });
+  edit("dirty");
+  const gate = Promise.withResolvers<void>(),
+    started = Promise.withResolvers<void>();
+  folder.move = async (name) => {
+    folder.name = name;
+    alias.isSameEntry = async () => false;
+    started.resolve();
+    await gate.promise;
+  };
+  const move = session.rename("/Root/sub", "new");
+  await started.promise;
+  await session.save().catch(() => {});
+  gate.resolve();
+  await move;
+  expect(a.writes).toEqual([]);
+  expect(state.getSnapshot().isDirty).toBe(true);
+});

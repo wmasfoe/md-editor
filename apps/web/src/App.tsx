@@ -322,16 +322,12 @@ function MainWebEditorApp({
   const handleDeleteItem = useCallback(
     async (node: MarkdownFileTreeNode) => {
       try {
-        const current = session.beginChoice();
-        await webFileSystem.deleteItem(node.path);
-        if (current() && session.ownsTreePath(node.path)) {
-          handleNewDraft();
-        }
+        if (await session.delete(node.path)) setOpenedAsset(null);
       } catch (err: unknown) {
         showToast(t("fileTree.errors.deleteFailed", { error: getErrorMessage(err) }));
       }
     },
-    [session, handleNewDraft, showToast, t],
+    [session, showToast, t],
   );
 
   // 导出 Markdown 文件

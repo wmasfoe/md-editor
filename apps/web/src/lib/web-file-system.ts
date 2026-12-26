@@ -35,6 +35,11 @@ export type FileTarget =
   | { kind: "single"; path: string; handle: FileSystemFileHandleLike }
   | { kind: "import"; path: string; handle: null };
 
+export async function readHandle(handle: FileSystemFileHandleLike) {
+  const file = await handle.getFile();
+  return { name: file.name, content: await file.text() };
+}
+
 export interface OpenedFile {
   target: FileTarget;
   content: string;
@@ -452,14 +457,13 @@ export class WebFileSystem {
   }
 
   /** 路径只用于在指定的树快照中定位。保存时必须使用此次读取的句柄。 */
-  public async readFile(path: string, directory = this.directory): Promise<OpenedFile> {
+  public treeTarget(
+    path: string,
+    directory = this.directory,
+  ): Extract<FileTarget, { kind: "tree" }> {
     const handle = directory?.files.get(path);
     if (!directory || !handle) throw new Error(`File not found in opened workspace: ${path}`);
-    const file = await handle.getFile();
-    return {
-      target: { kind: "tree", path, root: directory.root, handle },
-      content: await file.text(),
-    };
+    return { kind: "tree", path, root: directory.root, handle };
   }
 
   public getDirectory(): DirectorySnapshot | null {
@@ -505,73 +509,6 @@ export class WebFileSystem {
 
     if (this.directory?.root === directory.root) await this.refreshDirectory();
     return newPath;
-  }
-
-  /**
-   * 重命名文件或目录。
-   */
-  public async renameItem(path: string, newName: string) {
-    const directory = this.directory;
-    if (!directory) throw new Error("No directory handle open");
-    const lastSlash = path.lastIndexOf("/");
-    const parentPath = lastSlash >= 0 ? path.slice(0, lastSlash) : "";
-    const parentHandle = directory.directories.get(parentPath);
-    if (!parentHandle) {
-      throw new Error(`Parent directory not found for: ${path}`);
-    }
-
-    const cleanNewName = newName.trim();
-    const newPath = `${parentPath}/${cleanNewName}`;
-
-    let fileHandle = directory.files.get(path);
-    if (fileHandle) {
-      // Chromium 111+ 支持 move API
-      if (typeof fileHandle.move === "function") {
-        await fileHandle.move(cleanNewName);
-      } else {
-        const oldFile = await fileHandle.getFile();
-        const content = await oldFile.arrayBuffer();
-        const newFileHandle = await parentHandle.getFileHandle(cleanNewName, { create: true });
-        const writable = await newFileHandle.createWritable();
-        await writable.write(content);
-        await writable.close();
-        const oldName = path.slice(lastSlash + 1);
-        await parentHandle.removeEntry(oldName);
-        fileHandle = newFileHandle;
-      }
-    } else {
-      const dirHandle = directory.directories.get(path);
-      if (!dirHandle) {
-        throw new Error(`Item not found for renaming: ${path}`);
-      }
-      if (typeof dirHandle.move === "function") {
-        await dirHandle.move(cleanNewName);
-      } else {
-        throw new Error(t("web.unsupportedDirRename"));
-      }
-    }
-
-    return { path: newPath, handle: fileHandle };
-  }
-
-  /**
-   * 删除文件或目录。
-   */
-  public async deleteItem(path: string): Promise<void> {
-    const directory = this.directory;
-    if (!directory) throw new Error("No directory handle open");
-    const lastSlash = path.lastIndexOf("/");
-    const parentPath = lastSlash >= 0 ? path.slice(0, lastSlash) : "";
-    const parentHandle = directory.directories.get(parentPath);
-    if (!parentHandle) {
-      throw new Error(`Parent directory not found for: ${path}`);
-    }
-
-    const name = path.slice(lastSlash + 1);
-    const isDir = directory.directories.has(path);
-
-    await parentHandle.removeEntry(name, { recursive: isDir });
-    if (this.directory?.root === directory.root) await this.refreshDirectory();
   }
 
   /**
@@ -648,7 +585,11 @@ export class WebFileSystem {
   /**
    * 独立打开单个本地 Markdown 文件的便捷方法。
    */
-  public async openSingleFile(): Promise<OpenedFile | null> {
+  public async openSingleFile(
+    read: (
+      handle: FileSystemFileHandleLike,
+    ) => Promise<{ name: string; content: string } | null> = readHandle,
+  ): Promise<OpenedFile | null> {
     const win = window as WindowWithFileSystemAccess;
     if (win.showOpenFilePicker) {
       try {
@@ -668,9 +609,10 @@ export class WebFileSystem {
         if (!handle) {
           return null;
         }
-        const file = await handle.getFile();
-        const content = await file.text();
-        return { target: { kind: "single", path: file.name, handle }, content };
+        const file = await read(handle);
+        return (
+          file && { target: { kind: "single", path: file.name, handle }, content: file.content }
+        );
       } catch (err: unknown) {
         if (err instanceof Error && err.name === "AbortError") {
           return null;

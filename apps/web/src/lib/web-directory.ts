@@ -21,6 +21,7 @@ export interface FileSystemFileHandleLike extends FileSystemHandleLike {
 
 export interface FileSystemDirectoryHandleLike extends FileSystemHandleLike {
   readonly kind: "directory";
+  resolve?(handle: FileSystemHandleLike): Promise<string[] | null>;
   entries(): AsyncIterable<[string, FileSystemHandleLike]>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<FileSystemFileHandleLike>;
   getDirectoryHandle(
