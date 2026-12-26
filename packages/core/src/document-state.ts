@@ -12,6 +12,7 @@
 
 import { normalizeLineEndings, type Markdown } from "@md-editor/shared";
 import { freezeSaveDestination } from "./save-destination.ts";
+import { captureSaveOutcome } from "./save-outcome.ts";
 import {
   externalEditReservationBrand,
   type DocumentListenerErrorContext,
@@ -137,7 +138,7 @@ export function createDocumentState(
   const transitionListeners = new Set<(event: DocumentStateEvent) => void>();
   const snapshotListeners = new Set<() => void>();
   // 弱键只验证本实例签发的对象和重复结算。阻塞次序由在途序号决定，不依赖 GC。
-  const saveStates = new WeakMap<DocumentSaveCheckpoint, "pending" | "settled">();
+  const saveStates = new WeakMap<DocumentSaveCheckpoint, "pending" | "capturing" | "settled">();
   const pendingSaveSequences = new Set<number>();
   // 已成功的候选中只有最高序号可能获胜，后续失败不会让较旧的成功越过它。
   let deferredSave: SaveCandidate | null = null;
@@ -607,7 +608,7 @@ export function createDocumentState(
       pendingSaveSequences.add(checkpoint.sequence);
       return checkpoint;
     },
-    settleSave(checkpoint, outcome) {
+    settleSave(checkpoint, hostOutcome) {
       const blocked = blockedMutation();
       if (blocked) {
         return blocked;
@@ -618,30 +619,37 @@ export function createDocumentState(
           "Save checkpoint does not belong to this document state.",
         );
       }
-      if (status === "settled") {
-        return { status: "duplicate" };
-      }
-      saveStates.set(checkpoint, "settled");
-
+      if (status !== "pending") return { status: "duplicate" };
       if (checkpoint.documentGeneration !== currentSnapshot.documentGeneration) {
+        saveStates.set(checkpoint, "settled");
         return { status: "stale-generation" };
       }
 
-      pendingSaveSequences.delete(checkpoint.sequence);
+      // 读取宿主字段时只锁住同一检查点，保留它对较早请求的阻塞作用。
+      saveStates.set(checkpoint, "capturing");
+      const outcome = captureSaveOutcome(checkpoint, hostOutcome);
+      if (saveStates.get(checkpoint) !== "capturing") return { status: "duplicate" };
+      if (checkpoint.documentGeneration !== currentSnapshot.documentGeneration) {
+        saveStates.set(checkpoint, "settled");
+        return { status: "stale-generation" };
+      }
+      const busy = blockedMutation();
+      if (busy) {
+        saveStates.set(checkpoint, "pending");
+        return busy;
+      }
 
-      // 宿主路径可能是 getter，读取期间更晚的保存也可能结算，必须在读取后比较序号。
-      const { status: outcomeStatus } = outcome;
-      const candidate =
-        outcomeStatus === "succeeded" ? { checkpoint, filePath: outcome.filePath } : null;
+      saveStates.set(checkpoint, "settled");
+      pendingSaveSequences.delete(checkpoint.sequence);
       const barrier = Math.max(authoritativeSaveSequence, verificationBarrierSequence ?? 0);
       if (
-        (outcomeStatus === "indeterminate" || candidate !== null) &&
+        (outcome.status === "indeterminate" || outcome.status === "succeeded") &&
         checkpoint.sequence <= barrier
       ) {
         return { status: "superseded", authoritativeSequence: barrier };
       }
 
-      if (outcomeStatus === "indeterminate") {
+      if (outcome.status === "indeterminate") {
         verificationBarrierSequence = checkpoint.sequence;
         // 迟到的未知结果只淘汰它之前的成功，更晚的候选仍可解除验证保护。
         if (deferredSave && deferredSave.checkpoint.sequence < checkpoint.sequence) {
@@ -667,7 +675,8 @@ export function createDocumentState(
         return { status: "verification-required", checkpointId: checkpoint.id };
       }
 
-      if (candidate) {
+      if (outcome.status === "succeeded") {
+        const candidate = { checkpoint, filePath: outcome.filePath };
         const blockingSequence = highestPendingSequenceAfter(checkpoint.sequence);
         if (blockingSequence !== null) {
           if (!deferredSave || checkpoint.sequence > deferredSave.checkpoint.sequence) {

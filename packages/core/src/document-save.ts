@@ -1,4 +1,5 @@
 import { freezeSaveDestination } from "./save-destination.ts";
+import { settleExecution, uncertainSaveOutcome } from "./save-outcome.ts";
 import type { DocumentState } from "./types/document.ts";
 import type { DocumentSnapshot } from "./types/snapshot.ts";
 import type {
@@ -44,19 +45,10 @@ export async function executeDocumentSave(
     // Invoke before the first await: native adapters must synchronously acquire their FIFO slot.
     outcome = await save(checkpoint);
   } catch (error) {
-    // An unclassified transport exception cannot prove that the write did not commit.
-    outcome = {
-      status: "indeterminate",
-      commit: "unknown",
-      verificationRequired: true,
-      ...(checkpoint.destination.kind === "current-path"
-        ? { candidatePath: checkpoint.destination.path }
-        : {}),
-      errorCode: error instanceof Error ? error.message : String(error),
-    };
+    outcome = uncertainSaveOutcome(checkpoint, error);
   }
-  const settlement = document.settleSave(checkpoint, outcome);
-  return Object.freeze({ checkpoint, previousPath, outcome, settlement });
+  const result = settleExecution(document, checkpoint, outcome);
+  return Object.freeze({ checkpoint, previousPath, ...result });
 }
 
 export function isDiscardProtectionRequired(snapshot: DocumentSnapshot): boolean {
