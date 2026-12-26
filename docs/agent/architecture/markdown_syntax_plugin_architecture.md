@@ -190,7 +190,7 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
 - **键盘归属**：`Escape` **只关浮层**（document 捕获相 + `preventDefault`）；`Mod+K` **互斥**——先关浮层且不消费事件，让桌面命令面板（window 冒泡相、不检查 `defaultPrevented`）照常打开（命令面板 `z-[70]` 低于浮层 `1000`，因此“面板盖在浮层上”不可能成立）。
   - **防腐约束（除文件隐式契约）**：桌面命令面板的 `Mod+K` 处理器**不得新增 `defaultPrevented` 早退**，否则互斥语义在非本平台键上会出现“面板不开、浮层也关了”的噪声。
   - **已知偏差（已登记）**：浮层不做平台判定，同时接受 Meta 与 Ctrl——非本平台键会“关浮层但不打开面板”，属无害噪声；宁可保持跨平台宽松，也不引入平台检测这一新的注入面。
-- **模态诚实化（本仓第二套模态）**：浮层打开时把应用根置 `inert`（`media-viewer/browser.ts` 的 `inertBackground`），否则 Tab 会回到编辑器、随后键入会修改“被模态盖住”的文档——而浮层却声称 `aria-modal`。本仓 `inert` 先例：`CodeMirrorEditor.tsx` / `AppSidebar.tsx`。**新增第二套模态前先读本节。**
+- **嵌套模态与回焦**由 `media-viewer/modal.ts` 管理。Tab 和 Shift+Tab 跳过无法聚焦的控件，无可用控件时回到查看器本身。正常关闭顶层查看器时优先回到打开它的控件，最后一层可用 `restoreFocus` 指定回焦。销毁部件时调用 `closeMediaViewerFor(host)`，跳过回焦。若焦点丢失，剩余查看器可在下一次 Tab、Shift+Tab 或 Escape 时恢复处理，位于上方的宿主原生对话框优先。
 - **浮层控件的可键盘达性 vs 文档内控件约定（不得混淆）**：
   - 浮层是**宿主级 UI**：挂在 `document.body` 上、不在 `.cm-content` 内，因此**不适用**“文档内可聚焦控件必须 `tabIndex=-1`”的约定（那个约定是为了不让文档内容参与浏览器 Tab 链）；
   - 恰恰相反：一个声称 `aria-modal="true"` 的 dialog 内**必须有可 Tab 达的控件**（关闭 / 编辑源码），否则键盘用户无法抵达入口，`aria-modal` 就只是断言而非事实；

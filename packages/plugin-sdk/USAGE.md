@@ -186,8 +186,11 @@ and `closeMediaViewerFor`. Pass the widget element as `host` and its `ownerDocum
 while `false` lets the browser choose the initial focus inside it. Pass `backgroundRoot` to
 select the inert container explicitly. Otherwise the viewer follows the widget's ancestors
 to the direct child of the body. It preserves pre-existing inert attributes. Reopening on
-the same host replaces the previous viewer. Use `restoreFocus` to return to the editor
-on dismissal. Supply localized viewer labels through the host's `translateEditorMessage`.
+the same host replaces the previous viewer. A nested viewer tries to return focus to its
+opener. Use `restoreFocus` to return to the editor on final dismissal. When destroying
+a widget, call `ports.closeMediaViewerFor?.(host)` to skip focus restoration.
+A covering native dialog keeps keyboard priority over any surviving viewer.
+Supply localized viewer labels through the host's `translateEditorMessage`.
 
 ## Callout helpers
 

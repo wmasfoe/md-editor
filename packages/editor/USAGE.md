@@ -190,8 +190,16 @@ document. In `MediaViewerOpenOptions`, `takeFocus: true` focuses the dialog itse
 With `false`, the browser chooses initial focus inside the modal. Background editors stay
 unavailable in both cases. The viewer marks `backgroundRoot` inert when supplied, otherwise
 it follows `host` up to the direct child of `document.body`. It preserves existing inert state
-and releases a shared lock when the last viewer closes. Escape closes the top viewer and
-returns focus to the previous viewer or, on final dismissal, to `restoreFocus` or the opener.
+and releases a shared lock when the last viewer closes.
+
+Tab and Shift+Tab cycle through available controls, falling back to the dialog when none
+can take focus. Escape dismisses the active viewer. A nested viewer returns focus to its
+opener when possible, including a control in a host dialog. On final dismissal the viewer
+calls `restoreFocus` if supplied, otherwise it tries the opener.
+
+When removing a widget, call `closeMediaViewerFor(host)` on the default host ports.
+Teardown skips focus restoration. If focus is lost, the surviving viewer can resume on
+Tab, Shift+Tab or Escape once any covering native dialog has closed.
 
 ### Turn on Markdown lint
 
@@ -260,9 +268,15 @@ inline badges). The library only falls back to English defaults when a host omit
 
 For replacements, the original passage gets a neutral accessible name from
 `translateEditorMessage("editor.suggestion.originalTextAria", "Original text suggested for replacement")`.
-The plugin host translator takes precedence when supplied. Keep the translator connected to
-your current locale and call `ports.setLanguage(language)` after switching languages, or update
-the React `language` prop. The label refreshes without replacing the queue or accepting the suggestion.
+In React, change `language` when switching locales. The editor reads the latest
+`syntaxPluginHostPorts.translateEditorMessage` or, if absent, the top-level
+`translateEditorMessage` prop. Without either translator it uses the English label.
+You can replace the translator in the same render as the language change.
+
+For the non-React bridge, keep the translator connected to the current locale and call
+`ports.setLanguage(language)` with the new language. If you supply custom
+`syntaxPluginHostPorts`, put the translator on those ports. Changing the language refreshes
+the label even in read-only mode and preserves the selection and suggestion queue.
 No additional field is required in `suggestionLabels`.
 
 ### Replace a captured selection or submit an external edit
