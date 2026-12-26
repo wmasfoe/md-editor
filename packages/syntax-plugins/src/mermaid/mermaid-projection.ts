@@ -154,10 +154,10 @@ export class MermaidBlockWidget extends WidgetType {
     const doc = view.dom.ownerDocument;
     // 宿主端口：由渲染器经 facet 注入（见 @md-editor/plugin-sdk/syntax 的 SyntaxPluginHostPorts）。
     // 插件不 import 任何宿主实现；宿主未提供时优雅降级（不显示「放大」入口）。
-    const hostPorts: SyntaxPluginHostPorts = view.state.facet(syntaxPluginHostPortsFacet);
+    const readHostPorts = (): SyntaxPluginHostPorts => view.state.facet(syntaxPluginHostPortsFacet);
+    const hostPorts = readHostPorts();
     const text = (key: string, fallback: string): string =>
-      hostPorts.translateEditorMessage?.(`editor.mermaid.${key}`, fallback) ?? fallback;
-    const openMediaViewer = hostPorts.openMediaViewer;
+      readHostPorts().translateEditorMessage?.(`editor.mermaid.${key}`, fallback) ?? fallback;
     // 外层包装承载悬浮工具栏：滚动层有 overflow-x:auto，绝对定位的工具栏若放在层内会被裁剪
     const wrapper = doc.createElement("div");
     wrapper.className = "cm-md-mermaid-block";
@@ -310,10 +310,11 @@ export class MermaidBlockWidget extends WidgetType {
      */
     const openViewer = (): void => {
       const svg = renderedSvgByDom.get(container);
-      if (!svg || !openMediaViewer) {
+      if (!svg) {
         return;
       }
-      openMediaViewer({
+      // CodeMirror can reuse this DOM after reconfiguring the host ports.
+      readHostPorts().openMediaViewer?.({
         document: doc,
         host: wrapper,
         content: { kind: "svg", svg, label: text("diagramLabel", "Mermaid 图表") },
@@ -358,7 +359,7 @@ export class MermaidBlockWidget extends WidgetType {
 
     if (canEditFence) {
       void mermaidGraphicalEditor
-        .inspect(this.code, hostPorts.translateEditorMessage)
+        .inspect(this.code, hostPorts.translateEditorMessage?.bind(hostPorts))
         .then((result) => {
           // CodeMirror may create widget DOM before inserting it into the live view.
           // The detached button still belongs to this widget; updating it here avoids
