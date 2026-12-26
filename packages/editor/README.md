@@ -14,6 +14,10 @@ Here the document is always the plain Markdown string. WYSIWYG mode adds decorat
 - **Markers hide away from the cursor.** `##`, `**`, `>` and similar markers are hidden with `Decoration.replace` and shown again when the cursor reaches them.
 - **The text is never rewritten.** What you see is a projection of the source, and what is saved is the source.
 
+When CodeMirror marks a document read-only, the editor rechecks that state on confirmation.
+[Read-only edits](./USAGE.md#handle-read-only-edits) explains which operations return
+`rejected`, how suggestions and graphical drafts are retained, and which navigation keys remain available.
+
 ## What WYSIWYG mode renders
 
 - **Headings** with a fold toggle, **blockquotes and callouts**, **lists** and **task lists**. Clicking a task checkbox toggles `[ ]` and `[x]` in the text.

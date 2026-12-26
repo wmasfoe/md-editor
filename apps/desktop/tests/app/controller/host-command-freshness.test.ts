@@ -173,7 +173,13 @@ const fileService = {
   }),
 } as unknown as RuntimeFileService;
 
-function Probe({ liveToasts = false, dialogs = false }: { liveToasts?: boolean; dialogs?: boolean }) {
+function Probe({
+  liveToasts = false,
+  dialogs = false,
+}: {
+  liveToasts?: boolean;
+  dialogs?: boolean;
+}) {
   const { toast, showToast } = useToast();
   controller = useDesktopEditorController({
     fileService,
