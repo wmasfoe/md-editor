@@ -4,9 +4,10 @@ The Inkpoint Web Playground: the editor running in a browser, with nothing to in
 
 ## How it stores things
 
-- **Folders and files.** In browsers that support the File System Access API (Chrome, Edge and other Chromium browsers), "Open folder" gives the page a handle to a real folder. The playground reads the folder as a tree and creates, renames, deletes and saves files in it directly. Pasted images are written into the folder. In other browsers the folder picker is unavailable and shows an error. Single files open through the same API when it exists.
-- **Draft.** The document you are editing is also saved to `localStorage` under `md-editor:web:draft`, so reloading the page keeps it. Settings and AI configuration use `localStorage` too.
-- **Download.** Any document can be downloaded as a `.md` file or copied to the clipboard.
+- **Folder files.** In browsers that support the File System Access API, "Open Local Folder" lets you create, rename, delete and save files directly in the selected folder. Pasted images are written there too. Other browsers cannot open a folder.
+- **Single files.** If you open a file with the browser's file picker and grant write access, Save (Ctrl+S or Cmd+S) writes back to that exact file, even if the open folder contains a file with the same name. For both folder and single files, the modified marker clears only after the browser confirms the write. Later edits and changes to another document stay marked. If you cancel, deny access or the write fails, your changes stay marked.
+- **Browser drafts.** Edits to an untitled draft are saved automatically in `localStorage` under `md-editor:web:draft`. If your browser imports a file without a file handle, Save stores a local draft and leaves the original file and modified marker untouched. Settings and AI configuration also use `localStorage`.
+- **Export.** "Export Markdown" downloads a separate `.md` copy and leaves the modified marker unchanged. You can also copy Markdown to the clipboard.
 
 The first time a page opens with no saved draft it shows a showcase document, in the current interface language (`src/presets/showcase.ts`).
 

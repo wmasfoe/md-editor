@@ -147,7 +147,7 @@ export class WebDocumentSession {
   public newDraft(markdown: string, commandId: string): boolean {
     this.choice++;
     const result = this.document.replaceDocument(
-      { markdown, savedMarkdown: markdown, filePath: null },
+      { markdown, savedMarkdown: markdown, filePath: null, replaceIntent: "different" },
       { kind: "command", commandId },
     );
     if (result.status !== "applied") return false;

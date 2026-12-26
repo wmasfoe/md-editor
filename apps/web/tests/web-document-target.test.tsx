@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DocumentState } from "@md-editor/core";
 import type { WebSidebarProps } from "../src/components/WebSidebar";
 import type { WebEditorProps } from "../src/components/WebEditor";
+import type { WebSettingsDialogProps } from "../src/components/WebSettingsDialog";
 
 const picker = vi.hoisted(() => {
   const folder = vi.fn();
@@ -15,6 +16,7 @@ const picker = vi.hoisted(() => {
 
 let state: DocumentState;
 let sidebar: WebSidebarProps;
+let settings: WebSettingsDialogProps;
 let root: Root;
 
 // Keep App, keyboard dispatch, core and the actual Web adapter together. Only
@@ -31,7 +33,12 @@ vi.mock("../src/components/WebSidebar", () => ({
     return null;
   },
 }));
-vi.mock("../src/components/WebSettingsDialog", () => ({ WebSettingsDialog: () => null }));
+vi.mock("../src/components/WebSettingsDialog", () => ({
+  WebSettingsDialog: (props: WebSettingsDialogProps) => {
+    settings = props;
+    return null;
+  },
+}));
 import { App } from "../src/App";
 import { webFileSystem } from "../src/lib/web-file-system";
 import { loadSavedDraft, saveDraft } from "../src/lib/web-settings";
@@ -129,6 +136,7 @@ it.each(["busy", "rejected"])(
     await openFile(file("other", "other.md"));
     expect.soft(sidebar.activeFilePath).toBe(before.filePath);
     await act(async () => sidebar.onNewDraft());
+    await act(async () => settings.onReset!());
     expect.soft(loadSavedDraft()).toBe("browser draft");
     expect.soft(sidebar.activeFilePath).toBe(before.filePath);
     expect(state.getSnapshot()).toBe(before);
@@ -136,6 +144,29 @@ it.each(["busy", "rejected"])(
     await save();
     expect(a.commits).toEqual(["edited A"]);
     expect(b.commits).toEqual([]);
+  },
+);
+
+it.each(["file.newDraft", "web.reset"])(
+  "%s starts a different document and saves edits only to the browser draft",
+  async (commandId) => {
+    const original = file("original");
+    await openFile(original);
+    const replace = vi.spyOn(state, "replaceDocument");
+    await act(async () => {
+      if (commandId === "file.newDraft") sidebar.onNewDraft();
+      else settings.onReset!();
+    });
+    // Check the host declaration before core applies its default selection policy.
+    expect(replace).toHaveBeenCalledWith(
+      expect.objectContaining({ filePath: null, replaceIntent: "different" }),
+      { kind: "command", commandId },
+    );
+    expect(sidebar.activeFilePath).toBeNull();
+    await edit("draft only");
+    await save();
+    expect(loadSavedDraft()).toBe("draft only");
+    expect(original.createWritable).not.toHaveBeenCalled();
   },
 );
 
