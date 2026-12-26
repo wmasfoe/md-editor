@@ -16,7 +16,7 @@ import {
   type PluginValue,
   type DecorationSet,
 } from "@codemirror/view";
-import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
+import { readEditorMessageTranslator } from "../../plugins/editor-messages.ts";
 import { normalizeLineEndings } from "@md-editor/shared";
 import {
   isolatedViewEditFacet,
@@ -216,7 +216,7 @@ export const suggestionDecorations = StateField.define<DecorationSet>({
     } else {
       // A named group exposes both the replacement context and the original text.
       // Generic spans and the ARIA deletion role prohibit accessible names.
-      const translate = transaction.state.facet(syntaxPluginHostPortsFacet).translateEditorMessage;
+      const translate = readEditorMessageTranslator(transaction.state);
       const fallback = "Original text suggested for replacement";
       const label = translate?.("editor.suggestion.originalTextAria", fallback);
       ranges.push(

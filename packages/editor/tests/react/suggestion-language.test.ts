@@ -151,3 +151,38 @@ it("refreshes a stable plugin translator that reads the current locale", async (
   await render("ja", props);
   expect(originalLabel()).toBe("ja");
 });
+
+it("keeps frozen host ports and their receivers while localizing each editor independently", async () => {
+  const revealed = vi.fn();
+  class HostPorts {
+    readonly #label: string;
+
+    constructor(label: string) {
+      this.#label = label;
+    }
+
+    translateEditorMessage(key: string, fallback: string) {
+      return translated(this.#label)(key, fallback);
+    }
+
+    revealCodeBlockSource({ recordId }: { readonly recordId: string }) {
+      revealed(this.#label, recordId);
+    }
+  }
+
+  const hostPorts = Object.freeze(new HostPorts("shared original"));
+  const first = await mount({ syntaxPluginHostPorts: hostPorts });
+  const second = await mount({ syntaxPluginHostPorts: hostPorts });
+
+  expect(first.originalLabel()).toBe("shared original");
+  expect(second.originalLabel()).toBe("shared original");
+  await first.render("ja", { syntaxPluginHostPorts: Object.freeze(new HostPorts("new original")) });
+  expect(first.originalLabel()).toBe("new original");
+  expect(second.originalLabel()).toBe("shared original");
+
+  const installedPorts = first.view.state.facet(syntaxPluginHostPortsFacet);
+  expect(installedPorts).toBe(hostPorts);
+  expect(second.view.state.facet(syntaxPluginHostPortsFacet)).toBe(hostPorts);
+  installedPorts.revealCodeBlockSource?.({ recordId: "fence" });
+  expect(revealed.mock.calls).toEqual([["shared original", "fence"]]);
+});

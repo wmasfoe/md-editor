@@ -81,13 +81,7 @@ export class GraphicalCodeEditorCoordinator {
   }
 
   hostPorts(override?: SyntaxPluginHostPorts): SyntaxPluginHostPorts {
-    if (override) {
-      return {
-        ...override,
-        translateEditorMessage:
-          override.translateEditorMessage ?? this.#context.translateEditorMessage,
-      };
-    }
+    if (override) return override;
     return {
       ...createDefaultSyntaxPluginHostPorts(this.#context.translateEditorMessage),
       openGraphicalCodeBlockEditor: (request) => this.open(request),
