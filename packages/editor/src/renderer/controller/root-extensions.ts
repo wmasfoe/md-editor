@@ -39,6 +39,7 @@ import { normalizeLineEndings } from "@md-editor/shared";
 import type { DocumentSnapshot } from "@md-editor/core";
 
 import { syntaxPluginHostPortsCompartment } from "../../plugins/syntax-plugin-ports.ts";
+import { trackEditorMessageTranslator } from "../../plugins/editor-messages.ts";
 import { blockToolbarExtension } from "../../wysiwyg/blocks/block-toolbar.ts";
 import { codeBlockSelectionExtension } from "../../wysiwyg/editing/code-block-selection.ts";
 import { initialCodeBlockLineNumbersFacet } from "../../wysiwyg/projections/code-block-projection.ts";
@@ -106,6 +107,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       const ports = state.facet(syntaxPluginHostPortsFacet);
       return ports.translateEditorMessage?.bind(ports) ?? context.options.translateEditorMessage;
     }),
+    trackEditorMessageTranslator(context.options.translateEditorMessage),
     codeBlockTokenHighlighting,
     provideWysiwygDiagnostics(context.wysiwygDiagnostics),
     context.options.resolveImagePreview

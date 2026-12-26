@@ -31,6 +31,7 @@ import type {
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
+import { forwardEditorMessageTranslator } from "../plugins/editor-messages.ts";
 import "./CodeMirrorEditor.css";
 
 export interface CodeMirrorEditorProps {
@@ -225,10 +226,9 @@ export function CodeMirrorEditor({
       enableMarkdownLint: callbacksRef.current.enableMarkdownLint,
       language: callbacksRef.current.language,
       // A new top-level callback alone still takes effect at the next editor transaction.
-      translateEditorMessage: (key, fallback) => {
-        const translate = callbacksRef.current.translateEditorMessage;
-        return translate?.(key, fallback) ?? fallback;
-      },
+      translateEditorMessage: forwardEditorMessageTranslator(
+        () => callbacksRef.current.translateEditorMessage,
+      ),
     });
     mountedSyntaxPluginHostPorts.current = hostPorts;
     bridgeRef.current = bridge;
