@@ -19,7 +19,7 @@ import { persistLocalAiDataClearedPatch } from "./settings-local-data-persistenc
 import { useSettingsLocalData, type LocalAiDataCleanupProgress } from "./useSettingsLocalData";
 import { useSettingsLocalRuntime } from "./useSettingsLocalRuntime";
 import { useSettingsModelStatuses } from "./useSettingsModelStatuses";
-import { useSettingsConfirmation } from "./useSettingsConfirmation";
+import { useSettingsSaveSession } from "./useSettingsSaveSession";
 import {
   createShortcutDrafts,
   isLocalModelDownloadCancel,
@@ -128,7 +128,6 @@ export function useSettingsController({
   );
   const [errorReportingDraft, setErrorReportingDraft] = useState(loadedSettings.errorReporting);
   const [settingsErrorMessage, setSettingsErrorMessage] = useState<string | null>(null);
-  const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isLocalModelActionPending, setIsLocalModelActionPending] = useState(false);
   const [systemSpecs, setSystemSpecs] = useState<SystemSpecs | null>(null);
   const [isCheckingModelUpdates, setIsCheckingModelUpdates] = useState(false);
@@ -136,8 +135,10 @@ export function useSettingsController({
     pendingConfirmation,
     requestConfirmation,
     resolvePendingConfirmation,
-    cancelPendingConfirmation,
-  } = useSettingsConfirmation({ onCancel: () => setIsSavingSettings(false) });
+    isSavingSettings,
+    resetSession,
+    beginSave,
+  } = useSettingsSaveSession();
   const hasInitialized = useRef(false);
   // 热复用：原生侧只负责「通知 + 兜底」，窗口何时可见由前端的 reveal 决定；
   // 每次 settings-window-shown 事件推进一个请求号，layout effect 据此重新承担一次 reveal。
@@ -249,9 +250,11 @@ export function useSettingsController({
     if (surface !== "settings-window") return;
     let disposed = false;
     const stopListening = listenToSettingsWindowShown(() => {
+      if (disposed) return;
+      const isCurrent = resetSession();
       void loadAppSettings()
         .then((latest) => {
-          if (disposed) return;
+          if (disposed || !isCurrent()) return;
           latestPersistedSettingsRef.current = latest;
           syncDrafts(latest);
           setSettingsErrorMessage(null);
@@ -261,7 +264,7 @@ export function useSettingsController({
           setRevealRequestId((current) => current + 1);
         })
         .catch((error: unknown) => {
-          if (!disposed) {
+          if (!disposed && isCurrent()) {
             setSettingsErrorMessage(formatActionError(error, "设置读取失败。"));
           }
         });
@@ -270,7 +273,7 @@ export function useSettingsController({
       disposed = true;
       stopListening?.();
     };
-  }, [surface, syncDrafts]);
+  }, [resetSession, surface, syncDrafts]);
 
   /** 清理后只把本地模型清理结果补丁到磁盘已保存设置，绝不落盘其他未保存草稿字段。 */
   const persistLocalDataCleared = useCallback(
@@ -398,71 +401,53 @@ export function useSettingsController({
     [surface],
   );
 
-  const restoreSavedThemePreview = useCallback(async () => {
-    await themePreviewSession.publish(null);
-  }, [themePreviewSession]);
-
-  const restoreSavedEditorPreview = useCallback(async () => {
-    await editorPreviewSession.publish(null);
-  }, [editorPreviewSession]);
-
-  const cancelPendingSaveConfirmation = useCallback(() => {
-    cancelPendingConfirmation();
-    setIsSavingSettings(false);
-  }, [cancelPendingConfirmation]);
-
-  // 卸载（内嵌关闭/窗口销毁）时同样以 cancel 结束挂起确认，避免旧 Promise 悬空或用旧闭包保存。
-  useEffect(() => {
-    return () => {
-      cancelPendingSaveConfirmation();
-    };
-  }, [cancelPendingSaveConfirmation]);
+  const clearDraftPreviews = useCallback(
+    () => Promise.all([themePreviewSession.publish(null), editorPreviewSession.publish(null)]),
+    [themePreviewSession, editorPreviewSession],
+  );
 
   const hideSettingsWindowAfterRollback = useCallback(async () => {
-    // 先取消挂起的保存确认并清空保存中状态，再执行预览回滚/隐藏，杜绝重开残留确认框。
-    cancelPendingSaveConfirmation();
-    const persisted = latestPersistedSettingsRef.current;
-    await cancelDraftOwnedRuntimeDownload();
-    await Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]);
-    await changeLanguage(persisted.language);
-    await publishAppLanguagePreview(null);
-    await hideCurrentSettingsWindow();
-    setSettingsErrorMessage(null);
-    syncDrafts(persisted);
-  }, [
-    cancelDraftOwnedRuntimeDownload,
-    cancelPendingSaveConfirmation,
-    restoreSavedEditorPreview,
-    restoreSavedThemePreview,
-    syncDrafts,
-  ]);
+    const isCurrent = resetSession();
+    try {
+      const persisted = latestPersistedSettingsRef.current;
+      await cancelDraftOwnedRuntimeDownload();
+      if (!isCurrent()) return;
+      await clearDraftPreviews();
+      if (!isCurrent()) return;
+      await changeLanguage(persisted.language);
+      if (!isCurrent()) return;
+      await publishAppLanguagePreview(null);
+      if (!isCurrent()) return;
+      await hideCurrentSettingsWindow();
+      if (!isCurrent()) return;
+      setSettingsErrorMessage(null);
+      syncDrafts(persisted);
+    } catch (error) {
+      if (isCurrent()) setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
+    }
+  }, [cancelDraftOwnedRuntimeDownload, resetSession, clearDraftPreviews, syncDrafts]);
 
   const closeSettings = useCallback(() => {
-    cancelPendingSaveConfirmation();
     if (surface === "settings-window") {
-      void hideSettingsWindowAfterRollback().catch((error: unknown) => {
-        setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
-      });
+      void hideSettingsWindowAfterRollback();
       return;
     }
+    resetSession();
     const persisted = latestPersistedSettingsRef.current;
     closeEmbedded();
     void cancelDraftOwnedRuntimeDownload();
     setSettingsErrorMessage(null);
     syncDrafts(persisted);
     void changeLanguage(persisted.language);
-    void Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]).catch(
-      (error: unknown) => {
-        console.warn("主题与字体预览回滚失败", error);
-      },
-    );
+    void clearDraftPreviews().catch((error: unknown) => {
+      console.warn("主题与字体预览回滚失败", error);
+    });
   }, [
     cancelDraftOwnedRuntimeDownload,
-    cancelPendingSaveConfirmation,
+    resetSession,
     closeEmbedded,
     hideSettingsWindowAfterRollback,
-    restoreSavedEditorPreview,
-    restoreSavedThemePreview,
+    clearDraftPreviews,
     surface,
     syncDrafts,
   ]);
@@ -484,17 +469,17 @@ export function useSettingsController({
   );
 
   const saveSettings = useCallback(async () => {
-    const nextAssetsDirectory = validateAssetsDirectory(assetsDirectoryDraft);
-    if (!nextAssetsDirectory) {
-      setSettingsErrorMessage(
-        "图片资源目录必须是当前文档目录内的子目录，例如 assets 或 images/posts。",
-      );
-      return;
-    }
-
-    setIsSavingSettings(true);
-    setSettingsErrorMessage(null);
+    const { isCurrent, finish } = beginSave();
     try {
+      const nextAssetsDirectory = validateAssetsDirectory(assetsDirectoryDraft);
+      if (!nextAssetsDirectory) {
+        setSettingsErrorMessage(
+          "图片资源目录必须是当前文档目录内的子目录，例如 assets 或 images/posts。",
+        );
+        return;
+      }
+
+      setSettingsErrorMessage(null);
       console.info("[Settings] User requested save in surface:", surface, {
         provider: aiSettingsDraft.provider,
         openaiModel: aiSettingsDraft.endpoints.openai.model,
@@ -511,7 +496,7 @@ export function useSettingsController({
           confirmLabel: translateWithOptionsRef.current("settings.ai.destinationChangeAllow"),
           secondaryLabel: translateWithOptionsRef.current("settings.ai.destinationChangePause"),
         });
-        if (choice === "cancel") return;
+        if (!isCurrent() || choice === "cancel") return;
         if (choice === "secondary") {
           nextAi = updateAiFeature(nextAi, "backgroundProcessing", false);
           setAiSettingsDraft(updateAiFeature(aiSettingsDraft, "backgroundProcessing", false));
@@ -526,6 +511,7 @@ export function useSettingsController({
         },
         surface === "settings-window",
       );
+      if (!isCurrent()) return;
       if (!shortcutValidation.ok) {
         setSettingsErrorMessage(shortcutValidation.message);
         return;
@@ -545,11 +531,14 @@ export function useSettingsController({
         // 因此在 `enablePending` 授权中点保存也不会误存未授权的开启状态。
         dictation: dictationDraft,
       };
+      if (!isCurrent()) return;
       await saveAppSettings(nextSettings);
+      if (!isCurrent()) return;
       latestPersistedSettingsRef.current = nextSettings;
       // 保存后解除草稿独占：正在进行的运行时下载继续完成。
       releaseDraftOwnership();
-      await Promise.all([themePreviewSession.publish(null), editorPreviewSession.publish(null)]);
+      await clearDraftPreviews();
+      if (!isCurrent()) return;
       if (surface === "settings-window") {
         void publishAppLanguagePreview(null);
       }
@@ -560,18 +549,21 @@ export function useSettingsController({
           surface,
           closeEmbeddedSettings: closeEmbedded,
           closeSettingsWindow: hideCurrentSettingsWindow,
-          showSavedToast: () =>
-            showToast(t("toasts.settingsSaved", { defaultValue: "设置已保存。" })),
+          showSavedToast: () => {
+            if (isCurrent()) showToast(t("toasts.settingsSaved", { defaultValue: "设置已保存。" }));
+          },
         });
       } catch (error) {
-        setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
+        if (isCurrent()) setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
       }
     } catch (error) {
-      setSettingsErrorMessage(error instanceof Error ? error.message : "设置保存失败。");
+      if (isCurrent())
+        setSettingsErrorMessage(error instanceof Error ? error.message : "设置保存失败。");
     } finally {
-      setIsSavingSettings(false);
+      finish();
     }
   }, [
+    beginSave,
     aiSettingsDraft,
     assetsDirectoryDraft,
     closeEmbedded,
@@ -590,8 +582,7 @@ export function useSettingsController({
     surface,
     t,
     themeDraft,
-    themePreviewSession,
-    editorPreviewSession,
+    clearDraftPreviews,
     updateSettingsDraft,
   ]);
 

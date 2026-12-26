@@ -96,7 +96,11 @@ vi.mock("../../../src/app/settings-context", () => ({
   }),
 }));
 
-import { createDefaultSettings } from "../../../src/app/settings/app-settings";
+import {
+  createDefaultSettings,
+  saveAppSettings,
+  loadAppSettings,
+} from "../../../src/app/settings/app-settings";
 import { useSettingsController } from "../../../src/app/controller/useSettingsController";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -125,6 +129,7 @@ beforeEach(async () => {
   await changeLanguage("zh");
   publishedThemes.length = 0;
   savedPayloads.length = 0;
+  pluginStatus.mockReset();
   shownListeners.clear();
   mockHideWindow.mockClear();
   mockRevealWindow.mockClear();
@@ -154,6 +159,197 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+});
+
+const graph = "editor.editGraphicalCodeBlock";
+const free = { occupiedKeys: [] };
+const conflict = { occupiedKeys: [{ id: "example.draw", key: "Mod-Shift-Y" }] };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function startCheck(harness: Awaited<ReturnType<typeof mountController>>) {
+  const status = deferred<{ occupiedKeys: { id: string; key: string }[] }>();
+  pluginStatus.mockReturnValueOnce(status.promise);
+  act(() => harness.ctrl.captureShortcutDraft(graph, "Mod-Shift-Y"));
+  let done!: Promise<void>;
+  act(() => {
+    done = harness.ctrl.saveSettings();
+  });
+  expect(harness.ctrl.isSavingSettings).toBe(true);
+  return { ...status, done };
+}
+
+async function showAgain() {
+  await act(async () => {
+    for (const listener of shownListeners) listener();
+  });
+}
+
+describe("settings save lifetime", () => {
+  it("keeps a font-only save after cancellation, reuse and a matching stale reply", async () => {
+    const harness = await mountController("settings-window");
+    const old = startCheck(harness);
+    await act(async () => harness.ctrl.closeSettings());
+    expect(savedPayloads).toHaveLength(0);
+    await showAgain();
+    act(() => harness.ctrl.setEditorSettingsDraft((draft) => ({ ...draft, wysiwygFontSize: 21 })));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(pluginStatus).toHaveBeenCalledOnce();
+    expect(savedPayloads).toHaveLength(1);
+    await act(async () => {
+      old.resolve(free);
+      await old.done;
+    });
+    expect(savedPayloads).toHaveLength(1);
+    expect(mockHideWindow).toHaveBeenCalledTimes(2);
+    await showAgain();
+    expect(harness.ctrl.editorSettingsDraft.wysiwygFontSize).toBe(21);
+    expect(harness.ctrl.shortcutDrafts[graph]).toMatch(/Enter$/);
+  });
+
+  it.each(["native close", "reuse"])("drops late success after %s", async (event) => {
+    const harness = await mountController("settings-window");
+    const old = startCheck(harness);
+    if (event === "native close")
+      await act(async () => harness.ctrl.hideSettingsWindowAfterRollback());
+    else await showAgain();
+    await act(async () => {
+      old.resolve(free);
+      await old.done;
+    });
+    expect(savedPayloads).toHaveLength(0);
+    expect(mockHideWindow).toHaveBeenCalledTimes(event === "native close" ? 1 : 0);
+    expect(harness.ctrl.isSavingSettings).toBe(false);
+  });
+
+  it("drops a matching reply after unmount", async () => {
+    const harness = await mountController("settings-window");
+    const old = startCheck(harness);
+    act(() => root.unmount());
+    root = createRoot(container);
+    old.resolve(free);
+    await old.done;
+    expect(savedPayloads).toHaveLength(0);
+    expect(mockHideWindow).not.toHaveBeenCalled();
+  });
+
+  it.each(["free", "conflict", "failure", "timeout"])(
+    "ignores stale %s and leaves a newer attempt pending until its own reply",
+    async (response) => {
+      const harness = await mountController("settings-window");
+      const old = startCheck(harness);
+      const current = startCheck(harness);
+      await act(async () => {
+        if (response === "failure" || response === "timeout") old.reject(new Error(response));
+        else old.resolve(response === "free" ? free : conflict);
+        await old.done;
+      });
+      expect(savedPayloads).toHaveLength(0);
+      expect(mockHideWindow).not.toHaveBeenCalled();
+      expect(harness.ctrl.settingsErrorMessage).toBeNull();
+      expect(harness.ctrl.isSavingSettings).toBe(true);
+      await act(async () => {
+        current.resolve(free);
+        await current.done;
+      });
+      expect(savedPayloads).toHaveLength(1);
+      expect(savedPayloads[0].shortcuts).toContainEqual(
+        expect.objectContaining({ id: graph, key: "Mod-Shift-Y" }),
+      );
+      expect(mockHideWindow).toHaveBeenCalledOnce();
+      expect(harness.ctrl.isSavingSettings).toBe(false);
+    },
+  );
+
+  it.each(["resolve", "reject"])(
+    "does not close a reused window or report a stale persistence result (%s)",
+    async (outcome) => {
+      const harness = await mountController("settings-window");
+      const write = deferred<AppSettings>();
+      const started = vi.fn(() => write.promise);
+      vi.mocked(saveAppSettings).mockImplementationOnce(started);
+      let done!: Promise<void>;
+      await act(async () => {
+        done = harness.ctrl.saveSettings();
+      });
+      expect(started).toHaveBeenCalledOnce();
+      await showAgain();
+      const current = startCheck(harness);
+      await act(async () => {
+        if (outcome === "reject") write.reject(new Error("stale write"));
+        else write.resolve(createDefaultSettings());
+        await done;
+      });
+      expect(mockHideWindow).not.toHaveBeenCalled();
+      expect(harness.ctrl.settingsErrorMessage).toBeNull();
+      expect(harness.ctrl.isSavingSettings).toBe(true);
+      await act(async () => {
+        current.resolve(conflict);
+        await current.done;
+      });
+      expect(harness.ctrl.settingsErrorMessage).toContain("example.draw");
+    },
+  );
+
+  it("ignores a late window-close fallback toast after reuse", async () => {
+    const harness = await mountController("settings-window");
+    const hide = deferred<boolean>();
+    mockHideWindow.mockReturnValueOnce(hide.promise);
+    let done!: Promise<void>;
+    await act(async () => {
+      done = harness.ctrl.saveSettings();
+    });
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+    await showAgain();
+    await act(async () => {
+      hide.resolve(false);
+      await done;
+    });
+    expect(mockShowToast).not.toHaveBeenCalled();
+  });
+
+  it("invalidates a pending check before a slow reuse read and drops superseded reads", async () => {
+    const harness = await mountController("settings-window");
+    const old = startCheck(harness);
+    const read = deferred<AppSettings>();
+    vi.mocked(loadAppSettings).mockReturnValueOnce(read.promise);
+    await showAgain();
+    await act(async () => {
+      old.resolve(free);
+      await old.done;
+    });
+    expect(savedPayloads).toHaveLength(0);
+    expect(mockHideWindow).not.toHaveBeenCalled();
+    await showAgain();
+    act(() => harness.ctrl.setAssetsDirectoryDraft("latest"));
+    await act(async () => read.resolve(createDefaultSettings()));
+    expect(harness.ctrl.assetsDirectoryDraft).toBe("latest");
+  });
+
+  it("keeps a newer validation error even when a cancelled check fails", async () => {
+    const harness = await mountController("settings-window");
+    const old = startCheck(harness);
+    await act(async () => harness.ctrl.closeSettings());
+    await showAgain();
+    act(() => harness.ctrl.setAssetsDirectoryDraft("/outside"));
+    await act(async () => harness.ctrl.saveSettings());
+    const error = harness.ctrl.settingsErrorMessage;
+    expect(error).not.toBeNull();
+    await act(async () => {
+      old.reject(new Error("unavailable"));
+      await old.done;
+    });
+    expect(harness.ctrl.settingsErrorMessage).toBe(error);
+    expect(savedPayloads).toHaveLength(0);
+  });
 });
 
 describe("useSettingsController hot-reuse lifecycle", () => {
