@@ -22,7 +22,7 @@ type MarkdownConfig = NonNullable<Parameters<typeof markdown>[0]>;
 /**
  * 代码块语言加载过程观察者接口，用于性能监控与加载诊断。
  */
-export interface CodeBlockLanguageLoadObserver {
+interface CodeBlockLanguageLoadObserver {
   /** 记录尝试加载语言包的次数 */
   recordLanguageLoadAttempt(): void;
   /** 记录成功加载语言包的次数 */

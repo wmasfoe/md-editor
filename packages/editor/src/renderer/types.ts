@@ -38,6 +38,7 @@ import type {
   SuggestionAcceptedEvent,
 } from "../wysiwyg/view/suggestion-model.ts";
 import type { DocumentLinterOptions } from "../lint/types.ts";
+import type { MarkdownLintRunResult, MarkdownLintFixAllResult } from "../lint/commands.ts";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
 import type { DocumentMetrics } from "../markdown/document-metrics.ts";
 import type {
@@ -322,17 +323,9 @@ export interface CodeMirrorRenderer {
   /** 执行文档 MarkdownLint 与链接检查，将诊断结果同步分发至视口 */
   runDocumentLint(options?: DocumentLinterOptions): Promise<readonly Diagnostic[]>;
   /** 运行或切换 Markdown 规范检查，分发诊断并打开问题面板（若已开启则 Toggle Off 关闭） */
-  runMarkdownLintCommand(config?: Record<string, unknown>): {
-    readonly total: number;
-    readonly errors: number;
-    readonly warnings: number;
-    readonly toggledOff?: boolean;
-  };
+  runMarkdownLintCommand(config?: Record<string, unknown>): MarkdownLintRunResult;
   /** 一键自动修复所有支持自动修复的 Markdown 规范问题 */
-  fixAllMarkdownLint(config?: Record<string, unknown>): {
-    readonly appliedCount: number;
-    readonly remainingCount: number;
-  };
+  fixAllMarkdownLint(config?: Record<string, unknown>): MarkdownLintFixAllResult;
   /** 清除 Markdown 规范检查状态（波浪线与底部面板） */
   clearMarkdownLint(): void;
   destroy(): void;

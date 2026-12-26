@@ -13,13 +13,13 @@
  */
 
 /** 样式元素的最小接口（Node 侧可用 mini-port 驱动）。 */
-export interface StyleElementPort {
+interface StyleElementPort {
   textContent: string | null;
   setAttribute(name: string, value: string): void;
 }
 
 /** 样式注入端口：只声明实现真正使用的成员。 */
-export interface StyleInjectionPort {
+interface StyleInjectionPort {
   getElementById(id: string): StyleElementPort | null;
   createStyleElement(): StyleElementPort;
   /**

@@ -13,9 +13,7 @@ import {
   createKeymapRegistry,
   getRawFragmentSaveSource,
   markSaved,
-  normalizeMarkdownForComparison,
   RawFragmentRangeError,
-  roundTripMarkdownFixture,
   serializeWithRawFragments,
   serializeEditorContent,
   updateRawMarkdown,
@@ -119,12 +117,35 @@ describe("core domain feature", () => {
   });
 });
 
-describe("Markdown normalized round-trip fixtures", () => {
-  it("documents the normalization helper", () => {
-    expect(normalizeMarkdownForComparison("A  \r\n\r\n\r\nB\t\n")).toBe("A\n\nB\n");
+describe("Markdown round trips", () => {
+  it("keeps fixture helpers out of the runtime entry", async () => {
+    const core = await import("../src/index.ts");
+    for (const name of [
+      "parseMarkdownFixture",
+      "roundTripMarkdownFixture",
+      "serializeMarkdownDocument",
+      "normalizeMarkdownForComparison",
+    ]) {
+      expect(core).not.toHaveProperty(name);
+    }
   });
 
-  it("round-trips common Markdown with normalized equality", () => {
+  it("treats two trailing spaces as a hard break even when normalizing CRLF", () => {
+    const document = createDocumentState({ markdown: "A\r\nB\t\r\n\r\n\r\nC" });
+    // 唯一的内容改动是硬换行，去掉行尾空格会误判为未修改。
+    const change = document.applyEditorChange("A  \r\nB\t\r\n\r\n\r\nC", {
+      kind: "renderer",
+      clientId: "hard-break",
+      sequence: 1,
+    });
+    expect(change.status).toBe("applied");
+    expect(document.getSnapshot().isDirty).toBe(true);
+    const saved = document.beginSave({ kind: "prompt" }).markdownLf;
+    expect(saved).toBe("A  \nB\t\n\n\nC");
+    expect(createDocumentState({ markdown: saved }).getSnapshot().markdown).toBe(saved);
+  });
+
+  it("rewrites a code fence without changing the surrounding Markdown", () => {
     const markdown = [
       "# Heading",
       "",
@@ -143,25 +164,27 @@ describe("Markdown normalized round-trip fixtures", () => {
       "",
     ].join("\n");
 
-    const result = roundTripMarkdownFixture(markdown);
-
-    expect(result.normalizedEqual).toBe(true);
-    expect(result.serializedMarkdown).toBe(markdown);
-    expect(result.document.blocks.map((block) => block.type)).toEqual([
-      "heading",
-      "paragraph",
-      "list",
-      "blockquote",
-      "image",
-      "codeFence",
-    ]);
+    const { rawFragments } = collectRawFragments(markdown);
+    expect(rawFragments.map((fragment) => fragment.kind)).toEqual(["codeFence"]);
+    expect(serializeWithRawFragments(markdown, rawFragments)).toBe(markdown);
+    const edited = rawFragments.map((fragment) => ({
+      ...fragment,
+      dirty: true,
+      serializedMarkdown: "```ts meta\nconst value = 42;\n```",
+    }));
+    expect(serializeWithRawFragments(markdown, edited)).toBe(markdown.replace("1;", "42;"));
   });
 
-  it("keeps ordered lists and thematic breaks in the parse seam", () => {
-    const result = roundTripMarkdownFixture("1. One\n2. Two\n\n---\n");
-
-    expect(result.normalizedEqual).toBe(true);
-    expect(result.document.blocks.map((block) => block.type)).toEqual(["list", "thematicBreak"]);
+  it("keeps ordered lists and thematic breaks across an edit and reload", () => {
+    const document = createDocumentState({ markdown: "1. One\n2. Two\n\n---\n" });
+    document.applyEditorChange(document.getSnapshot().markdown.replace("Two", "Second"), {
+      kind: "renderer",
+      clientId: "ordered-list",
+      sequence: 1,
+    });
+    const saved = document.beginSave({ kind: "prompt" }).markdownLf;
+    expect(saved).toBe("1. One\n2. Second\n\n---\n");
+    expect(createDocumentState({ markdown: saved }).getSnapshot().markdown).toBe(saved);
   });
 });
 

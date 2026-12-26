@@ -50,31 +50,14 @@ export type {
   PreparedImageInsertion,
 } from "./image-insertion.ts";
 export { createDefaultSyntaxPluginHostPorts } from "./plugins/syntax-plugin-ports.ts";
-export {
-  THEME_VARIABLES,
-  type InjectEditorStylesOptions,
-  type StyleElementPort,
-  type StyleInjectionPort,
-  type ThemeVariableSpec,
-} from "./styles/index.ts";
-export {
-  CODE_BLOCK_LANGUAGES,
-  findCodeBlockLanguage,
-  type CodeBlockLanguageLoadObserver,
-} from "./markdown/code-languages.ts";
-export {
-  type MediaViewerContent,
-  type MediaViewerHandle,
-  type MediaViewerOptions,
-  type MediaViewerZoomPan,
-} from "./media-viewer/index.ts";
+export { THEME_VARIABLES, type ThemeVariableSpec } from "./styles/index.ts";
+export { CODE_BLOCK_LANGUAGES, findCodeBlockLanguage } from "./markdown/code-languages.ts";
 export {
   type MarkdownLintRunResult,
   type MarkdownLintFixAllResult,
   type DocumentLinterOptions,
   type LinkLintOptions,
   type LinkDiagnosticItem,
-  type MarkdownLintDiagnostic,
 } from "./lint/index.ts";
 export {
   compileEditorTheme,
