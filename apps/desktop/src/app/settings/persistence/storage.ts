@@ -21,7 +21,11 @@ import {
 } from "../error-reporting/index.ts";
 import { DEFAULT_DICTATION_SETTINGS, normalizeDictationSettings } from "../dictation/index.ts";
 import { DEFAULT_MCP_BRIDGE_SETTINGS, normalizeMcpBridgeSettings } from "../mcp/index.ts";
-import { DEFAULT_SHORTCUT_TEMPLATES, normalizeShortcutKey } from "../shortcuts/index.ts";
+import {
+  DEFAULT_SHORTCUT_TEMPLATES,
+  normalizeShortcutKey,
+  shortcutIdentity,
+} from "../shortcuts/index.ts";
 import { DEFAULT_THEME_SETTINGS, normalizeAppTheme } from "../theme/index.ts";
 import { DEFAULT_UPDATE_SETTINGS, normalizeUpdateSettings } from "../updates/index.ts";
 import type { AppSettings } from "./types.ts";
@@ -232,15 +236,23 @@ export function normalizeSettings(
       shortcutOverrides.set(shortcut.id, normalized);
     }
   }
+  // Upgrade missing defaults only. Explicit overrides (including unbinds) always
+  // survive a second normalization, persistence round trip or cross-window broadcast.
+  const claimed = new Set(
+    DEFAULT_SHORTCUT_TEMPLATES.flatMap(({ id }) => {
+      const key = shortcutOverrides.get(id);
+      return key ? [shortcutIdentity(key)] : [];
+    }),
+  );
   const assetsDirectory =
     validateAssetsDirectory(input?.assetsDirectory ?? "") ?? DEFAULT_ASSETS_DIRECTORY;
 
   return {
     shortcuts: DEFAULT_SHORTCUT_TEMPLATES.map((shortcut) => ({
       ...shortcut,
-      key: shortcutOverrides.has(shortcut.id)
-        ? (shortcutOverrides.get(shortcut.id) ?? shortcut.defaultKey)
-        : shortcut.defaultKey,
+      key:
+        shortcutOverrides.get(shortcut.id) ??
+        (claimed.has(shortcutIdentity(shortcut.defaultKey)) ? "" : shortcut.defaultKey),
     })),
     assetsDirectory,
     editor: normalizeEditorDisplaySettings(input?.editor),

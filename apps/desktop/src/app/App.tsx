@@ -262,7 +262,7 @@ function MainApp({
   }, [fileService, getRendererPorts, referenceIndexStore]);
 
   const [pluginPorts, setPluginPorts] = useState<CodeMirrorEditorPorts | null>(null);
-  const externalPlugins = useExternalPlugins(pluginPorts);
+  const externalPlugins = useExternalPlugins(pluginPorts, settings.shortcuts);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const [isSidebarPendingCollapse, setIsSidebarPendingCollapse] = useState(false);
   // 侧栏折叠 / 展开：提交后一次性切布局 + FLIP（画面不逐帧回流，§4.3）

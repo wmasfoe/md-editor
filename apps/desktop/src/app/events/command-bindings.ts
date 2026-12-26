@@ -1,5 +1,4 @@
-import { resolveKeymaps } from "@md-editor/core";
-import { CONTINUE_WRITING_ALIAS } from "../settings/shortcuts/defaults";
+import { resolveDesktopShortcuts } from "../settings/shortcuts/effective";
 import { FILE_TREE_MENU_ACTION_PREFIX } from "../../desktop/file-tree-context-menu";
 import { listenToDesktopMenuActions } from "../../desktop/menu-events";
 import { matchesRuntimeKeymap } from "../../lib/keyboard";
@@ -39,17 +38,11 @@ export function createRuntimeKeyboardShortcuts(
   dispatchCommand: DesktopCommandDispatcher,
   settings: AppSettings,
 ) {
-  const registered = runtime.keymaps.list();
-  const effective = resolveKeymaps(
-    registered,
-    Object.fromEntries(settings.shortcuts.map((shortcut) => [shortcut.id, shortcut.key])),
-  );
+  const { occupied } = resolveDesktopShortcuts(settings.shortcuts, runtime.keymaps.list());
   const shortcuts: KeyboardShortcut[] = [];
-  for (const { id, commandId, owner } of registered) {
-    // Editor-only bindings have no window action, including in unrelated text fields.
+  for (const { key, commandId, owner, reservedOnly } of occupied) {
+    if (reservedOnly) continue;
     if (owner === "editor" && !hasWindowFallback(commandId)) continue;
-    const key = effective.get(id);
-    if (!key) continue;
     shortcuts.push({
       commandId,
       matches: (event) => matchesRuntimeKeymap(event, key),
@@ -58,30 +51,6 @@ export function createRuntimeKeyboardShortcuts(
       },
     });
   }
-
-  // 仅补齐设置中存在、运行时尚未注册的快捷键。
-  const registeredCommandIds = new Set(registered.map((k) => k.id));
-  for (const shortcut of settings.shortcuts) {
-    if (!registeredCommandIds.has(shortcut.id) && shortcut.key) {
-      shortcuts.push({
-        commandId: shortcut.commandId,
-        matches: (event) => matchesRuntimeKeymap(event, shortcut.key),
-        run: () => {
-          void dispatchCommand(shortcut.commandId);
-        },
-      });
-    }
-  }
-
-  // 兼容 Mod-j 备用续写快捷键（对齐 Web 端与设计规范，支持单手盲操）
-  shortcuts.push({
-    commandId: "ai.continueWriting",
-    matches: (event) => matchesRuntimeKeymap(event, CONTINUE_WRITING_ALIAS),
-    run: () => {
-      void dispatchCommand("ai.continueWriting");
-    },
-  });
-
   return shortcuts;
 }
 

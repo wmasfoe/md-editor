@@ -380,7 +380,8 @@ export const zh = {
       ariaShortcut: "{{name}}快捷键",
       invalidShortcutFormat:
         '"{{name}}"快捷键格式无效，请使用 Command+Shift+B 或 Option+Shift+L 这类组合。',
-      duplicateShortcut: "快捷键 {{key}} 被重复使用。",
+      duplicateShortcut: "“{{name}}”的快捷键 {{key}} 与“{{owner}}”冲突。",
+      defaultUnavailable: "“{{name}}”未绑定。默认键 {{key}} 已由“{{owner}}”使用。",
     },
     ai: { ...settingsAiZh },
     plugins: {
@@ -792,6 +793,9 @@ export const zh = {
       "view.showGraph": "显示文档关系",
       "ai.continueWriting": "AI 续写",
       "ai.fixGrammar": "AI 语法与润色修复",
+      "commandPalette.open": "打开命令面板",
+      "editor.insertParagraphAbove": "在上方新建段落",
+      "editor.insertParagraphBelow": "在下方新建段落",
       "editor.editGraphicalCodeBlock": "图形化编辑代码块",
       "editor.find": "文档内查找",
       "editor.replace": "文档内替换",

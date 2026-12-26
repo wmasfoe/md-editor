@@ -4,6 +4,7 @@ import {
   ExclamationTriangleIcon,
   PuzzlePieceIcon,
 } from "@heroicons/react/24/outline";
+import { findShortcutConflict } from "../../app/settings/shortcuts/effective";
 import { validateKeymapKey } from "@md-editor/core";
 import {
   PluginCard,
@@ -226,11 +227,10 @@ export function ExternalPluginSettings() {
         const latest = await requestPluginStatus().catch(() => {
           throw new Error(t("pluginPreview.shortcutStatusUnavailable"));
         });
-        const conflict = latest.occupiedKeys.find(
-          (item) => item.key === value && item.id !== keymap.id,
-        );
+        const conflict = findShortcutConflict(latest.occupiedKeys, { id: keymap.id, key: value });
         if (conflict) {
-          setShortcutError(`${t("pluginPreview.shortcutConflict")}${conflict.id}`);
+          const owner = t(`commands.titles.${conflict.id}`, { defaultValue: conflict.id });
+          setShortcutError(`${t("pluginPreview.shortcutConflict")}${owner}`);
           return;
         }
       }

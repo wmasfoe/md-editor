@@ -10,6 +10,8 @@ import { changeLanguage } from "@md-editor/i18n";
 import type { AppSettings, AppThemeSettings } from "../../../src/app/settings/app-settings";
 import type * as AppSettingsModule from "../../../src/app/settings/app-settings";
 
+const pluginStatus = vi.hoisted(() => vi.fn());
+vi.mock("../../../src/app/plugins/storage", () => ({ requestPluginStatus: pluginStatus }));
 const publishedThemes = vi.hoisted(() => [] as Array<AppThemeSettings | null>);
 const savedPayloads = vi.hoisted(() => [] as AppSettings[]);
 const mockHideWindow = vi.hoisted(() => vi.fn(async () => true));
@@ -155,6 +157,28 @@ afterEach(() => {
 });
 
 describe("useSettingsController hot-reuse lifecycle", () => {
+  it("checks a remote plugin owner before saving a changed shortcut, not unrelated preferences", async () => {
+    const harness = await mountController("settings-window");
+    const id = "editor.editGraphicalCodeBlock";
+    pluginStatus.mockResolvedValue({
+      occupiedKeys: [{ id: "author.draw.command", key: "Shift-Mod-y" }],
+    });
+    act(() => harness.ctrl.captureShortcutDraft(id, "Mod-Shift-Y"));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads).toHaveLength(0);
+    expect(harness.ctrl.settingsErrorMessage).toContain("author.draw.command");
+    pluginStatus.mockRejectedValue(new Error("unavailable"));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads).toHaveLength(0);
+    act(() => {
+      harness.ctrl.resetShortcutDraft(id);
+      harness.ctrl.setAssetsDirectoryDraft("pictures");
+    });
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads[0]?.assetsDirectory).toBe("pictures");
+    expect(pluginStatus).toHaveBeenCalledTimes(2);
+  });
+
   it("rolls back preview, hides window, syncs latest disk drafts on re-show, and hides on save", async () => {
     const harness = await mountController("settings-window");
 

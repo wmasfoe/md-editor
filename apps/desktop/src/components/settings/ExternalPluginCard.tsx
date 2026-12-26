@@ -283,7 +283,11 @@ function ShortcutField({
             : keymap.overrideError.kind === "registration"
               ? t("pluginPreview.shortcutRegistrationFailed")
               : t("pluginPreview.shortcutInvalid")}
-          {keymap.overrideError.message}
+          {keymap.overrideError.kind === "conflict"
+            ? t(`commands.titles.${keymap.overrideError.message}`, {
+                defaultValue: keymap.overrideError.message,
+              })
+            : keymap.overrideError.message}
           {` · ${t("pluginPreview.shortcutDisabled")}`}
         </span>
       )}

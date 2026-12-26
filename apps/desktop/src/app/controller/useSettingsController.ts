@@ -23,7 +23,7 @@ import { useSettingsConfirmation } from "./useSettingsConfirmation";
 import {
   createShortcutDrafts,
   isLocalModelDownloadCancel,
-  validateShortcutDrafts,
+  validateSettingsShortcuts,
 } from "./settings-controller-helpers";
 import { closeSettingsSurfaceAfterSave, type SettingsSurface } from "./settings-save-surface";
 
@@ -492,19 +492,6 @@ export function useSettingsController({
       return;
     }
 
-    const shortcutValidation = validateShortcutDrafts({
-      saved: loadedSettings.shortcuts,
-      drafts: shortcutDrafts,
-      translate: t as unknown as (key: string, options?: { defaultValue?: string }) => string,
-      translateWithOptions: (key, options) =>
-        (t as unknown as (key: string, options?: Record<string, unknown>) => string)(key, options),
-    });
-    if (!shortcutValidation.ok) {
-      setSettingsErrorMessage(shortcutValidation.message);
-      return;
-    }
-    const normalizedShortcuts = shortcutValidation.shortcuts;
-
     setIsSavingSettings(true);
     setSettingsErrorMessage(null);
     try {
@@ -530,8 +517,21 @@ export function useSettingsController({
           setAiSettingsDraft(updateAiFeature(aiSettingsDraft, "backgroundProcessing", false));
         }
       }
+      const shortcutValidation = await validateSettingsShortcuts(
+        {
+          saved: latestPersistedSettingsRef.current.shortcuts,
+          drafts: shortcutDrafts,
+          translate: translateWithOptionsRef.current,
+          translateWithOptions: translateWithOptionsRef.current,
+        },
+        surface === "settings-window",
+      );
+      if (!shortcutValidation.ok) {
+        setSettingsErrorMessage(shortcutValidation.message);
+        return;
+      }
       const nextSettings: AppSettings = {
-        shortcuts: normalizedShortcuts,
+        shortcuts: shortcutValidation.shortcuts,
         assetsDirectory: nextAssetsDirectory,
         editor: normalizeEditorDisplaySettings(editorSettingsDraft),
         theme: themeDraft,
@@ -580,7 +580,6 @@ export function useSettingsController({
     dictationDraft,
     languageDraft,
     loadedSettings.ai,
-    loadedSettings.shortcuts,
     mcpBridgeDraft,
     pluginsDraft,
     releaseDraftOwnership,
