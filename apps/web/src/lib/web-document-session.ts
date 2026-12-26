@@ -1,9 +1,10 @@
 import type { DocumentState } from "@md-editor/core";
 import { t } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
-import type { FileSystemFileHandleLike } from "./web-directory";
+import { compareEntries, type FileSystemFileHandleLike } from "./web-directory";
 import { WebEntryMutation } from "./web-entry-mutation";
-import { compareEntries, WebFileIO } from "./web-file-io";
+import { WebRecovery, type RecoveryCopy } from "./web-recovery";
+import { WebFileIO } from "./web-file-io";
 import { readHandle, type FileTarget, type WebFileSystem } from "./web-file-system";
 import { clearSavedDraft, saveDraft } from "./web-settings";
 
@@ -30,7 +31,8 @@ export class WebDocumentSession {
   private target: FileTarget | null = null;
   private generation: number;
   private choice = 0;
-  private readonly io = new WebFileIO();
+  readonly recovery: WebRecovery;
+  private readonly io: WebFileIO;
   private mutation: WebEntryMutation | null = null;
   private blocked = false;
   private pendingRename: FileTarget | null = null;
@@ -38,7 +40,10 @@ export class WebDocumentSession {
   constructor(
     private readonly document: DocumentState,
     private readonly fs: WebFileSystem,
+    notify?: (copies: RecoveryCopy[]) => void,
   ) {
+    this.recovery = new WebRecovery(notify);
+    this.io = new WebFileIO(this.recovery);
     this.generation = document.getSnapshot().documentGeneration;
   }
 
@@ -92,7 +97,11 @@ export class WebDocumentSession {
         !this.blocked &&
         this.generation === this.document.getSnapshot().documentGeneration &&
         (await sameDocument(this.target, target));
-      const recovery = target.handle ? await this.io.findRecovery(target.handle) : null;
+      const before = this.document.getSnapshot();
+      const recovery = target.handle
+        ? await this.recovery.prepare(target.handle, content, before)
+        : null;
+      if (recovery?.newerInput) return false;
       if (!current() || !validRead()) return false;
       const result = this.document.replaceDocument(
         {
@@ -111,6 +120,8 @@ export class WebDocumentSession {
         },
       );
       if (result.status !== "applied") return false;
+      this.recovery.leave(before);
+      recovery?.commit(result.snapshot);
       this.pendingRename = null;
       this.blocked = false;
       this.target = target;
@@ -125,11 +136,13 @@ export class WebDocumentSession {
 
   public newDraft(markdown: string, commandId: string): boolean {
     this.choice++;
+    const before = this.document.getSnapshot();
     const result = this.document.replaceDocument(
       { markdown, savedMarkdown: markdown, filePath: null, replaceIntent: "different" },
       { kind: "command", commandId },
     );
     if (result.status !== "applied") return false;
+    this.recovery.leave(before);
     this.pendingRename = null;
     this.blocked = false;
     this.target = null;
@@ -211,10 +224,13 @@ export class WebDocumentSession {
       this.mutation === mutation && directory === this.fs.getDirectory() && bound();
     try {
       const writes = this.io.waitForWrites((handle) => mutation.allows(handle));
-      const source = target?.handle ? await mutation.sourcePath(target.handle) : null;
+      const source =
+        !this.blocked && target?.handle ? await mutation.sourcePath(target.handle) : null;
       if (!(await writes) || !current()) throw new Error(t("toasts.externalChangeUnreadable"));
+      const migrate = await this.recovery.prepareMutation(mutation);
       await mutation.apply(current, source);
       try {
+        await migrate();
         if (!source || !target?.handle || !bound()) return false;
         this.blocked = true;
         if (!newName) {
@@ -238,6 +254,7 @@ export class WebDocumentSession {
           path: pathAfterMove,
           handle: moved.handle ?? target.handle,
         };
+        if (moved.handle) this.recovery.moveBaseline(target.handle, moved.handle);
         this.blocked = !moved.handle;
         this.syncRenamedPath();
         if (this.blocked) throw new Error(t("toasts.externalChangeUnreadable"));

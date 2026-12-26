@@ -440,3 +440,100 @@ it("keeps an established standalone alias locked when moving the parent makes co
   expect(a.writes).toEqual([]);
   expect(state.getSnapshot().isDirty).toBe(true);
 });
+
+it("keeps external bytes and makes the failed checkpoint separately retrievable", async () => {
+  const { a, session, single, edit, state } = await setup();
+  await single();
+  edit("failed");
+  a.failure = "close";
+  await expect(session.save()).rejects.toThrow("a.md");
+  a.text = "external";
+  await single();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "external", isDirty: false });
+  expect(session.recovery.copies()).toMatchObject([{ name: "a.md", markdown: "failed" }]);
+  await session.save();
+  expect(a.writes).toEqual(["external"]);
+  expect(session.recovery.copies()).toHaveLength(1);
+});
+
+it("never resurrects a verified checkpoint after the disk changes", async () => {
+  const { a, session, single, edit, state } = await setup();
+  await single();
+  edit("confirmed");
+  a.failure = "unknown";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await single();
+  a.text = "external";
+  await single();
+  expect(state.getSnapshot().markdown).toBe("external");
+  expect(session.recovery.copies()).toEqual([]);
+});
+
+it("preserves later input on reopen and follows a failed file across a copy rename", async () => {
+  const { a, session, single, edit, tree, state } = await setup();
+  await single();
+  edit("failed");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  edit("later");
+  await single();
+  expect(state.getSnapshot().markdown).toBe("later");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await tree("b.md");
+  await session.rename("/Root/a.md", "c.md");
+  await tree("c.md");
+  expect(state.getSnapshot()).toMatchObject({
+    markdown: "later",
+    savedMarkdown: "A",
+    isDirty: true,
+  });
+});
+
+it("retires every earlier wrapper on a confirmed save during a comparison outage", async () => {
+  const { a, session, single, edit, state } = await setup();
+  await single();
+  edit("failed");
+  a.failure = "close";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await single();
+  edit("new");
+  a.comparison = "throws";
+  await session.save();
+  a.comparison = "normal";
+  a.text = "A";
+  await single();
+  expect(state.getSnapshot()).toMatchObject({ markdown: "A", isDirty: false });
+  expect(session.recovery.copies()).toEqual([]);
+});
+
+it("keeps a deleted recovery copy isolated even if a path handle comes back", async () => {
+  const { a, session, single, edit, tree, state } = await setup();
+  await single();
+  edit("old failure");
+  a.failure = "denied";
+  await expect(session.save()).rejects.toThrow("a.md");
+  await tree("b.md");
+  await session.delete("/Root/a.md");
+  await single();
+  expect(state.getSnapshot().markdown).toBe("A");
+  expect(session.recovery.copies()).toMatchObject([{ markdown: "old failure" }]);
+});
+
+it("distinguishes failed copies with the same name and clears only the confirmed entry", async () => {
+  const { a, b, session, single, edit } = await setup();
+  for (const file of [a, b]) {
+    await single(file);
+    edit("failed " + file.text);
+    file.failure = "denied";
+    await expect(session.save()).rejects.toThrow("a.md");
+  }
+  expect(session.recovery.copies()).toMatchObject([
+    { name: "a.md", sequence: 2, markdown: "failed B" },
+    { name: "a.md", sequence: 1, markdown: "failed A" },
+  ]);
+  await session.save();
+  expect(session.recovery.copies()).toMatchObject([{ name: "a.md", markdown: "failed A" }]);
+  expect(a.writes).toEqual([]);
+  expect(b.writes).toEqual(["failed B"]);
+});

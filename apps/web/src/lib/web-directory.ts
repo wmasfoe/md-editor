@@ -157,3 +157,16 @@ export async function scanDirectory(
 
   return { root, folder, files, directories, assets };
 }
+
+// 未知不能证明可沿用文档身份，也不能证明两次写入可以并发。
+export async function compareEntries(a: FileSystemHandleLike, b: FileSystemHandleLike) {
+  if (a === b) return "same";
+  try {
+    const result = await a.isSameEntry?.(b);
+    if (result === true) return "same";
+    if (result === false) return "different";
+  } catch {
+    // 句柄已失效或浏览器无法比较。
+  }
+  return "unknown";
+}

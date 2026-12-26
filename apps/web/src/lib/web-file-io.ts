@@ -1,20 +1,9 @@
 import { executeDocumentSave, type DocumentState, type SaveOutcome } from "@md-editor/core";
 import { t } from "@md-editor/i18n";
-import type { FileSystemFileHandleLike, FileSystemHandleLike } from "./web-directory";
+import { compareEntries, type FileSystemFileHandleLike } from "./web-directory";
 import type { FileTarget } from "./web-file-system";
 
-// 未知不能证明可沿用文档身份，也不能证明两次写入可以并发。
-export async function compareEntries(a: FileSystemHandleLike, b: FileSystemHandleLike) {
-  if (a === b) return "same";
-  try {
-    const result = await a.isSameEntry?.(b);
-    if (result === true) return "same";
-    if (result === false) return "different";
-  } catch {
-    // 句柄已失效或浏览器无法比较。
-  }
-  return "unknown";
-}
+import type { WebRecovery } from "./web-recovery";
 
 type WritableTarget = Exclude<FileTarget, { kind: "import" }>;
 
@@ -54,8 +43,7 @@ interface PendingWrite {
 
 export class WebFileIO {
   private readonly writes = new Set<PendingWrite>();
-  // 仅在本次会话保存失败检查点。重开明确同一条目时恢复到编辑器，绝不后台覆盖文件。
-  private readonly recovery = new Map<FileSystemFileHandleLike, string>();
+  constructor(private readonly recovery: WebRecovery) {}
   private sequence = 0;
 
   public async waitForWrites(independent: (handle: FileSystemFileHandleLike) => Promise<boolean>) {
@@ -86,19 +74,12 @@ export class WebFileIO {
     return () => ready && (independent || sequence === this.sequence);
   }
 
-  public async findRecovery(handle: FileSystemFileHandleLike) {
-    for (const [entry, markdown] of this.recovery) {
-      if ((await compareEntries(entry, handle)) === "same") return { entry, markdown };
-    }
-    return null;
-  }
-
   public async save(
     document: DocumentState,
     target: WritableTarget,
     canWrite: () => Promise<boolean>,
   ) {
-    this.sequence++;
+    const attempt = this.recovery.begin(target.handle, ++this.sequence, document.getSnapshot());
     const execution = executeDocumentSave(document, async (checkpoint) => {
       const earlier = this.waitForEntry(target.handle);
       if (!(await canWrite()))
@@ -109,19 +90,27 @@ export class WebFileIO {
           errorCode: t("toasts.editorNotReady"),
         };
       await earlier;
+      this.recovery.beforeWrite(attempt);
       return writeCheckpoint(target, checkpoint.markdownLf);
     });
     const done = execution.then(
-      async ({ outcome, checkpoint, settlement }) => {
-        if (settlement.status === "superseded") return true;
-        if (outcome.status === "failed" && outcome.phase === "validation") return false;
-        const previous = await this.findRecovery(target.handle);
-        if (previous) this.recovery.delete(previous.entry);
-        if (outcome.status === "succeeded") return true;
-        this.recovery.set(target.handle, checkpoint.markdownLf);
+      async ({ outcome, settlement }) => {
+        const skip = outcome.status === "failed" && outcome.phase === "validation";
+        const confirmed = outcome.status === "succeeded";
+        await this.recovery.finish(
+          attempt,
+          confirmed
+            ? "confirmed"
+            : skip || settlement.status === "superseded"
+              ? "ignored"
+              : "failed",
+        );
+        return confirmed || settlement.status === "superseded";
+      },
+      async () => {
+        await this.recovery.finish(attempt, "ignored");
         return false;
       },
-      () => false,
     );
     const pending = { handle: target.handle, done };
     this.writes.add(pending);
