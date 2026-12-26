@@ -7,6 +7,7 @@ import { act, createElement, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { changeLanguage } from "@md-editor/i18n";
+import type * as TauriCore from "@tauri-apps/api/core";
 import type {
   AppEditorPreviewEvent,
   AppSettings,
@@ -30,14 +31,42 @@ const shownListeners = vi.hoisted(() => new Set<() => void>());
 const waitForPreviewDelivery = vi.hoisted(() =>
   vi.fn<(event: AppThemePreviewEvent | AppEditorPreviewEvent) => Promise<void>>(),
 );
+const nativeStorage = vi.hoisted(() => ({ enabled: false }));
+const invokeSettings = vi.hoisted(() =>
+  vi.fn<(name: string, args?: { settings: AppSettings }) => Promise<unknown>>(),
+);
+const writeSettings = vi.hoisted(() => vi.fn<(settings: AppSettings) => Promise<unknown>>());
+const announceSettings = vi.hoisted(() => vi.fn<(settings: AppSettings) => Promise<void>>());
+const modelProgress = vi.hoisted(() => new Set<(status: unknown) => void>());
 
-vi.mock("../../../src/app/ai/local-ai-model", () => ({
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof TauriCore>()),
+  isTauri: () => nativeStorage.enabled,
+  invoke: invokeSettings,
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: async (name: string, payload: AppSettings) => {
+    if (name === "md-editor-app-settings-changed") await announceSettings(payload);
+    window.dispatchEvent(new CustomEvent(name, { detail: payload }));
+  },
+  listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
+    const listener = (event: Event) => handler({ payload: (event as CustomEvent).detail });
+    window.addEventListener(name, listener);
+    return () => window.removeEventListener(name, listener);
+  },
+}));
+
+vi.mock("../../../src/app/ai/local-ai-model", async () => ({
   cancelLocalAiModelDownload: vi.fn(),
   checkLocalAiModelsRemoteUpdate: vi.fn(async () => []),
   deleteLocalAiModel: vi.fn(),
   downloadLocalAiModel: vi.fn(),
-  listenToLocalAiModelProgress: vi.fn(() => () => {}),
-  mergeLocalAiModelStatus: vi.fn((local: unknown) => local),
+  listenToLocalAiModelProgress: vi.fn((listener: (status: unknown) => void) => {
+    modelProgress.add(listener);
+    return () => modelProgress.delete(listener);
+  }),
+  mergeLocalAiModelStatus: (await import("../../../src/app/ai/local-ai-model-state"))
+    .mergeLocalAiModelStatus,
   readAllLocalAiModelsStatus: vi.fn(async () => []),
   readSystemSpecs: vi.fn(async () => null),
 }));
@@ -82,12 +111,17 @@ vi.mock("../../../src/app/settings/app-settings", async (importOriginal) => {
         ...options,
         publishEvent: transport(actual.APP_EDITOR_PREVIEW_CHANGED_EVENT),
       }),
-    loadAppSettings: vi.fn(async () => structuredClone(diskSettingsRef.current!)),
+    loadAppSettings: vi.fn(async () =>
+      nativeStorage.enabled ? actual.loadAppSettings() : structuredClone(diskSettingsRef.current!),
+    ),
     listenToAppSettingsChanged: vi.fn(() => () => {}),
     publishAppLanguagePreview: vi.fn(async () => undefined),
-    saveAppSettings: vi.fn(async (next: AppSettings) => {
+    saveAppSettings: vi.fn(async (...args: Parameters<typeof actual.saveAppSettings>) => {
+      if (nativeStorage.enabled) return actual.saveAppSettings(...args);
+      const [next] = args;
       savedPayloads.push(next);
       diskSettingsRef.current = structuredClone(next);
+      return next;
     }),
   };
 });
@@ -192,6 +226,21 @@ async function mountController(surface: "settings-window" | "main", { strict = f
 
 beforeEach(async () => {
   await changeLanguage("zh");
+  nativeStorage.enabled = false;
+  announceSettings.mockReset().mockResolvedValue(undefined);
+  writeSettings.mockReset().mockImplementation(async (settings) => {
+    savedPayloads.push(settings);
+    diskSettingsRef.current = structuredClone(settings);
+    return { status: "saved" };
+  });
+  invokeSettings.mockReset().mockImplementation(async (name, args) => {
+    if (name === "load_app_settings") return structuredClone(diskSettingsRef.current);
+    if (name === "save_app_settings_and_update_menu" && args) {
+      return writeSettings(args.settings);
+    }
+    if (name === "get_local_ai_runtime_status" || name === "reapply_app_menu") return {};
+    throw new Error(`Unexpected simulated command: ${name}`);
+  });
   received = connectPreviewReceiver();
   waitForPreviewDelivery.mockReset().mockResolvedValue(undefined);
   savedPayloads.length = 0;
@@ -316,6 +365,158 @@ function clearAttempts(channel: "theme" | "editor") {
       : [],
   );
 }
+
+describe("settings save stages", () => {
+  it("keeps a successful write committed through real model progress and a failed preview end", async () => {
+    nativeStorage.enabled = true;
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    waitForPreviewDelivery.mockRejectedValueOnce(new Error("theme end rejected"));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads).toHaveLength(1);
+    expect(announceSettings).toHaveBeenCalledOnce();
+    expect(harness.ctrl.settingsErrorMessage).toContain("预览清理失败");
+
+    diskSettingsRef.current = { ...diskSettingsRef.current!, assetsDirectory: "model-side-newest" };
+    await act(async () => {
+      for (const listener of modelProgress) {
+        listener({ ...harness.ctrl.aiSettingsDraft.localModel, status: "downloading" });
+      }
+    });
+    expect(harness.ctrl.aiSettingsDraft.localModel.status).toBe("downloading");
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads).toHaveLength(1);
+    expect(announceSettings).toHaveBeenCalledOnce();
+    expect(diskSettingsRef.current?.assetsDirectory).toBe("model-side-newest");
+    expect(clearAttempts("theme")).toEqual(Array(2).fill(received.themes[0].sessionId));
+    expect(clearAttempts("editor")).toHaveLength(1);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+
+  it("retries a rejected native menu refresh and broadcasts a fresh read without writing again", async () => {
+    nativeStorage.enabled = true;
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    writeSettings.mockImplementationOnce(async (settings) => {
+      savedPayloads.push(settings);
+      diskSettingsRef.current = structuredClone(settings);
+      return { status: "menuRefreshFailed", message: "menu fault" };
+    });
+    announceSettings.mockRejectedValueOnce(new Error("broadcast fault"));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(harness.ctrl.settingsErrorMessage).toContain("menu fault");
+    expect(harness.ctrl.settingsErrorMessage).toContain("broadcast fault");
+    expect(received.onPreviewTheme).toHaveBeenLastCalledWith(null);
+    expect(received.onPreviewEditor).toHaveBeenLastCalledWith(null);
+    expect(mockHideWindow).not.toHaveBeenCalled();
+
+    diskSettingsRef.current = { ...diskSettingsRef.current!, assetsDirectory: "newer-preference" };
+    await act(async () => harness.ctrl.saveSettings());
+    expect(
+      invokeSettings.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command !== "get_local_ai_runtime_status"),
+    ).toEqual(["save_app_settings_and_update_menu", "load_app_settings", "reapply_app_menu"]);
+    expect(announceSettings.mock.calls.map(([value]) => value.assetsDirectory)).toEqual([
+      "assets",
+      "newer-preference",
+    ]);
+    expect(diskSettingsRef.current?.assetsDirectory).toBe("newer-preference");
+    expect(savedPayloads).toHaveLength(1);
+    expect(clearAttempts("theme")).toHaveLength(1);
+    expect(clearAttempts("editor")).toHaveLength(1);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+
+  it("treats a reported write failure differently from a lost write receipt", async () => {
+    nativeStorage.enabled = true;
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    writeSettings.mockResolvedValueOnce({ status: "writeFailed", message: "write fault" });
+    await act(async () => harness.ctrl.saveSettings());
+    expect(harness.ctrl.settingsErrorMessage).toBe("write fault");
+    expect(announceSettings).not.toHaveBeenCalled();
+    expect(clearAttempts("theme")).toHaveLength(0);
+
+    writeSettings.mockRejectedValueOnce(new Error("receipt lost"));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(harness.ctrl.settingsErrorMessage).toContain("无法确认");
+    await act(async () => harness.ctrl.saveSettings());
+    expect(writeSettings).toHaveBeenCalledTimes(2);
+    expect(mockHideWindow).not.toHaveBeenCalled();
+  });
+
+  it("preserves a real edit while the first native write is pending", async () => {
+    nativeStorage.enabled = true;
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    const write = deferred<void>();
+    writeSettings.mockImplementationOnce(async (settings) => {
+      await write.promise;
+      savedPayloads.push(settings);
+      diskSettingsRef.current = structuredClone(settings);
+      return { status: "saved" };
+    });
+    let saving!: Promise<void>;
+    await act(async () => {
+      saving = harness.ctrl.saveSettings();
+    });
+    await editPreviews(harness, "system", 22);
+    await act(async () => {
+      write.resolve();
+      await saving;
+    });
+    expect(savedPayloads[0].theme.mode).toBe("dark");
+    expectActivePreviews("system", 22);
+    expect(mockHideWindow).not.toHaveBeenCalled();
+
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads.map(({ theme, editor }) => [theme.mode, editor.wysiwygFontSize])).toEqual([
+      ["dark", 21],
+      ["system", 22],
+    ]);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+
+  it.each(["save", "cancel"] as const)(
+    "settles a queued %s once across duplicate reopen reads",
+    async (action) => {
+      const harness = await mountController("settings-window");
+      await editPreviews(harness, "dark", 21);
+      const end = deferred<void>();
+      waitForPreviewDelivery.mockImplementation(async (event) => {
+        if ("editor" in event && event.editor === null) await end.promise;
+      });
+      await act(async () => harness.ctrl.closeSettings());
+      const staleRead = deferred<AppSettings>();
+      vi.mocked(loadAppSettings).mockReturnValueOnce(staleRead.promise);
+      await showAgain();
+      await editPreviews(harness, "system", 22);
+      let first!: Promise<void>;
+      let duplicate!: Promise<void>;
+      await act(async () => {
+        first = harness.ctrl.saveSettings();
+        duplicate = harness.ctrl.saveSettings();
+      });
+      diskSettingsRef.current = { ...diskSettingsRef.current!, assetsDirectory: "fresh-untouched" };
+      await showAgain();
+      if (action === "cancel") await act(async () => harness.ctrl.closeSettings());
+      await act(async () => {
+        end.resolve();
+        await Promise.all([first, duplicate]);
+        staleRead.resolve(createDefaultSettings());
+      });
+      expect(mockHideWindow).toHaveBeenCalledOnce();
+      expect(
+        savedPayloads.map(({ assetsDirectory, theme, editor }) => [
+          assetsDirectory,
+          theme.mode,
+          editor.wysiwygFontSize,
+        ]),
+      ).toEqual(action === "save" ? [["fresh-untouched", "system", 22]] : []);
+    },
+  );
+});
 
 describe("preview cleanup recovery", () => {
   it.each(["theme", "editor"] as const)(

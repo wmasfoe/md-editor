@@ -27,17 +27,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 type DraftChanges = Map<string, true | DraftChanges>;
 
 function recordChange(changes: DraftChanges, key: string, before: unknown, after: unknown) {
-  const previous = changes.get(key);
-  if (previous === true || Object.is(before, after)) return;
+  if (Object.is(before, after)) return false;
   if (!isRecord(before) || !isRecord(after)) {
     changes.set(key, true);
-    return;
+    return true;
   }
-  const nested = previous ?? new Map();
+  const previous = changes.get(key);
+  const nested = previous instanceof Map ? previous : new Map<string, true | DraftChanges>();
+  let changed = false;
   for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    recordChange(nested, field, before[field], after[field]);
+    if (recordChange(nested, field, before[field], after[field])) changed = true;
   }
-  if (nested.size) changes.set(key, nested);
+  if (changed && previous !== true) changes.set(key, nested);
+  return changed;
 }
 
 /** Replay fields edited during this reopen, including edits that return to an earlier value. */
@@ -67,6 +69,7 @@ function mergeDraft<T>(changes: DraftChanges, edited: T, persisted: T): T {
 export function useSettingsDrafts(initial: AppSettings) {
   const [drafts, setDrafts] = useState(() => settingsDrafts(initial));
   const draftRef = useRef(drafts);
+  const userRevision = useRef(0);
   const reopenChanges = useRef<DraftChanges | null>(null);
   const beginReopenEdits = useCallback(() => {
     reopenChanges.current = new Map();
@@ -78,29 +81,35 @@ export function useSettingsDrafts(initial: AppSettings) {
     draftRef.current = next;
     setDrafts(next);
   }, []);
-  const [setters] = useState(() => {
+  const [{ setters, mergeAiModelStatus }] = useState(() => {
     const field =
-      <Key extends keyof SettingsDrafts>(key: Key) =>
+      <Key extends keyof SettingsDrafts>(key: Key, userEdit = true) =>
       (update: SetStateAction<SettingsDrafts[Key]>) => {
         const current = draftRef.current;
         const next = typeof update === "function" ? update(current[key]) : update;
         if (Object.is(current[key], next)) return;
-        if (reopenChanges.current) recordChange(reopenChanges.current, key, current[key], next);
+        if (userEdit) {
+          const changes = reopenChanges.current ?? new Map();
+          if (recordChange(changes, key, current[key], next)) userRevision.current += 1;
+        }
         replace({ ...current, [key]: next });
       };
 
     return {
-      setShortcutDrafts: field("shortcutDrafts"),
-      setAssetsDirectoryDraft: field("assetsDirectoryDraft"),
-      setEditorSettingsDraft: field("editorSettingsDraft"),
-      setThemeDraft: field("themeDraft"),
-      setAiSettingsDraft: field("aiSettingsDraft"),
-      setUpdateSettingsDraft: field("updateSettingsDraft"),
-      setPluginsDraft: field("pluginsDraft"),
-      setMcpBridgeDraft: field("mcpBridgeDraft"),
-      setDictationDraft: field("dictationDraft"),
-      setLanguageDraft: field("languageDraft"),
-      setErrorReportingDraft: field("errorReportingDraft"),
+      mergeAiModelStatus: field("aiSettingsDraft", false),
+      setters: {
+        setShortcutDrafts: field("shortcutDrafts"),
+        setAssetsDirectoryDraft: field("assetsDirectoryDraft"),
+        setEditorSettingsDraft: field("editorSettingsDraft"),
+        setThemeDraft: field("themeDraft"),
+        setAiSettingsDraft: field("aiSettingsDraft"),
+        setUpdateSettingsDraft: field("updateSettingsDraft"),
+        setPluginsDraft: field("pluginsDraft"),
+        setMcpBridgeDraft: field("mcpBridgeDraft"),
+        setDictationDraft: field("dictationDraft"),
+        setLanguageDraft: field("languageDraft"),
+        setErrorReportingDraft: field("errorReportingDraft"),
+      },
     };
   });
   const hydrate = useCallback(
@@ -116,5 +125,14 @@ export function useSettingsDrafts(initial: AppSettings) {
     [replace],
   );
 
-  return { drafts, draftRef, setters, hydrate, beginReopenEdits, discardReopenEdits };
+  return {
+    drafts,
+    draftRef,
+    setters,
+    hydrate,
+    beginReopenEdits,
+    discardReopenEdits,
+    userRevision,
+    mergeAiModelStatus,
+  };
 }
