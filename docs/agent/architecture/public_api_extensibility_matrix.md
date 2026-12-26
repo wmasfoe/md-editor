@@ -107,7 +107,7 @@
 
 `/internals` 的条目**可以被提升为正式 API**，条件与流程：
 
-1. **触发**：同一能力被 ≥2 个真实外部需求用到（不是"我们觉得可能有用"）。
+1. **触发**：同一能力被 ≥2 个真实外部需求用到时，启动晋级评审。按[公开 API 评审要求](../../../REVIEW.md)验证现有组合的缺口和职责归属，不能用代码引用次数推断需求。
 2. **改名**：提升时必须换成语义化名字，不允许把内部术语带进正式 API。
    反例：`showInlineStyleMarkers` / `setInlineStyleMarkers` 泄漏了投影策略的内部叫法，正式形态应为 `markerVisibility: "on-touch" | "always" | "never"`。
 3. **登记**：同步更新本表、`THEME_VARIABLES` 式的可枚举契约（如适用）、以及 `public-surface.snapshot.json` 的 budget。
@@ -129,6 +129,7 @@
 | --- | --- |
 | `public-surface.test.mjs` 的入口集合断言 | 新增/删除公开子入口必须改快照 |
 | 导出精确清单断言 | 任何增删导出都在 diff 里可见 |
+| `public-contracts.test.mjs` 的正式入口声明快照 | 导出名不变时，成员、可选性、联合分支、签名及其引用类型的变化仍须审阅 |
 | budget 身份棘轮 | 新增导出必须显式抬高预算（= 一次需要写理由的动作） |
 | internals ↔ 本表白名单双向交叉 | 表与实现不允许脱钩 |
 | `exports` ↔ `publishConfig.exports` 键集相等 | 发布产物与源码入口不允许分叉 |
