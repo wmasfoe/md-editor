@@ -9,6 +9,11 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { safeUnlisten } from "../../../desktop/safe-unlisten";
 import { isTauri } from "@tauri-apps/api/core";
+import {
+  createPreviewEventGate,
+  normalizePreviewOwnership,
+  type PreviewOwnership,
+} from "../preview-ownership";
 import { normalizeEditorDisplaySettings } from "./defaults.ts";
 import type { EditorDisplaySettings } from "./types.ts";
 
@@ -25,6 +30,7 @@ function isRecord(input: unknown): input is Record<string, unknown> {
 export interface AppEditorPreviewEvent {
   readonly sessionId: string;
   readonly sequence: number;
+  readonly ownership?: PreviewOwnership;
   readonly editor: EditorDisplaySettings | null;
 }
 
@@ -91,8 +97,10 @@ export function listenToAppEditorPreviewChanged(
 export function createAppEditorPreviewSession({
   sessionId = createAppEditorPreviewSessionId(),
   publishEvent = publishAppEditorPreviewEvent,
+  ownership,
 }: {
   readonly sessionId?: string;
+  readonly ownership?: PreviewOwnership;
   readonly publishEvent?: (event: AppEditorPreviewEvent) => Promise<void>;
 } = {}): AppEditorPreviewSession {
   let sequence = 0;
@@ -104,6 +112,7 @@ export function createAppEditorPreviewSession({
       const event: AppEditorPreviewEvent = {
         sessionId,
         sequence: (sequence += 1),
+        ...(ownership && { ownership }),
         editor: editor === null ? null : normalizeEditorDisplaySettings(editor),
       };
       // 串行发送保证结束事件（publish null）一定排在所有预览事件之后
@@ -128,14 +137,15 @@ export function createAppEditorPreviewCoordinator<
   readonly onPersistedSettings: (settings: TSettings) => void;
   readonly onPreviewEditor: (editor: EditorDisplaySettings | null) => void;
 }): AppEditorPreviewCoordinator {
-  const gate = createAppEditorPreviewEventGate();
+  const gate = createPreviewEventGate();
   let revision = 0;
   let disposed = false;
 
   return {
     async handle(event) {
-      const decision = gate(event);
-      if (decision === "ignore" || disposed) return;
+      if (disposed) return;
+      const decision = gate(event, event.editor === null);
+      if (decision === "ignore") return;
 
       const currentRevision = (revision += 1);
       if (decision === "preview") {
@@ -165,32 +175,6 @@ async function publishAppEditorPreviewEvent(event: AppEditorPreviewEvent): Promi
   window.dispatchEvent(new CustomEvent(APP_EDITOR_PREVIEW_CHANGED_EVENT, { detail: event }));
 }
 
-function createAppEditorPreviewEventGate() {
-  const lastSequenceBySession = new Map<string, number>();
-  const closedSessions = new Set<string>();
-  let activeSessionId: string | null = null;
-
-  return (event: AppEditorPreviewEvent): "preview" | "end" | "ignore" => {
-    const lastSequence = lastSequenceBySession.get(event.sessionId) ?? 0;
-    if (event.sequence <= lastSequence || closedSessions.has(event.sessionId)) {
-      return "ignore";
-    }
-    lastSequenceBySession.set(event.sessionId, event.sequence);
-
-    if (event.editor !== null) {
-      activeSessionId = event.sessionId;
-      return "preview";
-    }
-
-    closedSessions.add(event.sessionId);
-    if (activeSessionId !== null && activeSessionId !== event.sessionId) {
-      return "ignore";
-    }
-    activeSessionId = null;
-    return "end";
-  };
-}
-
 function normalizeAppEditorPreviewEvent(input: unknown): AppEditorPreviewEvent | null {
   if (
     !isRecord(input) ||
@@ -202,8 +186,11 @@ function normalizeAppEditorPreviewEvent(input: unknown): AppEditorPreviewEvent |
     return null;
   }
 
+  const ownership = normalizePreviewOwnership(input.ownership);
+  if (input.ownership !== undefined && !ownership) return null;
   return {
     sessionId: input.sessionId,
+    ...(ownership && { ownership }),
     sequence: input.sequence as number,
     editor: input.editor === null ? null : normalizeEditorDisplaySettings(input.editor),
   };

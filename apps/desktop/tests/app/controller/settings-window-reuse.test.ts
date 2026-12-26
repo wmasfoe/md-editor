@@ -68,12 +68,18 @@ vi.mock("../../../src/app/settings/app-settings", async (importOriginal) => {
     };
   return {
     ...actual,
-    createAppThemePreviewSession: () =>
+    createAppThemePreviewSession: (
+      options: Parameters<typeof actual.createAppThemePreviewSession>[0],
+    ) =>
       actual.createAppThemePreviewSession({
+        ...options,
         publishEvent: transport(actual.APP_THEME_PREVIEW_CHANGED_EVENT),
       }),
-    createAppEditorPreviewSession: () =>
+    createAppEditorPreviewSession: (
+      options: Parameters<typeof actual.createAppEditorPreviewSession>[0],
+    ) =>
       actual.createAppEditorPreviewSession({
+        ...options,
         publishEvent: transport(actual.APP_EDITOR_PREVIEW_CHANGED_EVENT),
       }),
     loadAppSettings: vi.fn(async () => structuredClone(diskSettingsRef.current!)),
@@ -220,6 +226,8 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   received.dispose();
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 const graph = "editor.editGraphicalCodeBlock";
@@ -297,6 +305,235 @@ async function saveWithDeferredWrite(harness: SettingsController) {
   });
 }
 
+function clearAttempts(channel: "theme" | "editor") {
+  return waitForPreviewDelivery.mock.calls.flatMap(([event]) =>
+    (
+      channel === "theme"
+        ? "theme" in event && event.theme === null
+        : "editor" in event && event.editor === null
+    )
+      ? [event.sessionId]
+      : [],
+  );
+}
+
+describe("preview cleanup recovery", () => {
+  it.each(["theme", "editor"] as const)(
+    "retries only the %s end with its original ID after repeated rejection and overlapping close requests",
+    async (channel) => {
+      const harness = await mountController("settings-window");
+      await editPreviews(harness, "dark", 21);
+      const rejected = deferred<void>();
+      let failures = 0;
+      waitForPreviewDelivery.mockImplementation(async (event) => {
+        const failingEnd =
+          channel === "theme"
+            ? "theme" in event && event.theme === null
+            : "editor" in event && event.editor === null;
+        if (!failingEnd) return;
+        failures += 1;
+        if (failures === 1) await rejected.promise;
+        if (failures === 2) throw new Error("second rejection");
+      });
+      await act(async () => harness.ctrl.closeSettings());
+      let overlapping!: Promise<void>;
+      await act(async () => {
+        overlapping = harness.ctrl.hideSettingsWindowAfterRollback();
+      });
+      expect(clearAttempts(channel)).toHaveLength(1);
+      await act(async () => {
+        rejected.reject(new Error("first rejection"));
+        await overlapping;
+      });
+      expect(harness.ctrl.settingsErrorMessage).toBe("first rejection");
+      await act(async () => harness.ctrl.hideSettingsWindowAfterRollback());
+      expect(harness.ctrl.settingsErrorMessage).toBe("second rejection");
+      expect(mockHideWindow).not.toHaveBeenCalled();
+      await act(async () => harness.ctrl.closeSettings());
+
+      const opposite = channel === "theme" ? "editor" : "theme";
+      const failedId =
+        channel === "theme" ? received.themes[0].sessionId : received.editors[0].sessionId;
+      expect(clearAttempts(channel)).toEqual([failedId, failedId, failedId]);
+      expect(clearAttempts(opposite)).toHaveLength(1);
+      expect(received.themes.map(({ theme }) => theme?.mode ?? null)).toEqual(["dark", null]);
+      expect(received.editors.map(({ editor }) => editor?.wysiwygFontSize ?? null)).toEqual([
+        21,
+        null,
+      ]);
+      expect(received.onPreviewTheme).toHaveBeenLastCalledWith(null);
+      expect(received.onPreviewEditor).toHaveBeenLastCalledWith(null);
+      expect(harness.ctrl.settingsErrorMessage).toBeNull();
+      expect(mockHideWindow).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("retries cleanup after a successful write without overwriting a newer disk value", async () => {
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    waitForPreviewDelivery.mockRejectedValueOnce(new Error("send failed"));
+    await act(async () => harness.ctrl.saveSettings());
+    expect(harness.ctrl.settingsErrorMessage).toContain("设置已保存，但预览清理失败");
+    expect(savedPayloads).toHaveLength(1);
+    const newerDisk = { ...diskSettingsRef.current!, assetsDirectory: "newer-preference" };
+    diskSettingsRef.current = newerDisk;
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads).toHaveLength(1);
+    expect(diskSettingsRef.current).toBe(newerDisk);
+    expect(received.applyPersisted).toHaveBeenLastCalledWith(newerDisk);
+    expect(clearAttempts("theme")).toEqual([
+      received.themes[0].sessionId,
+      received.themes[0].sessionId,
+    ]);
+    expect(clearAttempts("editor")).toHaveLength(1);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+
+  it("clears a new edit and the failed original channel without resending the successful end", async () => {
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    const themeId = received.themes[0].sessionId;
+    const editorId = received.editors[0].sessionId;
+    waitForPreviewDelivery.mockRejectedValueOnce(new Error("theme end rejected"));
+    await act(async () => harness.ctrl.closeSettings());
+    await act(async () => {
+      harness.ctrl.setEditorSettingsDraft((value) => ({ ...value, wysiwygFontSize: 22 }));
+    });
+    expectActivePreviews("dark", 22);
+    const newEditorId = received.editors.at(-1)!.sessionId;
+    expect(newEditorId).not.toBe(editorId);
+    await act(async () => harness.ctrl.hideSettingsWindowAfterRollback());
+    expect(clearAttempts("theme")).toEqual([themeId, themeId]);
+    expect(clearAttempts("editor")).toEqual([editorId, newEditorId]);
+    expect(received.onPreviewTheme).toHaveBeenLastCalledWith(null);
+    expect(received.onPreviewEditor).toHaveBeenLastCalledWith(null);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+
+  it("retains fallback edits through a failed reopen and merges untouched fields on retry", async () => {
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    const end = deferred<void>();
+    waitForPreviewDelivery.mockImplementation(async (event) => {
+      if ("editor" in event && event.editor === null) {
+        if (event.sequence === 2) await end.promise;
+        if (event.sequence === 3) throw new Error("reopen retry failed");
+      }
+    });
+    await act(async () => harness.ctrl.closeSettings());
+    await showAgain();
+    await act(async () => {
+      harness.ctrl.setEditorSettingsDraft((draft) => ({ ...draft, wysiwygFontSize: 22 }));
+    });
+    await act(async () => end.reject(new Error("first end failed")));
+    expect(mockRevealWindow).toHaveBeenCalledOnce();
+    expect(harness.ctrl.settingsErrorMessage).toContain("reopen retry failed");
+    expect(harness.ctrl.editorSettingsDraft.wysiwygFontSize).toBe(22);
+
+    const disk = diskSettingsRef.current!;
+    diskSettingsRef.current = {
+      ...disk,
+      theme: { ...disk.theme, mode: "system" },
+      editor: { ...disk.editor, codeFontFamily: "SF Mono" },
+      assetsDirectory: "newer-assets",
+    };
+    await showAgain();
+    expect(mockRevealWindow).toHaveBeenCalledTimes(2);
+    expect(harness.ctrl.settingsErrorMessage).toBeNull();
+    expect(harness.ctrl.assetsDirectoryDraft).toBe("newer-assets");
+    expect(harness.ctrl.themeDraft.mode).toBe("system");
+    expect(received.onPreviewTheme.mock.calls.map(([value]) => value?.mode ?? null)).toEqual([
+      "dark",
+      null,
+    ]);
+    expect(received.onPreviewEditor).toHaveBeenLastCalledWith(
+      expect.objectContaining({ wysiwygFontSize: 22, codeFontFamily: "SF Mono" }),
+    );
+    expect(new Set(clearAttempts("editor")).size).toBe(1);
+    expect(clearAttempts("editor")).toHaveLength(3);
+    expect(clearAttempts("theme")).toHaveLength(1);
+  });
+
+  it("saves the last fallback input after a failed open even when it returns to the earlier draft", async () => {
+    const harness = await mountController("settings-window");
+    await editPreviews(harness, "dark", 21);
+    const end = deferred<void>();
+    waitForPreviewDelivery.mockImplementation(async (event) => {
+      if ("editor" in event && event.editor === null) {
+        if (event.sequence === 2) await end.promise;
+        if (event.sequence === 3 && event.sessionId === received.editors[0]?.sessionId) {
+          throw new Error("reopen retry failed");
+        }
+      }
+    });
+    await act(async () => harness.ctrl.closeSettings());
+    await showAgain();
+    await editPreviews(harness, "system", 22);
+    await editPreviews(harness, "dark", 21);
+    await act(async () => end.reject(new Error("first end failed")));
+    expect(harness.ctrl.settingsErrorMessage).toContain("reopen retry failed");
+    expect(savedPayloads).toHaveLength(0);
+    const disk = diskSettingsRef.current!;
+    diskSettingsRef.current = {
+      ...disk,
+      editor: { ...disk.editor, codeFontFamily: "SF Mono" },
+      assetsDirectory: "newer-assets",
+    };
+    await act(async () => harness.ctrl.saveSettings());
+    expect(savedPayloads).toEqual([
+      expect.objectContaining({
+        assetsDirectory: "newer-assets",
+        theme: expect.objectContaining({ mode: "dark" }),
+        editor: expect.objectContaining({ wysiwygFontSize: 21, codeFontFamily: "SF Mono" }),
+      }),
+    ]);
+    expect(harness.ctrl.settingsErrorMessage).toBeNull();
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+
+  it("rejects the unseen first messages of a retired WebView even after its replacement clears", async () => {
+    vi.stubGlobal("__INKPOINT_SETTINGS_WINDOW_GENERATION__", 8);
+    const old = await mountController("settings-window");
+    const held = deferred<void>();
+    waitForPreviewDelivery.mockImplementation(async (event) => {
+      if (event.ownership?.windowGeneration === 8 && event.sequence === 1) await held.promise;
+    });
+    await editPreviews(old, "dark", 21);
+    await act(async () => old.ctrl.closeSettings());
+    await act(async () => root.render(null));
+    vi.stubGlobal("__INKPOINT_SETTINGS_WINDOW_GENERATION__", 9);
+    const fresh = await mountController("settings-window");
+    await editPreviews(fresh, "system", 22);
+    expectActivePreviews("system", 22);
+    await act(async () => fresh.ctrl.closeSettings());
+    await act(async () => held.resolve());
+    expect(
+      received.themes.map(({ ownership, sequence }) => [ownership?.windowGeneration, sequence]),
+    ).toEqual([
+      [9, 1],
+      [9, 2],
+      [8, 1],
+      [8, 2],
+    ]);
+    expect(
+      received.editors.map(({ ownership, sequence }) => [ownership?.windowGeneration, sequence]),
+    ).toEqual([
+      [9, 1],
+      [9, 2],
+      [8, 1],
+      [8, 2],
+    ]);
+    expect(received.onPreviewTheme.mock.calls.map(([value]) => value?.mode ?? null)).toEqual([
+      "system",
+      null,
+    ]);
+    expect(
+      received.onPreviewEditor.mock.calls.map(([value]) => value?.wysiwygFontSize ?? null),
+    ).toEqual([22, null]);
+    expect(mockHideWindow).toHaveBeenCalledOnce();
+  });
+});
+
 describe("settings window preview lifecycle", () => {
   it("clears both previews once when closing embedded settings", async () => {
     const harness = await mountController("main");
@@ -314,6 +551,7 @@ describe("settings window preview lifecycle", () => {
   it.each(["save", "cancel", "native close"] as const)(
     "publishes and clears both previews once per editing session across %s and two reopens",
     async (exit) => {
+      vi.stubGlobal("__INKPOINT_SETTINGS_WINDOW_GENERATION__", 42);
       const harness = await mountController("settings-window", { strict: true });
       expect(received.themes).toHaveLength(0);
       expect(received.editors).toHaveLength(0);
@@ -364,6 +602,12 @@ describe("settings window preview lifecycle", () => {
         ]);
         expect(themes.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
         expect(editors.map(({ sequence }) => sequence)).toEqual([1, 2, 3]);
+        expect(themes.map(({ ownership }) => ownership)).toEqual(
+          Array.from({ length: 3 }, () => ({ windowGeneration: 42, editingSequence: round + 1 })),
+        );
+        expect(editors.map(({ ownership }) => ownership)).toEqual(
+          themes.map(({ ownership }) => ownership),
+        );
         expect(new Set(themes.map(({ sessionId }) => sessionId)).size).toBe(1);
         expect(new Set(editors.map(({ sessionId }) => sessionId)).size).toBe(1);
         themeSessions.add(themes[0].sessionId);
