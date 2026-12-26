@@ -245,3 +245,31 @@ it("a failed native open leaves neither an overlay nor a background lock", () =>
   openImage(shared).handle.close();
   expect(shared.root.hasAttribute("inert")).toBe(false);
 });
+
+it("destroying the top viewer never explicitly refocuses a lower layer", () => {
+  const shared = createFakeDocumentWithRoot();
+  const first = openImage(shared);
+  const parent = first.overlays()[0]!;
+  const button = parent.querySelector("button")!;
+  button.focus();
+  const second = openImage(shared);
+  closeMediaViewerFor(second.host as unknown as HTMLElement);
+  expect(button.focusCalls).toBe(1);
+  expect(parent.focusCalls).toBe(1);
+  expect(shared.root.hasAttribute("inert")).toBe(true);
+  first.handle.close();
+});
+
+it("removing a middle viewer transfers its own opener to the child", () => {
+  const shared = createFakeDocumentWithRoot();
+  const first = openImage(shared);
+  const opener = first.overlays()[0]!.querySelector("button")!;
+  opener.focus();
+  const second = openImage(shared);
+  const third = openImage(shared);
+  second.handle.close();
+  expect(shared.doc.activeElement).toBe(first.overlays().at(-1));
+  third.handle.close();
+  expect(shared.doc.activeElement).toBe(opener);
+  first.handle.close();
+});

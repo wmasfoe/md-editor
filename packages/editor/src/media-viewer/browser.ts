@@ -26,7 +26,7 @@ import {
   type ViewerStylePort,
 } from "./styles.ts";
 import { rewriteSvgIds } from "./svg-id.ts";
-import { showViewerModal, viewerOpener } from "./modal.ts";
+import { showViewerModal, tryFocus, viewerOpener } from "./modal.ts";
 import { createMediaViewerRegistry } from "./registry.ts";
 import type { ViewerTransform } from "./zoom-pan.ts";
 
@@ -194,6 +194,27 @@ interface KeyboardBinding {
   dispose(): void;
 }
 
+function cycleFocus(root: HTMLDialogElement, backwards: boolean): void {
+  const doc = root.ownerDocument;
+  // macOS WebKit may skip buttons during native Tab navigation. Keep both
+  // actions and any focusable SVG content in the same bounded traversal.
+  const controls = [
+    ...root.querySelectorAll<HTMLElement | SVGElement>("button:enabled, a[href], [tabindex]"),
+  ];
+  let index = controls.findIndex((node) => node === doc.activeElement);
+  if (index < 0 && backwards) index = 0;
+  const step = backwards ? -1 : 1;
+  for (let remaining = controls.length; remaining > 0; remaining--) {
+    index = (index + step + controls.length) % controls.length;
+    const node = controls[index];
+    if (node.tabIndex < 0 || node.matches(":disabled") || node.closest("[hidden], [inert]")) {
+      continue;
+    }
+    if (tryFocus(doc, node)) return;
+  }
+  root.focus({ preventScroll: true });
+}
+
 function bindDocumentKeyDown(
   doc: Document,
   modal: ReturnType<typeof showViewerModal>,
@@ -204,15 +225,8 @@ function bindDocumentKeyDown(
     if (!modal.owns(event)) return;
     if (event.key === "Escape") event.stopImmediatePropagation();
     if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      // macOS WebKit may skip buttons during native Tab navigation. Include
-      // both actions explicitly so neither direction can reach browser chrome.
-      const controls = [
-        ...root.querySelectorAll<HTMLElement>("button:enabled, a[href], [tabindex]"),
-      ].filter((node) => node.tabIndex >= 0 && !node.hidden);
-      const index = controls.findIndex((node) => node === doc.activeElement);
-      const next = event.shiftKey ? (index <= 0 ? controls.length - 1 : index - 1) : index + 1;
       event.preventDefault();
-      (controls[next] ?? controls[0] ?? root).focus({ preventScroll: true });
+      cycleFocus(root, event.shiftKey);
       return;
     }
     listener({
