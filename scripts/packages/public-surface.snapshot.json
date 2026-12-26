@@ -6,8 +6,8 @@
   "entries": {
     "@md-editor/core": {
       "budget": {
-        "total": 118,
-        "values": 41
+        "total": 108,
+        "values": 35
       },
       "exports": [
         {
@@ -251,22 +251,6 @@
           "kind": "value"
         },
         {
-          "name": "MarkdownBlock",
-          "kind": "type"
-        },
-        {
-          "name": "MarkdownBlockType",
-          "kind": "type"
-        },
-        {
-          "name": "MarkdownDocument",
-          "kind": "type"
-        },
-        {
-          "name": "MarkdownRoundTripResult",
-          "kind": "type"
-        },
-        {
           "name": "MarkdownTextChange",
           "kind": "type"
         },
@@ -325,14 +309,6 @@
         {
           "name": "MutationStaleResult",
           "kind": "type"
-        },
-        {
-          "name": "normalizeMarkdownForComparison",
-          "kind": "value"
-        },
-        {
-          "name": "parseMarkdownFixture",
-          "kind": "value"
         },
         {
           "name": "PersistenceStatus",
@@ -403,10 +379,6 @@
           "kind": "value"
         },
         {
-          "name": "roundTripMarkdownFixture",
-          "kind": "value"
-        },
-        {
           "name": "SaveConflictReason",
           "kind": "type"
         },
@@ -424,10 +396,6 @@
         },
         {
           "name": "serializeEditorContent",
-          "kind": "value"
-        },
-        {
-          "name": "serializeMarkdownDocument",
           "kind": "value"
         },
         {
@@ -478,7 +446,7 @@
     },
     "@md-editor/editor": {
       "budget": {
-        "total": 69,
+        "total": 59,
         "values": 8
       },
       "exports": [
@@ -501,10 +469,6 @@
         {
           "name": "CODE_BLOCK_LANGUAGES",
           "kind": "value"
-        },
-        {
-          "name": "CodeBlockLanguageLoadObserver",
-          "kind": "type"
         },
         {
           "name": "CodeBlockLineNumberPortResult",
@@ -603,15 +567,7 @@
           "kind": "type"
         },
         {
-          "name": "InjectEditorStylesOptions",
-          "kind": "type"
-        },
-        {
           "name": "InlineStyleMarkerPortResult",
-          "kind": "type"
-        },
-        {
-          "name": "InsertBlockInput",
           "kind": "type"
         },
         {
@@ -624,10 +580,6 @@
         },
         {
           "name": "LinkLintOptions",
-          "kind": "type"
-        },
-        {
-          "name": "MarkdownLintDiagnostic",
           "kind": "type"
         },
         {
@@ -687,22 +639,6 @@
           "kind": "type"
         },
         {
-          "name": "MediaViewerContent",
-          "kind": "type"
-        },
-        {
-          "name": "MediaViewerHandle",
-          "kind": "type"
-        },
-        {
-          "name": "MediaViewerOptions",
-          "kind": "type"
-        },
-        {
-          "name": "MediaViewerZoomPan",
-          "kind": "type"
-        },
-        {
           "name": "PreparedImageInsertion",
           "kind": "type"
         },
@@ -720,14 +656,6 @@
         },
         {
           "name": "SelectionReplacementResult",
-          "kind": "type"
-        },
-        {
-          "name": "StyleElementPort",
-          "kind": "type"
-        },
-        {
-          "name": "StyleInjectionPort",
           "kind": "type"
         },
         {
@@ -762,7 +690,7 @@
     },
     "@md-editor/editor/internals": {
       "budget": {
-        "total": 68,
+        "total": 60,
         "values": 58
       },
       "exports": [
@@ -835,24 +763,12 @@
           "kind": "value"
         },
         {
-          "name": "DocumentSnapshot",
-          "kind": "type"
-        },
-        {
-          "name": "DocumentStateEvent",
-          "kind": "type"
-        },
-        {
           "name": "EDITOR_STYLE_CSS",
           "kind": "value"
         },
         {
           "name": "EDITOR_STYLE_ELEMENT_ID",
           "kind": "value"
-        },
-        {
-          "name": "EditorMode",
-          "kind": "type"
         },
         {
           "name": "ensureStyleElement",
@@ -903,32 +819,12 @@
           "kind": "value"
         },
         {
-          "name": "ModePortResult",
-          "kind": "type"
-        },
-        {
-          "name": "ModeReceipt",
-          "kind": "type"
-        },
-        {
-          "name": "ModeRequest",
-          "kind": "type"
-        },
-        {
           "name": "normalizeCodeMirrorKey",
           "kind": "value"
         },
         {
           "name": "openMediaViewer",
           "kind": "value"
-        },
-        {
-          "name": "RendererExternalEditReceipt",
-          "kind": "type"
-        },
-        {
-          "name": "RendererSyncResult",
-          "kind": "type"
         },
         {
           "name": "runLinkValidation",
@@ -1058,20 +954,12 @@
     },
     "@md-editor/editor/react/testing": {
       "budget": {
-        "total": 3,
-        "values": 2
+        "total": 1,
+        "values": 1
       },
       "exports": [
         {
-          "name": "CodeMirrorEditorTestingProbe",
-          "kind": "type"
-        },
-        {
           "name": "inspectCodeMirrorEditorForTesting",
-          "kind": "value"
-        },
-        {
-          "name": "installCodeBlockLineNumberGeometryFixture",
           "kind": "value"
         }
       ]

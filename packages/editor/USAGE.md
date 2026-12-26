@@ -4,6 +4,7 @@ The Markdown view: one CodeMirror 6 instance that shows a document rendered (WYS
 This guide covers the three integration levels, the props and ports you will actually use, and the
 complete export map. For the reference list, jump to [API map](#api-map).
 
+- [0.x migration](#0x-migration)
 - [Pick an integration level](#pick-an-integration-level)
 - [Recipes](#recipes)
   - [Theme it](#theme-it)
@@ -16,6 +17,21 @@ complete export map. For the reference list, jump to [API map](#api-map).
   - [Build a toolbar](#build-a-toolbar)
 - [What you get for free](#what-you-get-for-free)
 - [API map](#api-map)
+
+## 0.x migration
+
+| Previous API | Use instead |
+| --- | --- |
+| `InsertBlockInput` and `insertBlock({ kind: "markdown", markdown }, target)` | `ports.insertBlock(markdown, target)`. For a table object, first [build Markdown in the host](#register-a-host-command-without-react). |
+| `InjectEditorStylesOptions`, `StyleElementPort`, `StyleInjectionPort` | Set `injectStyles` and `styleNonce` on the bridge or component. Use the React `theme` prop or apply `compileEditorTheme(theme)` variables to the parent. |
+| `CodeBlockLanguageLoadObserver` | Query `CODE_BLOCK_LANGUAGES` or `findCodeBlockLanguage`. Loader observation is internal. |
+| `MarkdownLintDiagnostic` | Read counts from `MarkdownLintRunResult` and `MarkdownLintFixAllResult`. Infer diagnostics from `await ports.runDocumentLint()`. |
+| `MediaViewerContent`, `MediaViewerHandle`, `MediaViewerZoomPan` | Import these types from `@md-editor/plugin-sdk/syntax`. |
+| `MediaViewerOptions` | Use `MediaViewerOpenOptions` from the same SDK entry. Inject translation through `createDefaultSyntaxPluginHostPorts(translate)`. |
+| `DocumentSnapshot`, `DocumentStateEvent`, `EditorMode`, `ModePortResult`, `ModeReceipt`, `ModeRequest`, `RendererExternalEditReceipt`, `RendererSyncResult` from `/internals` | Import directly from `@md-editor/core`. |
+| `installCodeBlockLineNumberGeometryFixture` and `CodeMirrorEditorTestingProbe` from `/react/testing` | Import the fixture and `RendererTestingProbe` from `@md-editor/editor/testing`. Keep using `inspectCodeMirrorEditorForTesting(ports)` from `/react/testing`. |
+
+See the [core migration notes](../core/USAGE.md#0x-migration) for host commands, save targets and subscriptions.
 
 ## Pick an integration level
 
@@ -234,6 +250,22 @@ shortcut can call the same registered command.
 import { createDocumentState, createEditorRuntime } from "@md-editor/core";
 import { createCodeMirrorEditorBridge } from "@md-editor/editor";
 
+// Local to the host. Count the header as one row and allow 1–100 rows and columns.
+function createTableMarkdown(headers: readonly string[], rows: number): string | null {
+  if (headers.length < 1 || headers.length > 100 || !Number.isInteger(rows) || rows < 1 || rows > 100) {
+    return null;
+  }
+  const empty = "   ";
+  const row = (cells: string[]) => `| ${cells.join(" | ")} |`;
+  const header = headers.map(label => label === "" ? empty : label.trim()
+    .replace(/[\r\n]+/gu, " ")
+    // Escape a pipe only when preceded by an even number of backslashes.
+    .replace(/(?<!\\)(\\*)\|/gu, (match, slashes: string) =>
+      slashes.length % 2 === 0 ? `\\${match}` : match));
+  const body = row(headers.map(() => empty));
+  return [row(header), row(headers.map(() => "---")), ...Array<string>(rows - 1).fill(body)].join("\n");
+}
+
 export function mount(root: HTMLElement) {
   const dom = root.ownerDocument;
   const editor = dom.createElement("div");
@@ -258,7 +290,12 @@ export function mount(root: HTMLElement) {
       const target = ports.getSelectionSnapshot();
       const rows = dom.defaultView?.prompt("Rows including the header", "3");
       if (rows == null) return;
-      const edit = ports.insertBlock({ kind: "table", rows: Number(rows), columns: 2 }, target);
+      const markdown = createTableMarkdown(["Name | ID", "Notes"], Number(rows));
+      if (markdown === null) {
+        result.value = "Enter a whole number from 1 to 100.";
+        return false;
+      }
+      const edit = ports.insertBlock(markdown, target);
       result.value = edit.status;
       if (edit.status === "applied") ports.focus();
     },
@@ -278,7 +315,8 @@ mount(document.body);
 
 `dispatch` returns `true` when the command handles the request, including opening a prompt that
 the user later cancels. Read the edit result to decide whether to show success. To insert a template,
-pass `{ kind: "markdown", markdown }` using the same capture and confirm flow.
+pass the Markdown string directly using the same capture and confirm flow. For asynchronous dialogs,
+check that the original request is still active before submitting its captured target.
 
 ### Add syntax plugins
 
@@ -372,12 +410,8 @@ const bridge = createCodeMirrorEditorBridge({
 const { ports } = bridge;
 const toggleBold = () => ports.executeFormatting("format.bold");
 const target = ports.getSelectionSnapshot();
-const table = ports.insertBlock({
-  kind: "table",
-  rows: 3, // Includes the header.
-  columns: 2,
-  headers: ["Name", "Notes"], // Optional labels supplied by the host.
-}, target);
+const markdown = "| Name | Notes |\n| --- | --- |\n|     |     |";
+const table = ports.insertBlock(markdown, target);
 if (table.status === "applied") ports.focus();
 ports.openFind();
 ports.toggleFocusMode();
@@ -386,7 +420,8 @@ bridge.destroy();
 ```
 
 For a dialog, capture the target before opening it and pass that same snapshot on confirmation.
-Use `{ kind: "markdown", markdown }` for templates supplied by the host.
+Pass the template as Markdown, including any meaningful indentation. With a valid target,
+blank strings and non-string inputs return `invalid-block`.
 While composing, `insertBlock` returns `composing` without queuing or moving the selection.
 Retry with the same snapshot if it is still current. Partial selections inside fenced code or
 tables are rejected, and a successful insertion is one undo step.
@@ -461,7 +496,7 @@ Entry points:
 | Mode | `mode.applyMode`, `mode.rollbackMode` |
 | Text & selection | `getSelectionSnapshot`, `setSelection`, `scrollToLine`, `focus`, `undo`, `redo` |
 | Formatting | `executeFormatting(id)` |
-| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock`, `insertBlock(block, snapshot)` |
+| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock`, `insertBlock(markdown, snapshot)` |
 | Search | `openFind`, `openReplace` |
 | View | `setCodeBlockLineNumbers`, `setInlineStyleMarkers`, `setHostVisibility`, `toggleFocusMode`, `toggleTypewriterMode`, `getViewModeState` |
 | Keys | `setKeymaps(map)` |
