@@ -110,3 +110,29 @@ test("nested and replaced viewers keep their opener and consume Escape once", as
   await expect(page.locator("#root")).not.toHaveAttribute("inert", "");
   await expect(page.locator("body")).not.toHaveAttribute("data-leaked", "true");
 });
+
+test("an explicit background overrides the mount and native focus stays modal", async ({
+  page,
+}) => {
+  await page.goto("/e2e/fixtures/media-viewer-editors.html");
+  const content = page.locator("#editor .cm-content");
+  const background = page.locator("#other");
+  const viewer = page.getByRole("dialog");
+  for (const initial of [null, "inert"]) {
+    await background.evaluate((element, value) => {
+      if (value !== null) element.setAttribute("inert", value);
+    }, initial);
+    await content.focus();
+    await page.locator("#explicit").click();
+    await expect(viewer).toBeVisible();
+    await expect(background).toHaveAttribute("inert", initial ?? "");
+    await expect(page.locator("#owner")).not.toHaveAttribute("inert");
+    await expect(page.locator("#root")).not.toHaveAttribute("inert");
+    expect(await viewer.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+    await content.evaluate((element: HTMLElement) => element.focus());
+    await expect(content).not.toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(content).toBeFocused();
+    expect(await background.getAttribute("inert")).toBe(initial);
+  }
+});

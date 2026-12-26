@@ -121,11 +121,13 @@ export function Editor() {
 }
 ```
 
-Keep the `DocumentState` stable across renders. Observe changes through `document.subscribeSnapshot`; the component does not accept a controlled Markdown `value`. It forwards configuration and host callbacks to the browser editor. Optional syntax plugins, MDX metadata, image resolution, link handling, clipboard access and AI labels are injected through props.
+Keep the `DocumentState` stable across renders. Observe changes through `document.subscribeSnapshot`; the component does not accept a controlled Markdown `value`. It forwards configuration and host callbacks to the browser editor. Optional syntax plugins, MDX metadata, image resolution, link handling, clipboard access and suggestion labels are injected through props.
 
 `onRendererPortsChange` reports editor ports on mount and `null` on cleanup. Import port and suggestion types directly from `@md-editor/editor`. Changes to styling, visibility and editor configuration update the current view; React StrictMode cleanup disposes each created bridge.
 
-The optional `language` prop invalidates localized lint diagnostics when the host language changes. The host supplies its document language and AI labels; this entrypoint does not subscribe to application language events. Applications using this repository's outline and settings can use `AppEditor` from `@md-editor/app-ui`.
+Use the `language` prop to refresh lint diagnostics and `translateEditorMessage` for the [accessible name of replaced text](./USAGE.md#show-inline-suggestions). The host supplies the current locale and suggestion labels. Applications using this repository's outline and settings can use `AppEditor` from `@md-editor/app-ui`.
+
+See the integration guide for [remapping graphical editing](./USAGE.md#remap-shortcuts) and [native modal media viewers](./USAGE.md#handle-images-links-and-clipboard).
 
 ### Styles and tests
 

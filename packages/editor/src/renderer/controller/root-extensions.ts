@@ -50,7 +50,7 @@ import {
   openLinkTargetFacet,
 } from "../../wysiwyg/view/link-interaction.ts";
 import { createLiquidSearchPanel } from "../../wysiwyg/view/search-panel.ts";
-import { suggestionExtension, suggestionTranslatorFacet } from "../../wysiwyg/view/suggestion.ts";
+import { suggestionExtension } from "../../wysiwyg/view/suggestion.ts";
 import {
   suggestionLabelsFacet,
   type SuggestionLabels,
@@ -120,10 +120,6 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     blockToolbarExtension,
     codeBlockSelectionExtension,
     insertionHighlightExtension,
-    suggestionTranslatorFacet.of(
-      context.options.syntaxPluginHostPorts?.translateEditorMessage ??
-        context.options.translateEditorMessage,
-    ),
     suggestionExtension,
     isolatedViewEditFacet.of(context.commitIsolatedEdit),
     createWysiwygProjectionExtensions(

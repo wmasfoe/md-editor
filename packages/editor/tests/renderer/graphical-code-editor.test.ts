@@ -1104,6 +1104,45 @@ describe("graphical code editor", () => {
       }
     });
 
+    it.each(["read-only", "composing", "wrong language", "explicit only"])(
+      "does not inspect the selected fence when %s",
+      (reason) => {
+        const graphProvider = provider(vi.fn());
+        const plugin = {
+          id: "plugin",
+          name: "Graph",
+          graphicalEditor: graphProvider,
+          ...(reason === "explicit only"
+            ? {}
+            : {
+                graphicalEditorShortcut: {
+                  language: reason === "wrong language" ? "other" : "mermaid",
+                },
+              }),
+        };
+        const host = setup([plugin]);
+        host.view.dispatch({ selection: { anchor: host.markdown.indexOf("flowchart") } });
+        if (reason === "read-only") {
+          host.view.dispatch({
+            effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)),
+          });
+        }
+        if (reason === "composing") {
+          host.view.contentDOM.dispatchEvent(
+            new CompositionEvent("compositionstart", { bubbles: true }),
+          );
+        }
+        const coordinator = shortcutCoordinatorFor(host, [plugin]);
+        try {
+          expect(coordinator.openShortcut()).toBe(false);
+          expect(graphProvider.inspect).not.toHaveBeenCalled();
+          expect(host.documentState.getSnapshot().contentRevision).toBe(0);
+        } finally {
+          coordinator.destroy();
+        }
+      },
+    );
+
     it("opens the sole shortcut plugin with its providerId and language", async () => {
       const mounted = vi.fn();
       const graphProvider = { ...provider(mounted), id: "provider.mermaid" };

@@ -21,6 +21,10 @@ complete export map. For the reference list, jump to [API map](#api-map).
 
 ## 0.x migration
 
+If you pass a hand-built keymap to `setKeymaps`, add `editor.editGraphicalCodeBlock` to keep
+graphical editing on `Mod-Shift-Enter`. An omitted entry now disables it. See [Remap shortcuts](#remap-shortcuts).
+The default media viewer uses a native modal even with `takeFocus: false`.
+
 | Previous API | Use instead |
 | --- | --- |
 | `InsertBlockInput` and `insertBlock({ kind: "markdown", markdown }, target)` | `ports.insertBlock(markdown, target)`. For a table object, first [build Markdown in the host](#register-a-host-command-without-react). |
@@ -181,6 +185,14 @@ export function WithPlatformGlue() {
 }
 ```
 
+Built-in images and the default plugin media viewer open a native modal dialog in the host
+document. In `MediaViewerOpenOptions`, `takeFocus: true` focuses the dialog itself.
+With `false`, the browser chooses initial focus inside the modal. Background editors stay
+unavailable in both cases. The viewer marks `backgroundRoot` inert when supplied, otherwise
+it follows `host` up to the direct child of `document.body`. It preserves existing inert state
+and releases a shared lock when the last viewer closes. Escape closes the top viewer and
+returns focus to the previous viewer or, on final dismissal, to `restoreFocus` or the opener.
+
 ### Turn on Markdown lint
 
 `markdownlint` is an optional peer dependency: the editor does not bundle it.
@@ -245,6 +257,13 @@ can observe text changes while the user is composing with an IME.
 Viewport cue copy is no longer hardcoded in the editor; the host supplies it through
 `suggestionLabels` (`viewportAbove`, `viewportBelow`, `viewportLocate`, plus `accept`/`dismiss` for
 inline badges). The library only falls back to English defaults when a host omits these labels.
+
+For replacements, the original passage gets a neutral accessible name from
+`translateEditorMessage("editor.suggestion.originalTextAria", "Original text suggested for replacement")`.
+The plugin host translator takes precedence when supplied. Keep the translator connected to
+your current locale and call `ports.setLanguage(language)` after switching languages, or update
+the React `language` prop. The label refreshes without replacing the queue or accepting the suggestion.
+No additional field is required in `suggestionLabels`.
 
 ### Replace a captured selection or submit an external edit
 
@@ -386,7 +405,11 @@ export function WithPlugins() {
 
 ### Remap shortcuts
 
-Editor-owned chords (`format.*`, `view.toggleSource`) are applied through one authoritative map:
+Before the first `setKeymaps` call the editor uses its defaults. Each call replaces the complete
+table, including after a document reload. To retain defaults, merge overrides with
+`resolveKeymaps(createBuiltInKeymaps(), overrides)`. In the overrides, an absent key keeps
+its default and `null` or a blank string unbinds it. In the resulting map, a missing entry
+means unbound. An empty map disables all configurable editor bindings.
 
 <!-- readme-check -->
 ```ts
@@ -398,6 +421,7 @@ declare const ports: CodeMirrorEditorPorts;
 
 const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
+  "editor.editGraphicalCodeBlock": "Mod-Shift-y",
   "view.toggleSource": null, // unbind Mod-/
 }));
 effective.set("editor.find", "Mod-f");
@@ -422,6 +446,7 @@ const bridge = createCodeMirrorEditorBridge({
 const registry = createKeymapRegistry();
 const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
+  "editor.editGraphicalCodeBlock": "Mod-Shift-y",
   "view.toggleSource": null, // unbind Mod-/
 }));
 effective.set("editor.find", "Mod-f");
@@ -435,6 +460,17 @@ registry.list();
 The map includes `editor.find` and `editor.replace`; omit either to unbind it.
 The map is authoritative: an id that is absent has no chord, and a command's fixed alias follows
 its command (unbind `format.codeBlock` and `Mod-Shift-k` stops working too).
+
+`editor.editGraphicalCodeBlock` is an editor-owned keymap ID. Its descriptor uses the same
+`commandId` for identification. Core registers no dispatchable command for it, so leave it
+out of window listeners and native menu accelerators. For a toolbar use
+`ports.openGraphicalCodeBlockEditor(request)` directly.
+
+By default `Mod-Shift-Enter` checks the first word of the current closed fence's info string,
+ignoring case. Exactly one active plugin must declare a matching `graphicalEditorShortcut.language`
+and its `graphicalEditor.id` must be unique across all providers. Without a match the shortcut
+opens nothing. In ordinary prose `Mod-Shift-Enter` still inserts a paragraph above, even if
+graphical editing is remapped or disabled.
 
 ### Build a toolbar
 
@@ -525,7 +561,7 @@ Entry points:
 | `theme`, `injectStyles`, `styleNonce` | Theming and style injection. |
 | `style`, `className`, `ariaLabel`, `hidden` | Container. |
 | `codeBlockLineNumbers`, `showInlineStyleMarkers`, `focusDimOpacity` | View toggles. |
-| `language`, `translateEditorMessage` | Localization of lint messages and notices. |
+| `language`, `translateEditorMessage` | Localization of lint messages, notices and replacement suggestion labels. |
 | `enableMarkdownLint`, `markdownlint` | Markdown lint (optional peer). |
 | `plugins`, `syntaxPluginHostPorts` | Syntax plugins and their host ports. |
 | `mdxMode`, `mdxComponents` | MDX documents and the component allow-list. |

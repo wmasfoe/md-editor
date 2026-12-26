@@ -16,7 +16,7 @@ export interface MarkdownSyntaxPlugin {
   /** Optional interactive editor for supported fenced code blocks. */
   readonly graphicalEditor?: GraphicalCodeBlockEditorProvider;
 
-  /** Opt this provider into the editor's existing graphical-edit shortcut. */
+  /** Opt into editor.editGraphicalCodeBlock for the first fence info word (case-insensitive). */
   readonly graphicalEditorShortcut?: { readonly language: string };
 
   /** 插件展示名称 */
@@ -424,16 +424,16 @@ export interface MediaViewerZoomPan {
 export interface MediaViewerOpenOptions {
   /** 目标文档（插件通常传 widget 所属的 `view.dom.ownerDocument`）。 */
   readonly document: Document;
-  /** 归属宿主元素：同一 host 重复 open 时复用，`closeMediaViewerFor(host)` 按它关闭。 */
+  /** 归属宿主元素：默认查看器对同一 host 重复 open 时替换旧浮层，`closeMediaViewerFor(host)` 按它关闭。 */
   readonly host: HTMLElement;
   readonly content: MediaViewerContent;
   /** 初始视图：图表默认 `"width"`（适应宽度），图片沿用 `"contain"`。 */
   readonly fit: "contain" | "width";
   /** 缩放/平移配置；`false` 关闭手势。 */
   readonly zoomPan: false | MediaViewerZoomPan;
-  /** 打开时是否接管焦点（浮层是模态，不接管会让键入改到背后文档）。 */
+  /** 默认查看器始终打开原生模态。true 聚焦浮层根，false 由浏览器选择模态内的初始焦点。 */
   readonly takeFocus: boolean;
-  /** 模态期间需要置 `inert` 的背景根；非 `#root` 约定的宿主应显式传入。 */
+  /** 指定模态期间置 `inert` 的背景根。缺省沿 host 祖先链找到 body 的直接子元素，保留原有 inert。 */
   readonly backgroundRoot?: HTMLElement | undefined;
   /** 浮层内「编辑源码」入口；仅 svg 内容传入。 */
   readonly onRequestEdit?: (() => void) | undefined;

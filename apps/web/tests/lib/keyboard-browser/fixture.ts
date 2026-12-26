@@ -48,6 +48,9 @@ Object.assign(window, {
       const offset = documentState.getSnapshot().markdown.indexOf(word);
       bridge.ports.setSelection(offset, offset);
     },
+    setTable(entries: [string, string][]) {
+      bridge.ports.setKeymaps(new Map(entries));
+    },
     get exports() {
       return exports;
     },

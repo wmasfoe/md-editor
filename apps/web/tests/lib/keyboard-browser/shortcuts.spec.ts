@@ -7,6 +7,7 @@ interface Probe {
   };
   exports: number;
   select(word: string): void;
+  setTable(entries: [string, string][]): void;
   set(overrides: Record<string, string | null>): void;
 }
 
@@ -131,4 +132,15 @@ test("graphical editing follows the active fence and keymap through document rep
   await page.keyboard.press(mod + "+Shift+y");
   await page.keyboard.press(mod + "+Shift+Enter");
   await expect(dialog).toHaveCount(0);
+
+  // Even a rebuild after a direct, partial or empty table cannot restore the default.
+  for (const table of [[], [["editor.find", "Mod-f"]]] as [string, string][][]) {
+    await page.evaluate(
+      (entries) => (window as unknown as { probe: Probe }).probe.setTable(entries),
+      table,
+    );
+    await load("second");
+    await page.keyboard.press(mod + "+Shift+Enter");
+    await expect(dialog).toHaveCount(0);
+  }
 });
