@@ -17,14 +17,13 @@ interface Attempt extends RecoveryCopy {
   generation: number;
   revision: number;
   baseline: string;
-  // 只有比此检查点晚、且暂时无法排除同一条目的确认句柄才需延后核验。
-  confirmations?: Set<Handle>;
   destination?: string;
   conflict?: boolean;
 }
 
 /** 仅保存本页的未确认版本。脱离原条目的副本只允许手动导出。 */
 export class WebRecovery {
+  private sequence = 0;
   private readonly pending = new Set<Attempt>();
   private readonly failed = new Set<Attempt>();
   private readonly detached = new Set<RecoveryCopy>();
@@ -46,10 +45,10 @@ export class WebRecovery {
     this.detached.add({ sequence, name, origin, markdown, destination, conflict: true });
   }
 
-  public begin(handle: Handle, sequence: number, snapshot: Snapshot): Attempt {
+  public begin(handle: Handle, snapshot: Snapshot): Attempt {
     const item = {
       handle,
-      sequence,
+      sequence: ++this.sequence,
       name: handle.name,
       origin: snapshot.filePath ?? handle.name,
       markdown: snapshot.markdown,
@@ -66,43 +65,49 @@ export class WebRecovery {
     item.baseline = this.baselines.get(item.handle) ?? item.baseline;
   }
 
-  public async finish(item: Attempt, status: "confirmed" | "failed" | "ignored") {
-    try {
-      if (status === "ignored") return;
-      const confirmed = status === "confirmed";
-      if (confirmed) this.baselines.set(item.handle, item.markdown);
-      for (const previous of this.failed) {
-        const relation = await compareEntries(previous.handle, item.handle);
-        if (relation === "different") continue;
-        if (previous.sequence > item.sequence) {
-          if (relation === "same") return;
-          item.conflict = true;
-        } else if (relation === "same") {
-          this.failed.delete(previous);
-        } else {
-          // 比较暂时不可用时不能让旧检查点在之后重新取得覆盖资格。
-          previous.conflict = true;
-          if (confirmed) (previous.confirmations ??= new Set()).add(item.handle);
-        }
-      }
-      if (!confirmed) this.failed.add(item);
-      this.publish();
-    } finally {
-      this.pending.delete(item);
+  public finish(item: Attempt, status: "confirmed" | "failed" | "ignored") {
+    this.pending.delete(item);
+    if (status === "ignored") return;
+    if (status === "confirmed") this.baselines.set(item.handle, item.markdown);
+
+    // 只有成功采用过该副本的编辑代次才有权结算它。句柄相等并不代表
+    // 用户采用了另一份稿件，更不能保留一个待比较的确认句柄跨越路径复用。
+    for (const previous of this.failed) {
+      if (previous.conflict || previous.generation !== item.generation) continue;
+      if (previous.sequence > item.sequence) return;
+      this.failed.delete(previous);
     }
+    if (status === "failed") this.failed.add(item);
+    this.publish();
   }
 
-  public leave(snapshot: Snapshot) {
+  // 在异步打开开始时记录在途版本，防止读取期间保存先结束而遗漏后续输入。
+  public latest(snapshot: Snapshot) {
+    let latest: Attempt | undefined;
     for (const item of [...this.pending, ...this.failed]) {
-      if (
-        item.generation !== snapshot.documentGeneration ||
-        item.revision >= snapshot.contentRevision
-      )
-        continue;
-      // 排队中的新保存仍可结清同一文件的旧副本，但旧稿不得覆盖更新的输入。
-      item.conflict = true;
+      if (item.generation !== snapshot.documentGeneration || item.conflict) continue;
+      if (!latest || item.sequence > latest.sequence) latest = item;
     }
+    return latest;
+  }
+
+  public leave(snapshot: Snapshot, started?: Attempt) {
+    const last = this.latest(snapshot) ?? started;
+    if (!last || snapshot.contentRevision <= last.revision || last.markdown === snapshot.markdown)
+      return;
+    // 新输入没有写入请求，不把它当作已确认或可自动回灌的检查点。
+    // 给它独立的导出编号，旧请求返回也不能结清这份稿件。
+    last.conflict = true;
+    const copy: Attempt = {
+      ...last,
+      sequence: ++this.sequence,
+      revision: snapshot.contentRevision,
+      markdown: snapshot.markdown,
+      conflict: true,
+    };
+    this.failed.add(copy);
     this.publish();
+    return copy;
   }
 
   // 比较期间打开请求可能已被取消。只有 replaceDocument 成功才能结清、迁移或隔离副本。
@@ -114,25 +119,17 @@ export class WebRecovery {
       if (relation === "same") matches.push(item);
       if (relation === "unknown") unknown.push(item);
     }
-    matches.sort((a, b) => b.sequence - a.sequence);
-    const latest = matches[0];
+    const latest = matches
+      .filter((item) => !item.conflict)
+      .toSorted((a, b) => b.sequence - a.sequence)[0];
     const newerInput =
       latest &&
       latest.generation === current.documentGeneration &&
       current.contentRevision > latest.revision;
-    let verified = latest && content === latest.markdown;
-    if (latest?.confirmations) {
-      for (const confirmed of latest.confirmations) {
-        if ((await compareEntries(confirmed, handle)) === "same") {
-          verified = true;
-          break;
-        }
-      }
-    }
+    const verified = latest && content === latest.markdown;
     const restore =
       latest &&
       !verified &&
-      !latest.conflict &&
       latest.baseline === content &&
       !unknown.some((item) => item.sequence > latest.sequence);
     return {
@@ -140,20 +137,16 @@ export class WebRecovery {
       markdown: restore ? latest.markdown : content,
       commit: (next: Snapshot) => {
         this.baselines.set(handle, content);
-        for (const item of unknown) {
-          item.conflict = true;
-          if (verified && latest.sequence > item.sequence) {
-            (item.confirmations ??= new Set()).add(handle);
-          }
-        }
+        for (const item of unknown) item.conflict = true;
         for (const item of matches) {
-          if (item !== latest || verified) this.failed.delete(item);
-          else if (restore) {
+          // 独立冲突稿只接受当前有效条目逐字相符的读回证明。
+          if (item.markdown === content) this.failed.delete(item);
+          else if (item === latest && restore) {
             // 可信重开后绑定实际的新包装，后续保存无需再次跨包装推断身份。
             item.handle = handle;
             item.generation = next.documentGeneration;
             item.revision = next.contentRevision;
-          } else this.isolate(item);
+          } else item.conflict = true;
         }
         this.publish();
       },
@@ -170,7 +163,12 @@ export class WebRecovery {
         affected.push({ item, path: null });
       }
     }
-    return async () => {
+    return async (deleted?: Snapshot) => {
+      // 在磁盘删除成功后才保留该代际的追加输入，副本不再绑定已删除的句柄。
+      if (deleted) {
+        const copy = this.leave(deleted);
+        if (copy) this.isolate(copy);
+      }
       for (const { item, path } of affected) {
         const moved = path && mutation.newName ? await mutation.survivingFile(path) : null;
         if (!moved?.handle) this.isolate(item);
