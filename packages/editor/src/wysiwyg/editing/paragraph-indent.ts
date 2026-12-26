@@ -18,11 +18,11 @@
  * - **保护优先（fail-closed）**：变更前先问保护层 `isWysiwygChangeAllowed`（与
  *   `change-protection` **同一判据**，不自创门控）。受保护语义（frontmatter 的 YAML 结构、
  *   HTML/MDX 块、围栏代码体等）下**只消费按键、不动文本** —— 给这些行加行首空格会改变文档含义。
- * - **自己消费按键**：即使无法缩进/反缩进，也返回 `true`，不让焦点离开编辑器。
+ * - 可写文档中即使无需缩进也消费按键。只读时交还浏览器，让焦点可以按两个方向离开。
  * - 列表层级、代码块缩进等更强语义由仲裁器全序在**本兜底之前**处理，互不影响。
  */
 
-import { EditorSelection, type EditorState, type TransactionSpec } from "@codemirror/state";
+import { EditorSelection, type EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { isWysiwygChangeAllowed } from "../state/change-protection.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
@@ -36,10 +36,18 @@ export const INDENT_UNIT = "  ";
  * - 允许 ⇒ 落盘（走 `view.dispatch`，保留 `userEvent` 以便撤销栈与既有惯例一致）；
  * - 不允许 ⇒ **不动文本**，只返回 `true` 消费该按键（fail-closed，且焦点留在编辑器内）。
  */
-function applyIndentTransaction(view: EditorView, spec: TransactionSpec): boolean {
+function applyIndentTransaction(
+  view: EditorView,
+  spec: ReturnType<EditorState["changeByRange"]>,
+): boolean {
   // A read-only refusal leaves Tab available for native focus traversal.
   if (view.state.readOnly) return false;
-  const transaction = view.state.update(spec);
+  if (spec.changes.empty) return true;
+  const transaction = view.state.update({
+    ...spec,
+    userEvent: "input.indent",
+    scrollIntoView: true,
+  });
   if (!isWysiwygChangeAllowed(transaction)) {
     return true; // 保护层拒绝：只消费按键、不动文本
   }
@@ -101,11 +109,7 @@ export function insertIndent(view: EditorView): boolean {
       range: EditorSelection.cursor(range.from + INDENT_UNIT.length),
     };
   });
-  return applyIndentTransaction(view, {
-    ...spec,
-    userEvent: "input.indent",
-    scrollIntoView: true,
-  });
+  return applyIndentTransaction(view, spec);
 }
 
 /**
@@ -127,12 +131,5 @@ export function removeIndent(view: EditorView): boolean {
       range: EditorSelection.cursor(Math.max(line.from, range.from - removed.length)),
     };
   });
-  if (spec.changes.empty) {
-    return true; // 无可反缩进：仍消费按键（焦点不离开编辑器）
-  }
-  return applyIndentTransaction(view, {
-    ...spec,
-    userEvent: "input.indent",
-    scrollIntoView: true,
-  });
+  return applyIndentTransaction(view, spec);
 }

@@ -315,8 +315,14 @@ export function codeBlockEnter(view: EditorView): boolean {
   return true;
 }
 
+// Both directions can modify the body. Keep read-only navigation such as
+// selecting the code block independent of the indentation guard.
+function canIndentCodeBlock(view: EditorView): boolean {
+  return !view.state.readOnly && canRunCodeBlockCommand(view);
+}
+
 export function codeBlockTab(view: EditorView): boolean {
-  if (view.state.readOnly || !canRunCodeBlockCommand(view)) return false;
+  if (!canIndentCodeBlock(view)) return false;
   const unit = view.state.facet(indentUnit);
   const emptyBodies = selectedEmptyFencedCodeBlockBodies(view.state);
   if (emptyBodies) return materializeEmptyFencedBodies(view, emptyBodies, unit);
@@ -365,7 +371,7 @@ export function codeBlockTab(view: EditorView): boolean {
 }
 
 export function codeBlockShiftTab(view: EditorView): boolean {
-  if (!canRunCodeBlockCommand(view)) return false;
+  if (!canIndentCodeBlock(view)) return false;
   const targets = selectedCodeBlockLineTargets(view.state);
   if (!targets) return false;
   const removals = targets
