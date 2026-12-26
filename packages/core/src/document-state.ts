@@ -118,15 +118,10 @@ function mutationOriginOperationId(origin: RendererMutationOrigin): string {
   return `cm:${origin.clientId}:${origin.sequence}`;
 }
 
-/**
- * 保存请求在核心状态机内部的跟踪记录
- */
-interface SaveRecord {
+/** 尚可能被提升的落盘结果，实际路径可能与另存为建议路径不同。 */
+interface SaveCandidate {
   readonly checkpoint: DocumentSaveCheckpoint;
-  settled: boolean;
-  candidate?: {
-    readonly filePath: string;
-  };
+  readonly filePath: string;
 }
 
 /**
@@ -141,7 +136,11 @@ export function createDocumentState(
   const instanceId = nextDocumentStateInstanceId++;
   const transitionListeners = new Set<(event: DocumentStateEvent) => void>();
   const snapshotListeners = new Set<() => void>();
-  const saveRecords = new Map<string, SaveRecord>();
+  // 弱键只验证本实例签发的对象和重复结算。阻塞次序由在途序号决定，不依赖 GC。
+  const saveStates = new WeakMap<DocumentSaveCheckpoint, "pending" | "settled">();
+  const pendingSaveSequences = new Set<number>();
+  // 已成功的候选中只有最高序号可能获胜，后续失败不会让较旧的成功越过它。
+  let deferredSave: SaveCandidate | null = null;
   let saveSequence = 0;
   let authoritativeSaveSequence = 0;
   let verificationBarrierSequence: number | null = null;
@@ -289,17 +288,11 @@ export function createDocumentState(
    * 将已落盘的候选保存记录提升为权威快照
    */
   function applyAuthoritativeCandidate(
-    record: SaveRecord,
+    candidate: SaveCandidate,
     triggeredByCheckpointId?: string,
   ): SettleSaveResult {
-    const candidate = record.candidate;
-    if (!candidate) {
-      throw new DocumentProtocolInvariantError(
-        "A save candidate must be committed before promotion.",
-      );
-    }
-
-    const checkpoint = record.checkpoint;
+    const { checkpoint } = candidate;
+    deferredSave = null;
     authoritativeSaveSequence = checkpoint.sequence;
     const clearsBarrier =
       verificationBarrierSequence !== null && checkpoint.sequence > verificationBarrierSequence;
@@ -350,47 +343,13 @@ export function createDocumentState(
     return { status: "applied", authoritativeCheckpointId: checkpoint.id };
   }
 
-  /**
-   * 查询指定序号之后是否仍有未结算的保存请求
-   */
+  /** 只检查本代仍在途的保存，返回实际阻塞结算的最高序号。 */
   function highestPendingSequenceAfter(sequence: number): number | null {
     let highest: number | null = null;
-    for (const record of saveRecords.values()) {
-      if (
-        !record.settled &&
-        record.checkpoint.documentGeneration === currentSnapshot.documentGeneration &&
-        record.checkpoint.sequence > sequence
-      ) {
-        highest =
-          highest === null
-            ? record.checkpoint.sequence
-            : Math.max(highest, record.checkpoint.sequence);
-      }
+    for (const pending of pendingSaveSequences) {
+      if (pending > sequence && (highest === null || pending > highest)) highest = pending;
     }
     return highest;
-  }
-
-  /**
-   * 获取当前可被提升为权威版本的最高已落盘保存记录
-   */
-  function highestPromotableCandidate(): SaveRecord | null {
-    let selected: SaveRecord | null = null;
-    for (const record of saveRecords.values()) {
-      const sequence = record.checkpoint.sequence;
-      if (
-        record.candidate &&
-        record.checkpoint.documentGeneration === currentSnapshot.documentGeneration &&
-        sequence > authoritativeSaveSequence &&
-        (verificationBarrierSequence === null || sequence > verificationBarrierSequence) &&
-        (selected === null || sequence > selected.checkpoint.sequence)
-      ) {
-        selected = record;
-      }
-    }
-    if (selected && highestPendingSequenceAfter(selected.checkpoint.sequence) !== null) {
-      return null;
-    }
-    return selected;
   }
 
   const state: DocumentState & Required<Pick<DocumentState, "isMutationBusy">> = {
@@ -502,6 +461,9 @@ export function createDocumentState(
       }
       const markdownLf = normalizeLineEndings(replaceInput.markdown);
       const savedMarkdownLf = normalizeLineEndings(replaceInput.savedMarkdown ?? markdownLf);
+      // 旧代请求仍能经 saveStates 结算为 stale-generation，但不能阻塞或提升到新文档。
+      pendingSaveSequences.clear();
+      deferredSave = null;
       authoritativeSaveSequence = 0;
       verificationBarrierSequence = null;
       const nextSnapshot = createSnapshot({
@@ -641,7 +603,8 @@ export function createDocumentState(
         markdownLf: currentSnapshot.markdown,
         destination: target,
       });
-      saveRecords.set(checkpoint.id, { checkpoint, settled: false });
+      saveStates.set(checkpoint, "pending");
+      pendingSaveSequences.add(checkpoint.sequence);
       return checkpoint;
     },
     settleSave(checkpoint, outcome) {
@@ -649,36 +612,41 @@ export function createDocumentState(
       if (blocked) {
         return blocked;
       }
-      const record = saveRecords.get(checkpoint.id);
-      if (!record || record.checkpoint !== checkpoint) {
+      const status = saveStates.get(checkpoint);
+      if (status === undefined) {
         throw new DocumentProtocolInvariantError(
           "Save checkpoint does not belong to this document state.",
         );
       }
-      if (record.settled) {
+      if (status === "settled") {
         return { status: "duplicate" };
       }
-      record.settled = true;
+      saveStates.set(checkpoint, "settled");
 
       if (checkpoint.documentGeneration !== currentSnapshot.documentGeneration) {
         return { status: "stale-generation" };
       }
 
-      if (outcome.status === "indeterminate") {
-        if (
-          checkpoint.sequence <= authoritativeSaveSequence ||
-          (verificationBarrierSequence !== null &&
-            checkpoint.sequence <= verificationBarrierSequence)
-        ) {
-          return {
-            status: "superseded",
-            authoritativeSequence: Math.max(
-              authoritativeSaveSequence,
-              verificationBarrierSequence ?? 0,
-            ),
-          };
-        }
+      pendingSaveSequences.delete(checkpoint.sequence);
+
+      // 宿主路径可能是 getter，读取期间更晚的保存也可能结算，必须在读取后比较序号。
+      const { status: outcomeStatus } = outcome;
+      const candidate =
+        outcomeStatus === "succeeded" ? { checkpoint, filePath: outcome.filePath } : null;
+      const barrier = Math.max(authoritativeSaveSequence, verificationBarrierSequence ?? 0);
+      if (
+        (outcomeStatus === "indeterminate" || candidate !== null) &&
+        checkpoint.sequence <= barrier
+      ) {
+        return { status: "superseded", authoritativeSequence: barrier };
+      }
+
+      if (outcomeStatus === "indeterminate") {
         verificationBarrierSequence = checkpoint.sequence;
+        // 迟到的未知结果只淘汰它之前的成功，更晚的候选仍可解除验证保护。
+        if (deferredSave && deferredSave.checkpoint.sequence < checkpoint.sequence) {
+          deferredSave = null;
+        }
         const persistenceStatus: PersistenceStatus = {
           kind: "verification-required",
           checkpointId: checkpoint.id,
@@ -699,31 +667,19 @@ export function createDocumentState(
         return { status: "verification-required", checkpointId: checkpoint.id };
       }
 
-      if (outcome.status === "succeeded") {
-        record.candidate = { filePath: outcome.filePath };
-        if (
-          checkpoint.sequence <= authoritativeSaveSequence ||
-          (verificationBarrierSequence !== null &&
-            checkpoint.sequence <= verificationBarrierSequence)
-        ) {
-          return {
-            status: "superseded",
-            authoritativeSequence: Math.max(
-              authoritativeSaveSequence,
-              verificationBarrierSequence ?? 0,
-            ),
-          };
-        }
+      if (candidate) {
         const blockingSequence = highestPendingSequenceAfter(checkpoint.sequence);
         if (blockingSequence !== null) {
+          if (!deferredSave || checkpoint.sequence > deferredSave.checkpoint.sequence) {
+            deferredSave = candidate;
+          }
           return { status: "deferred", blockedBySequence: blockingSequence };
         }
-        return applyAuthoritativeCandidate(record);
+        return applyAuthoritativeCandidate(candidate);
       }
 
-      const promotable = highestPromotableCandidate();
-      if (promotable) {
-        return applyAuthoritativeCandidate(promotable, checkpoint.id);
+      if (deferredSave && highestPendingSequenceAfter(deferredSave.checkpoint.sequence) === null) {
+        return applyAuthoritativeCandidate(deferredSave, checkpoint.id);
       }
       return { status: "settled-no-state-change" };
     },

@@ -97,6 +97,105 @@ function indeterminate(candidatePath?: string): SaveOutcome {
   };
 }
 
+describe("save checkpoint lifetime", () => {
+  it("recognizes only original checkpoints even after many settlements and a replacement", () => {
+    const document = createDocumentState({ markdown: "draft" });
+    const other = createDocumentState();
+    const late = document.beginSave({ kind: "prompt" });
+    const first = document.beginSave({ kind: "prompt" });
+    const outcome = committed("/saved.md");
+    expect(() => document.settleSave({ ...first }, outcome)).toThrow("does not belong");
+    expect(() => other.settleSave(first, outcome)).toThrow("does not belong");
+    expect(document.settleSave(first, outcome).status).toBe("applied");
+    for (let i = 0; i < 256; i++) {
+      const next = document.beginSave({ kind: "prompt" });
+      expect(document.settleSave(next, outcome).status).toBe("settled-no-state-change");
+    }
+    document.replaceDocument({ markdown: "replacement" }, commandOrigin);
+    const next = document.beginSave({ kind: "prompt" });
+    expect(next.sequence).toBe(first.sequence + 257);
+    expect(document.settleSave(late, outcome).status).toBe("stale-generation");
+    expect(document.settleSave(late, outcome).status).toBe("duplicate");
+    expect(document.settleSave(first, outcome).status).toBe("duplicate");
+    expect(() => document.settleSave({ ...first }, outcome)).toThrow("does not belong");
+    expect(() => other.settleSave(first, outcome)).toThrow("does not belong");
+    expect(document.settleSave(next, cancelled).status).toBe("settled-no-state-change");
+    expect(document.getSnapshot().filePath).toBeNull();
+  });
+
+  it("promotes the highest deferred success across older replies and multiple blockers", () => {
+    const document = createDocumentState({ markdown: "base" });
+    const start = () => document.beginSave({ kind: "prompt" });
+    const old = start();
+    const uncertain = start();
+    const saves = Array.from({ length: 256 }, (_, index) => {
+      document.applyEditorChange(String(index), rendererOrigin(index + 1));
+      return start();
+    });
+    const blocker = start();
+    const last = start();
+    const newest = saves[saves.length - 1]!;
+    document.applyEditorChange("still editing", rendererOrigin(257));
+    for (const checkpoint of saves.toReversed()) {
+      expect(
+        document.settleSave(checkpoint, committed("/" + checkpoint.markdownLf + ".md")),
+      ).toEqual({
+        status: "deferred",
+        blockedBySequence: last.sequence,
+      });
+    }
+    expect(document.settleSave(newest, cancelled).status).toBe("duplicate");
+    expect(document.settleSave(uncertain, indeterminate()).status).toBe("verification-required");
+    expect(document.settleSave(last, cancelled).status).toBe("settled-no-state-change");
+    expect(document.settleSave(old, committed("/old.md"))).toEqual({
+      status: "superseded",
+      authoritativeSequence: uncertain.sequence,
+    });
+    expect(document.settleSave(blocker, cancelled)).toEqual({
+      status: "promoted",
+      authoritativeCheckpointId: newest.id,
+      triggeredByCheckpointId: blocker.id,
+    });
+    expect(document.getSnapshot()).toMatchObject({
+      filePath: "/255.md",
+      markdown: "still editing",
+      savedMarkdown: "255",
+      isDirty: true,
+      persistenceStatus: { kind: "verified", checkpointId: newest.id },
+    });
+  });
+
+  it("checks authority after the host provides the committed path", () => {
+    const document = createDocumentState({ markdown: "draft" });
+    const earlier = document.beginSave({ kind: "prompt" });
+    const later = document.beginSave({ kind: "prompt" });
+    const result = document.settleSave(earlier, {
+      status: "succeeded",
+      commit: "committed",
+      warnings: [],
+      get filePath() {
+        document.settleSave(later, committed("/later.md"));
+        return "/earlier.md";
+      },
+    });
+    expect(result).toEqual({ status: "superseded", authoritativeSequence: later.sequence });
+    expect(document.getSnapshot().filePath).toBe("/later.md");
+  });
+
+  it("forgets a deferred success on replacement without consuming its old blocker", () => {
+    const document = createDocumentState({ markdown: "old" });
+    const success = document.beginSave({ kind: "prompt" });
+    const blocker = document.beginSave({ kind: "prompt" });
+    expect(document.settleSave(success, committed("/old.md")).status).toBe("deferred");
+    document.replaceDocument({ markdown: "new" }, commandOrigin);
+    const fresh = document.beginSave({ kind: "prompt" });
+    expect(document.settleSave(fresh, cancelled).status).toBe("settled-no-state-change");
+    expect(document.settleSave(blocker, cancelled).status).toBe("stale-generation");
+    expect(document.settleSave(success, cancelled).status).toBe("duplicate");
+    expect(document.getSnapshot()).toMatchObject({ filePath: null, savedMarkdown: "new" });
+  });
+});
+
 describe("DocumentState S1 protocol", () => {
   it("C1 normalizes initial Markdown and baseline to LF with initial revisions", () => {
     const document = createDocumentState({
