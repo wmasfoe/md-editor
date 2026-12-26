@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type ViewerHost = "default" | "empty" | "other";
+type ViewerHost = "default" | "empty" | "other" | "notification";
+type NotificationPolicy = "first" | "latest" | "repeat" | "during open";
 
 declare global {
   interface Window {
@@ -10,8 +11,10 @@ declare global {
     };
     viewerOwnership: {
       calls: [string, string, boolean?][];
-      mount(id: string, host?: ViewerHost, readOnly?: boolean): void;
+      mount(id: string, host?: ViewerHost, readOnly?: boolean, policy?: NotificationPolicy): void;
       change(id: string, host: ViewerHost): void;
+      notify(id: string): void;
+      focusCalls(id: string): number;
       remove(id: string): void;
       markdown(id: string): string;
     };
@@ -61,6 +64,13 @@ async function openDiagram(page: Page, id: string) {
   await expect(block.locator("svg")).toBeVisible();
   await block.click();
   await expect(viewers(page).last()).toBeFocused();
+}
+
+async function requestViewerWhileModal(page: Page, id: string) {
+  // The browser prevents a physical click on this button behind the native modal.
+  await page
+    .locator(`#${id} .cm-md-mermaid-toolbar__viewer`)
+    .evaluate((button: HTMLButtonElement) => button.click());
 }
 
 for (const host of ["default", "empty", "other"] as const) {
@@ -142,15 +152,116 @@ test("a different opener can replace the viewer for the same diagram without clo
   await page.evaluate(() => window.viewerOwnership.mount("one"));
   await openDiagram(page, "one");
   await page.evaluate(() => window.viewerOwnership.change("one", "other"));
-  // Host activation can be programmatic while the native dialog blocks pointer input behind it.
-  await page
-    .locator("#one .cm-md-mermaid-toolbar__viewer")
-    .evaluate((button: HTMLButtonElement) => button.click());
+  await requestViewerWhileModal(page, "one");
   await expect(viewers(page)).toHaveCount(1);
   await expect(viewers(page)).toHaveAccessibleName("Other viewer");
   await page.keyboard.press("Escape");
   await expect(viewers(page)).toHaveCount(0);
   await expect(content(page, "one")).toBeFocused();
+});
+
+const notificationReuse = [
+  ["open", "Notification viewer"],
+  ["reuse", "Notification viewer"],
+];
+
+for (const policy of ["first", "latest", "repeat"] as const) {
+  test(`a reused handle accepts ${policy} close notifications and unmount stays silent`, async ({
+    page,
+  }) => {
+    await page.goto(ownershipFixture);
+    await page.evaluate(
+      (notificationPolicy) =>
+        window.viewerOwnership.mount("one", "notification", false, notificationPolicy),
+      policy,
+    );
+    await openDiagram(page, "one");
+    await requestViewerWhileModal(page, "one");
+    await expect(viewers(page)).toHaveCount(1);
+    await expect(viewers(page)).toBeFocused();
+    expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual(notificationReuse);
+    const focusCalls = () => page.evaluate(() => window.viewerOwnership.focusCalls("one"));
+    const initialFocusCalls = await focusCalls();
+
+    await page.keyboard.press("Escape");
+    await expect(viewers(page)).toHaveCount(0);
+    await expect(content(page, "one")).toBeFocused();
+    expect(await focusCalls()).toBe(initialFocusCalls + 1);
+    const outside = page.getByRole("textbox", { name: "Outside input" });
+    await outside.click();
+    await expect(outside).toBeFocused();
+    await page.evaluate(() => window.viewerOwnership.notify("one"));
+    await expect(outside).toBeFocused();
+    expect(await focusCalls()).toBe(initialFocusCalls + 1);
+
+    await page.evaluate(() => {
+      window.viewerOwnership.change("one", "empty");
+      window.viewerOwnership.remove("one");
+    });
+    await expect(outside).toBeFocused();
+    expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual(notificationReuse);
+  });
+}
+
+test("a synchronous close during reuse restores focus after the host returns", async ({ page }) => {
+  await page.goto(ownershipFixture);
+  await page.evaluate(() =>
+    window.viewerOwnership.mount("one", "notification", false, "during open"),
+  );
+  await openDiagram(page, "one");
+  const focusCalls = () => page.evaluate(() => window.viewerOwnership.focusCalls("one"));
+  const initialFocusCalls = await focusCalls();
+  await requestViewerWhileModal(page, "one");
+  await expect(viewers(page)).toHaveCount(0);
+  await expect(content(page, "one")).toBeFocused();
+  expect(await focusCalls()).toBe(initialFocusCalls + 1);
+  await page.evaluate(() => window.viewerOwnership.remove("one"));
+  expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual(notificationReuse);
+});
+
+test("old notifications cannot clear a replacement handle or move its focus", async ({ page }) => {
+  await page.goto(ownershipFixture);
+  await page.evaluate(() => window.viewerOwnership.mount("one", "notification"));
+  await openDiagram(page, "one");
+  await requestViewerWhileModal(page, "one");
+  await page.evaluate(() => window.viewerOwnership.change("one", "other"));
+  await requestViewerWhileModal(page, "one");
+  await expect(viewers(page)).toHaveCount(1);
+  await expect(viewers(page)).toHaveAccessibleName("Other viewer");
+  const focusCalls = () => page.evaluate(() => window.viewerOwnership.focusCalls("one"));
+  const initialFocusCalls = await focusCalls();
+  await page.evaluate(() => window.viewerOwnership.notify("one"));
+  await expect(viewers(page)).toBeFocused();
+  expect(await focusCalls()).toBe(initialFocusCalls);
+
+  await page.evaluate(() => window.viewerOwnership.remove("one"));
+  await expect(viewers(page)).toHaveCount(0);
+  expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual([
+    ...notificationReuse,
+    ["open", "Other viewer"],
+    ["close", "Notification viewer", false],
+    ["close", "Other viewer", false],
+  ]);
+});
+
+test("unmount closes a still-open reused handle exactly once", async ({ page }) => {
+  await page.goto(ownershipFixture);
+  await page.evaluate(() => window.viewerOwnership.mount("one", "notification"));
+  await openDiagram(page, "one");
+  await requestViewerWhileModal(page, "one");
+  await expect(viewers(page)).toHaveCount(1);
+  await expect(viewers(page)).toBeFocused();
+
+  await page.evaluate(() => {
+    window.viewerOwnership.change("one", "empty");
+    window.viewerOwnership.remove("one");
+  });
+  await expect(viewers(page)).toHaveCount(0);
+  expect(await page.locator("#editors").getAttribute("inert")).toBeNull();
+  expect(await page.evaluate(() => window.viewerOwnership.calls)).toEqual([
+    ...notificationReuse,
+    ["close", "Notification viewer", false],
+  ]);
 });
 
 for (const upper of ["editor", "host dialog"] as const) {
@@ -163,10 +274,7 @@ for (const upper of ["editor", "host dialog"] as const) {
     await expect(diagram(page, "upper").locator("svg")).toBeVisible();
     await openDiagram(page, "lower");
     if (upper === "editor") {
-      // A host can open the second viewer while native input is isolated to the first.
-      await page
-        .locator("#upper .cm-md-mermaid-toolbar__viewer")
-        .evaluate((button: HTMLButtonElement) => button.click());
+      await requestViewerWhileModal(page, "upper");
       await expect(viewers(page)).toHaveCount(2);
     } else {
       await page.locator("#cover").evaluate((dialog: HTMLDialogElement) => dialog.showModal());
