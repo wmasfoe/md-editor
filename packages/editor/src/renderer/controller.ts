@@ -118,6 +118,7 @@ import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
 import { disposeInsertionHighlight } from "./controller/selection-replacement.ts";
 import { ExternalEditSlot, startComposition, finishComposition } from "./controller/composition.ts";
+import { cancelDocumentLint } from "../lint/pending-document-lint.ts";
 import {
   executeDocumentLint,
   type DocumentLinterOptions,
@@ -205,6 +206,7 @@ export class CodeMirrorRendererController {
     this.#contentRevision = initialSnapshot.contentRevision;
     this.#persistenceStatus = initialSnapshot.persistenceStatus.kind;
     this.#markdownLint = new MarkdownLintController({
+      initialSnapshot,
       enabled: options.enableMarkdownLint ?? false,
       engine: options.markdownlint,
       getView: () => this.#view,
@@ -503,6 +505,7 @@ export class CodeMirrorRendererController {
     this.#modeScrollTopsByMode.clear();
     this.#modeCursorPosByMode.clear();
     this.#destroyed = true;
+    cancelDocumentLint(this.#view, "all");
     this.#optionalModules();
     disposeInsertionHighlight(this.#view.state);
     this.#graphicalCodeEditors.destroy();
@@ -725,6 +728,7 @@ export class CodeMirrorRendererController {
   }
 
   #acceptSnapshotBookkeeping(snapshot: DocumentSnapshot): void {
+    this.#markdownLint.acceptSnapshot(snapshot);
     this.#documentGeneration = snapshot.documentGeneration;
     this.#stateRevision = snapshot.stateRevision;
     this.#contentRevision = snapshot.contentRevision;

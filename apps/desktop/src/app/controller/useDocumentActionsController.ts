@@ -11,7 +11,7 @@
  * 4. 最近打开文件（Recent Files）记录维护与工作区侧边栏联动刷新。
  */
 
-import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import {
   executeDocumentSave,
   isDiscardProtectionRequired,
@@ -67,6 +67,7 @@ interface UseDocumentActionsControllerOptions {
   readonly fileService: RuntimeFileService;
   /** 获取当前活跃渲染器（如 CodeMirror）端口句柄 */
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
+  readonly enableMarkdownLint?: boolean;
   /** 文档保存后触发工作区目录树定向刷新 */
   readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
   /** 弹出未保存防丢二次确认弹窗 */
@@ -100,6 +101,7 @@ function createDesktopOperationId(kind: "external-edit" | "mode"): string {
 export function useDocumentActionsController({
   fileService,
   getRendererPorts,
+  enableMarkdownLint = true,
   refreshFolderForDocumentPath,
   requestConfirmation,
   runFileAction,
@@ -304,6 +306,28 @@ export function useDocumentActionsController({
     [showToast],
   );
 
+  // 手动与保存后检查共用请求次序。卸载后即使原端口仍可访问，也不能再提示或回写。
+  const linkCheckSequence = useRef(0);
+  useEffect(
+    () => () => {
+      linkCheckSequence.current++;
+    },
+    [],
+  );
+  const checkLinks = useCallback(
+    (silent = false) => {
+      const sequence = ++linkCheckSequence.current;
+      return checkDocumentLinksAndLint({
+        document: runtime.document,
+        getRendererPorts,
+        enableMarkdownLint,
+        isActive: () => sequence === linkCheckSequence.current,
+        showToast: silent ? undefined : showToast,
+      });
+    },
+    [enableMarkdownLint, getRendererPorts, showToast],
+  );
+
   /**
    * 执行当前文档的保存或另存为流水线。
    *
@@ -380,7 +404,7 @@ export function useDocumentActionsController({
           ) {
             rememberRecentPath(authoritativePath);
             void recordDocumentHistory(authoritativePath, latest.markdown, "manual-save");
-            void checkDocumentLinksAndLint(authoritativePath, latest.markdown, getRendererPorts);
+            void checkLinks(true);
             if (
               shouldRefreshFolderAfterSave({
                 previousPath,
@@ -397,6 +421,7 @@ export function useDocumentActionsController({
     },
     [
       adoptSettlementBaseline,
+      checkLinks,
       fileService,
       getRendererPorts,
       notifyDiskSyncResult,
@@ -604,6 +629,7 @@ export function useDocumentActionsController({
 
   return {
     applyProgrammaticMarkdown,
+    checkLinks,
     switchMode,
     replaceDocument,
     saveDocument,
