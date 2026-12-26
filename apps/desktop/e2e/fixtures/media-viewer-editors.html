@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Media viewer isolation</title>
+  <aside id="root"><button type="button">Unrelated application</button></aside>
+  <main id="owner">
+    <button id="facet" type="button">Facet</button>
+    <button id="standalone" type="button">Standalone</button>
+    <section id="editor"></section>
+  </main>
+  <section id="other"></section>
+  <script type="module">
+    import { EditorView } from "@codemirror/view";
+    import { createDocumentState } from "@md-editor/core";
+    import {
+      createCodeMirrorEditorBridge,
+      createDefaultSyntaxPluginHostPorts,
+    } from "@md-editor/editor";
+    import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
+    import { mermaidPlugin } from "@md-editor/syntax-plugins/mermaid";
+
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64" viewBox="0 0 128 64"><rect width="128" height="64"/></svg>';
+    function mount(parent, markdown) {
+      const core = createDocumentState({ markdown, mode: "wysiwyg" });
+      const bridge = createCodeMirrorEditorBridge({
+        parent,
+        document: core,
+        resolveImageSrc: () => "data:image/svg+xml," + encodeURIComponent(svg),
+        plugins: [mermaidPlugin],
+        onSyncError: console.error,
+        onQueuedExternalEditResult() {},
+      });
+      const view = EditorView.findFromDOM(parent.querySelector(".cm-content"));
+      return {
+        view,
+        snapshot() {
+          const { markdown, contentRevision } = core.getSnapshot();
+          return {
+            markdown,
+            contentRevision,
+            text: view.state.doc.toString(),
+            selection: bridge.ports.getSelectionSnapshot(),
+          };
+        },
+      };
+    }
+    const first = mount(
+      document.querySelector("#editor"),
+      "intro\n\n![Picture](tiny.svg)\n\n```mermaid\ngraph LR\n A --> B\n```",
+    );
+    const other = mount(document.querySelector("#other"), "other text");
+    // Preserve the real editing selection, just like the widget toolbar.
+    for (const id of ["facet", "standalone"]) {
+      const button = document.getElementById(id);
+      button.addEventListener("pointerdown", (event) => event.preventDefault());
+      button.addEventListener("click", () => {
+        const ports =
+          id === "facet"
+            ? first.view.state.facet(syntaxPluginHostPortsFacet)
+            : createDefaultSyntaxPluginHostPorts();
+        ports.openMediaViewer({
+          document,
+          host: first.view.contentDOM,
+          fit: "contain",
+          takeFocus: true,
+          zoomPan: {},
+          content: { kind: "svg", label: id, svg },
+          restoreFocus: () => first.view.focus(),
+        });
+      });
+    }
+    window.snapshotEditors = () => [first.snapshot(), other.snapshot()];
+  </script>
+</html>

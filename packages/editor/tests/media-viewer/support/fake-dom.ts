@@ -47,6 +47,14 @@ export class FakeElement {
   readonly classList = new FakeClassList(this);
   readonly style: Record<string, string> & { transform?: string } = {};
   parent: FakeElement | null = null;
+  get ownerDocument(): FakeDocument | null {
+    return this.owner;
+  }
+
+  get parentElement(): FakeElement | null {
+    return this.parent;
+  }
+
   /** 所属 document（用于让 `setAttribute("id", …)` 能被 `getElementById` 查到）。 */
   owner: FakeDocument | null = null;
   private classNamesState = "";
@@ -181,7 +189,12 @@ export class FakeElement {
     }
   }
 
+  showModal(): void {
+    this.setAttribute("open", "");
+  }
+
   focus(): void {
+    if (this.owner) this.owner.activeElement = this;
     this.focusCalls += 1;
   }
 
@@ -200,6 +213,7 @@ export class FakeElement {
 }
 
 export class FakeDocument {
+  activeElement: FakeElement | null = null;
   readonly body = new FakeElement("body");
   readonly head = new FakeElement("head");
   readonly documentElement = new FakeElement("html");
@@ -264,7 +278,9 @@ export class FakeDocument {
   }
 
   fire(type: string, event: unknown): void {
-    for (const entry of this.listeners) {
+    // Closing a layer unregisters its listener during dispatch.
+    const snapshot = this.listeners.slice();
+    for (const entry of snapshot) {
       if (entry.type === type) {
         entry.listener(event);
       }
