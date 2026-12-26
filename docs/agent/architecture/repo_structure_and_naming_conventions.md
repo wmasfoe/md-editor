@@ -1,6 +1,6 @@
 # 仓库结构与命名规范
 
-> 状态：2026-10-16 起生效（PR1 引入）。**唯一事实来源**：机器可读部分以 `scripts/structure/check.mjs` 中的常量为准，本文件解释其意图与判据；改规则必须同时改「检查器 + 本文件 + 反例测试（`scripts/structure/check.test.mjs`）」。
+> 状态：2026-10-16 起生效（PR1 引入）。**唯一事实来源**：机器可读部分以 `scripts/structure/check.mjs` 中的常量为准，本文件解释其意图与判据；改规则必须同时改「检查器 + 本文件 + 反例测试（`scripts/structure/*.test.mjs`）」。
 
 ## 用途（何时必须读）
 
@@ -167,7 +167,7 @@ PR3 的 `state/` 成员固定为 `types.ts`、`projection-field.ts`、`decoratio
 | --- | --- |
 | `--phase pr1` | 体量阈值+豁免、冗余回退段路径、跨包深导入、测试镜像 |
 | `--phase pr2` | 追加：`src/**` 无测试文件/目录、`wysiwyg/` 顶层集合相等、逐文件域归属 |
-| `--phase pr3` | 追加：renderer/index、renderer/controller、state/projection-field、widgets/table/table-widget 均 ≤800 行；`renderer/**` 簇成员枚举（`RENDERER_CLUSTER_MEMBERS`）；跨包依赖声明（`declaredWorkspaceDeps`）；Tailwind 扫描源单一入口（`tailwindSourceEntry`）；语法插件独立性（`syntaxPluginsIndependence`）；编辑器独立性（`editorIndependence`）；库模块顶层无副作用（`noTopLevelSideEffects`） |
+| `--phase pr3` | 追加：renderer/index、renderer/controller、state/projection-field、widgets/table/table-widget 均 ≤800 行；`renderer/**` 簇成员枚举（`RENDERER_CLUSTER_MEMBERS`）；跨包依赖声明（`declaredWorkspaceDeps`）；Tailwind 扫描源单一入口（`tailwindSourceEntry`）；语法插件独立性（`syntaxPluginsIndependence`）；编辑器独立性（`editorIndependence`）、包依赖方向（`packageBoundaries`）；库模块顶层无副作用（`noTopLevelSideEffects`） |
 
 **铁律**：任何形如"全部/精确/不得/零命中"的新判据，必须先在**未迁移的当前 main** 上跑绿再进入验收。
 
@@ -177,7 +177,7 @@ PR3 的 `state/` 成员固定为 `types.ts`、`projection-field.ts`、`decoratio
 pnpm lint:structure                 # 等同于 node scripts/structure/check.mjs --phase pr3（已串入 pnpm lint）
 node scripts/structure/check.mjs --phase pr2 --json     # 指定阶段 + JSON 输出
 node scripts/structure/check.mjs --root <fixture-dir>   # 在 fixture 根上运行（反例测试用）
-node --test scripts/structure/check.test.mjs            # N 类反例（已串入 pnpm test）
+pnpm test:structure                   # 结构与依赖方向反例（已串入 pnpm test）
 ```
 
 失败信息格式：`FAIL [<规则>] <相对路径>: <原因>`；警告不阻塞。
@@ -185,7 +185,7 @@ node --test scripts/structure/check.test.mjs            # N 类反例（已串�
 ## 9. 变更本规范的流程
 
 1. 改 `scripts/structure/check.mjs` 的常量/规则（并保持阶段门控）；
-2. 在 `scripts/structure/check.test.mjs` 增加或更新反例（证明会拦人、且不误伤存量）；
+2. 在 `scripts/structure/*.test.mjs` 增加或更新反例（证明会拦人、且不误伤存量）；
 3. 更新本文件对应章节（含初始豁免清单）；
 4. 若涉及新增/移动目录，同步更新 `docs/agent/index.md` 与 `AGENTS.md` 的相关引用；
 5. 跑 `pnpm lint`（含 `lint:structure`）、`pnpm test`（含 `test:structure`）、`pnpm typecheck`。
@@ -195,3 +195,14 @@ node --test scripts/structure/check.test.mjs            # N 类反例（已串�
 `app-ui → editor → core`：`core` 保持无 DOM、无 React、无 CodeMirror；`editor` 持有浏览器编辑与事务语义；`editor/react` 是 `editor` 包内的可选子入口（`src/react/`），仅做 React 挂载和订阅，主入口不得反向导入或导出 React 组件与类型；`app-ui` 负责应用接线与 UI。导入类型也必须指向拥有该契约的包，不在原包保留兼容转发。完整依赖与分发约定见 [编辑器包边界](./editor_package_boundaries.md)。
 
 PR3 的 `editorIndependence` 检查 `packages/editor/src/**`（包含 `src/react/`）的静态导入、类型导入、再导出、动态导入和仅副作用导入，禁止引用 `@md-editor/app-ui`、`@md-editor/i18n` 及其子路径。即使 manifest 声明了这些依赖也不能放行；`tests/**` 夹具不受该源码规则约束。`syntaxPluginsIndependence` 同样覆盖 `@md-editor/editor/react` 子路径。
+
+### 生产依赖方向与正式 API 快照
+
+`pnpm lint:structure` 在 pr3 阶段使用 TypeScript AST 检查导入、转导出、类型查询、`require` 和字面量动态导入。独立性规则同时核对原始包名和 TypeScript 按工作区 tsconfig 解析的目标，覆盖相对路径、目录入口和 `paths` 别名。运行时拼接的模块名无法静态判定。反例见 `scripts/structure/dependency-boundaries.test.mjs`。
+
+- `core` 的工作区依赖限于自身与 `shared`，`shared` 不得回引上层。两者均不得依赖 React、CodeMirror、Lezer。
+- `editor` 可使用 SDK 契约，不能反向导入应用层、插件宿主或官方插件实现。只有 `src/react/` 可依赖 React，其他源码不得通过本地文件或包子路径引入该适配层。
+- `plugin-sdk` 可以引用 CodeMirror 和 Lezer 的语法契约，不能反向依赖 core、编辑器、插件宿主、官方插件实现、应用 UI、i18n 或 React。
+- 以上四包的源码不得依赖平台应用、Tauri、AI、文件系统或测试目录。`testing` 子入口可以复用测试辅助入口。`tests/**` 不受这些生产规则约束，仍须遵守依赖声明规则。
+
+`pnpm test:packages` 比对六个已发布包的正式入口声明快照 `scripts/packages/public-contracts.snap`，包括通过重导出及类型引用可达的成员和签名。第三方类型保留引用，不展开依赖实现。`/testing` 与 `/internals` 继续由原导出清单检查。预期调整公开接口时，运行 `node scripts/packages/public-surface.mjs`，一并审查声明和原清单的差异。入口预算仍需人工调整。该检查与 tarball 消费者验证分别执行。

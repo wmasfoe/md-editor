@@ -1,6 +1,6 @@
 /**
  * @file check.mjs
- * @description 仓库结构与命名规范的可机械检查护栏（零第三方依赖）。
+ * @description 仓库结构与命名规范的可机械检查护栏。
  *
  * 设计要点（详见 docs/agent/architecture/repo_structure_and_naming_conventions.md）：
  * 1. **规则分批上线（ruleset rollout）**：护栏只允许在"自身 PR 完成后为真"时才启用，
@@ -20,6 +20,11 @@
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  createBoundaryResolver,
+  createImportReader,
+  readModuleImports,
+} from "./module-imports.mjs";
 
 /** 阈值：>800 行警告；>1200 行失败（仅适用 `.ts/.tsx`，且不含测试文件与 CSS）。 */
 export const WARN_LINES = 800;
@@ -118,6 +123,7 @@ export const PHASE_RULES = {
     "tailwindSourceEntry",
     "syntaxPluginsIndependence",
     "editorIndependence",
+    "packageBoundaries",
     "noTopLevelSideEffects",
   ],
 };
@@ -287,21 +293,6 @@ function lineCount(file) {
   return content.split("\n").length - (content.endsWith("\n") ? 1 : 0);
 }
 
-/** 提取文件中的模块标识符（`from "x"`、`import("x")`、`export ... from "x"`）。 */
-function moduleSpecifiers(file) {
-  const content = readFileSync(file, "utf8");
-  const specifiers = [];
-  const patterns = [
-    /from\s+["']([^"']+)["']/gu,
-    /import\s*\(\s*["']([^"']+)["']\s*\)/gu,
-    /\bimport\s*["']([^"']+)["']/gu,
-  ];
-  for (const pattern of patterns) {
-    for (const match of content.matchAll(pattern)) specifiers.push(match[1]);
-  }
-  return specifiers;
-}
-
 /**
  * 规则：体量阈值（>800 warn / >1200 fail），适用 `<group>/<pkg>/src/**` 与 （同上，含 infra） 的
  * `.ts/.tsx`，**排除测试文件**（测试文件不纳入阈值域）。
@@ -402,12 +393,16 @@ export function hasRedundantParentSegment(specifier) {
 }
 
 /** 规则：禁止含冗余回退段的模块路径（如 `a/b/../c.ts`）。 */
-export function checkRedundantParentSegments({ root, directories = workspaceDirs(root) }) {
+export function checkRedundantParentSegments({
+  root,
+  directories = workspaceDirs(root),
+  imports = readModuleImports,
+}) {
   const failures = [];
   for (const { name, dir } of directories) {
     for (const file of walkFiles(dir, isSourceFile)) {
       const rel = `${name}/${relative(dir, file).split(sep).join("/")}`;
-      for (const specifier of moduleSpecifiers(file)) {
+      for (const { specifier } of imports(file)) {
         if (hasRedundantParentSegment(specifier)) {
           failures.push(`${rel}: 模块路径含冗余回退段 → ${specifier}`);
         }
@@ -418,12 +413,16 @@ export function checkRedundantParentSegments({ root, directories = workspaceDirs
 }
 
 /** 规则：禁止直插其他包源码（`@md-editor/<pkg>/src/**`）。 */
-export function checkCrossPackageDeepImports({ root, directories = workspaceDirs(root) }) {
+export function checkCrossPackageDeepImports({
+  root,
+  directories = workspaceDirs(root),
+  imports = readModuleImports,
+}) {
   const failures = [];
   for (const { name, dir } of directories) {
     for (const file of walkFiles(dir, isSourceFile)) {
       const rel = `${name}/${relative(dir, file).split(sep).join("/")}`;
-      for (const specifier of moduleSpecifiers(file)) {
+      for (const { specifier } of imports(file)) {
         if (/^@md-editor\/[a-z0-9-]+\/src\//u.test(specifier)) {
           failures.push(`${rel}: 跨包深导入 → ${specifier}`);
         }
@@ -570,65 +569,6 @@ export function checkSplitTargets({ root }) {
 }
 
 /**
- * 收集一个源文件里对 `@md-editor/*` 的导入，并判定是否**纯类型导入**。
- *
- * 纯类型导入在编译期被擦除，不进运行期产物，因此允许只声明在 `devDependencies`；
- * 值导入（含副作用导入、动态 import、require）必须声明在 `dependencies` 或
- * `peerDependencies`，否则消费方安装后会在运行期解析失败。
- *
- * 判据：
- * - `import type { X } from "m"`         → 纯类型
- * - `import { type A, type B } from "m"` → 纯类型（全部具名都带 `type` 前缀）
- * - 其余 `import` / `import()` / `require()` → 值导入
- */
-export function collectWorkspaceImports(file) {
-  const content = readFileSync(file, "utf8");
-  const results = [];
-
-  for (const match of content.matchAll(/import\s+type\s+[^;]*?from\s+["']([^"']+)["']/gu)) {
-    results.push({ specifier: match[1], typeOnly: true });
-  }
-  for (const match of content.matchAll(/import\s*\{([^}]*)\}\s*from\s+["']([^"']+)["']/gu)) {
-    const names = match[1]
-      .split(",")
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
-    const allTypeOnly = names.length > 0 && names.every((name) => /^type\s/u.test(name));
-    results.push({ specifier: match[2], typeOnly: allTypeOnly });
-  }
-  for (const match of content.matchAll(/import\s+(?!type\s)[^;{]*?from\s+["']([^"']+)["']/gu)) {
-    results.push({ specifier: match[1], typeOnly: false });
-  }
-  for (const match of content.matchAll(/import\s*["']([^"']+)["']/gu)) {
-    results.push({ specifier: match[1], typeOnly: false });
-  }
-  for (const match of content.matchAll(/import\s*\(\s*["']([^"']+)["']\s*\)/gu)) {
-    results.push({ specifier: match[1], typeOnly: false });
-  }
-  for (const match of content.matchAll(/require\s*\(\s*["']([^"']+)["']\s*\)/gu)) {
-    results.push({ specifier: match[1], typeOnly: false });
-  }
-  // 重导出同样是运行期依赖：`export * from "x"` / `export { a } from "x"`。
-  // `export type { T } from "x"` 是纯类型，可放 devDependencies。
-  for (const match of content.matchAll(/export\s+type\s+[^;]*?from\s+["']([^"']+)["']/gu)) {
-    results.push({ specifier: match[1], typeOnly: true });
-  }
-  for (const match of content.matchAll(/export\s*\{([^}]*)\}\s*from\s+["']([^"']+)["']/gu)) {
-    const names = match[1]
-      .split(",")
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
-    const allTypeOnly = names.length > 0 && names.every((name) => /^type\s/u.test(name));
-    results.push({ specifier: match[2], typeOnly: allTypeOnly });
-  }
-  for (const match of content.matchAll(/export\s*\*\s*(?:as\s+\w+\s*)?from\s+["']([^"']+)["']/gu)) {
-    results.push({ specifier: match[1], typeOnly: false });
-  }
-
-  return results;
-}
-
-/**
  * 规则：每个 workspace 必须声明它实际 import 的 `@md-editor/*` 包。
  *
  * 背景：monorepo 里跨包 import 若只靠 pnpm 的解析能力而不写进 package.json，
@@ -639,7 +579,11 @@ export function collectWorkspaceImports(file) {
  * - `src/**` 的纯类型导入 → 允许只出现在 `devDependencies`
  * - `tests/**` 的导入 → 任一依赖字段即可
  */
-export function checkDeclaredWorkspaceDeps({ root, directories = workspaceDirs(root) }) {
+export function checkDeclaredWorkspaceDeps({
+  root,
+  directories = workspaceDirs(root),
+  imports = readModuleImports,
+}) {
   const failures = [];
 
   for (const { name, dir } of directories) {
@@ -659,7 +603,7 @@ export function checkDeclaredWorkspaceDeps({ root, directories = workspaceDirs(r
       if (!existsSync(areaDir)) continue;
       for (const file of walkFiles(areaDir, isSourceFile)) {
         const rel = `${name}/${relative(dir, file).split(sep).join("/")}`;
-        for (const { specifier, typeOnly } of collectWorkspaceImports(file)) {
+        for (const { specifier, typeOnly } of imports(file)) {
           if (!specifier.startsWith("@md-editor/")) continue;
           const dependency = specifier.split("/").slice(0, 2).join("/");
           if (dependency === pkg.name) continue;
@@ -805,20 +749,68 @@ export function checkEditorIndependence(options) {
   return checkPackageSourceImports(options, EDITOR_NO_APP_IMPORT);
 }
 
-function checkPackageSourceImports({ root, directories = workspaceDirs(root) }, rules) {
+// 只限制生产依赖方向。SDK 的 CM/Lezer peer 是语法契约所需，不能套用 core 的无头限制。
+const REACT = /^(?:@types\/)?react(?:-dom)?(?:\/|$)/u;
+const PLATFORM =
+  /^(?:@tauri-apps\/|@md-editor\/(?:apps|infra|desktop|web|utools|mobile|ai|file-system|mdx-plugins)(?:\/|$))/u;
+const HEADLESS =
+  /^(?:@codemirror\/|@lezer\/|codemirror(?:\/|$)|@md-editor\/(?!shared(?:\/|$)|core(?:\/|$)))/u;
+const TEST_FILES = /^@md-editor\/[^/]+\/tests(?:\/|$)/u;
+const TEST_ENTRY = /^@md-editor\/[^/]+\/(?:react\/)?testing(?:\/|$)/u;
+
+function checkPackageBoundaries(options) {
+  return checkPackageSourceImports(
+    options,
+    ["core", "editor", "shared", "plugin-sdk"].map((name) => ({
+      name,
+      reason: "生产代码依赖越层",
+      forbidden(target, path) {
+        if (
+          PLATFORM.test(target) ||
+          TEST_FILES.test(target) ||
+          (TEST_ENTRY.test(target) && !/^src\/(?:react\/)?testing\.tsx?$/u.test(path))
+        )
+          return true;
+        if (name === "editor") {
+          if (/^@md-editor\/(?:plugin-host|syntax-plugins)(?:\/|$)/u.test(target)) return true;
+          return (
+            !path.startsWith("src/react/") &&
+            (REACT.test(target) || /^@md-editor\/editor\/react(?:\/|$)/u.test(target))
+          );
+        }
+        if (REACT.test(target)) return true;
+        if (name === "plugin-sdk")
+          return /^@md-editor\/(?:plugin-host|core|editor|syntax-plugins|app-ui|i18n)(?:\/|$)/u.test(
+            target,
+          );
+        return (
+          HEADLESS.test(target) || (name === "shared" && /^@md-editor\/core(?:\/|$)/u.test(target))
+        );
+      },
+    })),
+  );
+}
+
+function checkPackageSourceImports(
+  { root, directories = workspaceDirs(root), imports = readModuleImports },
+  rules,
+) {
   const failures = [];
-
   for (const rule of rules) {
-    const target = directories.find((entry) => entry.name.endsWith(`/${rule.name}`));
+    const target = directories.find((entry) => entry.name === `packages/${rule.name}`);
     if (!target) continue;
-    const srcDir = join(target.dir, "src");
-    if (!existsSync(srcDir)) continue;
-
-    for (const file of walkFiles(srcDir, isSourceFile)) {
-      const rel = `${target.name}/${relative(target.dir, file).split(sep).join("/")}`;
-      for (const specifier of moduleSpecifiers(file)) {
-        if (rule.forbidden.test(specifier)) {
-          failures.push(`${rel}: ${rule.reason} → ${specifier}`);
+    const resolveTargets = createBoundaryResolver(root, target.dir);
+    for (const file of walkFiles(join(target.dir, "src"), isSourceFile)) {
+      const path = relative(target.dir, file).split(sep).join("/");
+      for (const { specifier } of imports(file)) {
+        const forbidden = [...resolveTargets(file, specifier)].find((dependency) =>
+          typeof rule.forbidden === "function"
+            ? rule.forbidden(dependency, path)
+            : rule.forbidden.test(dependency),
+        );
+        if (forbidden) {
+          const via = forbidden === specifier ? "" : ` (${forbidden})`;
+          failures.push(`${target.name}/${path}: ${rule.reason} → ${specifier}${via}`);
         }
       }
     }
@@ -921,12 +913,14 @@ export function runChecks({ root, phase = "pr1" }) {
     tailwindSourceEntry: checkTailwindSourceEntry,
     syntaxPluginsIndependence: checkSyntaxPluginsIndependence,
     editorIndependence: checkEditorIndependence,
+    packageBoundaries: checkPackageBoundaries,
     noTopLevelSideEffects: checkNoTopLevelSideEffects,
   };
   const failures = [];
   const warnings = [];
+  const imports = createImportReader();
   for (const rule of rules) {
-    const result = registry[rule]({ root });
+    const result = registry[rule]({ root, imports });
     for (const item of result.failures) failures.push(`[${rule}] ${item}`);
     for (const item of result.warnings) warnings.push(`[${rule}] ${item}`);
   }
