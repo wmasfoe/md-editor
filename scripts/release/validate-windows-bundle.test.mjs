@@ -115,12 +115,41 @@ test("Windows ARM64 PR package gates CI without the release signing inputs", () 
   assert.match(ci, /needs:[\s\S]*- build-windows-arm64/u);
   const packager = workflow("build-windows");
   assert.match(packager, /default: unsigned/u);
-  assert.match(packager, /if: inputs\.channel == 'unsigned'\n[\s\S]*pnpm build:windows --target/u);
-  assert.match(
-    packager,
-    /if: inputs\.channel != 'unsigned'\n[\s\S]*pnpm build:windows:release --target/u,
-  );
+  const unsigned = workflowStepYaml(packager, "Build unsigned NSIS package");
+  assert.match(unsigned, /if: inputs\.channel == 'unsigned'/u);
+  assert.match(unsigned, /pnpm build:windows --target "\$RUST_TARGET" -- --locked/u);
+  assert.doesNotMatch(unsigned, /secrets\.|TAURI_SIGNING_|SENTRY_AUTH_TOKEN/u);
   assert.match(packager, /path: \|\n[^\n]+outputs\.installer[^\n]+\n[^\n]+outputs\.signature/u);
+});
+
+test("signed Windows builds inherit signing inputs in PowerShell and stop on preflight failure", () => {
+  const packager = workflow("build-windows");
+  const step = "Build signed NSIS package";
+  const signed = workflowStepYaml(packager, step);
+  assert.match(signed, /^        if: inputs\.channel != 'unsigned'$/mu);
+  assert.match(signed, /^        shell: pwsh$/mu);
+  assert.match(signed, /RUST_TARGET: \$\{\{ steps\.target\.outputs\.triple \}\}/u);
+  assert.match(signed, /REQUIRE_SENTRY: \$\{\{ inputs\.channel == 'stable' \}\}/u);
+  assert.match(
+    signed,
+    /TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY \}\}/u,
+  );
+  assert.match(
+    signed,
+    /TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY_PASSWORD \}\}/u,
+  );
+  assert.doesNotMatch(signed, /continue-on-error:/u);
+
+  const run = workflowStep(packager, step);
+  assert.doesNotMatch(run, /TAURI_SIGNING_|\$\{\{/iu);
+  assert.match(
+    run,
+    /\$sentryFlags = @\(\)\nif \(\$env:REQUIRE_SENTRY -eq 'true'\) \{\n  \$sentryFlags \+= '--require'\n\}/u,
+  );
+  assert.match(
+    run,
+    /^node scripts\/release\/note-sentry-auth\.mjs @sentryFlags && pnpm build:windows:release --target "\$env:RUST_TARGET" -- --locked$/mu,
+  );
 });
 
 test("tag and beta release workflows gate every publication route on signed Windows artifacts", () => {
