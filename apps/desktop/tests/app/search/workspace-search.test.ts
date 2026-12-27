@@ -481,6 +481,101 @@ describe("desktop workspace body search", () => {
     search.dispose();
   });
 
+  it("resolves a filename member without a query and invalidates it before landing after reopen", async () => {
+    const fx = fixture();
+    const path = "/notes/title-only.mdx";
+    const folder = folderWith("/notes", path, "/notes/preview.png");
+    fx.setTree(folder);
+    const read = vi.fn(async () => diskRead(path, "original bytes", "raw-version"));
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts({ ...fx.host, read }));
+    const workspaceSession = fx.host.getWorkspaceSession();
+    for (const forbidden of [
+      "/outside/title-only.mdx",
+      "/notes/preview.png",
+      "/notes/./title-only.mdx",
+    ]) {
+      await expect(
+        search.resolveTreeMember({ workspaceSession, path: forbidden }),
+      ).resolves.toEqual({ kind: "stale", reason: "missing" });
+    }
+    expect(read).not.toHaveBeenCalled();
+    const resolved = await search.resolveTreeMember({ workspaceSession, path });
+    expect(resolved).toMatchObject({
+      kind: "disk",
+      document: { filePath: path, version: "raw-version" },
+    });
+    if (resolved.kind === "stale") throw new Error(resolved.reason);
+    expect(resolved.isCurrent()).toBe(true);
+    fx.setTree(folder, true);
+    expect(resolved.isCurrent()).toBe(false);
+    await expect(search.resolveTreeMember({ workspaceSession, path })).resolves.toEqual({
+      kind: "stale",
+      reason: "workspace-changed",
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    search.dispose();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "resolves a filename alias as live and refuses an oversized Markdown member",
+    async () => {
+      await withRealFixture(async (root, fx, read) => {
+        const file = join(root, "actual.md");
+        const alias = join(root, "source.mdx");
+        const oversized = join(root, "oversized.md");
+        await writeFile(file, "old");
+        await writeFile(oversized, Buffer.alloc(WORKSPACE_SEARCH_MAX_BYTES + 1, 65));
+        await symlink(file, alias);
+        fx.setTree(folderWith(root, alias, oversized));
+        const search = createWorkspaceTextSearch(createWorkspaceSearchPorts({ ...fx.host, read }));
+        const workspaceSession = fx.host.getWorkspaceSession();
+        for (const markdown of ["", "中".repeat(WORKSPACE_SEARCH_MAX_BYTES)]) {
+          fx.setLive({ filePath: file, markdown });
+          await expect(
+            search.resolveTreeMember({ workspaceSession, path: alias }),
+          ).resolves.toMatchObject({
+            kind: "live",
+            path: file,
+            revision: { documentGeneration: 1 },
+          });
+        }
+        expect((await collect(search, "中")).result.progress.issueCounts["too-large"]).toBe(2);
+        await expect(
+          search.resolveTreeMember({ workspaceSession, path: oversized }),
+        ).resolves.toEqual({ kind: "stale", reason: "too-large" });
+        search.dispose();
+      });
+    },
+  );
+
+  it("keeps filename opens and queries within one read budget and invalidates queued requests", async () => {
+    const fx = fixture();
+    const paths = Array.from({ length: 8 }, (_, index) => `/notes/${index}.md`);
+    fx.setTree(folderWith("/notes", ...paths));
+    fx.setLive({ filePath: "/outside.md" });
+    const pending = deferred<WorkspaceSearchRead>();
+    const read = vi.fn(() => pending.promise);
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts({ ...fx.host, read }));
+    const body = search.start({ query: "needle" });
+    const workspaceSession = fx.host.getWorkspaceSession();
+    const abort = new AbortController();
+    const queued = search.resolveTreeMember({
+      workspaceSession,
+      path: paths[6],
+      signal: abort.signal,
+    });
+    const deleted = search.resolveTreeMember({ workspaceSession, path: paths[7] });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(6));
+    abort.abort();
+    fx.setTree(folderWith("/notes", ...paths.slice(0, 7)));
+    pending.resolve(diskRead(paths[0], "needle"));
+    await expect(queued).resolves.toEqual({ kind: "stale", reason: "cancelled" });
+    await expect(deleted).resolves.toEqual({ kind: "stale", reason: "missing" });
+    await expect(body.done).resolves.toMatchObject({ status: "cancelled" });
+    expect(read).toHaveBeenCalledTimes(6);
+    search.dispose();
+  });
+
   it("uses the next alias when the first member fails to open", async () => {
     const fx = fixture();
     fx.setLive({ filePath: "/outside.md" });

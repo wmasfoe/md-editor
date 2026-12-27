@@ -29,6 +29,8 @@ function runSearch(query: string, caseSensitive: boolean) {
 
 ## 跳转与失效
 
+文件名结果中的 Markdown 条目可在保存确认后调用 `await search.resolveTreeMember({ workspaceSession, path: entry.path, signal })`。`path` 取真实树条目的原样路径，树没有独立条目 ID。`disk.document` 是本次受限读取的完整文档及原始字节版本，可直接提交。`live` 是已打开文档且支持别名，不重复装载。两者都须在宿主提交入口同步检查 `result.isCurrent()`。`stale.reason` 提供失效、取消或读取原因。文件名激活没有正文命中范围，也不改变工作区。图片继续用既有预览入口。
+
 点击结果时，宿主先刷新编辑器的待提交改动。对需要切换文档的磁盘结果，沿用桌面保存确认，并在确认完成后调用 `await search.resolve(generation, group, signal)`。遇到 `stale` 时刷新结果。服务在检查前后核对当前代次、工作区会话及最新树成员。实时稿检查当前文档代际与正文版本，磁盘结果使用同一受限读取复核规范路径与原始字节版本。
 
 - `live` 的文档已打开。提交选区前再次确认当前路径、文档代际与正文版本。

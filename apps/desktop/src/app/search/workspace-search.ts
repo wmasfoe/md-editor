@@ -577,6 +577,49 @@ export function createWorkspaceTextSearch(
     };
   }
 
+  function resolveTreeMember({
+    workspaceSession,
+    path,
+    signal,
+  }: Parameters<WorkspaceTextSearch["resolveTreeMember"]>[0]): ReturnType<
+    WorkspaceTextSearch["resolveTreeMember"]
+  > {
+    type Resolution = Awaited<ReturnType<WorkspaceTextSearch["resolveTreeMember"]>>;
+    const scope = ports.getScope();
+    if (lifetime.signal.aborted || signal?.aborted)
+      return Promise.resolve({ kind: "stale", reason: "cancelled" });
+    if (!scope || scope.session !== workspaceSession)
+      return Promise.resolve({ kind: "stale", reason: "workspace-changed" });
+    const member = scope.getMemberByPath(path);
+    if (!member || member.path !== path)
+      return Promise.resolve({ kind: "stale", reason: "missing" });
+    const live = liveIdentity(ports.getDocument());
+    const reason = (): Extract<Resolution, { kind: "stale" }>["reason"] | undefined => {
+      if (lifetime.signal.aborted || signal?.aborted) return "cancelled";
+      const latest = ports.getScope();
+      if (!latest || !sameSession(scope, latest)) return "workspace-changed";
+      if (latest.getCandidate(member.id)?.path !== path) return "missing";
+      if (latest.tree !== scope.tree || !sameLiveRevision(live, ports.getDocument()))
+        return "changed";
+    };
+    const valid = () => !reason();
+    const stale = (): Resolution => ({ kind: "stale", reason: reason() ?? "cancelled" });
+    return guarded<Resolution>([signal], valid, stale, async (request) => {
+      const loaded = await load(scope, member.id, request, false, valid);
+      if (request.aborted || !valid() || !loaded) return stale();
+      if (loaded.kind === "skipped") return { kind: "stale", reason: loaded.reason };
+      if (loaded.kind === "read")
+        return { kind: "disk", document: loaded.document, isCurrent: valid };
+      const { filePath, documentGeneration, contentRevision } = loaded.document;
+      return {
+        kind: "live",
+        path: filePath,
+        revision: { documentGeneration, contentRevision },
+        isCurrent: valid,
+      };
+    });
+  }
+
   function issueOrigin(
     session: Session,
     memberId: string,
@@ -683,6 +726,7 @@ export function createWorkspaceTextSearch(
     isCurrent,
     cancel,
     resolve,
+    resolveTreeMember,
     captureOrigin,
     captureOriginFromSource,
     resolveOrigin,
