@@ -270,7 +270,7 @@ export function buildWindowsSetupUrl(
 
   const baseUrl = resolveBaseUrl(domain);
   const fileName = `${ARTIFACT_NAME_PREFIX}_${normalized}_${arch}-setup.exe`;
-  return `${baseUrl}/inkpoint/desktop/${normalized}/${encodeURIComponent(fileName)}`;
+  return `${baseUrl}/inkpoint/desktop/${encodeURIComponent(normalized)}/${encodeURIComponent(fileName)}`;
 }
 
 /** 去掉可选 v 前缀；空串视为无效。 */

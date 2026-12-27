@@ -4,10 +4,25 @@
  */
 
 import type { Env } from "../types.ts";
+import { isStableDesktopVersion, windowsSetupFileName } from "./platform-assets.ts";
 
 export interface GitHubReleasePayload {
   tag_name: string;
+  prerelease?: boolean;
   assets: Array<{ name: string; browser_download_url: string; size: number }>;
+  stale?: boolean;
+}
+
+export function findWindowsArm64ReleaseAsset(release: GitHubReleasePayload) {
+  const version = release.tag_name.replace(/^(?:desktop-)?v/, "");
+  if (
+    release.stale ||
+    release.prerelease ||
+    !isStableDesktopVersion(version) ||
+    !Array.isArray(release.assets)
+  )
+    return undefined;
+  return release.assets.find((asset) => asset.name === windowsSetupFileName(version, "arm64"));
 }
 
 const cachedReleasePayloadByRepo = new Map<string, GitHubReleasePayload>();
@@ -60,7 +75,10 @@ export async function fetchLatestRelease(
   }
 
   // 若 /releases/latest 被非桌面端（如 utools-v* / web-v*）占据，回退到从全量列表中寻找最新桌面发布
-  const allReleases = await fetchAllGitHubReleases(githubRepo, env);
+  const freshReleases = await fetchAllGitHubReleases(githubRepo, env, false);
+  const allReleases = freshReleases.length
+    ? freshReleases
+    : (cachedReleasesByRepo.get(repoKey) ?? []);
   for (const raw of allReleases) {
     const tagName = raw.tag_name || "";
     const isDesktopTag = tagName.startsWith("desktop-v") || /^v\d/.test(tagName);
@@ -76,15 +94,17 @@ export async function fetchLatestRelease(
         );
       });
 
-    if (isDesktopTag || hasDesktopAssets) {
+    if (!raw.prerelease && (isDesktopTag || hasDesktopAssets)) {
       const payload: GitHubReleasePayload = {
         tag_name: raw.tag_name,
+        prerelease: raw.prerelease,
         assets: (raw.assets || []).map((a) => ({
           name: a.name,
           browser_download_url: a.browser_download_url,
           size: a.size,
         })),
       };
+      if (allReleases !== freshReleases) return { ...payload, stale: true };
       cachedReleasePayloadByRepo.set(repoKey, payload);
       return payload;
     }
@@ -93,7 +113,7 @@ export async function fetchLatestRelease(
   // 触发频控 (403) 或网络故障时，优先回退到内存缓存的最新发布
   const cached = cachedReleasePayloadByRepo.get(repoKey);
   if (cached) {
-    return cached;
+    return { ...cached, stale: true };
   }
 
   return null;
@@ -128,6 +148,7 @@ export function clearReleaseCache(): void {
 export async function fetchAllGitHubReleases(
   githubRepo: string,
   env: Env,
+  allowStale = true,
 ): Promise<RawGitHubRelease[]> {
   const repoKey = githubRepo || "default";
   const headers: Record<string, string> = {
@@ -155,10 +176,5 @@ export async function fetchAllGitHubReleases(
     // 网络异常
   }
 
-  const cached = cachedReleasesByRepo.get(repoKey);
-  if (cached) {
-    return cached;
-  }
-
-  return [];
+  return (allowStale && cachedReleasesByRepo.get(repoKey)) || [];
 }

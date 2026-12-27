@@ -7,6 +7,7 @@
  */
 
 import { inferDownloadEvent, recordDownload } from "../analytics.ts";
+import { DESKTOP_LATEST_PATH, getWindowsDownloadArch } from "../distribution/platform-assets.ts";
 import type { Env } from "../types.ts";
 import { SUPPORTED_APPS } from "./config.ts";
 
@@ -61,6 +62,10 @@ export async function createRouterContext(
   const clientBypassCache =
     request.headers.get("Cache-Control")?.includes("no-cache") ||
     request.headers.get("Pragma")?.includes("no-cache");
+  // Previously cached ARM64 alias responses may contain x64 bytes.
+  const desktopPlatform = path.match(DESKTOP_LATEST_PATH)?.[2];
+  const isWindowsArm64Latest =
+    desktopPlatform && getWindowsDownloadArch(desktopPlatform) === "arm64";
 
   const cache =
     typeof caches !== "undefined" && "default" in caches
@@ -72,6 +77,7 @@ export async function createRouterContext(
     cache &&
     !isDevHost &&
     !clientBypassCache &&
+    !isWindowsArm64Latest &&
     (request.method === "GET" || request.method === "HEAD")
   ) {
     cachedResponse = (await cache.match(request)) ?? null;

@@ -10,6 +10,24 @@ import {
   WINDOWS_INSTALL_COMMAND,
 } from "../lib/downloads";
 import { GITHUB_RELEASES_URL, RELEASES_PORTAL_URL } from "../lib/site-links";
+import { parseWindowsReleaseDownloads } from "../lib/windows-downloads";
+
+const windowsVersion = "9.7.4+local.1";
+const x64 = `Inkpoint_${windowsVersion}_x64-setup.exe`;
+const arm64 = `Inkpoint_${windowsVersion}_arm64-setup.exe`;
+
+function windowsManifest(armAsset?: { version: string; fileName: string }) {
+  return {
+    app: "inkpoint",
+    desktop: {
+      version: windowsVersion,
+      assets: {
+        windows_x64: { version: windowsVersion, fileName: x64 },
+        windows_arm64: armAsset && { ...armAsset, downloadUrl: "https://other.example/wrong.exe" },
+      },
+    },
+  };
+}
 
 describe("buildDownloadCatalog", () => {
   it("builds per-platform primary assets for a stable version", () => {
@@ -28,8 +46,10 @@ describe("buildDownloadCatalog", () => {
         label: "ARM64 AppImage",
       },
     ]);
-    expect(catalog.windows.primary.fileName).toBe("Inkpoint_0.4.4_x64-setup.exe");
-    expect(catalog.windows.secondary[0]?.fileName).toBe("Inkpoint_0.4.4_arm64-setup.exe");
+    expect(catalog.windows.primary.href).toBe(
+      "https://download.jiaqi.im/inkpoint/desktop/windows/latest",
+    );
+    expect(catalog.windows.secondary).toEqual([]);
     expect(catalog.allPackagesUrl).toBe(RELEASES_PORTAL_URL);
     expect(catalog.desktopPackagesUrl).toBe("https://download.jiaqi.im/inkpoint/desktop/");
     expect(catalog.androidPackagesUrl).toBe("https://download.jiaqi.im/inkpoint/android/");
@@ -41,6 +61,59 @@ describe("buildDownloadCatalog", () => {
     expect(catalog.macos.primary.fileName).toBeUndefined();
     expect(catalog.linux.secondary).toEqual([]);
     expect(catalog.windows.secondary).toEqual([]);
+  });
+
+  it.each([
+    ["zh", "ARM64 安装包"],
+    ["en", "ARM64 Setup"],
+  ] as const)(
+    "uses verified current-version Windows assets and the configured origin in %s",
+    (locale, label) => {
+      const assets = parseWindowsReleaseDownloads(
+        windowsManifest({ version: windowsVersion, fileName: arm64 }),
+      );
+      const catalog = buildDownloadCatalog("9.7.5", locale, "downloads.jiaqi.im", assets);
+      expect(catalog.windows.version).toBe(windowsVersion);
+      expect(catalog.windows.primary).toMatchObject({
+        href: `https://downloads.jiaqi.im/inkpoint/desktop/9.7.4%2Blocal.1/${encodeURIComponent(x64)}`,
+        fileName: x64,
+      });
+      expect(catalog.windows.secondary).toEqual([
+        {
+          href: `https://downloads.jiaqi.im/inkpoint/desktop/9.7.4%2Blocal.1/${encodeURIComponent(arm64)}`,
+          fileName: arm64,
+          label,
+        },
+      ]);
+      expect(catalog.linux.version).toBe("9.7.5");
+    },
+  );
+
+  it.each([
+    ["missing slot", undefined],
+    ["older slot", { version: "9.7.3", fileName: "Inkpoint_9.7.3_arm64-setup.exe" }],
+    ["older filename", { version: windowsVersion, fileName: "Inkpoint_9.7.3_arm64-setup.exe" }],
+    ["wrong architecture", { version: windowsVersion, fileName: x64 }],
+    ["signature", { version: windowsVersion, fileName: `${arm64}.sig` }],
+    ["path segment", { version: windowsVersion, fileName: `../${arm64}` }],
+  ])("keeps x64 and hides ARM64 for a %s", (_, asset) => {
+    const downloads = parseWindowsReleaseDownloads(windowsManifest(asset));
+    const { windows } = buildDownloadCatalog("9.7.5", "en", undefined, downloads);
+    expect(windows.primary.fileName).toBe(x64);
+    expect(windows.secondary).toEqual([]);
+  });
+
+  it("treats an unavailable manifest separately from a valid release with absent Windows slots", () => {
+    expect(parseWindowsReleaseDownloads(null)).toBeNull();
+    expect(
+      parseWindowsReleaseDownloads({
+        app: "inkpoint",
+        desktop: { version: "9.7.4-beta.1", assets: {} },
+      }),
+    ).toBeNull();
+    expect(
+      parseWindowsReleaseDownloads({ app: "inkpoint", desktop: { version: "9.7.4", assets: {} } }),
+    ).toEqual({});
   });
 });
 

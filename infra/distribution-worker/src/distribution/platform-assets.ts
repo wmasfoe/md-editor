@@ -5,6 +5,43 @@
 
 import type { AppVersionManifest, PlatformAssetInfo } from "../types.ts";
 
+export const DESKTOP_LATEST_PATH = /^(?:\/([^/]+))?\/desktop\/([^/]+)\/latest(\.exe)?$/;
+
+type WindowsArch = "x64" | "arm64";
+
+export function getWindowsDownloadArch(platform: string): WindowsArch | undefined {
+  if (/^(?:windows|win)-(?:arm64|aarch64)$/i.test(platform)) return "arm64";
+  if (/^(?:(?:windows|win)(?:-x64)?|exe)$/i.test(platform)) return "x64";
+  return undefined;
+}
+
+export function isStableDesktopVersion(version: unknown): version is string {
+  return (
+    typeof version === "string" &&
+    /^\d+\.\d+\.\d+(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?$/.test(version)
+  );
+}
+
+export function windowsSetupFileName(version: string, arch: WindowsArch): string {
+  return `Inkpoint_${version}_${arch}-setup.exe`;
+}
+
+export function selectWindowsSetup(
+  desktop: AppVersionManifest["desktop"],
+  arch: WindowsArch,
+): PlatformAssetInfo | undefined {
+  const version = desktop?.version;
+  const asset = desktop?.assets?.[`windows_${arch}`];
+  if (
+    isStableDesktopVersion(version) &&
+    asset?.version === version &&
+    asset.fileName === windowsSetupFileName(version, arch)
+  ) {
+    return asset;
+  }
+  return undefined;
+}
+
 export const MIME_TYPES: Record<string, string> = {
   dmg: "application/x-apple-diskimage",
   exe: "application/x-msdownload",
@@ -47,6 +84,7 @@ export function matchDesktopAsset(
   platform: string,
 ): { name: string; url: string; size: number } | null {
   const p = platform.toLowerCase();
+  const windowsArch = getWindowsDownloadArch(p);
 
   for (const asset of assets) {
     const name = asset.name.toLowerCase();
@@ -66,20 +104,12 @@ export function matchDesktopAsset(
         return { name: asset.name, url: asset.browser_download_url, size: asset.size };
       }
     }
-    // Windows x64 Setup
     if (
-      (p === "windows" || p === "windows-x64" || p === "win" || p === "win-x64") &&
-      name.endsWith(".exe")
+      windowsArch &&
+      name.endsWith(".exe") &&
+      (windowsArch === "arm64" ? isArm64AssetName(name) : isX64AssetName(name))
     ) {
-      if (name.includes("x64") && !name.includes("arm64")) {
-        return { name: asset.name, url: asset.browser_download_url, size: asset.size };
-      }
-    }
-    // Windows ARM64 Setup
-    if ((p === "windows-arm64" || p === "win-arm64") && name.endsWith(".exe")) {
-      if (name.includes("arm64")) {
-        return { name: asset.name, url: asset.browser_download_url, size: asset.size };
-      }
+      return { name: asset.name, url: asset.browser_download_url, size: asset.size };
     }
     // Linux AppImage：泛 linux 键默认 x64（与官网“x86_64 · AppImage”主按钮一致），
     // 点名 linux-arm64 才取 ARM 构建，避免单槽位按 readdir 顺序错发。
@@ -118,9 +148,6 @@ export function matchDesktopAsset(
   for (const asset of assets) {
     const name = asset.name.toLowerCase();
     if ((p.includes("mac") || p.includes("dmg")) && name.endsWith(".dmg")) {
-      return { name: asset.name, url: asset.browser_download_url, size: asset.size };
-    }
-    if ((p.includes("win") || p.includes("exe")) && name.endsWith(".exe")) {
       return { name: asset.name, url: asset.browser_download_url, size: asset.size };
     }
     if (p.includes("linux") && name.endsWith(".appimage")) {
@@ -165,9 +192,6 @@ export function selectDesktopManifestAsset(
 
   if (platform.includes("mac") || platform.includes("dmg")) {
     return platform.includes("x64") ? assets.macos_x64 : assets.macos_arm64;
-  }
-  if (platform.includes("win") || platform.includes("exe")) {
-    return platform.includes("arm64") ? assets.windows_arm64 : assets.windows_x64;
   }
   if (platform.includes("deb")) {
     // deb 与 appimage 分槽：泛键默认 x64，点名 arm 才取 ARM 槽，绝不跨架构回退。
