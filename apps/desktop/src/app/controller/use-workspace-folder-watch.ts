@@ -1,11 +1,8 @@
 import { useCallback, useEffect } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import type { RuntimeFileService } from "@md-editor/file-system";
-import {
-  listenToFolderChanged,
-  listenToFolderMissing,
-  type FolderWatchOwner,
-} from "../../desktop/folder-watcher-events";
+import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
+import { isAuthorizedWorkspaceRootMissing } from "../../desktop/workspace-root-presence";
 import { folderWatchLifecycle } from "../stores/folder-watch-lifecycle";
 import {
   deferWorkspaceMissing,
@@ -17,11 +14,7 @@ import { createFolderWatchReactions } from "./folder-watch-reactions";
 
 export interface WorkspaceFolderOperations {
   readonly whenIdle: () => Promise<void>;
-  /** True only when the authorized root is confirmed missing by the window's root-state probe. */
-  readonly isRootMissing: (owner: FolderWatchOwner) => Promise<boolean>;
 }
-
-const unverifiedRoot = async () => false;
 
 export function prepareWorkspaceImageRefresh(
   fileService: RuntimeFileService,
@@ -46,14 +39,14 @@ export function useWorkspaceFolderWatch(
   operations?: WorkspaceFolderOperations,
 ) {
   const { t } = useTranslation();
-  const { isRootMissing = unverifiedRoot, whenIdle } = operations ?? {};
+  const whenIdle = operations?.whenIdle;
   useEffect(() => {
     const reactions = createFolderWatchReactions({
       owns: folderWatchLifecycle.owns,
       refreshRevision: getWorkspaceRefreshRevision,
       refreshFolder: () => useFileTreeStore.getState().refreshOpenedFolder(fileService),
       deferMissing: deferWorkspaceMissing,
-      isMissing: isRootMissing,
+      isMissing: (owner) => isAuthorizedWorkspaceRootMissing(owner.rootPath),
       clearFolder: (workspaceSession) => useFileTreeStore.getState().clearFolder(workspaceSession),
       whenIdle,
       stopWatching: folderWatchLifecycle.stop,
@@ -70,7 +63,7 @@ export function useWorkspaceFolderWatch(
       disposeChanged?.();
       disposeMissing?.();
     };
-  }, [fileService, showToast, t, isRootMissing, whenIdle]);
+  }, [fileService, showToast, t, whenIdle]);
 
   return useCallback(
     (documentPath: string) => prepareWorkspaceImageRefresh(fileService, documentPath),

@@ -14,6 +14,7 @@ use super::{
     },
     types::{MarkdownFileTreeNode, MarkdownFileTreeNodeKind, MarkdownFolder},
 };
+use crate::style_learning::StyleLearningScope;
 
 /// 目录递归的深度上限：超过后只保留目录节点本身，不再向下扫描。
 ///
@@ -83,7 +84,7 @@ pub(crate) async fn inspect_workspace_root_presence(
     style_scope: tauri::State<'_, StyleLearningScope>,
     expected_root: String,
 ) -> Result<WorkspaceRootPresence, &'static str> {
-    if window.label() != "main" {
+    if !crate::platform_contract::is_main_webview(window.label()) {
         return Ok(WorkspaceRootPresence::Unknown);
     }
     let Ok(root) = style_scope.expect_root(&expected_root) else {
