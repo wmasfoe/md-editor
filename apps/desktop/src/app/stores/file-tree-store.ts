@@ -66,6 +66,7 @@ export interface FileTreeStore {
     node: MarkdownFileTreeNode,
     name: string,
     workspace?: FileTreeWorkspace,
+    failureFeedback?: "toast" | "caller",
   ) => Promise<FileTreeActionResult>;
   /**
    * 把文件/文件夹移到另一个目录（拖拽入口）。
@@ -126,7 +127,9 @@ export function renameResultItem(
       ? getCurrentFileTreeMember(workspace, sourcePath)
       : null;
   if (!member) return Promise.resolve({ kind: "stale", workspaceSession });
-  return useFileTreeStore.getState().renameTreeItem(fileService, member, newName, workspace);
+  return useFileTreeStore
+    .getState()
+    .renameTreeItem(fileService, member, newName, workspace, "caller");
 }
 
 type WriteFailureKey =
@@ -138,6 +141,7 @@ async function runTreeWrite<Path extends string | null>({
   workspace,
   label,
   failureKey,
+  failureFeedback = "toast",
   perform,
   memberIsCurrent,
   affectedPath,
@@ -147,6 +151,7 @@ async function runTreeWrite<Path extends string | null>({
   workspace: FileTreeWorkspace;
   label: string;
   failureKey: WriteFailureKey;
+  failureFeedback?: "toast" | "caller";
   perform: () => Promise<FileTreeMutationResult>;
   memberIsCurrent: () => boolean;
   affectedPath: (result: FileTreeMutationResult) => Path;
@@ -172,8 +177,8 @@ async function runTreeWrite<Path extends string | null>({
         if (!isCurrentFileTreeWorkspace(workspace)) return;
         const message = t(failureKey, { error: formatActionError(error, t("common.error")) });
         receipt = { kind: "failed", workspaceSession, message };
-        // The existing action runner shows the same message once.
-        throw new Error(message);
+        if (failureFeedback === "toast") throw new Error(message);
+        return;
       }
 
       useFileTreeStore.setState({ folder: result.folder });
@@ -325,7 +330,13 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       affectedPath: requireAffectedPath,
     });
   },
-  renameTreeItem: async (fileService, node, name, workspace = getFileTreeWorkspace()) => {
+  renameTreeItem: async (
+    fileService,
+    node,
+    name,
+    workspace = getFileTreeWorkspace(),
+    failureFeedback,
+  ) => {
     const { rootPath, workspaceSession } = workspace;
     const member = getCurrentFileTreeMember(workspace, node.path);
     const hasMember = () => getCurrentFileTreeMember(workspace, node.path)?.kind === node.kind;
@@ -341,6 +352,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       workspace,
       label: "正在重命名",
       failureKey: "fileTree.errors.renameFailed",
+      failureFeedback,
       memberIsCurrent: hasMember,
       perform: () => fileService.renameTreeItem({ rootPath, path: member.path, name: trimmed }),
       affectedPath: requireAffectedPath,

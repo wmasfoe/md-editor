@@ -18,7 +18,7 @@ export interface FileTreeWorkspace {
 }
 
 /**
- * Desktop-only rename port for result views. The action owns failure feedback.
- * The initiating view owns the input and decides whether it can move focus.
+ * Desktop-only rename port for result views. The initiating view owns the input,
+ * displays a returned failure once, and decides whether it can move focus.
  */
 export type RenameResultItem = (request: RenameResultItemRequest) => Promise<FileTreeActionResult>;

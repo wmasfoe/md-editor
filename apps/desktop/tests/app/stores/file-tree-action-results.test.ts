@@ -73,10 +73,9 @@ describe("desktop tree action receipts", () => {
       if (toast) notices.push(toast.message);
     });
     try {
-      const result = await renameResultItem(service({ renameTreeItem }), {
-        ...request,
-        newName: conflict.name,
-      });
+      const result = await useFileTreeStore
+        .getState()
+        .renameTreeItem(service({ renameTreeItem }), source, conflict.name);
       expect(result).toMatchObject({ kind: "failed", workspaceSession });
       expect(notices).toEqual(result.kind === "failed" ? [result.message] : []);
       expect(useFileTreeStore.getState().folder).toBe(folder);
@@ -84,6 +83,25 @@ describe("desktop tree action receipts", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("lets the search view display the localized failure and releases the busy state", async () => {
+    const renameTreeItem = vi.fn(async (): Promise<FileTreeMutationResult> => {
+      throw new Error("name conflict");
+    });
+    const files = service({ renameTreeItem });
+    await expect(
+      renameResultItem(files, { ...request, newName: conflict.name }),
+    ).resolves.toMatchObject({
+      kind: "failed",
+      workspaceSession,
+      message: expect.stringContaining("name conflict"),
+    });
+    expect(useToastStore.getState().toast).toBeNull();
+    expect(renameTreeItem).toHaveBeenCalledTimes(1);
+    renameTreeItem.mockResolvedValueOnce(renamed);
+    await expect(renameResultItem(files, request)).resolves.toMatchObject({ kind: "applied" });
+    expect(renameTreeItem).toHaveBeenCalledTimes(2);
   });
 
   it("rejects stale and unchanged requests before writing and keeps in-flight results out of a reopened root", async () => {
