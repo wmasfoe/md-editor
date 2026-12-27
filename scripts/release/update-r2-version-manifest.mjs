@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { windowsInstallerName } from "./windows-desktop-artifacts.mjs";
 
 export function computeSha256(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return undefined;
@@ -40,7 +41,7 @@ function findFile(dir, predicate) {
     if (entry.isDirectory()) {
       const res = findFile(fullPath, predicate);
       if (res) return res;
-    } else if (predicate(entry.name)) {
+    } else if (entry.isFile() && predicate(entry.name)) {
       return fullPath;
     }
   }
@@ -122,9 +123,12 @@ export async function runCli() {
   );
   const winX64 = findFile(
     artifactsDir,
-    (n) => n.endsWith(".exe") && (n.includes("x64") || !n.includes("arm64")),
+    (n) => n === windowsInstallerName(normalizedVersion, "x64"),
   );
-  const winArm64 = findFile(artifactsDir, (n) => n.endsWith(".exe") && n.includes("arm64"));
+  const winArm64 = findFile(
+    artifactsDir,
+    (n) => n === windowsInstallerName(normalizedVersion, "arm64"),
+  );
   const linuxAppImageX64 = findArchFile((n) => n.endsWith(".AppImage") && isX64FileName(n));
   const linuxAppImageArm64 = findArchFile((n) => n.endsWith(".AppImage") && isArmFileName(n));
   const linuxDebX64 = findArchFile((n) => n.endsWith(".deb") && isX64FileName(n));
@@ -151,18 +155,8 @@ export async function runCli() {
       macos_x64: macX64Dmg
         ? createAssetInfo(macX64Dmg, `Inkpoint_${normalizedVersion}_x64.dmg`, "macos-x64")
         : undefined,
-      windows_x64: createAssetInfo(
-        winX64,
-        `Inkpoint_${normalizedVersion}_x64-setup.exe`,
-        "windows",
-      ),
-      windows_arm64: winArm64
-        ? createAssetInfo(
-            winArm64,
-            `Inkpoint_${normalizedVersion}_arm64-setup.exe`,
-            "windows-arm64",
-          )
-        : undefined,
+      windows_x64: winX64 ? createAssetInfo(winX64, undefined, "windows") : undefined,
+      windows_arm64: winArm64 ? createAssetInfo(winArm64, undefined, "windows-arm64") : undefined,
       linux_appimage: createAssetInfo(
         linuxAppImageX64,
         `Inkpoint_${normalizedVersion}_amd64.AppImage`,

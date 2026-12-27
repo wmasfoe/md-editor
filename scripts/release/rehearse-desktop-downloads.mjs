@@ -11,7 +11,7 @@ const desktopRequire = createRequire(new URL("../../apps/desktop/package.json", 
 export async function createRehearsalArtifacts(
   root,
   version,
-  { nsisZip = false, appVersion = version } = {},
+  { nsisZip = false, appVersion = version, windowsArm64 = false } = {},
 ) {
   const artifactRoot = path.join(root, "release-artifacts");
   const appContents = path.join(root, "Inkpoint.app", "Contents");
@@ -25,6 +25,7 @@ export async function createRehearsalArtifacts(
   const mac = "Inkpoint.app.tar.gz";
   const dmg = `${installerPrefix}aarch64.dmg`;
   const exe = `${installerPrefix}x64-setup.exe`;
+  const armExe = `${installerPrefix}arm64-setup.exe`;
   const winUpdater = nsisZip ? `${installerPrefix}x64-setup.nsis.zip` : exe;
   const x64Image = `${installerPrefix}amd64.AppImage`;
   const armImage = `${installerPrefix}aarch64.AppImage`;
@@ -33,6 +34,7 @@ export async function createRehearsalArtifacts(
   const groups = {
     "artifacts-macos": [dmg, mac],
     "artifacts-windows-x64": [...new Set([exe, winUpdater])],
+    ...(windowsArm64 && { "artifacts-windows-arm64": [armExe] }),
     "artifacts-linux-x64": [x64Image, x64Deb, `${x64Image}.zsync`],
     "artifacts-linux-arm64": [armImage, armDeb, `${armImage}.zsync`],
   };
@@ -67,7 +69,9 @@ export async function createRehearsalArtifacts(
   }
   try {
     signer("generate", "--ci", "--password", "", "--write-keys", tempKey);
-    for (const name of [mac, winUpdater, x64Image, armImage, x64Deb, armDeb]) {
+    const signedFiles = [mac, winUpdater, x64Image, armImage, x64Deb, armDeb];
+    if (windowsArm64) signedFiles.push(armExe);
+    for (const name of signedFiles) {
       signer("sign", "--password", "", "--private-key-path", tempKey, pathByName[name]);
     }
   } finally {
@@ -90,10 +94,12 @@ async function main(env) {
   const version = `0.${run}.${attempt}${channel === "beta" ? "-beta.rehearsal" : ""}`;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "inkpoint-downloads-rehearsal-"));
   try {
-    const { artifactsDir, publicKey } = await createRehearsalArtifacts(root, version);
+    const { artifactsDir, publicKey } = await createRehearsalArtifacts(root, version, {
+      windowsArm64: true,
+    });
     const release = await publishDesktopDownloads({
       environment: "staging",
-      env,
+      env: { ...env, REQUIRED_UPDATER_PLATFORMS: "windows-aarch64,windows-aarch64-nsis" },
       metadata: { version, notes: "Synthetic desktop release rehearsal", publicKey },
       artifactsDir,
       outputDir: path.join(root, "output"),

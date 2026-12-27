@@ -48,11 +48,14 @@ async function main([tag, artifactsArg, committedArg, outputArg]) {
     if (tauri.version !== version)
       throw new Error("The release tag does not match the Tauri version");
 
-    // Run the checked-out tag's original changelog entry point with the same release inputs.
+    // Invoke the tag's CLI explicitly. Older tags' direct-entry check fails in paths with spaces.
     const notesFile = path.join(work, "notes.md");
     execFileSync(
       process.execPath,
       [
+        "--input-type=module",
+        "-e",
+        'import { pathToFileURL } from "node:url"; const { runCli } = await import(pathToFileURL(process.argv[1])); runCli(process.argv.slice(2));',
         path.join(releaseDir, "changelog-section.mjs"),
         "--version",
         version,
@@ -111,7 +114,7 @@ async function main([tag, artifactsArg, committedArg, outputArg]) {
     const manifest = generateUpdaterManifest({
       version,
       notes,
-      artifacts: resolveUpdaterArtifacts(artifactsDir),
+      artifacts: resolveUpdaterArtifacts(artifactsDir, version),
       urlFor: tapUrlFor(repository, releaseTag),
     });
     await fs.writeFile(

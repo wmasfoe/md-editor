@@ -62,18 +62,66 @@ function iosReleaseEntry(version, publishedAt) {
   };
 }
 
+const windowsInstallerAsset = (version, arch) => ({
+  name: `Inkpoint_${version}_${arch}-setup.exe`,
+  size: 42,
+});
+
 describe("sync-r2-releases-manifest", () => {
   it("matches various platform file extensions accurately", () => {
     assert.equal(matchPlatform("Inkpoint_0.10.2_aarch64.dmg").platform, "macos-arm64");
     assert.equal(matchPlatform("Inkpoint_0.10.2_x64.dmg").platform, "macos-x64");
     assert.equal(matchPlatform("Inkpoint_0.10.2_x64-setup.exe").platform, "windows-x64");
+    assert.equal(
+      matchPlatform("Markdown.Editor_0.4.2-beta.sha89d3769_x64-setup.exe").platform,
+      "windows-x64",
+    );
     assert.equal(matchPlatform("Inkpoint_0.10.2_arm64-setup.exe").platform, "windows-arm64");
+    assert.equal(matchPlatform("Inkpoint_0.10.2-beta.arm64_x64-setup.exe").platform, "windows-x64");
+    assert.equal(matchPlatform("Inkpoint_0.10.2_x64_arm64-setup.exe").platform, "other");
+    assert.equal(matchPlatform("Inkpoint_0.10.2_arm64-setup.exe.sig").platform, "updater");
     assert.equal(matchPlatform("inkpoint_0.10.2_amd64.AppImage").platform, "linux-appimage");
     assert.equal(matchPlatform("inkpoint_0.10.2_amd64.deb").platform, "linux-deb");
     assert.equal(matchPlatform("Inkpoint_0.1.0.apk").platform, "android");
     assert.equal(matchPlatform("Inkpoint-0.2.1-unsigned.ipa").platform, "ios");
     assert.equal(matchPlatform("Inkpoint.app.tar.gz.sig").platform, "updater");
     assert.equal(matchPlatform("unknown.txt").platform, "other");
+  });
+
+  it("lists only the Windows installers attached to each release", () => {
+    const releases = transformGitHubReleases(
+      [
+        {
+          tag_name: "v0.10.1",
+          published_at: "2026-09-14T12:00:00Z",
+          assets: [windowsInstallerAsset("0.10.1", "x64")],
+        },
+        {
+          tag_name: "v0.10.2",
+          published_at: "2026-09-15T12:00:00Z",
+          assets: [
+            windowsInstallerAsset("0.10.2", "arm64"),
+            windowsInstallerAsset("0.10.2", "x64"),
+          ],
+        },
+      ],
+      "inkpoint",
+      "https://downloads.example.invalid",
+    ).releases;
+    const dual = releases.find(({ version }) => version === "0.10.2");
+    const historical = releases.find(({ version }) => version === "0.10.1");
+    assert.deepEqual(
+      dual.assets.map(({ platform }) => platform),
+      ["windows-arm64", "windows-x64"],
+    );
+    assert.equal(
+      dual.assets[0].downloadUrl,
+      "https://downloads.example.invalid/inkpoint/0.10.2/Inkpoint_0.10.2_arm64-setup.exe",
+    );
+    assert.deepEqual(
+      historical.assets.map(({ platform }) => platform),
+      ["windows-x64"],
+    );
   });
 
   it("transforms raw GitHub releases into ReleasesManifest schema", () => {
