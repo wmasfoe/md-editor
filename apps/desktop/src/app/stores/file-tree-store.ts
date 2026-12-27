@@ -14,6 +14,7 @@ import {
   resolveOpenAssetMutation,
   resolveOpenDocumentMutation,
 } from "../files/file-tree-mutations";
+import { formatFileTreeRenameError } from "../files/file-tree-rename-errors";
 import type {
   FileTreeActionResult,
   FileTreeWorkspace,
@@ -132,15 +133,12 @@ export function renameResultItem(
     .renameTreeItem(fileService, member, newName, workspace, "caller");
 }
 
-type WriteFailureKey =
-  "fileTree.errors.createFailed" | "fileTree.errors.renameFailed" | "fileTree.errors.deleteFailed";
-
 let treeWritePending = false;
 
 async function runTreeWrite<Path extends string | null>({
   workspace,
   label,
-  failureKey,
+  describeFailure,
   failureFeedback = "toast",
   perform,
   memberIsCurrent,
@@ -150,7 +148,7 @@ async function runTreeWrite<Path extends string | null>({
 }: {
   workspace: FileTreeWorkspace;
   label: string;
-  failureKey: WriteFailureKey;
+  describeFailure: (detail: string) => string;
   failureFeedback?: "toast" | "caller";
   perform: () => Promise<FileTreeMutationResult>;
   memberIsCurrent: () => boolean;
@@ -175,7 +173,7 @@ async function runTreeWrite<Path extends string | null>({
         receipt = { kind: "applied", workspaceSession, affectedPath: affectedPath(result) };
       } catch (error) {
         if (!isCurrentFileTreeWorkspace(workspace)) return;
-        const message = t(failureKey, { error: formatActionError(error, t("common.error")) });
+        const message = describeFailure(formatActionError(error, t("common.error")));
         receipt = { kind: "failed", workspaceSession, message };
         if (failureFeedback === "toast") throw new Error(message, { cause: error });
         return;
@@ -324,7 +322,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     return runTreeWrite({
       workspace,
       label: kind === "markdown" ? "正在新建文件" : "正在新建文件夹",
-      failureKey: "fileTree.errors.createFailed",
+      describeFailure: (error) => t("fileTree.errors.createFailed", { error }),
       memberIsCurrent: hasParent,
       perform: () => fileService.createTreeItem({ rootPath, parentPath, name: trimmed, kind }),
       affectedPath: requireAffectedPath,
@@ -351,7 +349,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     return runTreeWrite({
       workspace,
       label: "正在重命名",
-      failureKey: "fileTree.errors.renameFailed",
+      describeFailure: (detail) => formatFileTreeRenameError(detail, member, trimmed),
       failureFeedback,
       memberIsCurrent: hasMember,
       perform: () => fileService.renameTreeItem({ rootPath, path: member.path, name: trimmed }),
@@ -452,7 +450,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     return runTreeWrite({
       workspace,
       label: "正在删除",
-      failureKey: "fileTree.errors.deleteFailed",
+      describeFailure: (error) => t("fileTree.errors.deleteFailed", { error }),
       memberIsCurrent: hasMember,
       perform: () => fileService.deleteTreeItem({ rootPath, path: member.path }),
       previousPath: member.path,

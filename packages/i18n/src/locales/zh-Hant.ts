@@ -507,6 +507,7 @@ export const zhHant: TranslationSchema = {
       nameEmpty: "檔案名稱不能為空",
       alreadyExists: "已存在同名檔案或資料夾",
       deleteFailed: "刪除失敗: {{error}}",
+      renameConflict: "同一個資料夾已有 {{name}}，請換個名稱",
       renameFailed: "重新命名失敗: {{error}}",
       revealMissing: "無法在檔案樹中定位此項目。",
       createFailed: "建立失敗: {{error}}",

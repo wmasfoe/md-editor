@@ -1051,14 +1051,22 @@ test("新建和改名按实际路径交接，冲突可在同一输入框纠正",
   await expect(inlineInput(page)).toHaveValue("00-alpha.md");
   await expect(inlineInput(page)).not.toHaveAttribute("readonly");
   await expect(treeItem(page, ALPHA)).not.toBeFocused();
-  await expect(page.getByText(/重命名失败.*already exists/u)).toHaveCount(1);
+  await expect(
+    page.getByText("同一文件夹已有 00-alpha.md，请换个名称", { exact: true }),
+  ).toHaveCount(1);
+
+  await inlineInput(page).fill("wrong-extension.txt");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/重命名失败.*Markdown files must use/u)).toHaveCount(1);
+  await expect(inlineInput(page)).toHaveValue("wrong-extension.txt");
+  await expect(inlineInput(page)).not.toHaveAttribute("readonly");
 
   await inlineInput(page).fill("corrected");
   await page.keyboard.press("Enter");
   await expect(treeItem(page, `${ROOT}/corrected.md`)).toBeFocused();
   await expect(treeItem(page, ALPHA)).toBeVisible();
   await expect(treeItem(page, actual)).toHaveCount(0);
-  expect(await readTreeMutationCounts(page)).toEqual({ create: 1, rename: 2, delete: 0 });
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 1, rename: 3, delete: 0 });
 });
 
 test("晚到的改名回执不抢正文、其他行或离开后重回的输入框", async ({ page }) => {

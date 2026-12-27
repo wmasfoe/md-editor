@@ -66,7 +66,7 @@ describe("desktop tree action receipts", () => {
 
   it("reports conflict once even when a row already exists at the requested path", async () => {
     const renameTreeItem = vi.fn(async () => {
-      throw new Error("name conflict");
+      throw new Error(`${conflict.path} already exists.`);
     });
     const notices: string[] = [];
     const unsubscribe = useToastStore.subscribe(({ toast }) => {
@@ -76,8 +76,9 @@ describe("desktop tree action receipts", () => {
       const result = await useFileTreeStore
         .getState()
         .renameTreeItem(service({ renameTreeItem }), source, conflict.name);
-      expect(result).toMatchObject({ kind: "failed", workspaceSession });
-      expect(notices).toEqual(result.kind === "failed" ? [result.message] : []);
+      const message = "同一文件夹已有 other.md，请换个名称";
+      expect(result).toEqual({ kind: "failed", workspaceSession, message });
+      expect(notices).toEqual([message]);
       expect(useFileTreeStore.getState().folder).toBe(folder);
       expect(renameTreeItem).toHaveBeenCalledTimes(1);
     } finally {
@@ -86,22 +87,44 @@ describe("desktop tree action receipts", () => {
   });
 
   it("lets the search view display the localized failure and releases the busy state", async () => {
-    const renameTreeItem = vi.fn(async (): Promise<FileTreeMutationResult> => {
-      throw new Error("name conflict");
-    });
+    // Tauri invoke rejects with a string. The requested stem gains ".md".
+    const renameTreeItem = vi
+      .fn<() => Promise<FileTreeMutationResult>>()
+      .mockRejectedValueOnce(`${conflict.path} already exists.`);
     const files = service({ renameTreeItem });
-    await expect(
-      renameResultItem(files, { ...request, newName: conflict.name }),
-    ).resolves.toMatchObject({
+    await expect(renameResultItem(files, { ...request, newName: "other" })).resolves.toMatchObject({
       kind: "failed",
       workspaceSession,
-      message: expect.stringContaining("name conflict"),
+      message: "同一文件夹已有 other.md，请换个名称",
     });
     expect(useToastStore.getState().toast).toBeNull();
     expect(renameTreeItem).toHaveBeenCalledTimes(1);
     renameTreeItem.mockResolvedValueOnce(renamed);
     await expect(renameResultItem(files, request)).resolves.toMatchObject({ kind: "applied" });
     expect(renameTreeItem).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    "Permission denied",
+    "/elsewhere/other.md already exists.",
+    "/docs/unrelated.md already exists.",
+    "Failed to rename /docs/old.md to /docs/other.md: target already exists.",
+  ])("keeps unrelated failures on the generic rename error path (%s)", async (detail) => {
+    const native = vi.fn(async () => {
+      throw new Error(detail);
+    });
+    await expect(
+      renameResultItem(service({ renameTreeItem: native }), {
+        ...request,
+        newName: conflict.name,
+      }),
+    ).resolves.toEqual({
+      kind: "failed",
+      workspaceSession,
+      message: `重命名失败: ${detail}`,
+    });
+    expect(useToastStore.getState().toast).toBeNull();
+    expect(native).toHaveBeenCalledTimes(1);
   });
 
   it("rejects stale and unchanged requests before writing and keeps in-flight results out of a reopened root", async () => {

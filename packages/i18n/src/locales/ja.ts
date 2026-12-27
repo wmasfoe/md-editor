@@ -517,6 +517,7 @@ export const ja: TranslationSchema = {
       nameEmpty: "ファイル名は空にできません",
       alreadyExists: "同名のファイルまたはフォルダーが既に存在します",
       deleteFailed: "削除に失敗しました: {{error}}",
+      renameConflict: "同じフォルダーに {{name}} が既にあります。別の名前を指定してください。",
       renameFailed: "名前の変更に失敗しました: {{error}}",
       revealMissing: "ファイルツリーでこの項目を見つけられませんでした。",
       createFailed: "作成に失敗しました: {{error}}",

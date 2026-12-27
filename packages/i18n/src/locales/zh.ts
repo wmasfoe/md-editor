@@ -506,6 +506,7 @@ export const zh = {
       nameEmpty: "文件名不能为空",
       alreadyExists: "已存在同名文件或文件夹",
       deleteFailed: "删除失败: {{error}}",
+      renameConflict: "同一文件夹已有 {{name}}，请换个名称",
       renameFailed: "重命名失败: {{error}}",
       revealMissing: "无法在文件树中定位此项目。",
       createFailed: "创建失败: {{error}}",

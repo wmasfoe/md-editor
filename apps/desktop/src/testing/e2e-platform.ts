@@ -377,6 +377,9 @@ function createE2eFileAdapter(): FileServiceAdapter {
             ? (/\.[^.]+$/u.exec(source.name)?.[0] ?? "")
             : "";
       const name = /\.[^.]+$/u.test(input.name) ? input.name : `${input.name}${suffix}`;
+      if (source.kind === "markdown" && !MARKDOWN_FILE_PATTERN.test(name)) {
+        throw new Error("Markdown files must use .md, .mdx, or .markdown.");
+      }
       const nextPath = `${input.path.slice(0, input.path.lastIndexOf("/"))}/${name}`;
       if (nextPath !== input.path && findFileTreeNode(tree, nextPath)) {
         throw new Error(`${nextPath} already exists.`);

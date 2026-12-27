@@ -515,6 +515,7 @@ export const en: TranslationSchema = {
       nameEmpty: "File name cannot be empty",
       alreadyExists: "A file or folder with this name already exists",
       deleteFailed: "Failed to delete: {{error}}",
+      renameConflict: "This folder already has {{name}}. Choose a different name.",
       renameFailed: "Failed to rename: {{error}}",
       revealMissing: "This item could not be located in the file tree.",
       createFailed: "Failed to create: {{error}}",
