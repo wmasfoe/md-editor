@@ -23,6 +23,12 @@ import type {
   WorkspaceTextEditResult,
 } from "../types";
 import { findFileTreeNode } from "../app/files/file-tree-mutations";
+import {
+  fileTreeNameExtension,
+  fileTreeRenameTargetName,
+  isFileTreeChildName,
+  withDefaultMarkdownExtension,
+} from "../app/files/file-tree-item-names";
 
 const EPOCH_STORAGE_KEY = "md-editor:e2e:save-runtime-epoch";
 const DEFAULT_FIXTURE_PATH = "/fixtures/s1-scroll.md";
@@ -105,6 +111,7 @@ let folderEmpty = false;
 const saveBehaviors: E2eSaveBehavior[] = [];
 const saveLog: E2eSaveLogEntry[] = [];
 const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
+const openedMarkdownPaths: string[] = [];
 let heldRenameReceipt: { promise: Promise<void>; resolve: () => void } | null = null;
 
 export function holdE2eTreeRenameReceipt(): void {
@@ -142,6 +149,7 @@ export interface E2ePlatformDiagnostics {
   readonly registration: NativeSaveRuntimeRegistration | null;
   readonly saveLog: readonly E2eSaveLogEntry[];
   readonly treeMutationCounts: Readonly<typeof treeMutationCounts>;
+  readonly openedMarkdownPaths: readonly string[];
 }
 
 export function attachE2eSaveRuntime(): Promise<NativeSaveRuntimeRegistration> {
@@ -175,6 +183,7 @@ export function getE2ePlatformDiagnostics(): E2ePlatformDiagnostics {
     registration: currentRegistration,
     saveLog: Object.freeze([...saveLog]),
     treeMutationCounts: Object.freeze({ ...treeMutationCounts }),
+    openedMarkdownPaths: Object.freeze([...openedMarkdownPaths]),
   });
 }
 
@@ -338,6 +347,7 @@ function createE2eFileAdapter(): FileServiceAdapter {
       return fixtureFolder();
     },
     async readMarkdownFile(path) {
+      openedMarkdownPaths.push(path);
       const document = documentAt(path);
       if (!document) {
         throw new Error(`Fixture does not exist: ${path}`);
@@ -354,11 +364,14 @@ function createE2eFileAdapter(): FileServiceAdapter {
     },
     async createMarkdownTreeItem(input) {
       treeMutationCounts.create += 1;
-      const extension = input.kind === "markdown" && !/\.[^.]+$/u.test(input.name) ? ".md" : "";
-      const path = `${input.parentPath}/${input.name}${extension}`.replace(/\/+/gu, "/");
+      const name = requireFixtureChildName(input.name);
+      const path = joinPath(
+        input.parentPath,
+        input.kind === "markdown" ? withDefaultMarkdownExtension(name) : name,
+      );
       if (findFileTreeNode(fixtureFolder().tree, path)) throw new Error(`${path} already exists.`);
       if (input.kind === "markdown") {
-        if (!MARKDOWN_FILE_PATTERN.test(path)) throw new Error("Expected a Markdown extension.");
+        requireFixtureMarkdownName(basename(path));
         files.set(path, "");
       } else {
         workspaceEmptyDirectories = [...workspaceEmptyDirectories, path];
@@ -370,18 +383,17 @@ function createE2eFileAdapter(): FileServiceAdapter {
       const tree = fixtureFolder().tree;
       const source = findFileTreeNode(tree, input.path);
       if (!source) throw new Error(`Missing fixture: ${input.path}`);
-      const suffix =
-        source.kind === "markdown"
-          ? ".md"
-          : source.kind === "asset"
-            ? (/\.[^.]+$/u.exec(source.name)?.[0] ?? "")
-            : "";
-      const name = /\.[^.]+$/u.test(input.name) ? input.name : `${input.name}${suffix}`;
-      if (source.kind === "markdown" && !MARKDOWN_FILE_PATTERN.test(name)) {
-        throw new Error("Markdown files must use .md, .mdx, or .markdown.");
+      const name = fileTreeRenameTargetName(source, requireFixtureChildName(input.name));
+      if (source.kind === "markdown") requireFixtureMarkdownName(name);
+      if (source.kind === "asset") {
+        const original = fileTreeNameExtension(source.name);
+        if (!FIXTURE_IMAGE_EXTENSIONS.test(original ?? ""))
+          throw new Error("Only Markdown files and image assets can be renamed here.");
+        if (fileTreeNameExtension(name)?.toLowerCase() !== original?.toLowerCase())
+          throw new Error(`Images must keep their file extension (.${original}).`);
       }
       const nextPath = `${input.path.slice(0, input.path.lastIndexOf("/"))}/${name}`;
-      if (nextPath !== input.path && findFileTreeNode(tree, nextPath)) {
+      if (findFileTreeNode(tree, nextPath)) {
         throw new Error(`${nextPath} already exists.`);
       }
       const members = Array.from(files).filter(([path]) => isSameOrChildPath(path, input.path));
@@ -510,8 +522,25 @@ function documentAt(path: string): MarkdownDocumentFile | null {
     : { filePath: path, markdown, version: e2eContentVersion(markdown) };
 }
 
-/** Markdown 文件后缀（与原生目录扫描一致：只有 md/mdx 进入引用索引）。 */
-const MARKDOWN_FILE_PATTERN = /\.mdx?$/iu;
+// Keep these extension sets aligned with the native file commands.
+const FIXTURE_MARKDOWN_EXTENSIONS = /^(md|mdx|markdown|mdown|mkd)$/iu;
+const FIXTURE_IMAGE_EXTENSIONS = /^(png|jpg|jpeg|webp|gif|svg)$/iu;
+
+function requireFixtureChildName(rawName: string): string {
+  const name = rawName.trim();
+  if (!name) throw new Error("Name cannot be empty.");
+  if (!isFileTreeChildName(name)) throw new Error("Name must be a single file or folder name.");
+  return name;
+}
+
+function isFixtureMarkdownName(name: string): boolean {
+  return FIXTURE_MARKDOWN_EXTENSIONS.test(fileTreeNameExtension(name) ?? "");
+}
+
+function requireFixtureMarkdownName(name: string): void {
+  if (!isFixtureMarkdownName(name))
+    throw new Error("Markdown files must use .md, .mdx, or .markdown.");
+}
 
 /** 建树用的可变节点（对外仍以只读的文件树节点形状返回）。 */
 interface MutableFixtureNode {
@@ -574,7 +603,7 @@ function fixtureFolder(): MarkdownFolder {
     const parentBasePath = `/${segments.slice(0, -1).join("/")}`;
     const parent = ensureDirectoryChain(parentBasePath);
     const markdown = files.get(path) ?? "";
-    const isMarkdown = MARKDOWN_FILE_PATTERN.test(name);
+    const isMarkdown = isFixtureMarkdownName(name);
     parent.children!.push({
       kind: isMarkdown ? "markdown" : "asset",
       name,

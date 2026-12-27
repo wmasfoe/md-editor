@@ -428,36 +428,41 @@ test("macOS 真机键位：Return 改名 / 不可改名行默认激活；Cmd+↓
   test.skip(process.platform !== "darwin", "真实 macOS 平台键位需在 macOS 上运行");
   await openTreeWorkspace(page);
 
-  // 记录原生 click 次数，证明键盘处理没有额外触发默认 click 重复激活。
-  await page.evaluate((path) => {
-    const target = document.querySelector(`[data-file-tree-item="${path}"]`)!;
-    (window as unknown as { __treeClicks?: number }).__treeClicks = 0;
-    target.addEventListener("click", () => {
-      (window as unknown as { __treeClicks: number }).__treeClicks += 1;
-    });
-  }, ALPHA);
-  const clickCount = () =>
-    page.evaluate(() => (window as unknown as { __treeClicks?: number }).__treeClicks ?? 0);
+  // A DOM click and an actual Markdown open measure different parts of the activation.
+  const openedPaths = () =>
+    page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().platform.openedMarkdownPaths);
+  const before = await openedPaths();
+  await page.evaluate(
+    (paths) => {
+      for (const path of paths) {
+        const target = document.querySelector(`[data-file-tree-item="${path}"]`)!;
+        target.setAttribute("data-observed-clicks", "0");
+        target.addEventListener("click", () => {
+          const count = Number(target.getAttribute("data-observed-clicks"));
+          target.setAttribute("data-observed-clicks", String(count + 1));
+        });
+      }
+    },
+    [ALPHA, LONG_FILE],
+  );
 
-  // Space 默认激活打开文件且不产生原生 click。
   await treeItem(page, ALPHA).focus();
   await page.keyboard.press(" ");
   await expect.poll(() => activeDocumentPath(page)).toBe(ALPHA);
-  expect(await clickCount()).toBe(0);
+  await expect(treeItem(page, ALPHA)).toHaveAttribute("data-observed-clicks", "0");
+  expect(await openedPaths()).toEqual([...before, ALPHA]);
 
-  // 鼠标点击走原生 click：打开一次。
   await treeItem(page, LONG_FILE).focus();
   await treeRow(page, LONG_FILE).click();
   await expect.poll(() => activeDocumentPath(page)).toBe(LONG_FILE);
-  expect(await clickCount()).toBe(0); // 计数器只挂在 alpha 上
+  await expect(treeItem(page, LONG_FILE)).toHaveAttribute("data-observed-clicks", "1");
+  expect(await openedPaths()).toEqual([...before, ALPHA, LONG_FILE]);
 
-  // 辅助技术直接派发 click 到 treeitem 本身：只激活一次。
-  await page.evaluate((path) => {
-    const target = document.querySelector<HTMLElement>(`[data-file-tree-item="${path}"]`)!;
-    target.click();
-  }, ALPHA);
+  // Simulated AT activation dispatches a click directly on the treeitem.
+  await treeItem(page, ALPHA).evaluate((target) => (target as HTMLElement).click());
   await expect.poll(() => activeDocumentPath(page)).toBe(ALPHA);
-  expect(await clickCount()).toBe(1);
+  await expect(treeItem(page, ALPHA)).toHaveAttribute("data-observed-clicks", "1");
+  expect(await openedPaths()).toEqual([...before, ALPHA, LONG_FILE, ALPHA]);
 
   // macOS Return 在可改名行开始改名（只打开输入框，不打开文件）。
   await treeItem(page, LONG_FILE).focus();
@@ -505,6 +510,8 @@ test("macOS 真机键位：Return 改名 / 不可改名行默认激活；Cmd+↓
   await page.keyboard.press("Meta+Alt+ArrowDown");
   await page.keyboard.press("Meta+ArrowDown");
   await expect.poll(() => activeDocumentPath(page)).toBe(ALPHA);
+
+  expect(await openedPaths()).toEqual([...before, ALPHA, LONG_FILE, ALPHA, README, ALPHA]);
 
   // 带修饰 Return / F2 不进入改名。
   await treeItem(page, ALPHA).focus();
