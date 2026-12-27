@@ -189,6 +189,34 @@ describe("system file open integration", () => {
     expect(sessions).toEqual([useFileTreeStore.getState().workspaceSession]);
   });
 
+  it("does not confirm, save or read for a reentrant open during replacement", async () => {
+    runtime.document.replaceDocument(
+      { filePath: "/before/a.md", markdown: "a", savedMarkdown: "a" },
+      { kind: "command", commandId: "fixture.clean" },
+    );
+    mocks.openDocumentAtPath.mockImplementation(async (path: string) => ({
+      filePath: path,
+      markdown: "b",
+    }));
+    await mount();
+    let nested: Promise<void> | undefined;
+    const unsubscribe = runtime.document.subscribeSnapshot(() => {
+      if (runtime.document.getSnapshot().filePath === "/after/b.md")
+        nested = actions.openRecentFile("/elsewhere/c.md");
+    });
+    try {
+      await act(async () => actions.openRecentFile("/after/b.md"));
+      await nested;
+      expect(mocks.openDocumentAtPath.mock.calls.map(([path]) => path)).toEqual(["/after/b.md"]);
+      expect(mocks.confirmation).not.toHaveBeenCalled();
+      expect(mocks.enqueueSaveJob).not.toHaveBeenCalled();
+      expect(runtime.document.getSnapshot().filePath).toBe("/after/b.md");
+      expect(useFileTreeStore.getState().folder?.rootPath).toBe("/after");
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("ignores a superseded save confirmation even if the newer navigation cancels", async () => {
     runtime.document.replaceDocument(
       { markdown: "edited", savedMarkdown: "old", filePath: "/a/current.md" },

@@ -840,6 +840,7 @@ export function useDesktopEditorController({
       const parts = splitLinkHref(href);
       if (parts.path === "" && parts.fragment !== null) {
         const anchorIntent = beginWorkspaceNavigation();
+        if (!ownsWorkspaceNavigation(anchorIntent)) return;
         endWorkspaceNavigation(anchorIntent);
         if (parts.fragment) {
           jumpToMarkdownFragment(runtime.document.getSnapshot().markdown, parts.fragment);
@@ -872,6 +873,7 @@ export function useDesktopEditorController({
       const intent = beginWorkspaceNavigation();
       const userNavigationVersion = getWorkspaceUserNavigationVersion();
       try {
+        if (!ownsWorkspaceNavigation(intent)) return;
         const linked = await inspectLocalLinkTarget(
           current.filePath!,
           href,

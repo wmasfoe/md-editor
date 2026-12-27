@@ -153,6 +153,8 @@ export type WorkspaceNavigationIntent = Readonly<{ workspaceSession: number }>;
 export type CommitWorkspaceNavigation = (commit: () => boolean) => boolean;
 
 let activeNavigation: WorkspaceNavigationIntent | null = null;
+// Covers only the current synchronous publication; asynchronous preparation remains supersedable.
+let synchronousWorkspaceCommit = false;
 let workspaceUserNavigationVersion = 0;
 let deferredMissing: (() => void) | undefined;
 let deferredDocumentRefresh: (() => void) | undefined;
@@ -167,8 +169,9 @@ export function getWorkspaceRefreshRevision(): number {
 export function beginWorkspaceNavigation(
   kind: "user" | "refresh" = "user",
 ): WorkspaceNavigationIntent {
-  if (kind === "user") workspaceUserNavigationVersion += 1;
   const intent = { workspaceSession: useFileTreeStore.getState().workspaceSession };
+  if (synchronousWorkspaceCommit || runtime.document.isMutationBusy?.()) return intent;
+  if (kind === "user") workspaceUserNavigationVersion += 1;
   activeNavigation = intent;
   return intent;
 }
@@ -216,21 +219,27 @@ export function deferWorkspaceMissing(expectedSession: number, recheck: () => vo
 }
 
 function publishWorkspace(folder: MarkdownFolder | null, reveal = false): boolean {
-  const workspaceSession = useFileTreeStore.getState().workspaceSession + 1;
-  const current = () => useFileTreeStore.getState().workspaceSession === workspaceSession;
-  deferredMissing = undefined;
-  deferredDocumentRefresh = undefined;
-  useFileTreeStore.setState({ folder, workspaceSession });
-  if (!current()) return false;
-  folderWatchLifecycle.setWorkspace(folder?.rootPath ?? null, workspaceSession);
-  if (!folder) {
-    useDocumentUiStore.getState().closeAssetPreview();
-  } else {
-    useSidebarStore.getState().setSidebarMode("files");
-    // Reuse the sidebar motion entry so an explicit folder open expands it normally.
-    if (reveal && current()) setSidebarVisible(true, "file-tree");
+  const previousCommit = synchronousWorkspaceCommit;
+  synchronousWorkspaceCommit = true;
+  try {
+    const workspaceSession = useFileTreeStore.getState().workspaceSession + 1;
+    const current = () => useFileTreeStore.getState().workspaceSession === workspaceSession;
+    deferredMissing = undefined;
+    deferredDocumentRefresh = undefined;
+    useFileTreeStore.setState({ folder, workspaceSession });
+    if (!current()) return false;
+    folderWatchLifecycle.setWorkspace(folder?.rootPath ?? null, workspaceSession);
+    if (!folder) {
+      useDocumentUiStore.getState().closeAssetPreview();
+    } else {
+      useSidebarStore.getState().setSidebarMode("files");
+      // Reuse the sidebar motion entry so an explicit folder open expands it normally.
+      if (reveal && current()) setSidebarVisible(true, "file-tree");
+    }
+    return current();
+  } finally {
+    synchronousWorkspaceCommit = previousCommit;
   }
-  return current();
 }
 
 function isExpectedRoot(folder: MarkdownFolder, rootPath: string): boolean {
@@ -268,9 +277,14 @@ export function commitWorkspaceNavigation(
   replace: () => boolean,
   reveal = false,
 ): boolean {
-  if (!ownsWorkspaceNavigation(intent) || !replace()) return false;
-  if (!ownsWorkspaceNavigation(intent)) return false;
-  return folder === undefined || publishWorkspace(folder, reveal);
+  if (synchronousWorkspaceCommit || !ownsWorkspaceNavigation(intent)) return false;
+  synchronousWorkspaceCommit = true;
+  try {
+    if (!replace() || !ownsWorkspaceNavigation(intent)) return false;
+    return folder === undefined || publishWorkspace(folder, reveal);
+  } finally {
+    synchronousWorkspaceCommit = false;
+  }
 }
 
 export const useFileTreeStore = create<FileTreeStore>((set, get) => ({

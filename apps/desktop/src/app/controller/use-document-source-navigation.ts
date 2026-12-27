@@ -91,6 +91,7 @@ export function useDocumentSourceNavigation(
       }
 
       try {
+        if (!ownsWorkspaceNavigation(intent)) return;
         const before = flushEdits();
         const sourcePath = location.sourcePath;
         const alreadyOpen =
