@@ -141,6 +141,16 @@ export type WorkspaceSearchResolution =
   | { readonly kind: "disk"; readonly document: WorkspaceSearchDiskDocument }
   | { readonly kind: "stale" };
 
+export type WorkspaceSearchTreeMemberResolution =
+  | (Exclude<WorkspaceSearchResolution, { kind: "stale" }> & {
+      /** Check inside the host navigation guard immediately before landing the result. */
+      readonly isCurrent: () => boolean;
+    })
+  | {
+      readonly kind: "stale";
+      readonly reason: WorkspaceSearchIssueReason | "workspace-changed" | "cancelled";
+    };
+
 declare const originBrand: unique symbol;
 
 /** A window-local reference issued by the search service for the current editing origin. */
@@ -167,6 +177,12 @@ export interface WorkspaceTextSearch {
     group: WorkspaceSearchGroup,
     signal?: AbortSignal,
   ): Promise<WorkspaceSearchResolution>;
+  /** Explicit activation of a Markdown filename result from the latest workspace tree. */
+  resolveTreeMember(input: {
+    readonly workspaceSession: number;
+    readonly path: string;
+    readonly signal?: AbortSignal;
+  }): Promise<WorkspaceSearchTreeMemberResolution>;
   captureOrigin(): WorkspaceSearchOrigin | null;
   captureOriginFromSource(input: {
     readonly sourcePath: string;

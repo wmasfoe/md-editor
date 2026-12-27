@@ -332,8 +332,9 @@ export function createWorkspaceTextSearch(
       const queue = scope.candidates[Symbol.iterator]();
       const yieldWhenBusy = createYieldBudget();
       const counters = createProgress();
-      const seen = new Set<string>();
-      const skippedTargets = new Set<string>();
+      // A failed snapshot cannot settle a known target while another visible alias
+      // can still read it. Retain only identity and issue metadata until the scan ends.
+      const targets = new Map<string, WorkspaceSearchIssue | null>();
       let issueSamples = 0;
       let groups: WorkspaceSearchGroup[] = [];
       let issues: WorkspaceSearchIssue[] = [];
@@ -356,32 +357,41 @@ export function createWorkspaceTextSearch(
         onBatch?.(batch);
       }
 
-      function recordIssue(
-        candidate: WorkspaceSearchCandidate,
-        reason: WorkspaceSearchIssueReason,
-        message?: string,
-      ): void {
+      function recordIssue(issue: WorkspaceSearchIssue): void {
         counters.skippedFiles += 1;
-        counters.issueCounts[reason] += 1;
+        counters.issueCounts[issue.reason] += 1;
         if (issueSamples >= ISSUE_SAMPLE_LIMIT) return;
         issueSamples += 1;
-        issues.push({ id: candidate.id, path: candidate.path, reason, message });
+        issues.push(issue);
+      }
+
+      function acceptIssue(
+        candidate: WorkspaceSearchCandidate,
+        reason: WorkspaceSearchIssueReason,
+        target?: string,
+        message?: string,
+      ): void {
+        const issue = { id: candidate.id, path: candidate.path, reason, message };
+        if (target === undefined) {
+          recordIssue(issue);
+        } else if (!targets.has(target)) {
+          targets.set(target, issue);
+        }
       }
 
       async function accept(candidate: WorkspaceSearchCandidate, loaded: Loaded): Promise<void> {
         if (loaded.kind === "skipped") {
-          if (loaded.filePath) {
-            const target = ports.pathIdentity(loaded.filePath);
-            if (seen.has(target) || skippedTargets.has(target)) return;
-            skippedTargets.add(target);
-          }
-          recordIssue(candidate, loaded.reason, loaded.message);
+          acceptIssue(
+            candidate,
+            loaded.reason,
+            loaded.filePath ? ports.pathIdentity(loaded.filePath) : undefined,
+            loaded.message,
+          );
           return;
         }
         const canonical = loaded.kind === "live" ? loaded.filePath : loaded.document.filePath;
         const target = canonical === null ? candidate.id : ports.pathIdentity(canonical);
-        if (seen.has(target)) return;
-        seen.add(target);
+        if (targets.get(target) === null) return;
         if (loaded.kind === "live") {
           if (canonical !== null) {
             liveMember = {
@@ -391,10 +401,11 @@ export function createWorkspaceTextSearch(
             };
           }
           if (exceedsByteLimit(loaded.document.markdown)) {
-            recordIssue(candidate, "too-large");
+            acceptIssue(candidate, "too-large", target);
             return;
           }
         }
+        targets.set(target, null);
         const previewLimit = Math.min(
           limits.previewsPerFile,
           limits.totalPreviews - counters.returnedMatches,
@@ -457,6 +468,9 @@ export function createWorkspaceTextSearch(
         if (pause) await pause;
       }
       if (!validate()) return finish("cancelled");
+      for (const issue of targets.values()) {
+        if (issue) recordIssue(issue);
+      }
       publish(true);
       return validate() ? finish("complete", snapshotProgress(counters)) : finish("cancelled");
     }
@@ -561,6 +575,49 @@ export function createWorkspaceTextSearch(
       canonicalPath: ports.pathIdentity(live.filePath),
       version,
     };
+  }
+
+  function resolveTreeMember({
+    workspaceSession,
+    path,
+    signal,
+  }: Parameters<WorkspaceTextSearch["resolveTreeMember"]>[0]): ReturnType<
+    WorkspaceTextSearch["resolveTreeMember"]
+  > {
+    type Resolution = Awaited<ReturnType<WorkspaceTextSearch["resolveTreeMember"]>>;
+    const scope = ports.getScope();
+    if (lifetime.signal.aborted || signal?.aborted)
+      return Promise.resolve({ kind: "stale", reason: "cancelled" });
+    if (!scope || scope.session !== workspaceSession)
+      return Promise.resolve({ kind: "stale", reason: "workspace-changed" });
+    const member = scope.getMemberByPath(path);
+    if (!member || member.path !== path)
+      return Promise.resolve({ kind: "stale", reason: "missing" });
+    const live = liveIdentity(ports.getDocument());
+    const reason = (): Extract<Resolution, { kind: "stale" }>["reason"] | undefined => {
+      if (lifetime.signal.aborted || signal?.aborted) return "cancelled";
+      const latest = ports.getScope();
+      if (!latest || !sameSession(scope, latest)) return "workspace-changed";
+      if (latest.getCandidate(member.id)?.path !== path) return "missing";
+      if (latest.tree !== scope.tree || !sameLiveRevision(live, ports.getDocument()))
+        return "changed";
+    };
+    const valid = () => !reason();
+    const stale = (): Resolution => ({ kind: "stale", reason: reason() ?? "cancelled" });
+    return guarded<Resolution>([signal], valid, stale, async (request) => {
+      const loaded = await load(scope, member.id, request, false, valid);
+      if (request.aborted || !valid() || !loaded) return stale();
+      if (loaded.kind === "skipped") return { kind: "stale", reason: loaded.reason };
+      if (loaded.kind === "read")
+        return { kind: "disk", document: loaded.document, isCurrent: valid };
+      const { filePath, documentGeneration, contentRevision } = loaded.document;
+      return {
+        kind: "live",
+        path: filePath,
+        revision: { documentGeneration, contentRevision },
+        isCurrent: valid,
+      };
+    });
   }
 
   function issueOrigin(
@@ -669,6 +726,7 @@ export function createWorkspaceTextSearch(
     isCurrent,
     cancel,
     resolve,
+    resolveTreeMember,
     captureOrigin,
     captureOriginFromSource,
     resolveOrigin,

@@ -481,6 +481,101 @@ describe("desktop workspace body search", () => {
     search.dispose();
   });
 
+  it("resolves a filename member without a query and invalidates it before landing after reopen", async () => {
+    const fx = fixture();
+    const path = "/notes/title-only.mdx";
+    const folder = folderWith("/notes", path, "/notes/preview.png");
+    fx.setTree(folder);
+    const read = vi.fn(async () => diskRead(path, "original bytes", "raw-version"));
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts({ ...fx.host, read }));
+    const workspaceSession = fx.host.getWorkspaceSession();
+    for (const forbidden of [
+      "/outside/title-only.mdx",
+      "/notes/preview.png",
+      "/notes/./title-only.mdx",
+    ]) {
+      await expect(
+        search.resolveTreeMember({ workspaceSession, path: forbidden }),
+      ).resolves.toEqual({ kind: "stale", reason: "missing" });
+    }
+    expect(read).not.toHaveBeenCalled();
+    const resolved = await search.resolveTreeMember({ workspaceSession, path });
+    expect(resolved).toMatchObject({
+      kind: "disk",
+      document: { filePath: path, version: "raw-version" },
+    });
+    if (resolved.kind === "stale") throw new Error(resolved.reason);
+    expect(resolved.isCurrent()).toBe(true);
+    fx.setTree(folder, true);
+    expect(resolved.isCurrent()).toBe(false);
+    await expect(search.resolveTreeMember({ workspaceSession, path })).resolves.toEqual({
+      kind: "stale",
+      reason: "workspace-changed",
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    search.dispose();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "resolves a filename alias as live and refuses an oversized Markdown member",
+    async () => {
+      await withRealFixture(async (root, fx, read) => {
+        const file = join(root, "actual.md");
+        const alias = join(root, "source.mdx");
+        const oversized = join(root, "oversized.md");
+        await writeFile(file, "old");
+        await writeFile(oversized, Buffer.alloc(WORKSPACE_SEARCH_MAX_BYTES + 1, 65));
+        await symlink(file, alias);
+        fx.setTree(folderWith(root, alias, oversized));
+        const search = createWorkspaceTextSearch(createWorkspaceSearchPorts({ ...fx.host, read }));
+        const workspaceSession = fx.host.getWorkspaceSession();
+        for (const markdown of ["", "中".repeat(WORKSPACE_SEARCH_MAX_BYTES)]) {
+          fx.setLive({ filePath: file, markdown });
+          await expect(
+            search.resolveTreeMember({ workspaceSession, path: alias }),
+          ).resolves.toMatchObject({
+            kind: "live",
+            path: file,
+            revision: { documentGeneration: 1 },
+          });
+        }
+        expect((await collect(search, "中")).result.progress.issueCounts["too-large"]).toBe(2);
+        await expect(
+          search.resolveTreeMember({ workspaceSession, path: oversized }),
+        ).resolves.toEqual({ kind: "stale", reason: "too-large" });
+        search.dispose();
+      });
+    },
+  );
+
+  it("keeps filename opens and queries within one read budget and invalidates queued requests", async () => {
+    const fx = fixture();
+    const paths = Array.from({ length: 8 }, (_, index) => `/notes/${index}.md`);
+    fx.setTree(folderWith("/notes", ...paths));
+    fx.setLive({ filePath: "/outside.md" });
+    const pending = deferred<WorkspaceSearchRead>();
+    const read = vi.fn(() => pending.promise);
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts({ ...fx.host, read }));
+    const body = search.start({ query: "needle" });
+    const workspaceSession = fx.host.getWorkspaceSession();
+    const abort = new AbortController();
+    const queued = search.resolveTreeMember({
+      workspaceSession,
+      path: paths[6],
+      signal: abort.signal,
+    });
+    const deleted = search.resolveTreeMember({ workspaceSession, path: paths[7] });
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(6));
+    abort.abort();
+    fx.setTree(folderWith("/notes", ...paths.slice(0, 7)));
+    pending.resolve(diskRead(paths[0], "needle"));
+    await expect(queued).resolves.toEqual({ kind: "stale", reason: "cancelled" });
+    await expect(deleted).resolves.toEqual({ kind: "stale", reason: "missing" });
+    await expect(body.done).resolves.toMatchObject({ status: "cancelled" });
+    expect(read).toHaveBeenCalledTimes(6);
+    search.dispose();
+  });
+
   it("uses the next alias when the first member fails to open", async () => {
     const fx = fixture();
     fx.setLive({ filePath: "/outside.md" });
@@ -503,6 +598,100 @@ describe("desktop workspace body search", () => {
     });
     search.dispose();
   });
+
+  it.each([
+    { reverse: false, matches: 1 },
+    { reverse: true, matches: 1 },
+    { reverse: false, matches: 0 },
+  ])(
+    "counts a readable alias in either tree order ($reverse, $matches hits)",
+    async ({ reverse, matches }) => {
+      const fx = fixture();
+      fx.setLive({ filePath: "/outside.md" });
+      const a = "/notes/a.md";
+      const b = "/notes/b.md";
+      const target = "/notes/target.md";
+      fx.setTree(folderWith("/notes", ...(reverse ? [b, a] : [a, b])));
+      const blocked = deferred<WorkspaceSearchRead>();
+      const readable = diskRead(target, matches ? "needle" : "other");
+      const oversized = { kind: "skipped", filePath: target, reason: "too-large" } as const;
+      const read = vi.fn(async (_: string, path: string) => {
+        if (path === (reverse ? b : a)) return blocked.promise;
+        return path === a ? oversized : readable;
+      });
+      const search = createWorkspaceTextSearch(
+        createWorkspaceSearchPorts({
+          ...fx.host,
+          read,
+        }),
+      );
+      const batches: WorkspaceSearchBatch[] = [];
+      const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      expect(batches).toEqual([]);
+      blocked.resolve(reverse ? readable : oversized);
+      expect((await run.done).progress).toMatchObject({
+        scannedFiles: 1,
+        totalMatches: matches,
+        issueCounts: { "too-large": 0 },
+      });
+      expect(batches.flatMap(({ groups }) => groups).map(({ path }) => path)).toEqual(
+        matches ? [b] : [],
+      );
+      expect(batches.flatMap(({ issues }) => issues)).toEqual([]);
+      expect(batches.every(({ progress }) => progress.issueCounts["too-large"] === 0)).toBe(true);
+      search.dispose();
+    },
+  );
+
+  it.each([false, true])(
+    "settles a repeatedly oversized target once, only at completion (cancel: %s)",
+    async (abort) => {
+      const fx = fixture();
+      fx.setLive({ filePath: "/outside.md" });
+      const [a, b, hit, tail] = ["/notes/a.md", "/notes/b.md", "/notes/hit.md", "/notes/tail.md"];
+      const target = "/notes/target.md";
+      fx.setTree(folderWith("/notes", a, b, hit, tail));
+      const last = deferred<WorkspaceSearchRead>();
+      const search = createWorkspaceTextSearch(
+        createWorkspaceSearchPorts({
+          ...fx.host,
+          read: async (_, path) => {
+            if (path === tail) return last.promise;
+            if (path === hit) return diskRead(hit, "needle");
+            return { kind: "skipped", filePath: target, reason: "too-large" };
+          },
+        }),
+      );
+      const batches: WorkspaceSearchBatch[] = [];
+      const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
+      await vi.waitFor(() => expect(batches[0]?.groups[0]?.path).toBe(hit));
+      const initial = batches[0];
+      if (abort) search.cancel();
+      last.resolve(diskRead(tail, "other"));
+      const result = await run.done;
+      expect(initial.progress.issueCounts["too-large"]).toBe(0);
+      expect(initial.issues).toEqual([]);
+      if (abort) {
+        expect(result).toMatchObject({
+          status: "cancelled",
+          progress: { issueCounts: { "too-large": 0 }, totalMatches: 0 },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(batches).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({
+          status: "complete",
+          progress: { scannedFiles: 2, totalMatches: 1, issueCounts: { "too-large": 1 } },
+        });
+        expect(batches.flatMap(({ issues }) => issues)).toMatchObject([
+          { path: a, reason: "too-large" },
+        ]);
+        expect(batches.at(-1)?.progress).toEqual(result.progress);
+      }
+      search.dispose();
+    },
+  );
 
   it("invalidates buffered groups and cumulative counts when a same-root refresh removes a member", async () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
