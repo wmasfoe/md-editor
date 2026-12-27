@@ -44,4 +44,5 @@
 - core/editor 首发与 SDK 0.2.0 的版本、消费变更和运行要求：[中文发布记录](./release/npm-editor-sdk/CHANGELOG.md)、[English changelog](./release/npm-editor-sdk/CHANGELOG_EN.md)
 - 新增或扩充公开接口时的举证要求、表格插入示例与签名快照审阅命令：[公开 API 评审要求](../../REVIEW.md)
 
+- 桌面 updater 清单顺序、两域验收与备用边界：[应用内更新 manifest 契约](./release/release_workflow.md#应用内更新-manifest-契约全平台)
 - 桌面下载中心 SDK 切换、撤回与 staging 演练：[桌面下载中心 SDK](./release/desktop_downloads_sdk.md)

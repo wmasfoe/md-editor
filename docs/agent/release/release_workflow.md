@@ -36,7 +36,7 @@
   - 对应主域名：`editor.jiaqi.im`（历史域名 `editor.justdev.cn` 自动重定向至此）。
 - **全球边缘分发网关与 R2 存储（Cloudflare Worker）**：
   - 唯一入口为 `pnpm deploy:worker`（`infra/distribution-worker`）；
-  - 负责各平台安装包大文件直连（`/inkpoint/desktop/...`、`/inkpoint/android/...`）、版本清单 API（`/api/inkpoint/releases`）、应用内自动更新检查（`/desktop/updater.json`）与静态目录预渲染；
+  - 负责各平台安装包大文件直连（`/inkpoint/desktop/...`、`/inkpoint/android/...`）、版本清单 API（`/api/inkpoint/releases`）、应用内自动更新清单（`/inkpoint/desktop/updater.json`）与静态目录预渲染；
   - 对应主域名：`download.jiaqi.im`（历史域名 `download.justdev.cn` 自动重定向至此）。
 
 ## 核心发版与部署命令速查
@@ -105,9 +105,14 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 
 ### 应用内更新 manifest 契约（全平台）
 
-- 唯一生成器：`scripts/release/write-r2-updater-manifest.mjs`。R2 `inkpoint/desktop/updater.json` 与
-  tap `md-editor-latest.json`（客户端第二 endpoint）由同一次调用生成，平台条目一致，只是下载地址前缀不同；
-  平台匹配规则集中在该脚本的 `UPDATER_PLATFORMS`，新增平台只改这一处。
+- 客户端配置的清单查找顺序依次为 `https://downloads.jiaqi.im/inkpoint/desktop/updater.json`、
+  `https://download.jiaqi.im/inkpoint/desktop/updater.json`、
+  `https://raw.githubusercontent.com/wmasfoe/homebrew-tap/main/md-editor-latest.json`。
+- `tauri-plugin-updater` 2.10.1 在清单请求失败或收到非成功状态时继续尝试下一项。HTTP 204 直接结束检查，
+  响应 JSON 解码失败会直接报错。首份成功解析的发布清单用于版本和平台判断，清单版本偏旧或缺少当前平台时不会再查后续来源。
+  下载失败与验签失败也不会触发 endpoint 切换。参见 [Tauri updater 2.10.1 源码](https://docs.rs/crate/tauri-plugin-updater/2.10.1/source/src/updater.rs)。
+- `scripts/release/write-r2-updater-manifest.mjs` 生成 legacy R2 清单及 tap 备用清单，平台匹配规则在 `UPDATER_PLATFORMS`。
+  tap 清单使用 tap 的 GitHub Release 资产链接。SDK 模式的下载域清单生成见 [桌面下载中心 SDK](./desktop_downloads_sdk.md)。
 - 平台键遵循 tauri-plugin-updater 的查找顺序（先 `{os}-{arch}-{installer}`，再 `{os}-{arch}`）：
   - macOS：`darwin-aarch64`（+`-app`），产物 `*.app.tar.gz`；Intel 产物名需带 `x64`/`x86_64` 才会进 `darwin-x86_64`；
   - Windows：`windows-x86_64`（+`-nsis`），产物按 `.nsis.zip` → `*.zip` → `*-x64-setup.exe` 优先级解析；
@@ -115,7 +120,8 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
     **deb 键必须存在**：否则 deb 安装的应用会落到裸键拿到 AppImage 字节，`dpkg -i` 失败。
 - 只有「产物 + 同名 `.sig`」齐全的平台才写入清单。Linux job 的 artifact 上传必须包含 `*.AppImage.sig` / `*.deb.sig`，
   发布时同时保留内联签名和版本化的签名文件。直写和 SDK 的切换与预检见 [桌面下载中心 SDK](./desktop_downloads_sdk.md)。
-- 校验：`curl -s https://download.jiaqi.im/inkpoint/desktop/updater.json | jq '.platforms | keys'`。
+- 每次稳定版发布后，分别读取两个下载域的 `/inkpoint/desktop/updater.json`，确认都指向本次稳定版，且平台键、签名和对应的版本化包一致。
+  包 URL 可以使用各自的域名，需核对实际指向的产物，并单独验证 tap 备用清单及其 GitHub Release 资产可用。
 - 事故记录（2026-10-17）：旧查找只匹配 `*x64*.nsis.zip|*.zip` → Windows 自 0.12.x 起收不到应用内更新；
   （2026-11-08）Linux 签名早已生成但从未上传、也从未写入清单 → Linux 从未收到过应用内更新。
 

@@ -14,12 +14,14 @@
 
 SDK 写入按 `inkpoint/desktop/{version}` 登记。正式版本用 `stable`，预发行版本用 `beta`。旧下载域继续提供 `/inkpoint/desktop/updater.json`、`install.sh`、`install.ps1`、版本化文件和已有下载入口。SDK 生成的更新清单及安装脚本也继续使用旧域的版本化直链。稳定版 tap 收到与下载入口相同的安装脚本字节。beta 的同名文件只属于该 beta 版本，旧域的三个稳定入口须继续指向稳定版。
 
+客户端优先查询 `downloads.jiaqi.im` 的稳定 updater 清单，保留 `download.jiaqi.im` 同路径和 GitHub raw tap 作为后续清单来源。发布端仍默认走 `legacy`。两域须持续提供同一稳定版本和对应签名产物，需在切换前及每次稳定版发布后核对。有效但过期的主清单会挡住备用源，包下载与验签也各自使用所选清单。详情见 [应用内更新 manifest 契约](./release_workflow.md#应用内更新-manifest-契约全平台)。
+
 ## 切换顺序
 
 1. 保持 `legacy`，先在独立 staging workflow 验证新服务的登记、预签名上传、提交和按渠道读取。分别演练 stable 与 beta，核实 beta 提交后 staging 的 stable updater 和安装脚本仍指向上一稳定版。
 2. 与下载中心维护者确认生产账号、桶和 `inkpoint` 命名空间，核对旧域兼容交接。重点验证历史版本与移动端条目、`download.jiaqi.im` 和 `download.justdev.cn` 两旧域、十个 updater 槽位、版本化文件的 Range 下载、稳定安装脚本、缓存失效及 AI 文件。确认两个下载中心环境都已部署只读预检接口，服务端可在登记时原子拦截现网上已经存在的版本，并具备已演练的撤回能力。
 3. 选择尚未写入下载中心的新版本。在所有本次远端写入前，SDK 步骤校验 tag 与三处版本、六组包和真实签名、两个 AppImage 的 zsync、DMG 与两种安装脚本。随后凭应用发布 token 请求 `GET /api/publish/<app>/preflight`，携带类别、版本和渠道，仅接受元数据一致的 `available` 或 `draft`。旧域 updater 已是该版、任何查询请求异常或响应结构错误都会停止。两域 `/api/inkpoint/releases` 与旧域候选 DMG、安装器和 updater payload 直链用于识别已经可见的版本。在公开端看到同版时，还须从 GitHub Release API 核实同 tag 和对应文件 SHA-256。仅 GitHub 回源的同一批资产可以继续，下载中心 token 只用于下载中心。预检通过后以一次 SDK `publish` 执行登记、直传和提交，登记仍由服务端原子校验。
-4. 交接和预检条件全部满足后，才将 `DESKTOP_DOWNLOAD_PUBLISH_MODE` 设为 `sdk` 并走正常的桌面发版流程。发布完成后从旧域读取 updater、两个安装脚本和各平台二进制，核对公开历史、GitHub Release 和稳定版 tap 的更新结果。
+4. 交接和预检条件全部满足后，才将 `DESKTOP_DOWNLOAD_PUBLISH_MODE` 设为 `sdk` 并走正常的桌面发版流程。发布完成后核对两个下载域的稳定 updater 清单及签名产物，从旧域验证两个安装脚本和各平台二进制，并核对公开历史、GitHub Release 和稳定版 tap 的更新结果。
 
 当前保留的十个键为 Darwin ARM64 两个键、Windows x64 两个键及 Linux 两架构各三个键。每个架构的 Linux 裸键和 `-appimage` 指向对应 AppImage，`-deb` 指向对应 deb；Darwin 与 Windows 的两个键各共享一个包。Windows 默认使用现有 x64 NSIS 安装器，也兼容旧的 NSIS ZIP。SDK 模式要求 Linux ARM64 产物齐全，即使平台构建 job 按 legacy 策略标记为允许失败。SDK 会用桌面 Tauri 公钥验证签名包，原样上传 `.sig`，只在将签名写入 updater JSON 时去掉首尾空白。
 
