@@ -644,54 +644,58 @@ describe("desktop workspace body search", () => {
     },
   );
 
-  it.each([false, true])(
-    "settles a repeatedly oversized target once, only at completion (cancel: %s)",
-    async (abort) => {
-      const fx = fixture();
-      fx.setLive({ filePath: "/outside.md" });
-      const [a, b, hit, tail] = ["/notes/a.md", "/notes/b.md", "/notes/hit.md", "/notes/tail.md"];
-      const target = "/notes/target.md";
-      fx.setTree(folderWith("/notes", a, b, hit, tail));
-      const last = deferred<WorkspaceSearchRead>();
-      const search = createWorkspaceTextSearch(
-        createWorkspaceSearchPorts({
-          ...fx.host,
-          read: async (_, path) => {
-            if (path === tail) return last.promise;
-            if (path === hit) return diskRead(hit, "needle");
-            return { kind: "skipped", filePath: target, reason: "too-large" };
-          },
-        }),
-      );
-      const batches: WorkspaceSearchBatch[] = [];
-      const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
-      await vi.waitFor(() => expect(batches[0]?.groups[0]?.path).toBe(hit));
-      const initial = batches[0];
-      if (abort) search.cancel();
-      last.resolve(diskRead(tail, "other"));
-      const result = await run.done;
-      expect(initial.progress.issueCounts["too-large"]).toBe(0);
-      expect(initial.issues).toEqual([]);
-      if (abort) {
-        expect(result).toMatchObject({
-          status: "cancelled",
-          progress: { issueCounts: { "too-large": 0 }, totalMatches: 0 },
-        });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(batches).toHaveLength(1);
-      } else {
-        expect(result).toMatchObject({
-          status: "complete",
-          progress: { scannedFiles: 2, totalMatches: 1, issueCounts: { "too-large": 1 } },
-        });
-        expect(batches.flatMap(({ issues }) => issues)).toMatchObject([
-          { path: a, reason: "too-large" },
-        ]);
-        expect(batches.at(-1)?.progress).toEqual(result.progress);
-      }
-      search.dispose();
-    },
-  );
+  async function runRepeatedlyOversized(abort: boolean) {
+    const fx = fixture();
+    fx.setLive({ filePath: "/outside.md" });
+    const [a, b, hit, tail] = ["/notes/a.md", "/notes/b.md", "/notes/hit.md", "/notes/tail.md"];
+    const target = "/notes/target.md";
+    fx.setTree(folderWith("/notes", a, b, hit, tail));
+    const last = deferred<WorkspaceSearchRead>();
+    const search = createWorkspaceTextSearch(
+      createWorkspaceSearchPorts({
+        ...fx.host,
+        read: async (_, path) => {
+          if (path === tail) return last.promise;
+          if (path === hit) return diskRead(hit, "needle");
+          return { kind: "skipped", filePath: target, reason: "too-large" };
+        },
+      }),
+    );
+    const batches: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
+    await vi.waitFor(() => expect(batches[0]?.groups[0]?.path).toBe(hit));
+    const initial = batches[0];
+    if (abort) search.cancel();
+    last.resolve(diskRead(tail, "other"));
+    const result = await run.done;
+    expect(initial.progress.issueCounts["too-large"]).toBe(0);
+    expect(initial.issues).toEqual([]);
+    return { a, batches, result, search };
+  }
+
+  it("settles a repeatedly oversized target once only at completion", async () => {
+    const { a, batches, result, search } = await runRepeatedlyOversized(false);
+    expect(result).toMatchObject({
+      status: "complete",
+      progress: { scannedFiles: 2, totalMatches: 1, issueCounts: { "too-large": 1 } },
+    });
+    expect(batches.flatMap(({ issues }) => issues)).toMatchObject([
+      { path: a, reason: "too-large" },
+    ]);
+    expect(batches.at(-1)?.progress).toEqual(result.progress);
+    search.dispose();
+  });
+
+  it("does not settle a repeatedly oversized target when cancelled", async () => {
+    const { batches, result, search } = await runRepeatedlyOversized(true);
+    expect(result).toMatchObject({
+      status: "cancelled",
+      progress: { issueCounts: { "too-large": 0 }, totalMatches: 0 },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(batches).toHaveLength(1);
+    search.dispose();
+  });
 
   it("invalidates buffered groups and cumulative counts when a same-root refresh removes a member", async () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
