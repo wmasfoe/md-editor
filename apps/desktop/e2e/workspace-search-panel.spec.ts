@@ -73,6 +73,42 @@ for (const theme of ["light", "dark"] as const) {
       true,
     );
     expect(await sidebar.evaluate((element) => element.getBoundingClientRect().width)).toBe(220);
+    const contrast = await sidebar
+      .locator('button[data-search-row][aria-current="page"]')
+      .first()
+      .evaluate((element) => {
+        const parse = (value: string) => {
+          const parts = value.match(/[\d.]+/g)?.map(Number) ?? [];
+          return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1];
+        };
+        const foreground = parse(getComputedStyle(element).color);
+        let background = [0, 0, 0, 0];
+        for (let node: Element | null = element; node; node = node.parentElement) {
+          const under = parse(getComputedStyle(node).backgroundColor);
+          const opacity = background[3]! + under[3]! * (1 - background[3]!);
+          if (opacity > 0)
+            background = [0, 1, 2]
+              .map(
+                (i) =>
+                  (background[i]! * background[3]! + under[i]! * under[3]! * (1 - background[3]!)) /
+                  opacity,
+              )
+              .concat(opacity);
+          if (opacity >= 1) break;
+        }
+        const luminance = (color: number[]) =>
+          [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
+            const channel = color[index]! / 255;
+            return (
+              sum +
+              weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+            );
+          }, 0);
+        const a = luminance(foreground);
+        const b = luminance(background);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      });
+    expect(contrast).toBeGreaterThanOrEqual(4.5);
     await page.screenshot({ path: testInfo.outputPath(`workspace-search-${theme}.png`) });
     await page.keyboard.press("ArrowDown");
     await expect(sidebar.locator("button[data-search-row]").first()).toBeFocused();
@@ -116,4 +152,53 @@ test("keyboard search keeps valid selections and preserves an existing query for
   await setSelection(131, 128);
   await page.keyboard.press(`${MOD_KEY}+Shift+F`);
   await expect(input).toHaveValue(" x ");
+});
+
+test("superseded delayed reads do not change the active query, counts, focus or scroll", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSyntheticApp(page);
+  await page.evaluate(async () => {
+    window.__MD_EDITOR_E2E__!.setWorkspaceFiles({
+      "/fixtures/aaa.md": "unrelated",
+      "/fixtures/zeta.md": "old new new",
+    });
+    await window.__MD_EDITOR_E2E__!.openFolder();
+  });
+  await page.evaluate(async (modulePath) => {
+    const adapter = await import(modulePath);
+    const probe = window as unknown as { searchTestReads: number };
+    probe.searchTestReads = 0;
+    adapter.setWorkspaceSearchReaderOverride(
+      async (_root: string, path: string, metadataOnly: boolean) => {
+        if (metadataOnly) return { kind: "eligible", filePath: path };
+        probe.searchTestReads++;
+        const readNumber = probe.searchTestReads;
+        await new Promise((resolve) => setTimeout(resolve, readNumber === 1 ? 800 : 30));
+        return {
+          kind: "read",
+          document: { filePath: path, markdown: "old new new", version: "synthetic-version" },
+        };
+      },
+    );
+  }, "/src/desktop/file-adapter.ts");
+  await page.keyboard.press(`${MOD_KEY}+Shift+F`);
+  const input = page.getByRole("searchbox", { name: "搜索工作区" });
+  await expect(input).toBeFocused();
+  await input.fill("old");
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { searchTestReads: number }).searchTestReads),
+    )
+    .toBeGreaterThan(0);
+  await input.fill("new");
+  await expect(page.getByText(/正文.*1 个文件.*2 处/)).toBeVisible();
+  const scroller = page.locator(".file-tree-scrollbar");
+  const before = await scroller.evaluate((element) => element.scrollTop);
+  await page.waitForTimeout(900);
+  await expect(input).toHaveValue("new");
+  await expect(input).toBeFocused();
+  await expect(page.getByText(/正文.*1 个文件.*2 处/)).toBeVisible();
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(before);
 });

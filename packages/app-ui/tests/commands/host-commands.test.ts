@@ -48,6 +48,7 @@ const EXPECTED_ID_ACTION_PAIRS: readonly (readonly [string, keyof HostCommandAct
   ["settings.open", "openSettings"],
   ["app.about", "openAbout"],
   ["view.toggleSidebarPrimary", "toggleSidebarPrimary"],
+  ["workspace.search", "searchWorkspace"],
   ["ai.continueWriting", "continueAiWriting"],
   ["ai.fixGrammar", "fixAiGrammar"],
   ["mdx.openComponentMenu", "openMdxComponentMenu"],
@@ -85,7 +86,7 @@ describe("宿主命令清单", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("每条默认键位都指向清单里的命令，且只有 11 条命令有默认 chord", () => {
+  it("每条默认键位都指向清单里的命令，且只有 12 条命令有默认 chord", () => {
     const ids = new Set(HOST_COMMANDS.map((command) => command.id));
     for (const keymap of HOST_COMMAND_KEYMAPS) {
       expect(ids.has(keymap.commandId), `${keymap.commandId} 不在宿主命令清单里`).toBe(true);
@@ -118,6 +119,7 @@ describe("宿主命令清单", () => {
       "mdx.openComponentMenu": "Mod-Shift-M",
       "table.insert": "Mod-Alt-T",
       "view.toggleSidebarPrimary": "Mod-Shift-B",
+      "workspace.search": "Mod-Shift-F",
       "settings.open": "Mod-,",
       "file.save": "Mod-s",
       "file.saveAs": "Mod-Alt-S",
@@ -137,6 +139,7 @@ describe("宿主命令清单", () => {
       "mdx.openComponentMenu",
       "table.insert",
       "view.toggleSidebarPrimary",
+      "workspace.search",
       "settings.open",
       "file.save",
       "file.saveAs",
