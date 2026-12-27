@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { installClipboardProbe, clipboardProbe } from "./search-button-clipboard-probe";
 
 const ROOT = "/fixtures";
 
@@ -17,11 +18,7 @@ async function openWorkspace(page: Page) {
     await app.openFolder();
   }, ROOT);
   await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle");
-  await page.evaluate(() => {
-    const editor = document.querySelector(".cm-content")!;
-    for (const type of ["cut", "copy"])
-      editor.addEventListener(type, (event) => event.preventDefault(), true);
-  });
+  await installClipboardProbe(page);
 }
 
 async function documentState(page: Page) {
@@ -74,6 +71,8 @@ for (const control of ["filename", "match", "toggle", "toast"] as const) {
     const handle = await target.elementHandle();
     if (!handle) throw new Error("Button missing");
     const before = await documentState(page);
+    expect(before.selected).toBe("t");
+    expect((await clipboardProbe(page)).clipboard).toEqual([]);
     const evidence: unknown[] = [];
     for (const key of ["Shift+Delete", "Shift+Backspace", "Delete", "Backspace", "x"]) {
       const shifted = key.startsWith("Shift+");
@@ -89,7 +88,17 @@ for (const control of ["filename", "match", "toggle", "toast"] as const) {
         same: element === document.activeElement,
         active: document.activeElement?.outerHTML,
       }));
-      evidence.push({ key, before, after, focus });
+      const probe = await clipboardProbe(page);
+      evidence.push({ key, before, after, focus, probe });
+      console.log(
+        "BUTTON_KEY_STATE",
+        JSON.stringify({ control, key, before, after, focus, probe }),
+      );
+      expect(probe.clipboard).toEqual([]);
+      expect(probe.keys.filter((entry) => entry.key === actualKey).slice(-2)).toMatchObject([
+        { repeat: false, defaultPrevented: true },
+        { repeat: true, defaultPrevented: true },
+      ]);
       await testInfo.attach(`state-${key}`, {
         body: JSON.stringify(evidence),
         contentType: "application/json",

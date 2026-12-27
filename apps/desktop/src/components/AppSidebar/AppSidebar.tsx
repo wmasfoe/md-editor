@@ -306,6 +306,7 @@ export function AppSidebar({
               {origin ? (
                 <button
                   type="button"
+                  onKeyDown={protectButtonEditing}
                   aria-label={returnLabel}
                   title={returnLabel}
                   onFocus={() => {
@@ -353,6 +354,7 @@ export function AppSidebar({
               />
               <button
                 type="button"
+                onKeyDown={protectButtonEditing}
                 aria-label={t("sidebar.workspaceMatchCase")}
                 title={t("sidebar.workspaceMatchCase")}
                 aria-pressed={search.caseSensitive}
