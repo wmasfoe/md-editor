@@ -512,6 +512,14 @@ jobs:
           export CASK_RELEASE_REPOSITORY="wmasfoe/homebrew-tap"
           export CASK_RELEASE_TAG="$RELEASE_TAG"
           export CASK_DOWNLOAD_URL="$dmg_url"
+          if [[ "$DISTRIBUTION_MODE" == "sdk" ]]; then
+            CASK_DOWNLOAD_URL="$(node --input-type=module <<'NODE'
+          import { sdkDesktopAssetUrl } from "./scripts/release/desktop-download-files.mjs";
+          const target = { app: "inkpoint", publicOrigin: new URL(process.env.CASK_DOWNLOAD_URL).origin };
+          console.log(sdkDesktopAssetUrl(target, process.env.RELEASE_VERSION, process.env.DMG_FILE_NAME));
+          NODE
+            )"
+          fi
 
           node scripts/release/write-homebrew-cask.mjs
 

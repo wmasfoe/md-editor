@@ -145,8 +145,8 @@ importers:
         specifier: ^3.0.3
         version: 3.0.3
       '@jiaqili/downloads':
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: 0.2.0
+        version: 0.2.0
       '@types/node':
         specifier: 'catalog:'
         version: 22.19.21
@@ -2222,11 +2222,11 @@ packages:
     resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
     engines: {node: '>=18.0.0'}
 
-  '@jiaqili/downloads-contract@0.1.0':
-    resolution: {integrity: sha512-Lc/P/atfMuaeza7JC/sSd2DtukRWs561fFn99v3LMBc4YSFFVLCSjoihY8FEqtCyy9q8S7WnyaHtbONlEeTaNQ==}
+  '@jiaqili/downloads-contract@0.2.0':
+    resolution: {integrity: sha512-2JAF4zanR3mm32zpYrhD9rgP+WIM5ab6Z6h6lv/gGxGoViG9HIuq5PlakyYdfI/otxVkco77gknp3N8TS2DzKQ==}
 
-  '@jiaqili/downloads@0.1.0':
-    resolution: {integrity: sha512-3vdN5IYtavKyUCBPcEeEvsQvcd7OCk82/iWrU6WkXbltDPI4M/uVjbBNF7huXTBwFSChshfGe76v1JLcqFuGIg==}
+  '@jiaqili/downloads@0.2.0':
+    resolution: {integrity: sha512-+tMuc8bNUXM27E/mZLP45KV6iBAeyv8qIL3rSnhywxrkSnWZvcI3YlTok5TC6lZSy2jHI6aIpHcGgFXPoANidA==}
     hasBin: true
 
   '@jridgewell/gen-mapping@0.3.13':
@@ -6853,11 +6853,11 @@ snapshots:
     dependencies:
       minipass: 7.1.3
 
-  '@jiaqili/downloads-contract@0.1.0': {}
+  '@jiaqili/downloads-contract@0.2.0': {}
 
-  '@jiaqili/downloads@0.1.0':
+  '@jiaqili/downloads@0.2.0':
     dependencies:
-      '@jiaqili/downloads-contract': 0.1.0
+      '@jiaqili/downloads-contract': 0.2.0
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

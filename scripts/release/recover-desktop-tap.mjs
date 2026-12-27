@@ -36,7 +36,7 @@ async function main([tag, artifactsArg, committedArg, outputArg]) {
   const outputDir = path.resolve(outputArg);
   const releaseDir = path.join(checkout, "scripts/release");
   const fromTag = (file) => import(pathToFileURL(path.join(releaseDir, file)).href);
-  const { prepareDesktopFiles } = await fromTag("desktop-download-files.mjs");
+  const { prepareDesktopFiles, sdkDesktopAssetUrl } = await fromTag("desktop-download-files.mjs");
   const { generateUpdaterManifest, resolveUpdaterArtifacts, r2UrlFor, tapUrlFor } = await fromTag(
     "write-r2-updater-manifest.mjs",
   );
@@ -91,6 +91,10 @@ async function main([tag, artifactsArg, committedArg, outputArg]) {
 
     const releaseTag = `md-editor-${tag}`;
     const dmg = files.find(({ fileName }) => fileName === probes[0]);
+    // Older tags must still regenerate the cask URL that their own publish workflow used.
+    const dmgUrl = sdkDesktopAssetUrl
+      ? sdkDesktopAssetUrl(target, version, dmg.fileName)
+      : r2UrlFor(target.publicOrigin, target.app)(dmg.fileName, version);
     const tapFiles = path.join(work, "tap");
     const caskPath = path.join(tapFiles, "Casks", "md-editor.rb");
     execFileSync(process.execPath, [path.join(releaseDir, "write-homebrew-cask.mjs")], {
@@ -98,7 +102,7 @@ async function main([tag, artifactsArg, committedArg, outputArg]) {
         RELEASE_VERSION: version,
         DMG_FILE_NAME: dmg.fileName,
         DMG_SHA256: dmg.sha256,
-        CASK_DOWNLOAD_URL: r2UrlFor(target.publicOrigin, target.app)(dmg.fileName, version),
+        CASK_DOWNLOAD_URL: dmgUrl,
         CASK_RELEASE_REPOSITORY: repository,
         CASK_RELEASE_TAG: releaseTag,
         CASK_OUTPUT_PATH: caskPath,

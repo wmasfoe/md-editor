@@ -1,6 +1,6 @@
 # 桌面下载中心 SDK 切换手册
 
-本文面向维护桌面发版 workflow 与下载中心的人员。SDK 写入使用发布到 npm 的固定版本 `@jiaqili/downloads@0.1.0`。带 `v*` 或 `desktop-v*` tag 的桌面 workflow 仍负责各平台构建、GitHub Release、稳定版 Homebrew tap 和官网更新。beta 分支上的独立 GitHub 构建、AppImage 的 GitHub zsync 地址以及本地 AI 运行时的发版各有自己的入口。
+本文面向维护桌面发版 workflow 与下载中心的人员。SDK 写入使用发布到 npm 的固定版本 `@jiaqili/downloads@0.2.0`，其契约包也锁定为 `0.2.0`。带 `v*` 或 `desktop-v*` tag 的桌面 workflow 仍负责各平台构建、GitHub Release、稳定版 Homebrew tap 和官网更新。beta 分支上的独立 GitHub 构建、AppImage 的 GitHub zsync 地址以及本地 AI 运行时的发版各有自己的入口。
 
 ## CI 配置
 
@@ -22,6 +22,8 @@ SDK 写入按 `inkpoint/desktop/{version}` 登记。正式版本用 `stable`，�
 4. 交接和预检条件全部满足后，才将 `DESKTOP_DOWNLOAD_PUBLISH_MODE` 设为 `sdk` 并走正常的桌面发版流程。发布完成后从旧域读取 updater、两个安装脚本和各平台二进制，核对公开历史、GitHub Release 和稳定版 tap 的更新结果。
 
 当前保留的十个键为 Darwin ARM64 两个键、Windows x64 两个键及 Linux 两架构各三个键。每个架构的 Linux 裸键和 `-appimage` 指向对应 AppImage，`-deb` 指向对应 deb；Darwin 与 Windows 的两个键各共享一个包。Windows 默认使用现有 x64 NSIS 安装器，也兼容旧的 NSIS ZIP。SDK 模式要求 Linux ARM64 产物齐全，即使平台构建 job 按 legacy 策略标记为允许失败。SDK 会用桌面 Tauri 公钥验证签名包，原样上传 `.sig`，只在将签名写入 updater JSON 时去掉首尾空白。
+
+SDK 分发的 `updater.json` 由 `@jiaqili/downloads/tauri` 的 `createTauriManifest` 根据已验签文件和平台键生成。SDK 的清单、安装脚本和 cask 下载 URL 均按路径段编码，发布文件保留原名，例如文件名中的 `+` 在直链中写作 `%2B`。常规发布清单保留原 JSON 字段顺序，tap 恢复仍逐字节核对原 tag 生成的文件。legacy 清单和 tap 备用清单各自使用现有生成器。
 
 ## 停止、撤回与回滚
 

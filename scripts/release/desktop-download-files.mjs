@@ -2,16 +2,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256File } from "@jiaqili/downloads";
+import { createTauriManifest } from "@jiaqili/downloads/tauri";
 import { readZsyncFilename } from "./appimage-catalog.mjs";
 import { parseMinisignPublicKey, verifyMinisignFile } from "./local-ai-runtime-contract.mjs";
 import { generateInstallScript } from "./write-install-script.mjs";
 import { generateWindowsInstallScript } from "./write-install-script-windows.mjs";
-import {
-  findMissingPlatforms,
-  generateUpdaterManifest,
-  r2UrlFor,
-  resolveUpdaterArtifacts,
-} from "./write-r2-updater-manifest.mjs";
+import { findMissingPlatforms, resolveUpdaterArtifacts } from "./write-r2-updater-manifest.mjs";
 
 const requiredPlatforms = [
   "darwin-aarch64",
@@ -33,6 +29,11 @@ const INSTALLER_ALIASES = {
 
 const bundleName = /(?:\.dmg|\.app\.tar\.gz|\.exe|\.zip|\.AppImage|\.deb)(?:\.sig|\.zsync)?$/u;
 const appBundleName = /^Inkpoint(?:_[A-Za-z0-9_.+-]+)?\.app\.tar\.gz$/u;
+
+export function sdkDesktopAssetUrl(target, version, fileName) {
+  const segments = [target.app, "desktop", version, fileName].map(encodeURIComponent);
+  return `${target.publicOrigin.replace(/\/+$/u, "")}/${segments.join("/")}`;
+}
 
 async function collectBundles(artifactsDir, version) {
   const bundles = new Map();
@@ -136,14 +137,30 @@ export async function prepareDesktopFiles({
   const appImageFor = (key) => resolved.find((artifact) => artifact.keys.includes(key)).name;
 
   await validateCompanions(bundles, version, publicKey);
-  const urlFor = r2UrlFor(target.publicOrigin, target.app);
-  const manifest = generateUpdaterManifest({ version, notes, artifacts: resolved, urlFor });
+  const manifest = createTauriManifest({
+    app: target.app,
+    baseUrl: target.publicOrigin,
+    version,
+    notes,
+    artifacts: resolved.map(({ name, signature, keys }) => ({
+      fileName: name,
+      signature,
+      platforms: keys,
+    })),
+  });
+  // Retain the existing JSON field order so the ordinary signed releases regenerate byte-for-byte.
+  manifest.platforms = Object.fromEntries(
+    Object.entries(manifest.platforms).map(([key, { signature, url }]) => [
+      key,
+      { signature, url },
+    ]),
+  );
   const installerHashes = new Map();
   async function installerAsset(name) {
     if (!name) return { url: "", sha256: "" };
     const { sha256 } = await sha256File(bundles.get(name));
     installerHashes.set(name, sha256);
-    return { url: urlFor(name, version), sha256 };
+    return { url: sdkDesktopAssetUrl(target, version, name), sha256 };
   }
 
   const [mac, linuxX64, linuxArm64, windowsX64, windowsArm64] = await Promise.all([

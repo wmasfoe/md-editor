@@ -10,6 +10,13 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { publishDesktopDownloads } from "./publish-desktop-downloads.mjs";
 import { createRehearsalArtifacts } from "./rehearse-desktop-downloads.mjs";
+import { generateInstallScript } from "./write-install-script.mjs";
+import { generateWindowsInstallScript } from "./write-install-script-windows.mjs";
+import {
+  generateUpdaterManifest,
+  r2UrlFor,
+  resolveUpdaterArtifacts,
+} from "./write-r2-updater-manifest.mjs";
 
 const production = "https://downloads.jiaqi.im";
 const legacy = "https://download.jiaqi.im";
@@ -116,7 +123,7 @@ async function centerMock(t, settings = {}) {
       if (req.method === "HEAD") {
         assert.equal(origin, legacy);
         assert.equal(req.headers.authorization, undefined);
-        const name = path.posix.basename(pathname);
+        const name = decodeURIComponent(path.posix.basename(pathname));
         res
           .writeHead(settings.visibleFiles?.includes(name) ? 200 : (settings.probeStatus ?? 404))
           .end();
@@ -143,7 +150,8 @@ async function centerMock(t, settings = {}) {
               generation,
               fileName,
             ].join("/");
-            const url = `${settings.uploadOrigin ?? storage}/${bucket}/${objectKey}?synthetic=1`;
+            const encodedKey = objectKey.split("/").map(encodeURIComponent).join("/");
+            const url = `${settings.uploadOrigin ?? storage}/${bucket}/${encodedKey}?synthetic=1`;
             return {
               fileName,
               objectKey,
@@ -157,7 +165,7 @@ async function centerMock(t, settings = {}) {
       if (req.method === "PUT") {
         assert.equal(origin, storage);
         assert.equal(req.headers.authorization, undefined);
-        const fileName = path.posix.basename(pathname);
+        const fileName = decodeURIComponent(path.posix.basename(pathname));
         const asset = registered.assets.find((record) => record.fileName === fileName);
         assert.equal(asset.sha256, sum(body));
         assert.equal(Number(req.headers["content-length"]), body.length);
@@ -291,6 +299,66 @@ test("publishes the existing stable artifact names and six Tauri payloads throug
     mock.calls.slice(4, mock.calls.indexOf(writes[0])).every(({ method }) => method === "HEAD"),
   );
   await assertUploadedFiles(mock, stableFixture, version, legacy, "inkpoint");
+  const previousManifest = generateUpdaterManifest({
+    version,
+    notes: "Desktop release test",
+    artifacts: resolveUpdaterArtifacts(stableFixture.artifactsDir),
+    urlFor: r2UrlFor(legacy, "inkpoint"),
+  });
+  assert.equal(
+    mock.uploads.get("updater.json").toString(),
+    `${JSON.stringify(previousManifest, null, 2)}\n`,
+  );
+  async function previousInstallerInput(suffix) {
+    const name = `Inkpoint_${version}_${suffix}`;
+    return [
+      r2UrlFor(legacy, "inkpoint")(name, version),
+      sum(await fs.readFile(stableFixture.pathByName[name])),
+    ];
+  }
+  const [dmgUrl, dmgSha256] = await previousInstallerInput("aarch64.dmg");
+  const [linuxX64Url, linuxX64Sha256] = await previousInstallerInput("amd64.AppImage");
+  const [linuxArm64Url, linuxArm64Sha256] = await previousInstallerInput("aarch64.AppImage");
+  const [winX64Url, winX64Sha256] = await previousInstallerInput("x64-setup.exe");
+  assert.equal(
+    mock.uploads.get("install.sh").toString(),
+    generateInstallScript({
+      version,
+      dmgUrl,
+      dmgSha256,
+      linuxX64Url,
+      linuxX64Sha256,
+      linuxArm64Url,
+      linuxArm64Sha256,
+    }),
+  );
+  assert.equal(
+    mock.uploads.get("install.ps1").toString(),
+    generateWindowsInstallScript({ version, winX64Url, winX64Sha256 }),
+  );
+});
+
+test("SDK updater URLs encode literal plus signs while publishing the original signed name", async (t) => {
+  const artifactsDir = path.join(root, "encoded-updater-name");
+  await fs.cp(stableFixture.artifactsDir, artifactsDir, { recursive: true });
+  const original = path.join(
+    artifactsDir,
+    path.relative(stableFixture.artifactsDir, stableFixture.pathByName["Inkpoint.app.tar.gz"]),
+  );
+  const fileName = "Inkpoint_stage+arm64.app.tar.gz";
+  const renamed = path.join(path.dirname(original), fileName);
+  await fs.rename(original, renamed);
+  await fs.rename(`${original}.sig`, `${renamed}.sig`);
+  const mock = await centerMock(t);
+  await run(t, mock, { fixture: { ...stableFixture, artifactsDir } });
+  const { platforms } = JSON.parse(mock.uploads.get("updater.json").toString());
+  assert.equal(
+    platforms["darwin-aarch64"].url,
+    `${legacy}/inkpoint/desktop/${version}/Inkpoint_stage%2Barm64.app.tar.gz`,
+  );
+  assert.deepEqual(platforms["darwin-aarch64-app"], platforms["darwin-aarch64"]);
+  assert.deepEqual(mock.uploads.get(fileName), await fs.readFile(renamed));
+  assert.deepEqual(mock.uploads.get(`${fileName}.sig`), await fs.readFile(`${renamed}.sig`));
 });
 
 test("beta keeps the stable pointer and accepts the legacy NSIS ZIP form", async (t) => {
@@ -545,8 +613,17 @@ test("clean tap recovery uses the original tag and rejects changed committed byt
   );
   await git("-c", "tag.gpgsign=false", "tag", tag);
 
+  const artifactsDir = path.join(work, "artifacts");
+  await fs.cp(stableFixture.artifactsDir, artifactsDir, { recursive: true });
+  const originalDmg = path.join(artifactsDir, "artifacts-macos", `Inkpoint_${version}_aarch64.dmg`);
+  const dmgName = `Inkpoint_${version}_special+test_aarch64.dmg`;
+  const dmg = path.join(path.dirname(originalDmg), dmgName);
+  await fs.rename(originalDmg, dmg);
+  const dmgUrl = `${legacy}/inkpoint/desktop/${version}/Inkpoint_${version}_special%2Btest_aarch64.dmg`;
   const mock = await centerMock(t);
-  await run(t, mock, { notes });
+  await run(t, mock, { notes, fixture: { ...stableFixture, artifactsDir } });
+  assert.deepEqual(mock.uploads.get(dmgName), await fs.readFile(dmg));
+  assert.ok(mock.uploads.get("install.sh").toString().includes(dmgUrl));
   for (const name of ["updater.json", "install.sh", "install.ps1"]) {
     await fs.writeFile(path.join(committed, name), mock.uploads.get(name));
   }
@@ -556,7 +633,7 @@ test("clean tap recovery uses the original tag and rejects changed committed byt
       [
         fileURLToPath(new URL("./recover-desktop-tap.mjs", import.meta.url)),
         tag,
-        stableFixture.artifactsDir,
+        artifactsDir,
         committed,
         output,
       ],
@@ -572,10 +649,9 @@ test("clean tap recovery uses the original tag and rejects changed committed byt
     await fs.readFile(path.join(output, "install-md-editor.ps1")),
     mock.uploads.get("install.ps1"),
   );
-  assert.match(
-    await fs.readFile(path.join(output, "Casks/md-editor.rb"), "utf8"),
-    /sha256 "[a-f0-9]{64}"/u,
-  );
+  const cask = await fs.readFile(path.join(output, "Casks/md-editor.rb"), "utf8");
+  assert.match(cask, /sha256 "[a-f0-9]{64}"/u);
+  assert.ok(cask.includes(`url "${dmgUrl}"`));
   const updater = JSON.parse(await fs.readFile(path.join(output, "md-editor-latest.json"), "utf8"));
   assert.equal(
     updater.platforms["darwin-aarch64"].url,

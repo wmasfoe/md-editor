@@ -69,7 +69,7 @@
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",
-    "@jiaqili/downloads": "0.1.0",
+    "@jiaqili/downloads": "0.2.0",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
