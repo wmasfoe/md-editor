@@ -145,6 +145,23 @@ afterEach(() => {
 });
 
 describe("document save after a rejected write", () => {
+  it("does not publish side effects when replacing the document is refused", async () => {
+    const before = mocks.document.getSnapshot();
+    const reservation = mocks.document.reserveExternalEdit({
+      operationId: "test:busy",
+      expectedGeneration: before.documentGeneration,
+      expectedContentRevision: before.contentRevision,
+    });
+    expect(reservation.status).toBe("reserved");
+    if (reservation.status !== "reserved") throw new Error("Reservation failed");
+    const result = actions!.replaceDocument({ filePath: "/notes/other.md", markdown: "other" });
+    expect(result?.status).toBe("busy");
+    expect(mocks.document.getSnapshot()).toBe(before);
+    expect(mocks.showToast).not.toHaveBeenCalled();
+    expect(mocks.pendingDraft).not.toHaveBeenCalled();
+    mocks.document.releaseExternalEdit(reservation.reservation, "cancelled");
+  });
+
   it("still ends a rejected save in an actionable review when the disk cannot be read", async () => {
     adoptOpenedDocument({ filePath: FILE, markdown: "disk\n", version: "sha256:open" });
     mocks.outcome = {

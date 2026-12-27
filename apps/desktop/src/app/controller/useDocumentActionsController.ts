@@ -228,13 +228,13 @@ export function useDocumentActionsController({
       );
       // 打开即观测：原生读到的文本与内容版本一起成为「期望基线」。
       // 只在替换真正落地时登记，否则基线会指向一份根本没被装载的内容。
-      if (replaced.status === "applied" || replaced.status === "noop") {
-        adoptOpenedDocument({
-          filePath: document.filePath,
-          markdown: document.markdown,
-          ...(document.version === undefined ? {} : { version: document.version }),
-        });
-      }
+      if (replaced.status !== "applied" && replaced.status !== "noop") return replaced;
+      adoptOpenedDocument({
+        filePath: document.filePath,
+        markdown: document.markdown,
+        ...(document.version === undefined ? {} : { version: document.version }),
+      });
+      const openedGeneration = runtime.document.getSnapshot().documentGeneration;
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
@@ -242,8 +242,15 @@ export function useDocumentActionsController({
 
       // 异步检测当前打开文档是否存在未保存草稿（做法 2：提示用户恢复）
       void checkPendingDraft(document.filePath).then((draft) => {
-        useDocumentUiStore.getState().setPendingDraft(draft);
+        const current = runtime.document.getSnapshot();
+        if (
+          current.documentGeneration === openedGeneration &&
+          current.filePath === document.filePath
+        ) {
+          useDocumentUiStore.getState().setPendingDraft(draft);
+        }
       });
+      return replaced;
     },
     [rememberRecentDocument, setHasActiveDocument, setOpenedAsset, showToast],
   );

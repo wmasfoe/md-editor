@@ -14,6 +14,8 @@ let confirmationResolver: ((choice: ConfirmationChoice) => void) | null = null;
 export const useConfirmationStore = create<ConfirmationStore>((set) => ({
   confirmation: null,
   requestConfirmation: (confirmation) => {
+    // A second request must not orphan the continuation of the visible dialog.
+    if (confirmationResolver) return Promise.resolve("cancel");
     return new Promise<ConfirmationChoice>((resolve) => {
       confirmationResolver = resolve;
       set({ confirmation });
