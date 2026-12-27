@@ -108,6 +108,55 @@ describe("createRuntimeKeyboardShortcuts", () => {
     expect(dispatched).toEqual(["format.orderedList"]);
   });
 
+  it("allows rebinding workspace search and leaves IME composition alone", () => {
+    const originalWindow = globalThis.window;
+    let listener: ((event: KeyboardEvent) => void) | undefined;
+    (globalThis as unknown as { window: unknown }).window = {
+      addEventListener: (_type: string, callback: (event: KeyboardEvent) => void) => {
+        listener = callback;
+      },
+      removeEventListener: () => {},
+    };
+    try {
+      const settings = createDefaultSettings();
+      const dispatch = vi.fn();
+      const unbind = bindRuntimeKeyboardShortcuts(dispatch, settings);
+      const preventDefault = vi.fn();
+      listener!(
+        createKeyEvent({
+          key: "F",
+          code: "KeyF",
+          shiftKey: true,
+          isComposing: true,
+          preventDefault,
+        }),
+      );
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(preventDefault).not.toHaveBeenCalled();
+      listener!(createKeyEvent({ key: "F", code: "KeyF", shiftKey: true, preventDefault }));
+      expect(dispatch).toHaveBeenCalledWith("workspace.search");
+      unbind();
+      settings.shortcuts = [
+        ...settings.shortcuts,
+        {
+          id: "workspace.search",
+          commandId: "workspace.search",
+          label: "Search",
+          defaultKey: "Mod-Shift-F",
+          key: "Mod-Shift-J",
+        },
+      ];
+      const custom = createRuntimeKeyboardShortcuts(dispatch, settings);
+      expect(
+        custom
+          .find((shortcut) => shortcut.commandId === "workspace.search")
+          ?.matches(createKeyEvent({ key: "J", code: "KeyJ", shiftKey: true })),
+      ).toBe(true);
+    } finally {
+      globalThis.window = originalWindow;
+    }
+  });
+
   it("bindRuntimeKeyboardShortcuts 不会在普通 input/textarea 输入框内拦截 format.* 快捷键", () => {
     const originalWindow = globalThis.window;
     const originalDocument = globalThis.document;

@@ -2,20 +2,22 @@ import { describe, expect, it } from "vitest";
 import { createDocumentState } from "@md-editor/core";
 import { resolveDiscardDecision } from "../../../src/app/controller/discard-decision";
 
-describe("discard decisions", () => {
-  function fixture() {
-    const document = createDocumentState({
-      markdown: "draft",
-      savedMarkdown: "disk",
-      filePath: "/a.md",
-    });
-    return { document, snapshot: document.getSnapshot };
-  }
+function fixture() {
+  const document = createDocumentState({
+    markdown: "draft",
+    savedMarkdown: "disk",
+    filePath: "/a.md",
+  });
+  return { document, snapshot: document.getSnapshot };
+}
 
+const unsuccessfulSave = async () => false;
+
+describe("discard decisions", () => {
   it("distinguishes a clean document and each explicit user choice", async () => {
     const { snapshot } = fixture();
     const clean = createDocumentState({ markdown: "saved", filePath: "/a.md" });
-    const save = async () => false;
+    const save = unsuccessfulSave;
     expect(
       await resolveDiscardDecision({
         snapshot: clean.getSnapshot,

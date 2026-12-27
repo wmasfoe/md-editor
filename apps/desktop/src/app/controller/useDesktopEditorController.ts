@@ -35,6 +35,7 @@ import {
   resolveExportStyling,
 } from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
+import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
 import {
   cjkTypographyNoticeKey,
   confirmCjkTypographyPreview,
@@ -165,6 +166,8 @@ export function useDesktopEditorController({
     [getRendererPorts, switchDocumentMode],
   );
 
+  const { workspaceSearch, openWorkspaceSearch } = useWorkspaceSearchWindow();
+
   const manualAiRequestController = useMemo(() => createAiSuggestionRequestController(), []);
 
   // 组件卸载时中止并作废在途的 AI 请求，防止异步响应再向旧编辑器注入建议。
@@ -188,13 +191,11 @@ export function useDesktopEditorController({
     return switchMode(currentMode === "source" ? "wysiwyg" : "source");
   }, [switchMode]);
 
-  // --- openAbout ---
   // 命令面板与设置入口共用同一条窗口路径与同一份 i18n 提示。
   const openAbout = useCallback(async () => {
     await openAboutWindowWithToast(showToast);
   }, [showToast]);
 
-  // --- dispatchCommand ---
   // 命令处理器对象：只在依赖变化时重建 —— 每个处理器都闭包住当前文档快照、设置、
   // 渲染器端口与 AI 取消态。域内动作走 core 的契约，宿主自有动作（文件、设置、关于、
   // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
@@ -691,6 +692,7 @@ export function useDesktopEditorController({
       },
       // 快捷键 / 命令面板 / 原生菜单都从这里收起（§5.2.1）。
       toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
+      searchWorkspace: openWorkspaceSearch,
     }),
     [
       checkLinks,
@@ -703,6 +705,7 @@ export function useDesktopEditorController({
       openFolder,
       openRecentDocument,
       openSettings,
+      openWorkspaceSearch,
       saveDocument,
       settings,
       isManualAiRequestCurrent,
@@ -740,7 +743,6 @@ export function useDesktopEditorController({
     [getCommandContext, getRendererPorts, hasPendingConfirmation],
   );
 
-  // --- runEditorUpdateAction ---
   const runEditorUpdateAction = useCallback(async () => {
     if (!shouldShowEditorUpdateAction(updateStatus) || isUpdateActionBusy(updateStatus)) {
       return;
@@ -798,7 +800,6 @@ export function useDesktopEditorController({
     if (result.state === "installed") await relaunchUpdate();
   }, [applyDownloadedUpdate, downloadUpdate, relaunchUpdate, requestConfirmation, updateStatus]);
 
-  // --- openWysiwygLink ---
   // 所见即所得模式下 Cmd/Ctrl+点击（或 Mod+Enter）的唯一链接入口：
   // 文档内锚点 `#fragment` 交给 app-ui 解析并滚动；本地目标先用共享的
   // resolveReferenceTarget 解析（工作区根、query、百分号解码），再交给 Rust 的
@@ -878,7 +879,6 @@ export function useDesktopEditorController({
     ],
   );
 
-  // --- lifecycle bindings ---
   // Keep the OS listener stable across renders, including while an unsaved-file
   // confirmation is pending. Opening uses the existing protected document action.
   const systemFileOpenRef = useRef({ openRecentFile, showToast });
@@ -1097,7 +1097,6 @@ export function useDesktopEditorController({
     [getRendererPorts, i18n, setHasActiveDocument, setOpenedAsset, showToast, t],
   );
 
-  // --- applyCjkTypography ---
   // 预览对话框「应用」的唯一入口。过期校验用**当前**文档版本与选区原文：任一项不符就只提示、
   // 不改文档（端口内部还会再校验一次做二次防御）。
   const applyCjkTypography = useCallback(() => {
@@ -1132,7 +1131,6 @@ export function useDesktopEditorController({
     unreadableNotice: t("toasts.externalChangeUnreadable"),
   });
 
-  // --- resolveExternalConflict ---
   // 审阅属于发起它的那篇文档：文档边界之后的窗口已无作用对象，身份一变就关窗。
   useEffect(() => {
     closeInvalidatedConflictReview(desktopDiskSyncPorts);
@@ -1180,6 +1178,7 @@ export function useDesktopEditorController({
   });
 
   return {
+    workspaceSearch,
     decideDiscard,
     replaceDocument,
     dispatchCommand,

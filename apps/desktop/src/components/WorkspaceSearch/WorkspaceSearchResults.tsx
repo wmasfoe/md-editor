@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "@md-editor/i18n";
-import { relativePathFromRoot, type MarkdownFileTreeNode } from "@md-editor/file-system";
+import type { MarkdownFileTreeNode } from "@md-editor/file-system";
+import { searchRelativePath, shortestSearchPaths } from "./search-display-path";
 import { ChevronRightIcon } from "@heroicons/react/24/outline";
 import type {
   WorkspaceSearchGroup,
@@ -10,6 +11,7 @@ import type {
 import { collectSearchResults } from "../FileTreePanel/utils";
 import type { SearchResultNode } from "../FileTreePanel/types";
 import { cx } from "../../lib/cx";
+import { isComposingKeyboardEvent } from "../../lib/keyboard";
 
 const row =
   "flex w-full min-w-0 items-center gap-1 rounded-lg border-0 px-2 py-1 text-left text-[13px] text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-primary)]";
@@ -71,14 +73,29 @@ export function WorkspaceSearchResults(props: Props) {
       `${node.name}\n${node.path}`.includes(query),
     );
   }, [tree, query, caseSensitive]);
+  const displayPaths = useMemo(
+    () =>
+      shortestSearchPaths([
+        ...names.map((node) => searchRelativePath(rootPath, node.path)),
+        ...groups.flatMap((group) =>
+          group.path === null ? [] : [searchRelativePath(rootPath, group.path)],
+        ),
+      ]),
+    [names, groups, rootPath],
+  );
+  const displayPath = (path: string) => {
+    const relative = searchRelativePath(rootPath, path);
+    return displayPaths.get(relative) ?? relative;
+  };
   const initialNames = height < 260 ? 1 : height < 380 ? 2 : 3;
   const visibleNames = groups.length && !expandedNames ? names.slice(0, initialNames) : names;
+  const failures = progress?.issueCounts["read-failed"] ?? 0;
   const skipped = progress
-    ? Object.values(progress.issueCounts).reduce((sum, count) => sum + count, 0)
+    ? Object.values(progress.issueCounts).reduce((sum, count) => sum + count, 0) - failures
     : 0;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing) return;
+    if (isComposingKeyboardEvent(event.nativeEvent)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -97,13 +114,14 @@ export function WorkspaceSearchResults(props: Props) {
       rows[next].focus();
     }
   }
-  function header(label: string, open: boolean, toggle: () => void) {
+  function header(label: string, open: boolean, toggle: () => void, current = false) {
     return (
       <button
         type="button"
         data-search-row
         className={cx(row, "font-medium text-[var(--theme-title)]")}
         aria-expanded={open}
+        aria-current={current ? "page" : undefined}
         onClick={toggle}
       >
         <ChevronRightIcon
@@ -141,9 +159,7 @@ export function WorkspaceSearchResults(props: Props) {
                   aria-current={node.path === activePath ? "page" : undefined}
                   onClick={() => onOpenFile(node)}
                 >
-                  <span className="min-w-0 truncate">
-                    {relativePathFromRoot(rootPath, node.path)}
-                  </span>
+                  <span className="min-w-0 truncate">{displayPath(node.path)}</span>
                 </button>
               ))}
               {visibleNames.length < names.length && (
@@ -170,13 +186,14 @@ export function WorkspaceSearchResults(props: Props) {
           {contentsOpen &&
             groups.map((group, index) => {
               const open = folded.get(group.id) ?? index === 0;
-              const name = group.path
-                ? relativePathFromRoot(rootPath, group.path)
-                : t("sidebar.workspaceUntitled");
+              const name = group.path ? displayPath(group.path) : t("sidebar.workspaceUntitled");
               return (
                 <div key={group.id}>
-                  {header(`${name} · ${group.totalMatches}`, open, () =>
-                    setFolded((previous) => new Map(previous).set(group.id, !open)),
+                  {header(
+                    `${name} · ${group.totalMatches}`,
+                    open,
+                    () => setFolded((previous) => new Map(previous).set(group.id, !open)),
+                    group.path === activePath,
                   )}
                   {open &&
                     group.matches.map((match) => {
@@ -190,6 +207,12 @@ export function WorkspaceSearchResults(props: Props) {
                           key={`${match.from}:${match.to}`}
                           type="button"
                           data-search-row
+                          aria-label={t("sidebar.workspaceMatchLabel", {
+                            name,
+                            line: match.line,
+                            snippet: match.context.text,
+                          })}
+                          aria-current={group.path === activePath ? "location" : undefined}
                           className={cx(
                             row,
                             "pl-6",
@@ -219,12 +242,14 @@ export function WorkspaceSearchResults(props: Props) {
       <div aria-live="polite" className="px-2 py-1 text-[12px] text-[var(--theme-control-subtle)]">
         {status === "loading" && t("sidebar.workspaceSearching")}
         {status === "failed" && t("sidebar.workspaceFailed")}
+        {status === "query-too-long" && t("sidebar.workspaceQueryTooLong")}
         {status === "complete" &&
           !names.length &&
           !groups.length &&
           t("sidebar.workspaceNoResults")}
         {skipped > 0 && <p>{t("sidebar.workspaceSkipped", { count: skipped })}</p>}
-        {progress?.truncated && <p>{t("sidebar.workspaceLimit")}</p>}
+        {failures > 0 && <p>{t("sidebar.workspaceReadFailures", { count: failures })}</p>}
+        {(progress?.truncated || progress?.issuesTruncated) && <p>{t("sidebar.workspaceLimit")}</p>}
       </div>
     </div>
   );

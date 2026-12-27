@@ -50,6 +50,9 @@ const asyncNoop = async () => {};
 const noop = () => {};
 
 const actions: DesktopEditorActions = {
+  workspaceSearch: null,
+  decideDiscard: async () => ({ kind: "cancelled" }),
+  replaceDocument: () => undefined,
   dispatchCommand: asyncNoop,
   getCommandContext: () => ({ document: undefined as never, actions: {} }),
   openDocumentFromTree: asyncNoop,
@@ -264,7 +267,11 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(useSidebarStore.getState().sidebarMode).toBe("files");
     expect(buttonByLabel(t("sidebar.files")).getAttribute("data-active")).toBe("true");
     expect(sidebar.textContent).toContain(t("sidebar.workspaceNoFolder"));
-    expect(buttonByLabel(t("sidebar.workspaceOpenFolder"))).not.toBeNull();
+    expect(
+      [...sidebar.querySelectorAll("button")].some(
+        (button) => button.textContent === t("sidebar.workspaceOpenFolder"),
+      ),
+    ).toBe(true);
   });
 
   it("底部悬浮 dock 渲染对称无边框原生图标（无 ink-glass-orb 与 border-t 横条）", async () => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createDesktopWorkspaceSearch } from "../../app/search/desktop-workspace-search";
+import { useEditorUiActions } from "@md-editor/app-ui";
+import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import type {
   WorkspaceSearchGroup,
   WorkspaceSearchProgress,
@@ -18,9 +19,12 @@ interface SearchView {
 
 const emptyView: SearchView = { generation: null, groups: [], progress: null, status: "idle" };
 
-/** One service per mounted panel; invalidate immediately before scheduling the next query. */
+/** The window owns the service; invalidate immediately before scheduling the next query. */
 export function useWorkspaceSearch(active: boolean) {
+  const { getRendererPorts } = useEditorUiActions();
+  const { workspaceSearch } = useDesktopEditorActions();
   const service = useRef<WorkspaceTextSearch | null>(null);
+  service.current = workspaceSearch ?? null;
   const requestVersion = useRef(0);
   const [query, setQueryState] = useState("");
   const [caseSensitive, setCaseSensitiveState] = useState(false);
@@ -28,15 +32,9 @@ export function useWorkspaceSearch(active: boolean) {
   const folder = useFileTreeStore((state) => state.folder);
   const snapshot = useDocumentSnapshot();
 
-  useEffect(() => {
-    const instance = createDesktopWorkspaceSearch();
-    service.current = instance;
-    return () => {
-      service.current = null;
-      instance.dispose();
-    };
+  const invalidateRequest = useCallback(() => {
+    requestVersion.current++;
   }, []);
-
   useEffect(() => {
     const instance = service.current;
     if (!instance) return;
@@ -45,6 +43,10 @@ export function useWorkspaceSearch(active: boolean) {
     if (!active || !folder || !query) {
       setView(emptyView);
       return;
+    }
+    const renderer = getRendererPorts();
+    if (renderer.status === "available" && !renderer.ports.isComposing()) {
+      renderer.ports.flushPendingEdits?.();
     }
     setView({ ...emptyView, status: "loading" });
     const run = instance.start({ query, caseSensitive }, (batch) => {
@@ -61,11 +63,9 @@ export function useWorkspaceSearch(active: boolean) {
     });
     setView((previous) => ({ ...previous, generation: run.generation }));
     void run.done.then((result) => {
-      // A failed A2 run invalidates its own generation after reporting failure.
-      if (requestVersion.current !== version) return;
+      if (requestVersion.current !== version || !instance.isCurrent(result.generation)) return;
       setView((previous) =>
-        requestVersion.current === version &&
-        (result.status === "failed" || instance.isCurrent(result.generation))
+        requestVersion.current === version && instance.isCurrent(result.generation)
           ? {
               ...previous,
               generation: result.generation,
@@ -76,23 +76,41 @@ export function useWorkspaceSearch(active: boolean) {
       );
     });
     return () => {
-      requestVersion.current++;
+      invalidateRequest();
       instance.cancel();
     };
-  }, [active, folder, query, caseSensitive, snapshot.documentGeneration, snapshot.contentRevision]);
+  }, [
+    active,
+    folder,
+    query,
+    caseSensitive,
+    snapshot.documentGeneration,
+    snapshot.contentRevision,
+    getRendererPorts,
+    workspaceSearch,
+    invalidateRequest,
+  ]);
 
-  const setQuery = useCallback((value: string) => {
-    requestVersion.current++;
-    service.current?.cancel();
-    setView(emptyView);
-    setQueryState(value);
-  }, []);
-  const setCaseSensitive = useCallback((value: boolean) => {
-    requestVersion.current++;
-    service.current?.cancel();
-    setView(emptyView);
-    setCaseSensitiveState(value);
-  }, []);
+  const setQuery = useCallback(
+    (value: string) => {
+      if (value === query) return;
+      requestVersion.current++;
+      service.current?.cancel();
+      setView(emptyView);
+      setQueryState(value);
+    },
+    [query],
+  );
+  const setCaseSensitive = useCallback(
+    (value: boolean) => {
+      if (value === caseSensitive) return;
+      requestVersion.current++;
+      service.current?.cancel();
+      setView(emptyView);
+      setCaseSensitiveState(value);
+    },
+    [caseSensitive],
+  );
 
   return { query, setQuery, caseSensitive, setCaseSensitive, view, service };
 }

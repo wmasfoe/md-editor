@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
-import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
+import {
+  DocumentBar,
+  OutlinePanel,
+  formatKeymapParts,
+  useEditorUiActions,
+  useEditorUiState,
+} from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
 import { startTitleBarDrag } from "../../app/AppWindowChrome";
@@ -10,11 +16,13 @@ import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsC
 import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
+import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
 import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
+import { isComposingKeyboardEvent } from "../../lib/keyboard";
 import { WorkspaceSearchResults } from "../WorkspaceSearch/WorkspaceSearchResults";
 import { useWorkspaceSearch } from "../WorkspaceSearch/use-workspace-search";
 import { runtime } from "../../app/runtime/editor-runtime";
@@ -24,6 +32,7 @@ export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
   readonly sidebarWidth: number;
   readonly shouldShowOverlayTitleBar: boolean;
+  readonly findShortcut?: string;
   /** 拖拽宽度进入折叠阈值（<140px）时为 true，触发轻淡左移预提示 */
   readonly isPendingCollapse?: boolean;
 }
@@ -53,11 +62,12 @@ export function AppSidebar({
   fileService,
   sidebarWidth,
   shouldShowOverlayTitleBar,
+  findShortcut,
   isPendingCollapse = false,
 }: AppSidebarProps) {
   const { t } = useTranslation();
   const snapshot = useDocumentSnapshot();
-  const { hasActiveDocument } = useDocumentUiStore();
+  const { hasActiveDocument, openedAsset } = useDocumentUiStore();
   const { isSidebarVisible, sidebarMode, setSidebarMode } = useSidebarStore();
   // 动画进行中：aside 还挂在屏幕上（正在滑出 / 滑入）但不参与交互，等动画真正结束才解禁。
   const isPanelAnimating = useSidebarMotionStore((state) => state.active);
@@ -67,6 +77,9 @@ export function AppSidebar({
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const search = useWorkspaceSearch(isFileSearchOpen && sidebarMode === "files");
+  const { query: searchQuery, setQuery: setSearchQuery } = search;
+  const searchRequest = useWorkspaceSearchUiStore((state) => state.requestId);
+  const handledSearchRequest = useRef(searchRequest);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const openFolderButtonRef = useRef<HTMLButtonElement>(null);
@@ -92,14 +105,32 @@ export function AppSidebar({
   }, [isSidebarVisible, revealFocusRequest, isPanelAnimating]);
 
   const folder = useFileTreeStore((state) => state.folder);
+  const rootPath = folder?.rootPath ?? null;
+  const hasFolder = folder !== null;
+  const previousRoot = useRef(rootPath);
+  useEffect(() => {
+    if (previousRoot.current !== rootPath) {
+      previousRoot.current = rootPath;
+      setSearchQuery("");
+    }
+  }, [rootPath, setSearchQuery]);
+  useEffect(() => {
+    if (handledSearchRequest.current === searchRequest) return;
+    handledSearchRequest.current = searchRequest;
+    const seed = useWorkspaceSearchUiStore.getState().seed;
+    if (seed !== null && seed !== searchQuery) setSearchQuery(seed);
+    setIsFileSearchOpen(true);
+  }, [searchRequest, searchQuery, setSearchQuery]);
   const showFileSearch = sidebarMode === "files" && isFileSearchOpen;
   useEffect(() => {
     if (!showFileSearch || !isSidebarVisible || isPanelAnimating) return;
     const frame = requestAnimationFrame(() => {
-      (folder ? searchInputRef.current : openFolderButtonRef.current)?.focus();
+      const target = hasFolder ? searchInputRef.current : openFolderButtonRef.current;
+      target?.focus();
+      if (target === searchInputRef.current && searchRequest > 0) searchInputRef.current?.select();
     });
     return () => cancelAnimationFrame(frame);
-  }, [folder?.rootPath, isPanelAnimating, isSidebarVisible, showFileSearch]);
+  }, [rootPath, hasFolder, isPanelAnimating, isSidebarVisible, showFileSearch, searchRequest]);
   const closeSearch = () => {
     search.setQuery("");
     setIsFileSearchOpen(false);
@@ -254,13 +285,13 @@ export function AppSidebar({
               <input
                 ref={searchInputRef}
                 type="search"
-                className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--theme-primary)]"
+                className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--theme-primary)] [&::-webkit-search-cancel-button]:hidden"
                 value={search.query}
                 placeholder={t("sidebar.workspaceSearch")}
                 aria-label={t("sidebar.workspaceSearch")}
                 onChange={(event) => search.setQuery(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
+                  if (isComposingKeyboardEvent(event.nativeEvent)) return;
                   if (event.key === "Escape") {
                     event.preventDefault();
                     event.stopPropagation();
@@ -341,7 +372,7 @@ export function AppSidebar({
                 <div
                   className="flex flex-col items-start gap-3 px-4 py-4 text-[13px] text-[var(--theme-control-text)]"
                   onKeyDown={(event) => {
-                    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    if (event.key === "Escape" && !isComposingKeyboardEvent(event.nativeEvent)) {
                       event.preventDefault();
                       event.stopPropagation();
                       closeSearch();
@@ -362,7 +393,7 @@ export function AppSidebar({
                   >
                     {t("sidebar.workspaceOpenFolder")}
                   </button>
-                  {hasActiveDocument && (
+                  {hasActiveDocument && !openedAsset && (
                     <button
                       type="button"
                       className="rounded-lg border-0 bg-transparent text-left focus-visible:outline-2 focus-visible:outline-[var(--theme-primary)]"
@@ -372,6 +403,13 @@ export function AppSidebar({
                       }}
                     >
                       {t("sidebar.workspaceFindDocument")}
+                      {findShortcut && (
+                        <span className="ml-2 inline-flex gap-1 whitespace-nowrap text-[var(--theme-control-subtle)]">
+                          {formatKeymapParts(findShortcut).map((part, index) => (
+                            <kbd key={`${part}-${index}`}>{part}</kbd>
+                          ))}
+                        </span>
+                      )}
                     </button>
                   )}
                 </div>

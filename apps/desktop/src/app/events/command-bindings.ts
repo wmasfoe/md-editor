@@ -1,7 +1,8 @@
+import { EditorView } from "@codemirror/view";
 import { resolveDesktopShortcuts } from "../settings/shortcuts/effective";
 import { FILE_TREE_MENU_ACTION_PREFIX } from "../../desktop/file-tree-context-menu";
 import { listenToDesktopMenuActions } from "../../desktop/menu-events";
-import { matchesRuntimeKeymap } from "../../lib/keyboard";
+import { isComposingKeyboardEvent, matchesRuntimeKeymap } from "../../lib/keyboard";
 import type { KeyboardShortcut } from "../../types";
 import type { AppSettings } from "../settings/app-settings";
 import { runtime } from "../runtime/editor-runtime";
@@ -78,6 +79,13 @@ export function bindRuntimeKeyboardShortcuts(
     const shortcut = currentShortcuts().find((candidate) => candidate.matches(event));
     if (!shortcut) {
       return;
+    }
+    // Composition owns its keystrokes, including the workspace search chord.
+    if (shortcut.commandId === "workspace.search") {
+      const target = event.target as HTMLElement | null;
+      const editor = target?.closest?.("[data-desktop-editor-root] .cm-editor");
+      if (isComposingKeyboardEvent(event) || (editor && EditorView.findFromDOM(editor)?.composing))
+        return;
     }
 
     // 编辑器正文中的编辑命令由 CodeMirror 执行，宿主只处理正文以外的源码切换。
