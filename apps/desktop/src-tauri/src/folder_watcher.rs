@@ -1,3 +1,6 @@
+use crate::file_commands::tree::{
+    canonical_workspace_directory, classify_workspace_root, WorkspaceRootPresence,
+};
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use serde::{Deserialize, Serialize};
@@ -17,10 +20,7 @@ pub const FOLDER_MISSING_EVENT: &str = "md-editor-folder-missing";
 
 /// 监听根目录是否已经不可用（被删除、改名，或不再是目录）。
 pub fn is_watch_root_missing(root: &Path) -> bool {
-    match root.metadata() {
-        Ok(metadata) => !metadata.is_dir(),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
+    classify_workspace_root(std::fs::symlink_metadata(root)) == WorkspaceRootPresence::Missing
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -78,15 +78,7 @@ fn install_watch(
     owner: FolderWatchOwner,
     emit: impl Fn(&'static str, &FolderWatchOwner) + Send + 'static,
 ) -> Result<(), String> {
-    let root = Path::new(&owner.root_path);
-    let canonical =
-        crate::file_commands::path_utils::canonicalize_existing_path(&owner.root_path, "folder")?;
-    if canonical != root || !canonical.is_dir() {
-        return Err(format!(
-            "Watch root is not a canonical directory: {}",
-            root.display()
-        ));
-    }
+    let canonical = canonical_workspace_directory(&owner.root_path)?;
 
     let mut active = state
         .0
@@ -208,6 +200,58 @@ mod tests {
         assert!(stop_watch(&state, &next).unwrap());
         assert!(!stop_watch(&state, &next).unwrap());
         std::fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[test]
+    fn a_rebuilt_directory_emits_changes_from_its_new_watch_in_the_same_session() {
+        use std::sync::mpsc;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let parent = std::env::temp_dir().join(format!(
+            "inkpoint-rebuilt-watch-{}-{unique}",
+            std::process::id()
+        ));
+        let directory = parent.join("workspace");
+        std::fs::create_dir_all(&directory).unwrap();
+        let root = crate::file_commands::path_utils::canonicalize_existing_path(
+            directory.to_str().unwrap(),
+            "fixture",
+        )
+        .unwrap();
+        let old = FolderWatchOwner {
+            root_path: root.to_string_lossy().into_owned(),
+            workspace_session: 1,
+            watch_id: "before-removal".into(),
+        };
+        let state = FolderWatcherState::default();
+        install_watch(&state, old.clone(), |_, _| {}).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        assert!(is_watch_root_missing(&root));
+        std::fs::create_dir(&root).unwrap();
+
+        let next = FolderWatchOwner {
+            watch_id: "after-recreation".into(),
+            ..old.clone()
+        };
+        let (events, received) = mpsc::channel();
+        install_watch(&state, next.clone(), move |event, owner| {
+            let _ = events.send((event, owner.clone()));
+        })
+        .unwrap();
+        assert!(!stop_watch(&state, &old).unwrap());
+        let mut changed = None;
+        for index in 0..4 {
+            std::fs::write(root.join(format!("write-{index}.md")), "test").unwrap();
+            if let Ok(event) = received.recv_timeout(Duration::from_millis(750)) {
+                changed = Some(event);
+                break;
+            }
+        }
+        stop_watch(&state, &next).unwrap();
+        std::fs::remove_dir_all(&parent).unwrap();
+        assert_eq!(changed, Some((FOLDER_CHANGED_EVENT, next)));
     }
 
     #[test]

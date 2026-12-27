@@ -31,7 +31,7 @@ function runSearch(query: string, caseSensitive: boolean) {
 
 `useFileTreeStore.getState().workspaceSession` 由主窗口拥有。显式打开工作区（含重开同一根）、清空工作区及切根成功时各增加一次。普通读取和同根树刷新保留会话。`beginWorkspaceNavigation()` 在用户动作开始时领取意图，文件和目录准备完成后由 `commitWorkspaceNavigation()` 同步提交。新意图、替换的文档及过期会话会使旧请求失效。
 
-窗口操作守卫通过 `useDesktopEditorController({ ..., workspaceOperations })` 注入。`workspaceOperations.commitNavigation(commit)` 仅包裹同步提交，文件读取和用户确认留在守卫外。`workspaceOperations.whenIdle()` 只用于 `clearFolder(expectedSession)` 返回 `busy` 后重试。监听通过 `isAuthorizedWorkspaceRootMissing(owner.rootPath)` 核验已授权根状态，只有明确确认目录消失才清理。清理前复核原监听的根、会话、安装 ID 和同会话最近成功刷新，只有实际清理后才按原监听条件停止及提示。
+窗口操作守卫通过 `useDesktopEditorController({ ..., workspaceOperations })` 注入。`workspaceOperations.commitNavigation(commit)` 包裹实际导航和清理的同步提交，读盘、用户确认和根状态探测在守卫外。清理没获得准入且归属仍有效时，`workspaceOperations.whenIdle()` 释放等待。随后重新核对导航、根、会话、安装 ID 与最近成功刷新，再探测根状态。只有原生明确确认原目录消失，且实际清理后，才按原监听条件停止及提示。存在或未知的根保留复核能力，已经恢复的目录可在同会话使用新监听 ID。
 
 文件名结果中的 Markdown 条目可在保存确认后调用 `await search.resolveTreeMember({ workspaceSession, path: entry.path, signal })`。`path` 取真实树条目的原样路径，树没有独立条目 ID。`disk.document` 是本次受限读取的完整文档及原始字节版本，可直接提交。`live` 是已打开文档且支持别名，不重复装载。两者都须在宿主提交入口同步检查 `result.isCurrent()`。`stale.reason` 提供失效、取消或读取原因。文件名激活没有正文命中范围，也不改变工作区。图片继续用既有预览入口。
 

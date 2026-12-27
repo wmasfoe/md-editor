@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { WorkspaceRootPresence } from "../../../src/desktop/workspace-root-presence";
 import type { FolderWatchOwner } from "../../../src/desktop/folder-watcher-events";
 import { createFolderWatchReactions } from "../../../src/app/controller/folder-watch-reactions";
 
@@ -27,7 +28,8 @@ function fixture() {
       refreshRevision += 1;
     }),
     deferMissing: vi.fn((_session: number, _recheck: () => void) => false),
-    isMissing: vi.fn(async () => true),
+    inspectRoot: vi.fn(async (): Promise<WorkspaceRootPresence> => "missing"),
+    rearm: vi.fn(),
     clearFolder: vi.fn((_session: number): "cleared" | "busy" | "stale" => {
       active = null;
       return "cleared";
@@ -48,17 +50,31 @@ function fixture() {
 }
 
 describe("folder watcher ownership", () => {
-  it("refreshes changes and stops a genuine current failure once", async () => {
+  it("revalidates a failed refresh even if the native missing event arrives later", async () => {
+    const { reactions, ports } = fixture();
+    ports.refreshFolder.mockRejectedValueOnce(new Error("root disappeared"));
+    reactions.onFolderChanged(owner);
+    await vi.waitFor(() => expect(ports.inspectRoot).toHaveBeenCalledWith(owner));
+    reactions.onFolderMissing(owner);
+    expect(ports.clearFolder.mock.calls).toEqual([[1, expect.any(Function)]]);
+    expect(ports.stopWatching.mock.calls).toEqual([[owner]]);
+    expect(ports.notify.mock.calls).toEqual([["folder-missing"]]);
+  });
+  it("reports a genuine refresh failure without losing the watch", async () => {
     const { reactions, ports } = fixture();
     reactions.onFolderChanged(owner);
     await vi.waitFor(() => expect(ports.refreshFolder).toHaveBeenCalledTimes(1));
     expect(ports.notify).not.toHaveBeenCalled();
 
+    ports.inspectRoot.mockResolvedValue("unknown");
     ports.refreshFolder.mockRejectedValue(new Error("fixture read failed"));
     reactions.onFolderChanged(owner);
     reactions.onFolderChanged(owner);
     await vi.waitFor(() => expect(ports.notify).toHaveBeenCalledWith("folder-refresh-failed"));
-    expect(ports.stopWatching.mock.calls).toEqual([[owner]]);
+    expect(ports.stopWatching).not.toHaveBeenCalled();
+    ports.inspectRoot.mockResolvedValue("missing");
+    reactions.onFolderMissing(owner);
+    await vi.waitFor(() => expect(ports.stopWatching.mock.calls).toEqual([[owner]]));
   });
 
   it.each([
@@ -95,34 +111,30 @@ describe("folder watcher ownership", () => {
     expect(ports.clearFolder).not.toHaveBeenCalled();
   });
 
-  it.each(["same-root", "switch", "restored", "refreshed", "missing"])(
-    "rechecks a busy clear before acting (%s)",
-    async (outcome) => {
-      const { reactions, ports, switchTo } = fixture();
-      const idle = deferred();
-      ports.clearFolder.mockReturnValueOnce("busy");
-      ports.whenIdle.mockReturnValueOnce(idle.promise);
-      reactions.onFolderMissing(owner);
-      reactions.onFolderMissing(owner);
-      await vi.waitFor(() => expect(ports.clearFolder).toHaveBeenCalledTimes(1));
-      expect(ports.clearFolder.mock.calls).toEqual([[1]]);
-      expect(ports.stopWatching).not.toHaveBeenCalled();
-
-      if (outcome === "switch") switchTo({ rootPath: "/b", workspaceSession: 2, watchId: "b2" });
-      if (outcome === "same-root") switchTo({ ...owner, workspaceSession: 2, watchId: "a2" });
-      if (outcome === "restored") ports.isMissing.mockResolvedValueOnce(false);
-      if (outcome === "refreshed") reactions.onFolderChanged(owner);
-      idle.release();
-      await idle.promise;
-      await Promise.resolve();
-      const cleared = outcome === "missing";
-      await vi.waitFor(() =>
-        expect(ports.notify.mock.calls).toEqual(cleared ? [["folder-missing"]] : []),
+  it.each([true, false])(
+    "coalesces overlapping refresh failure and missing events (missing first: %s)",
+    async (missingFirst) => {
+      const { reactions, ports } = fixture();
+      let finish!: (status: WorkspaceRootPresence) => void;
+      ports.inspectRoot.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       );
-      expect(ports.clearFolder.mock.calls).toEqual(cleared ? [[1], [1]] : [[1]]);
-      expect(ports.stopWatching.mock.calls).toEqual(cleared ? [[owner]] : []);
-      if (cleared) reactions.onFolderMissing(owner);
-      expect(ports.clearFolder).toHaveBeenCalledTimes(cleared ? 2 : 1);
+      const rejection = deferred();
+      ports.refreshFolder.mockReturnValueOnce(rejection.promise);
+      reactions.onFolderChanged(owner);
+      if (missingFirst) reactions.onFolderMissing(owner);
+      rejection.reject(new Error("root unavailable"));
+      await vi.waitFor(() => expect(ports.inspectRoot).toHaveBeenCalledTimes(1));
+      if (!missingFirst) reactions.onFolderMissing(owner);
+      finish("missing");
+      await vi.waitFor(() =>
+        expect(ports.clearFolder.mock.calls).toEqual([[1, expect.any(Function)]]),
+      );
+      expect(ports.inspectRoot).toHaveBeenCalledTimes(1);
+      expect(ports.notify.mock.calls).toEqual([["folder-missing"]]);
     },
   );
 
@@ -139,8 +151,11 @@ describe("folder watcher ownership", () => {
       expect(ports.clearFolder).not.toHaveBeenCalled();
       if (lands) switchTo({ rootPath: "/b", workspaceSession: 2, watchId: "b2" });
       recheck();
-      await vi.waitFor(() => expect(ports.clearFolder.mock.calls).toEqual(lands ? [] : [[1]]));
-      expect(ports.isMissing.mock.calls).toEqual(lands ? [] : [[owner]]);
+      const guard = expect.any(Function);
+      await vi.waitFor(() =>
+        expect(ports.clearFolder.mock.calls).toEqual(lands ? [] : [[1, guard]]),
+      );
+      expect(ports.inspectRoot.mock.calls).toEqual(lands ? [] : [[owner]]);
     },
   );
 });

@@ -189,19 +189,22 @@ export function deferWorkspaceMissing(expectedSession: number, recheck: () => vo
   return true;
 }
 
-function publishWorkspace(folder: MarkdownFolder | null, reveal = false): void {
+function publishWorkspace(folder: MarkdownFolder | null, reveal = false): boolean {
   const workspaceSession = useFileTreeStore.getState().workspaceSession + 1;
+  const current = () => useFileTreeStore.getState().workspaceSession === workspaceSession;
   deferredMissing = undefined;
   deferredDocumentRefresh = undefined;
   useFileTreeStore.setState({ folder, workspaceSession });
+  if (!current()) return false;
   folderWatchLifecycle.setWorkspace(folder?.rootPath ?? null, workspaceSession);
   if (!folder) {
     useDocumentUiStore.getState().closeAssetPreview();
-    return;
+  } else {
+    useSidebarStore.getState().setSidebarMode("files");
+    // Reuse the sidebar motion entry so an explicit folder open expands it normally.
+    if (reveal && current()) setSidebarVisible(true, "file-tree");
   }
-  useSidebarStore.getState().setSidebarMode("files");
-  // Reuse the sidebar motion entry so an explicit folder open expands it normally.
-  if (reveal) setSidebarVisible(true, "file-tree");
+  return current();
 }
 
 function isExpectedRoot(folder: MarkdownFolder, rootPath: string): boolean {
@@ -241,8 +244,7 @@ export function commitWorkspaceNavigation(
 ): boolean {
   if (!ownsWorkspaceNavigation(intent) || !replace()) return false;
   if (!ownsWorkspaceNavigation(intent)) return false;
-  if (folder !== undefined) publishWorkspace(folder, reveal);
-  return true;
+  return folder === undefined || publishWorkspace(folder, reveal);
 }
 
 export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
@@ -323,8 +325,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     )
       return "stale";
     activeNavigation = null;
-    publishWorkspace(null);
-    return "cleared";
+    return publishWorkspace(null) ? "cleared" : "stale";
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
     const { folder, workspaceSession } = get();

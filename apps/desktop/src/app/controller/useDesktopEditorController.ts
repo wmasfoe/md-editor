@@ -56,7 +56,6 @@ import {
   endWorkspaceNavigation,
   ownsWorkspaceNavigation,
   useFileTreeStore,
-  type CommitWorkspaceNavigation,
 } from "../stores/file-tree-store";
 import {
   useWorkspaceFolderWatch,
@@ -81,9 +80,7 @@ import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
-  readonly workspaceOperations?: WorkspaceFolderOperations & {
-    readonly commitNavigation: CommitWorkspaceNavigation;
-  };
+  readonly workspaceOperations?: WorkspaceFolderOperations;
 }
 
 export function useDesktopEditorController({
