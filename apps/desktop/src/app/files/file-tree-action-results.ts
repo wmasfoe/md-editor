@@ -1,0 +1,19 @@
+type UnappliedFileTreeAction =
+  | { readonly kind: "unchanged" | "cancelled" | "busy" | "stale" }
+  | { readonly kind: "failed"; readonly message: string };
+
+export type FileTreeActionResult<AffectedPath extends string | null = string> = {
+  readonly workspaceSession: number;
+} & ({ readonly kind: "applied"; readonly affectedPath: AffectedPath } | UnappliedFileTreeAction);
+
+export interface RenameResultItemRequest {
+  readonly workspaceSession: number;
+  readonly sourcePath: string;
+  readonly newName: string;
+}
+
+/**
+ * Desktop-only rename port for result views. The action owns failure feedback.
+ * The initiating view owns the input and decides whether it can move focus.
+ */
+export type RenameResultItem = (request: RenameResultItemRequest) => Promise<FileTreeActionResult>;
