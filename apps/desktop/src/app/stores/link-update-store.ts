@@ -64,7 +64,11 @@ import type { ReferenceIndexStatus } from "./reference-index-store";
 import { useToastStore } from "./toast-store";
 import { documentEditLock } from "../runtime/editor-runtime";
 import { getWorkspaceSession, windowOperations } from "../runtime/workspace-operations";
-import type { LinkRetryStatus } from "../references/link-retry-proof";
+import { createRetryRebases, type LinkRetryStatus } from "../references/link-retry-proof";
+import {
+  checkRetryDestinations,
+  type LinkRetryValidation,
+} from "../references/link-retry-settlement";
 import { createLinkWriteAdmission } from "../references/link-write-admission";
 
 /** 链接修复计划用到的索引 store 最小接口（真实 store 与测试 fake 都满足）。 */
@@ -254,6 +258,7 @@ interface LinkUpdateConnection {
 
 /** 会话内撤销栈：一次「应用」= 一笔，换工作区或断开连接时清空。 */
 let journal = createLinkUpdateJournal();
+const retryRebases = createRetryRebases();
 /** 应用进行中：避免重复点击把同一份计划写两遍。 */
 let applying = false;
 let workspaceLifetime = new AbortController();
@@ -832,6 +837,12 @@ async function applyPendingPlan(
   applying = true;
   const signal = workspaceLifetime.signal;
   const root = normalizePathOrNull(active.getWorkspaceRoot());
+  const session = getWorkspaceSession();
+  const isWorkspaceCurrent = () =>
+    !signal.aborted &&
+    connection === active &&
+    session === getWorkspaceSession() &&
+    root === normalizePathOrNull(active.getWorkspaceRoot());
   const included = new Set(queue.filter((entry) => entry.plan !== null));
   const requestJournal = journal;
   const selected = selectedEditIds ? new Set(selectedEditIds) : null;
@@ -842,32 +853,41 @@ async function applyPendingPlan(
   );
   const requestOpenDocument = active.ports.getOpenDocument();
   const unavailable = new Map<string, LinkRetryStatus>();
+  let retryCanceled = false;
+  const unsubscribe =
+    reviewingLocked &&
+    useLinkUpdateStore.subscribe((state, previous) => {
+      if (!state.reviewingLocked || (previous.dialogOpen && !state.dialogOpen))
+        retryCanceled = true;
+    });
+  const retry: LinkRetryValidation | undefined = reviewingLocked
+    ? {
+        workspaceRoot: root ?? "",
+        subscribe: useLinkUpdateStore.subscribe,
+        isCurrent: (edit) =>
+          isWorkspaceCurrent() &&
+          !retryCanceled &&
+          useLinkUpdateStore.getState().lockedPlan?.edits.includes(edit) === true,
+        checkDestinations: (edits) =>
+          checkRetryDestinations(active.checkWorkspacePathsExist, root, edits),
+      }
+    : undefined;
   try {
     let plan = { ...merged, edits: chosen };
-    if (reviewingLocked && root) {
-      const paths = [
-        ...new Set(chosen.flatMap((edit) => (edit.retryUnresolved ? [] : [edit.newAbsolute]))),
-      ];
-      let existence: readonly boolean[] = [];
-      let couldCheck = true;
-      try {
-        existence = paths.length ? await active.checkWorkspacePathsExist(root, paths) : [];
-        couldCheck = existence.length === paths.length;
-      } catch {
-        couldCheck = false;
-      }
-      const existing = new Set(paths.filter((_, index) => existence[index]));
+    if (retry) {
+      const destinations = await retry.checkDestinations(chosen);
       for (const edit of chosen) {
         const id = linkUpdateEditKey(edit);
-        if (admission.forSource(edit.sourcePath)?.aborted) {
-          unavailable.set(id, "locked");
-        } else if (edit.retryUnresolved || !existing.has(edit.newAbsolute)) {
-          unavailable.set(id, couldCheck ? "unverified" : "temporary");
-        }
+        const status = admission.forSource(edit.sourcePath)?.aborted
+          ? "locked"
+          : retry.isCurrent(edit)
+            ? destinations.get(edit)
+            : "temporary";
+        if (status) unavailable.set(id, status);
       }
       plan = { ...plan, edits: chosen.filter((edit) => !unavailable.has(linkUpdateEditKey(edit))) };
     }
-    if (signal.aborted || root !== normalizePathOrNull(active.getWorkspaceRoot())) return null;
+    if (!isWorkspaceCurrent()) return null;
     const previousBatch = requestJournal.peek();
     const outcome = await applyLinkUpdatePlan({
       plan,
@@ -876,11 +896,12 @@ async function applyPendingPlan(
       signal,
       admission,
       requestOpenDocument,
-      ...(reviewingLocked ? { retryWorkspaceRoot: root ?? "" } : {}),
+      retainedEdits: lockedPlan?.edits ?? [],
+      ...(retry ? { retry } : {}),
     });
-    if (signal.aborted || root !== normalizePathOrNull(active.getWorkspaceRoot())) return null;
+    if (!isWorkspaceCurrent()) return null;
 
-    if (outcome.failure) {
+    if (outcome.failure && !retry) {
       useLinkUpdateStore.setState({ canUndo: requestJournal.peek() !== null });
       console.debug(`[link-update] 应用失败：${outcome.failure.path}（${outcome.failure.code}）`);
       useToastStore
@@ -902,60 +923,104 @@ async function applyPendingPlan(
       console.debug("[link-update] 没有匹配到任何勾选项，保留队列");
       return null;
     }
+    // The caller's await is over. Consume compliance and update the live plan in
+    // this synchronous segment, using the exact rows the user selected.
     const retryStatuses = new Map(outcome.retryStatuses);
+    const compliance = outcome.settleCompliance?.();
+    for (const [id, status] of compliance ?? []) retryStatuses.set(id, status);
     for (const [id, status] of unavailable) retryStatuses.set(id, status);
     for (const id of outcome.lockedEditIds ?? []) retryStatuses.set(id, "locked");
-    const retainedEdits = merged.edits.filter((edit) => {
-      const id = linkUpdateEditKey(edit);
-      return reviewingLocked
-        ? !outcome.appliedEditIds?.has(id) && retryStatuses.get(id) !== "compliant"
-        : outcome.lockedEditIds?.has(id);
-    });
+    const current = useLinkUpdateStore.getState();
+    const currentLockedPlan = current.lockedPlan;
+    const requested = new Set(chosen);
+    const requestedKeys = new Set(chosen.map(linkUpdateEditKey));
+    const consumed = new Set<string>();
+    let alreadyCompliant = 0;
+    const retainedEdits = (retry ? (currentLockedPlan?.edits ?? []) : merged.edits)
+      .filter((edit) => {
+        const id = linkUpdateEditKey(edit);
+        if (!retry) return outcome.lockedEditIds?.has(id);
+        if (!requested.has(edit)) {
+          if (requestedKeys.has(id)) retryStatuses.delete(id);
+          return true;
+        }
+        const compliant = retryStatuses.get(id) === "compliant";
+        if (compliant) alreadyCompliant++;
+        if (!compliant && !outcome.appliedEditIds?.has(id)) return true;
+        consumed.add(id);
+        return false;
+      })
+      .map((edit) => outcome.advancedEdits?.get(edit) ?? edit);
     const retained = retainedEdits.length
       ? {
-          ...merged,
+          ...(retry ? (currentLockedPlan ?? merged) : merged),
           edits: retainedEdits,
           documentCount: new Set(retainedEdits.map(({ sourcePath }) => sourcePath)).size,
         }
       : null;
     const nextBatch = journal.peek();
+    if (nextBatch && nextBatch !== previousBatch && outcome.advancedEdits)
+      retryRebases.remember(nextBatch, outcome.advancedEdits);
+    const nextLockedPlan = retry
+      ? retained
+      : mergePlans([
+          ...(currentLockedPlan
+            ? [
+                {
+                  ...currentLockedPlan,
+                  edits: currentLockedPlan.edits.map(
+                    (edit) => outcome.advancedEdits?.get(edit) ?? edit,
+                  ),
+                },
+              ]
+            : []),
+          ...(retained ? [retained] : []),
+        ]);
     useLinkUpdateStore.setState({
       canUndo: nextBatch !== null,
       retryStatuses: new Map(
-        retainedEdits.flatMap((edit) => {
+        (nextLockedPlan?.edits ?? []).flatMap((edit) => {
           const id = linkUpdateEditKey(edit);
-          const status =
-            retryStatuses.get(id) ?? useLinkUpdateStore.getState().retryStatuses.get(id);
+          const status = retryStatuses.get(id) ?? current.retryStatuses.get(id);
           return status ? [[id, status] as const] : [];
         }),
       ),
-      lockedPlan: reviewingLocked
-        ? retained
-        : mergePlans([...(lockedPlan ? [lockedPlan] : []), ...(retained ? [retained] : [])]),
+      lockedPlan: nextLockedPlan,
     });
     if (!reviewingLocked) resetAppliedQueue(included);
     const unresolved = reviewingLocked
       ? chosen.filter(
           (edit) =>
-            !outcome.appliedEditIds?.has(linkUpdateEditKey(edit)) &&
-            retryStatuses.get(linkUpdateEditKey(edit)) !== "compliant" &&
+            !consumed.has(linkUpdateEditKey(edit)) &&
             retryStatuses.get(linkUpdateEditKey(edit)) !== "locked",
         ).length
       : 0;
-    const preflightLocked = chosen.filter(
-      (edit) => unavailable.get(linkUpdateEditKey(edit)) === "locked",
-    );
-    const stats = preflightLocked.length
+    const retryLocked = retry
+      ? chosen.filter((edit) => retryStatuses.get(linkUpdateEditKey(edit)) === "locked")
+      : [];
+    const stats = retry
       ? {
           ...outcome.stats,
-          lockedEdits: (outcome.stats.lockedEdits ?? 0) + preflightLocked.length,
-          lockedDocuments: new Set(
-            chosen
-              .filter((edit) => retryStatuses.get(linkUpdateEditKey(edit)) === "locked")
-              .map(({ sourcePath }) => sourcePath),
-          ).size,
+          ...(alreadyCompliant ? { alreadyCompliant } : {}),
+          ...(retryLocked.length
+            ? {
+                lockedEdits: retryLocked.length,
+                lockedDocuments: new Set(retryLocked.map(({ sourcePath }) => sourcePath)).size,
+              }
+            : {}),
         }
       : outcome.stats;
+    if (outcome.failure) {
+      useToastStore
+        .getState()
+        .showToast(
+          t("toasts.saveFailed", { error: `${outcome.failure.path}: ${outcome.failure.code}` }),
+          nextBatch && nextBatch !== previousBatch
+            ? { label: t("linksRepair.undo"), run: () => void undoLastRepair(nextBatch) }
+            : undefined,
+        );
+      return stats;
+    }
     showAppliedToast(stats, nextBatch !== previousBatch ? nextBatch : null, unresolved);
     return stats;
   } catch (error) {
@@ -968,6 +1033,7 @@ async function applyPendingPlan(
     }
     return null;
   } finally {
+    if (unsubscribe) unsubscribe();
     admission.release();
     releaseSettlement();
     applying = false;
@@ -1059,7 +1125,10 @@ async function undoLastRepair(expected = journal.peek()): Promise<LinkUpdateUndo
     const result = await journal.undoLast(operationPorts(active, root, signal), signal);
     if (!result || signal.aborted) return null;
     const remaining = journal.peek();
-    useLinkUpdateStore.setState({ canUndo: remaining !== null });
+    useLinkUpdateStore.setState(({ lockedPlan }) => ({
+      canUndo: remaining !== null,
+      lockedPlan: retryRebases.restore(expected, lockedPlan, result.restored),
+    }));
 
     if (result.locked?.length || result.conflicts.length > 0 || result.failed.length > 0) {
       const blocked = result.temporarilyBlocked?.length ?? 0;
