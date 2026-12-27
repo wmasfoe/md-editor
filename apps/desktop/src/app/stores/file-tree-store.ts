@@ -7,10 +7,18 @@ import type {
 } from "@md-editor/file-system";
 import type { TreeItemKind } from "../../types";
 import { dirname, isSameOrChildPath } from "@md-editor/file-system";
+import { formatActionError } from "@md-editor/app-ui";
+import { t } from "@md-editor/i18n";
 import {
+  findFileTreeNode,
   resolveOpenAssetMutation,
   resolveOpenDocumentMutation,
 } from "../files/file-tree-mutations";
+import type {
+  FileTreeActionResult,
+  FileTreeWorkspace,
+  RenameResultItemRequest,
+} from "../files/file-tree-action-results";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "../controller/recent-files-store";
 import { useConfirmationStore } from "./confirmation-store";
@@ -51,12 +59,14 @@ export interface FileTreeStore {
     parentPath: string,
     kind: TreeItemKind,
     name: string,
-  ) => Promise<void>;
+    workspace?: FileTreeWorkspace,
+  ) => Promise<FileTreeActionResult>;
   renameTreeItem: (
     fileService: RuntimeFileService,
     node: MarkdownFileTreeNode,
     name: string,
-  ) => Promise<void>;
+    workspace?: FileTreeWorkspace,
+  ) => Promise<FileTreeActionResult>;
   /**
    * 把文件/文件夹移到另一个目录（拖拽入口）。
    *
@@ -67,7 +77,119 @@ export interface FileTreeStore {
     node: MarkdownFileTreeNode,
     parentPath: string,
   ) => Promise<void>;
-  deleteTreeItem: (fileService: RuntimeFileService, node: MarkdownFileTreeNode) => Promise<void>;
+  deleteTreeItem: (
+    fileService: RuntimeFileService,
+    node: MarkdownFileTreeNode,
+    workspace?: FileTreeWorkspace,
+  ) => Promise<FileTreeActionResult<string | null>>;
+}
+
+export function getFileTreeWorkspace(
+  state: Pick<FileTreeStore, "folder"> & {
+    readonly workspaceSession?: number;
+  } = useFileTreeStore.getState(),
+): FileTreeWorkspace {
+  // A2 supplies the authoritative counter. A3 can run independently with root identity
+  // until the stores are integrated, without introducing another counter.
+  return {
+    rootPath: state.folder?.rootPath ?? null,
+    workspaceSession: state.workspaceSession ?? 0,
+  };
+}
+
+export function isCurrentFileTreeWorkspace(workspace: FileTreeWorkspace): boolean {
+  const current = getFileTreeWorkspace();
+  return (
+    current.workspaceSession === workspace.workspaceSession &&
+    current.rootPath === workspace.rootPath
+  );
+}
+
+export function getCurrentFileTreeMember(
+  workspace: FileTreeWorkspace,
+  path: string,
+): MarkdownFileTreeNode | null {
+  const { folder } = useFileTreeStore.getState();
+  return folder && isCurrentFileTreeWorkspace(workspace)
+    ? findFileTreeNode(folder.tree, path)
+    : null;
+}
+
+/** The host binds fileService once and injects the resulting RenameResultItem into the view. */
+export function renameResultItem(
+  fileService: RuntimeFileService,
+  { workspaceSession, sourcePath, newName }: RenameResultItemRequest,
+): Promise<FileTreeActionResult> {
+  const workspace = getFileTreeWorkspace();
+  const member =
+    workspace.workspaceSession === workspaceSession
+      ? getCurrentFileTreeMember(workspace, sourcePath)
+      : null;
+  if (!member) return Promise.resolve({ kind: "stale", workspaceSession });
+  return useFileTreeStore.getState().renameTreeItem(fileService, member, newName, workspace);
+}
+
+type WriteFailureKey =
+  "fileTree.errors.createFailed" | "fileTree.errors.renameFailed" | "fileTree.errors.deleteFailed";
+
+let treeWritePending = false;
+
+async function runTreeWrite<Path extends string | null>({
+  workspace,
+  label,
+  failureKey,
+  perform,
+  memberIsCurrent,
+  affectedPath,
+  previousPath,
+  afterApply,
+}: {
+  workspace: FileTreeWorkspace;
+  label: string;
+  failureKey: WriteFailureKey;
+  perform: () => Promise<FileTreeMutationResult>;
+  memberIsCurrent: () => boolean;
+  affectedPath: (result: FileTreeMutationResult) => Path;
+  previousPath?: string;
+  afterApply?: (path: Path) => void;
+}): Promise<FileTreeActionResult<Path>> {
+  const { workspaceSession } = workspace;
+  const actions = useFileActionStore.getState();
+  if (treeWritePending || actions.pendingAction) return { kind: "busy", workspaceSession };
+  if (!isCurrentFileTreeWorkspace(workspace)) return { kind: "stale", workspaceSession };
+
+  let receipt: FileTreeActionResult<Path> = { kind: "stale", workspaceSession };
+  treeWritePending = true;
+  try {
+    await actions.runFileAction(label, async () => {
+      if (!memberIsCurrent()) return;
+      let result: FileTreeMutationResult;
+      try {
+        result = await perform();
+        if (!isCurrentFileTreeWorkspace(workspace)) return;
+        receipt = { kind: "applied", workspaceSession, affectedPath: affectedPath(result) };
+      } catch (error) {
+        if (!isCurrentFileTreeWorkspace(workspace)) return;
+        const message = t(failureKey, { error: formatActionError(error, t("common.error")) });
+        receipt = { kind: "failed", workspaceSession, message };
+        // The existing action runner shows the same message once.
+        throw new Error(message);
+      }
+
+      useFileTreeStore.setState({ folder: result.folder });
+      if (!isCurrentFileTreeWorkspace(workspace)) return;
+      applyFileTreeMutation(result, previousPath);
+      afterApply?.(receipt.affectedPath);
+    });
+    return receipt;
+  } finally {
+    treeWritePending = false;
+  }
+}
+
+function requireAffectedPath(result: FileTreeMutationResult): string {
+  if (!result.affectedPath) throw new Error(t("common.error"));
+  return result.affectedPath;
 }
 
 // 文件树变更可能影响当前打开文档与正在预览的资源；同步逻辑放在 store，
@@ -181,67 +303,72 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     // 不留一个指向空文件的预览面板。
     useDocumentUiStore.getState().closeAssetPreview();
   },
-  createTreeItem: async (fileService, parentPath, kind, name) => {
-    const folder = get().folder;
-    if (!folder) {
-      return;
-    }
+  createTreeItem: async (
+    fileService,
+    parentPath,
+    kind,
+    name,
+    workspace = getFileTreeWorkspace(),
+  ) => {
+    const { rootPath, workspaceSession } = workspace;
+    const hasParent = () => getCurrentFileTreeMember(workspace, parentPath)?.kind === "directory";
+    if (!rootPath || !hasParent()) return { kind: "stale", workspaceSession };
+    const trimmed = name.trim();
+    if (!trimmed) return { kind: "unchanged", workspaceSession };
 
-    await useFileActionStore
-      .getState()
-      .runFileAction(kind === "markdown" ? "正在新建文件" : "正在新建文件夹", async () => {
-        const result = await fileService.createTreeItem({
-          rootPath: folder.rootPath,
-          parentPath,
-          name,
-          kind,
-        });
-        set({ folder: result.folder });
-        applyFileTreeMutation(result);
-      });
+    return runTreeWrite({
+      workspace,
+      label: kind === "markdown" ? "正在新建文件" : "正在新建文件夹",
+      failureKey: "fileTree.errors.createFailed",
+      memberIsCurrent: hasParent,
+      perform: () => fileService.createTreeItem({ rootPath, parentPath, name: trimmed, kind }),
+      affectedPath: requireAffectedPath,
+    });
   },
-  renameTreeItem: async (fileService, node, name) => {
-    const folder = get().folder;
-    if (!folder || name === node.name) {
-      return;
+  renameTreeItem: async (fileService, node, name, workspace = getFileTreeWorkspace()) => {
+    const { rootPath, workspaceSession } = workspace;
+    const member = getCurrentFileTreeMember(workspace, node.path);
+    const hasMember = () => getCurrentFileTreeMember(workspace, node.path)?.kind === node.kind;
+    if (!rootPath || !member || member.kind !== node.kind || member.path === rootPath) {
+      return { kind: "stale", workspaceSession };
     }
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === member.name) return { kind: "unchanged", workspaceSession };
 
-    // 链接修复的 baseline 必须在 `set({folder})` **之前**取样：
-    // 树变化会立即让引用索引前进一轮扫描代次，事后再取样会把本轮算进基线。
+    // Capture the link-index generation before the successful tree update starts a rescan.
     const baselineScanGeneration = captureScanGeneration();
-
-    await useFileActionStore.getState().runFileAction("正在重命名", async () => {
-      const result = await fileService.renameTreeItem({
-        rootPath: folder.rootPath,
-        path: node.path,
-        name,
-      });
-      set({ folder: result.folder });
-      applyFileTreeMutation(result, node.path);
-      if (result.affectedPath) {
-        // 文件已经就位：链接影响评估是事后提醒，fire-and-forget，不阻塞重命名。
+    return runTreeWrite({
+      workspace,
+      label: "正在重命名",
+      failureKey: "fileTree.errors.renameFailed",
+      memberIsCurrent: hasMember,
+      perform: () => fileService.renameTreeItem({ rootPath, path: member.path, name: trimmed }),
+      affectedPath: requireAffectedPath,
+      previousPath: member.path,
+      afterApply: (affectedPath) => {
+        if (affectedPath === member.path) return;
         scheduleLinkUpdateAfterPathChange({
           baselineScanGeneration,
           mapping: {
-            kind: node.kind === "directory" ? "folder" : "file",
-            from: node.path,
-            to: result.affectedPath,
+            kind: member.kind === "directory" ? "folder" : "file",
+            from: member.path,
+            to: affectedPath,
           },
-          workspaceRoot: folder.rootPath,
+          workspaceRoot: rootPath,
         });
-        // 风格学习的样本与排除列表按相对路径记录，重命名后同步，失败不影响重命名本身。
-        // 只在本次会话加载过风格学习数据（即已开启）时同步，从未开启时不写入任何文件。
         if (useStyleLearningStore.getState().profile) {
-          void syncStyleLearningRenameForTree(folder.rootPath, node.path, result.affectedPath);
+          void syncStyleLearningRenameForTree(rootPath, member.path, affectedPath);
         }
-        // 最近文件只是便利记录：失败不回滚已经完成的重命名，也不影响链接计划。
-        await recentFilesStore
-          .move(node.path, {
-            path: result.affectedPath,
-            name: result.affectedPath.split("/").pop() || name,
-          })
+        // Convenience history has no bearing on the completed disk operation.
+        void Promise.resolve()
+          .then(() =>
+            recentFilesStore.move(member.path, {
+              path: affectedPath,
+              name: affectedPath.split("/").pop() || trimmed,
+            }),
+          )
           .catch(() => undefined);
-      }
+      },
     });
   },
   moveTreeItem: async (fileService, node, parentPath) => {
@@ -288,30 +415,35 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       useFileActionStore.getState().showFileActionError(error);
     }
   },
-  deleteTreeItem: async (fileService, node) => {
-    const folder = get().folder;
-    if (!folder) {
-      return;
+  deleteTreeItem: async (fileService, node, workspace = getFileTreeWorkspace()) => {
+    const { rootPath, workspaceSession } = workspace;
+    const member = getCurrentFileTreeMember(workspace, node.path);
+    const hasMember = () => getCurrentFileTreeMember(workspace, node.path)?.kind === node.kind;
+    if (!rootPath || !member || member.kind !== node.kind || member.path === rootPath) {
+      return { kind: "stale", workspaceSession };
     }
-
-    const choice = await useConfirmationStore.getState().requestConfirmation({
-      title: `删除“${node.name}”？`,
+    const confirmation = useConfirmationStore.getState();
+    if (confirmation.hasPendingConfirmation() || treeWritePending) {
+      return { kind: "busy", workspaceSession };
+    }
+    const choice = await confirmation.requestConfirmation({
+      title: `删除“${member.name}”？`,
       description:
-        node.kind === "directory" ? "该文件夹及其中的内容将被永久删除。" : "该文件将被永久删除。",
+        member.kind === "directory" ? "该文件夹及其中的内容将被永久删除。" : "该文件将被永久删除。",
       confirmLabel: "删除",
       destructive: true,
     });
-    if (choice !== "confirm") {
-      return;
-    }
+    if (!hasMember()) return { kind: "stale", workspaceSession };
+    if (choice !== "confirm") return { kind: "cancelled", workspaceSession };
 
-    await useFileActionStore.getState().runFileAction("正在删除", async () => {
-      const result = await fileService.deleteTreeItem({
-        rootPath: folder.rootPath,
-        path: node.path,
-      });
-      set({ folder: result.folder });
-      applyFileTreeMutation(result, node.path);
+    return runTreeWrite({
+      workspace,
+      label: "正在删除",
+      failureKey: "fileTree.errors.deleteFailed",
+      memberIsCurrent: hasMember,
+      perform: () => fileService.deleteTreeItem({ rootPath, path: member.path }),
+      previousPath: member.path,
+      affectedPath: (result) => result.affectedPath,
     });
   },
 }));

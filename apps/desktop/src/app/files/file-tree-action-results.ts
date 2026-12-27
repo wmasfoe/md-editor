@@ -12,6 +12,11 @@ export interface RenameResultItemRequest {
   readonly newName: string;
 }
 
+export interface FileTreeWorkspace {
+  readonly rootPath: string | null;
+  readonly workspaceSession: number;
+}
+
 /**
  * Desktop-only rename port for result views. The action owns failure feedback.
  * The initiating view owns the input and decides whether it can move focus.

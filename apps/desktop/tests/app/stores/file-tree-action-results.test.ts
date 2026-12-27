@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  FileTreeMutationResult,
+  MarkdownFolder,
+  RuntimeFileService,
+} from "@md-editor/file-system";
+import {
+  getFileTreeWorkspace,
+  renameResultItem,
+  useFileTreeStore,
+} from "../../../src/app/stores/file-tree-store";
+import { useConfirmationStore } from "../../../src/app/stores/confirmation-store";
+import { useToastStore } from "../../../src/app/stores/toast-store";
+import { recentFilesStore } from "../../../src/app/controller/recent-files-store";
+
+vi.mock("../../../src/app/stores/link-update-store", () => ({
+  captureScanGeneration: () => 0,
+  scheduleLinkUpdateAfterPathChange: vi.fn(),
+}));
+
+const source = { kind: "markdown", name: "old.md", path: "/docs/old.md" } as const;
+const conflict = { kind: "markdown", name: "other.md", path: "/docs/other.md" } as const;
+const folder: MarkdownFolder = {
+  rootPath: "/docs",
+  rootName: "docs",
+  tree: { kind: "directory", name: "docs", path: "/docs", children: [source, conflict] },
+};
+
+const workspaceSession = 7;
+const request = { workspaceSession, sourcePath: source.path, newName: "normalized" };
+const actual = { kind: "markdown", name: "normalized.md", path: "/docs/normalized.md" } as const;
+const renamed: FileTreeMutationResult = {
+  folder: { ...folder, tree: { ...folder.tree, children: [actual, conflict] } },
+  affectedPath: actual.path,
+};
+
+function service(overrides: Partial<RuntimeFileService>): RuntimeFileService {
+  return overrides as RuntimeFileService;
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  useFileTreeStore.setState((state) => ({ ...state, folder, workspaceSession }));
+  useToastStore.getState().showToast(null);
+});
+
+describe("desktop tree action receipts", () => {
+  it("reports the service path even when recent files cannot be updated", async () => {
+    vi.spyOn(recentFilesStore, "move").mockRejectedValue(new Error("recent files unavailable"));
+    const renameTreeItem = vi.fn(async () => renamed);
+
+    await expect(renameResultItem(service({ renameTreeItem }), request)).resolves.toEqual({
+      kind: "applied",
+      workspaceSession,
+      affectedPath: actual.path,
+    });
+    expect(renameTreeItem).toHaveBeenCalledTimes(1);
+    expect(renameTreeItem).toHaveBeenCalledWith({
+      rootPath: folder.rootPath,
+      path: source.path,
+      name: request.newName,
+    });
+    expect(useFileTreeStore.getState().folder).toBe(renamed.folder);
+    expect(useToastStore.getState().toast).toBeNull();
+  });
+
+  it("reports conflict once even when a row already exists at the requested path", async () => {
+    const renameTreeItem = vi.fn(async () => {
+      throw new Error("name conflict");
+    });
+    const notices: string[] = [];
+    const unsubscribe = useToastStore.subscribe(({ toast }) => {
+      if (toast) notices.push(toast.message);
+    });
+    try {
+      const result = await renameResultItem(service({ renameTreeItem }), {
+        ...request,
+        newName: conflict.name,
+      });
+      expect(result).toMatchObject({ kind: "failed", workspaceSession });
+      expect(notices).toEqual(result.kind === "failed" ? [result.message] : []);
+      expect(useFileTreeStore.getState().folder).toBe(folder);
+      expect(renameTreeItem).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("rejects stale and unchanged requests before writing and keeps in-flight results out of a reopened root", async () => {
+    const gate = Promise.withResolvers<FileTreeMutationResult>();
+    const renameTreeItem = vi.fn(() => gate.promise);
+    const files = service({ renameTreeItem });
+    await expect(renameResultItem(files, { ...request, workspaceSession: 6 })).resolves.toEqual({
+      kind: "stale",
+      workspaceSession: 6,
+    });
+    await expect(renameResultItem(files, { ...request, newName: source.name })).resolves.toEqual({
+      kind: "unchanged",
+      workspaceSession,
+    });
+    expect(renameTreeItem).not.toHaveBeenCalled();
+
+    const pending = renameResultItem(files, request);
+    await expect(renameResultItem(files, request)).resolves.toEqual({
+      kind: "busy",
+      workspaceSession,
+    });
+    useFileTreeStore.setState((state) => ({ ...state, workspaceSession: workspaceSession + 1 }));
+    gate.resolve(renamed);
+    await expect(pending).resolves.toEqual({ kind: "stale", workspaceSession });
+    expect(renameTreeItem).toHaveBeenCalledTimes(1);
+    expect(useFileTreeStore.getState().folder).toBe(folder);
+  });
+
+  it("checks the original member again after confirmation, before any delete", async () => {
+    const files = service({ deleteTreeItem: vi.fn() });
+    const pending = useFileTreeStore
+      .getState()
+      .deleteTreeItem(files, source, getFileTreeWorkspace());
+    useFileTreeStore.setState({ folder: renamed.folder });
+    useConfirmationStore.getState().resolveConfirmation("confirm");
+    await expect(pending).resolves.toEqual({ kind: "stale", workspaceSession });
+    expect(files.deleteTreeItem).not.toHaveBeenCalled();
+  });
+});

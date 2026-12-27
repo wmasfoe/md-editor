@@ -6,9 +6,9 @@
  */
 import { describe, expect, it } from "vitest";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
+import { findFileTreeNode } from "../../src/app/files/file-tree-mutations";
 import {
   collectVisibleFileTreeRows,
-  findFileTreeNode,
   resolveFileTreeFocusFallback,
   resolveFileTreeNavigation,
   resolveFileTreeRowKey,

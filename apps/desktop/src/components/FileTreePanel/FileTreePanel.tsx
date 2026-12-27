@@ -12,7 +12,7 @@ import {
   type MarkdownFileTreeNode,
   type RuntimeFileService,
 } from "@md-editor/file-system";
-import { findFirstMarkdownPath } from "../../app/files/file-tree-mutations";
+import { findFileTreeNode, findFirstMarkdownPath } from "../../app/files/file-tree-mutations";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { cx } from "../../lib/cx";
 import { getOperatingSystem, isComposingKeyboardEvent } from "../../lib/keyboard";
@@ -32,7 +32,6 @@ import { normalizeSearchQuery, collectSearchResults } from "./utils";
 import type { FileTreeDropRejection } from "./file-tree-drag";
 import {
   collectVisibleFileTreeRows,
-  findFileTreeNode,
   isUnmodifiedEditingDefault,
   resolveFileTreeNavigation,
   resolveFileTreeRowKey,

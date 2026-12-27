@@ -255,23 +255,6 @@ export function resolveInitialFileTreeTabPath(
   return rows[0]?.path ?? null;
 }
 
-/** 在树中按路径查找节点（含已折叠分支）；找不到返回 null。 */
-export function findFileTreeNode(
-  root: MarkdownFileTreeNode,
-  path: string,
-): MarkdownFileTreeNode | null {
-  if (root.path === path) {
-    return root;
-  }
-  for (const child of root.children ?? []) {
-    const found = findFileTreeNode(child, path);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
 export interface FileTreeFocusFallbackInput {
   readonly rows: readonly VisibleFileTreeRow[];
   readonly previousRows: readonly VisibleFileTreeRow[];
