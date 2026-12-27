@@ -9,7 +9,12 @@ export const FILE_TREE_TOP_MARGIN_PX = 4;
 export type FileTreeFocusLease = ReturnType<typeof captureSidebarFocusOwner>;
 
 export type FileTreeFocusRequest = (
-  | { readonly kind: "rows"; readonly candidates: readonly string[]; readonly exact?: boolean }
+  | {
+      readonly kind: "rows";
+      readonly candidates: readonly string[];
+      readonly exact?: boolean;
+      readonly showRevealFocus?: boolean;
+    }
   | { readonly kind: "new-file-button" }
 ) & {
   readonly lease?: FileTreeFocusLease;
@@ -68,6 +73,24 @@ export function useFileTreeFocus({
   const rowOwner = useRef<FileTreeFocusLease | null>(null);
   const frame = useRef<number | null>(null);
   const committedWorkspace = useRef(workspaceKey);
+  const revealedFocus = useRef<{ path: string; clear: () => void } | null>(null);
+
+  const showRevealFocus = useCallback((path: string) => {
+    const element = rowElements.current.get(path);
+    if (!element || element !== document.activeElement) return;
+    revealedFocus.current?.clear();
+    const clear = () => {
+      element.removeAttribute("data-file-tree-reveal-focus");
+      element.removeEventListener("blur", clear);
+      element.removeEventListener("pointerdown", clear);
+      revealedFocus.current = null;
+    };
+    // Explicit location gets a visible handoff even when initiated with the mouse.
+    element.setAttribute("data-file-tree-reveal-focus", "");
+    element.addEventListener("blur", clear);
+    element.addEventListener("pointerdown", clear);
+    revealedFocus.current = { path, clear };
+  }, []);
 
   const updateTabStop = useCallback((path: string | null) => {
     const before = tabStop.current;
@@ -144,6 +167,10 @@ export function useFileTreeFocus({
     previousRows.current = visibleRows;
     const sameWorkspace = previousWorkspace.current === workspaceKey;
     previousWorkspace.current = workspaceKey;
+    const revealed = revealedFocus.current;
+    if (revealed && (!sameWorkspace || !treeVisible || !indexByPath.has(revealed.path))) {
+      revealed.clear();
+    }
     const remembered = memory.current?.workspaceKey === workspaceKey ? memory.current.path : null;
     const focusedRow = rowElements.current.get(remembered ?? "");
     const treeOwnsFocus =
@@ -158,7 +185,7 @@ export function useFileTreeFocus({
     }
 
     let completedPath: string | null = null;
-    if (currentRequest?.lease.ownsFocus()) {
+    if (sameWorkspace && currentRequest?.lease.ownsFocus()) {
       if (currentRequest.kind === "new-file-button") {
         const button = newFileButtonRef.current;
         if (button) {
@@ -179,7 +206,10 @@ export function useFileTreeFocus({
                 lostPath: remembered,
                 activeFilePath,
               }));
-        if (candidate && moveFocusTo(candidate)) completedPath = candidate;
+        if (candidate && moveFocusTo(candidate)) {
+          completedPath = candidate;
+          if (currentRequest.showRevealFocus) showRevealFocus(candidate);
+        }
       }
     }
 
@@ -215,6 +245,7 @@ export function useFileTreeFocus({
     indexByPath,
     memory,
     moveFocusTo,
+    showRevealFocus,
     treeVisible,
     updateTabStop,
     visibleRows,
@@ -225,6 +256,7 @@ export function useFileTreeFocus({
     () => () => {
       if (frame.current !== null) window.cancelAnimationFrame(frame.current);
       rowOwner.current?.release();
+      revealedFocus.current?.clear();
       request.current?.lease.release();
       request.current?.onSettled?.(null);
     },

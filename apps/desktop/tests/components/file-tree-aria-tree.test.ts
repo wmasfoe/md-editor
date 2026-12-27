@@ -8,7 +8,7 @@
  * - data-file-tree-node 落在实际行命中区，子行点击/右键/焦点不误触父项；
  * - 鼠标点击把焦点落到 treeitem（供“鼠标换行后 Tab”沿用）。
  */
-import { act, createElement, useRef } from "react";
+import { Fragment, act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
@@ -55,6 +55,8 @@ let root: Root;
 
 interface HarnessProps {
   readonly activeFilePath?: string | null;
+  readonly workspaceKey?: string;
+  readonly revealPath?: string;
   readonly editing?: FileTreeNodeViewProps["editing"];
   readonly onOpenFile?: (path: string) => void;
   readonly onToggleCollapsed?: (path: string) => void;
@@ -74,7 +76,7 @@ function TreeHarness(props: HarnessProps) {
   const focus = useFileTreeFocus({
     visibleRows,
     indexByPath,
-    workspaceKey: ROOT,
+    workspaceKey: props.workspaceKey ?? ROOT,
     activeFilePath,
     treeVisible: true,
     editingActive: editing !== null,
@@ -82,28 +84,43 @@ function TreeHarness(props: HarnessProps) {
     memory,
   });
   return createElement(
-    "div",
-    { role: "tree", ref: focus.containerRef },
-    createElement(FileTreeNodeView, {
-      node: tree,
-      activeFilePath,
-      collapsedPaths,
-      editing,
-      dragState: null,
-      reserveRootActionSpace: true,
-      onToggleCollapsed: props.onToggleCollapsed ?? vi.fn(),
-      onOpenFile: props.onOpenFile ?? vi.fn(),
-      onOpenAsset: vi.fn(),
-      onOpenContextMenu: props.onOpenContextMenu ?? vi.fn(),
-      onCommitEdit: vi.fn(),
-      onCancelEdit: vi.fn(),
-      registerRow: focus.registerRow,
-      onRowFocus: (path) => {
-        focus.registerFocus(path);
-        props.onRowFocus?.(path);
-      },
-      onRowKeyDown: props.onRowKeyDown ?? vi.fn(),
-    }),
+    Fragment,
+    null,
+    props.revealPath &&
+      createElement("button", {
+        id: "reveal",
+        onClick: () =>
+          focus.requestFocus({
+            kind: "rows",
+            candidates: [props.revealPath!],
+            exact: true,
+            showRevealFocus: true,
+          }),
+      }),
+    createElement(
+      "div",
+      { role: "tree", ref: focus.containerRef },
+      createElement(FileTreeNodeView, {
+        node: tree,
+        activeFilePath,
+        collapsedPaths,
+        editing,
+        dragState: null,
+        reserveRootActionSpace: true,
+        onToggleCollapsed: props.onToggleCollapsed ?? vi.fn(),
+        onOpenFile: props.onOpenFile ?? vi.fn(),
+        onOpenAsset: vi.fn(),
+        onOpenContextMenu: props.onOpenContextMenu ?? vi.fn(),
+        onCommitEdit: vi.fn(),
+        onCancelEdit: vi.fn(),
+        registerRow: focus.registerRow,
+        onRowFocus: (path) => {
+          focus.registerFocus(path);
+          props.onRowFocus?.(path);
+        },
+        onRowKeyDown: props.onRowKeyDown ?? vi.fn(),
+      }),
+    ),
   );
 }
 
@@ -135,6 +152,34 @@ afterEach(() => {
 });
 
 describe("single-select ARIA tree semantics", () => {
+  it("only decorates the explicit reveal target while it owns focus in the same workspace", () => {
+    const marker = "data-file-tree-reveal-focus";
+    renderHarness({ revealPath: NESTED });
+    const reveal = container.querySelector<HTMLButtonElement>("#reveal")!;
+    act(() => {
+      reveal.focus();
+      reveal.click();
+    });
+    expect(document.activeElement).toBe(treeItem(NESTED));
+    expect(treeItem(NESTED).hasAttribute(marker)).toBe(true);
+    expect(treeItem(NESTED).getAttribute("aria-selected")).toBe("false");
+    expect(treeItem(README).getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelectorAll(`[${marker}]`)).toHaveLength(1);
+
+    act(() => treeItem(README).focus());
+    expect(container.querySelectorAll(`[${marker}]`)).toHaveLength(0);
+    act(() => row(NESTED).click());
+    expect(container.querySelectorAll(`[${marker}]`)).toHaveLength(0);
+
+    act(() => {
+      reveal.focus();
+      reveal.click();
+    });
+    expect(treeItem(NESTED).hasAttribute(marker)).toBe(true);
+    renderHarness({ revealPath: NESTED, workspaceKey: "reopened" });
+    expect(container.querySelectorAll(`[${marker}]`)).toHaveLength(0);
+  });
+
   it("renders nested treeitems with groups, levels, own-name labels and expandable-only aria-expanded", () => {
     renderHarness();
 

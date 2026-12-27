@@ -49,6 +49,7 @@ export function useFileTreeRevealHandoff({
       kind: "rows",
       candidates: [pending.path],
       exact: true,
+      showRevealFocus: true,
       // The host owns the lease across both views and releases it when the promise settles.
       lease: { ownsFocus: pending.ownsFocus, release: () => {} },
       onSettled: (focused) =>

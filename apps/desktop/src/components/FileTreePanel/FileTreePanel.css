@@ -35,7 +35,8 @@
   outline: none;
 }
 
-.file-tree-treeitem:focus-visible > [data-file-tree-node] {
+.file-tree-treeitem:focus-visible > [data-file-tree-node],
+.file-tree-treeitem[data-file-tree-reveal-focus]:focus > [data-file-tree-node] {
   outline: 2px solid var(--theme-primary);
   outline-offset: -2px;
 }
