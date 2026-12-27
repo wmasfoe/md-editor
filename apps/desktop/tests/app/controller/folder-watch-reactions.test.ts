@@ -53,7 +53,7 @@ describe("folder watcher ownership", () => {
   it("revalidates a failed refresh even if the native missing event arrives later", async () => {
     const { reactions, ports } = fixture();
     ports.refreshFolder.mockRejectedValueOnce(new Error("root disappeared"));
-    reactions.onFolderChanged(owner);
+    reactions.refresh(owner);
     await vi.waitFor(() => expect(ports.inspectRoot).toHaveBeenCalledWith(owner));
     reactions.onFolderMissing(owner);
     expect(ports.clearFolder.mock.calls).toEqual([[1, expect.any(Function)]]);
@@ -62,14 +62,14 @@ describe("folder watcher ownership", () => {
   });
   it("reports a genuine refresh failure without losing the watch", async () => {
     const { reactions, ports } = fixture();
-    reactions.onFolderChanged(owner);
+    reactions.refresh(owner);
     await vi.waitFor(() => expect(ports.refreshFolder).toHaveBeenCalledTimes(1));
     expect(ports.notify).not.toHaveBeenCalled();
 
     ports.inspectRoot.mockResolvedValue("unknown");
     ports.refreshFolder.mockRejectedValue(new Error("fixture read failed"));
-    reactions.onFolderChanged(owner);
-    reactions.onFolderChanged(owner);
+    reactions.refresh(owner);
+    reactions.refresh(owner);
     await vi.waitFor(() => expect(ports.notify).toHaveBeenCalledWith("folder-refresh-failed"));
     expect(ports.stopWatching).not.toHaveBeenCalled();
     ports.inspectRoot.mockResolvedValue("missing");
@@ -85,16 +85,16 @@ describe("folder watcher ownership", () => {
     const { reactions, ports, switchTo } = fixture();
     const old = deferred();
     ports.refreshFolder.mockReturnValueOnce(old.promise);
-    reactions.onFolderChanged(owner);
+    reactions.refresh(owner);
     switchTo(next);
     reactions.onFolderMissing(owner);
-    reactions.onFolderChanged(owner);
+    reactions.refresh(owner);
     old.reject(new Error("obsolete"));
     await Promise.resolve();
     expect(ports.clearFolder).not.toHaveBeenCalled();
     expect(ports.stopWatching).not.toHaveBeenCalled();
     expect(ports.notify).not.toHaveBeenCalled();
-    reactions.onFolderChanged(next);
+    reactions.refresh(next);
     expect(ports.refreshFolder).toHaveBeenCalledTimes(2);
   });
 
@@ -102,7 +102,7 @@ describe("folder watcher ownership", () => {
     const { reactions, ports } = fixture();
     const old = deferred();
     ports.refreshFolder.mockReturnValueOnce(old.promise);
-    reactions.onFolderChanged(owner);
+    reactions.refresh(owner);
     reactions.dispose();
     reactions.onFolderMissing(owner);
     old.reject(new Error("obsolete"));
@@ -124,7 +124,7 @@ describe("folder watcher ownership", () => {
       );
       const rejection = deferred();
       ports.refreshFolder.mockReturnValueOnce(rejection.promise);
-      reactions.onFolderChanged(owner);
+      reactions.refresh(owner);
       if (missingFirst) reactions.onFolderMissing(owner);
       rejection.reject(new Error("root unavailable"));
       await vi.waitFor(() => expect(ports.inspectRoot).toHaveBeenCalledTimes(1));

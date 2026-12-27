@@ -50,7 +50,11 @@ export interface FileTreeStore {
     documentPath: string,
     commitNavigation?: CommitWorkspaceNavigation,
   ) => Promise<void>;
-  refreshOpenedFolder: (fileService: RuntimeFileService) => Promise<void>;
+  refreshOpenedFolder: (
+    fileService: RuntimeFileService,
+    stillOwned?: () => boolean,
+    onPublished?: () => void,
+  ) => Promise<void>;
   showOpenedFolder: (folder: MarkdownFolder) => void;
   /** 清空当前工作区（监听根目录已消失时调用）。 */
   clearFolder: (expectedSession?: number) => "cleared" | "busy" | "stale";
@@ -331,11 +335,12 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       endWorkspaceNavigation(intent);
     }
   },
-  refreshOpenedFolder: async (fileService) => {
+  refreshOpenedFolder: async (fileService, stillOwned = () => true, onPublished) => {
     const { folder, workspaceSession } = get();
-    if (!folder) return;
+    if (!folder || !stillOwned()) return;
     const request = ++latestRefresh;
     const current = () =>
+      stillOwned() &&
       get().workspaceSession === workspaceSession &&
       get().folder === folder &&
       request === latestRefresh;
@@ -346,7 +351,15 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         throw new Error("The refreshed workspace root changed.");
       committedRefresh += 1;
       set({ folder: refreshed });
-      folderWatchLifecycle.retry(refreshed.rootPath, workspaceSession);
+      if (
+        get().folder === refreshed &&
+        get().workspaceSession === workspaceSession &&
+        request === latestRefresh &&
+        stillOwned()
+      ) {
+        onPublished?.();
+        folderWatchLifecycle.retry(refreshed.rootPath, workspaceSession);
+      }
     } catch (error) {
       if (current()) throw error;
     }

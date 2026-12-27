@@ -6,7 +6,7 @@ export type FolderWatchNotice = "folder-missing" | "folder-refresh-failed";
 export interface FolderWatchPorts {
   owns(owner: FolderWatchOwner): boolean;
   refreshRevision(): number;
-  refreshFolder(): Promise<void>;
+  refreshFolder(owner: FolderWatchOwner, stillOwned: () => boolean): Promise<void>;
   deferMissing(workspaceSession: number, recheck: () => void): boolean;
   inspectRoot(owner: FolderWatchOwner): Promise<WorkspaceRootPresence>;
   clearFolder(workspaceSession: number, canClear: () => boolean): "cleared" | "busy" | "stale";
@@ -98,10 +98,12 @@ export function createFolderWatchReactions(ports: FolderWatchPorts) {
   }
 
   return {
-    onFolderChanged(owner: FolderWatchOwner) {
+    refresh(owner: FolderWatchOwner) {
       if (!owns(owner)) return;
       const revision = ports.refreshRevision();
-      void ports.refreshFolder().catch(() => checkRoot(owner, revision, true));
+      void ports
+        .refreshFolder(owner, () => owns(owner))
+        .catch(() => checkRoot(owner, revision, true));
     },
     onFolderMissing(owner: FolderWatchOwner) {
       checkRoot(owner, ports.refreshRevision(), false);

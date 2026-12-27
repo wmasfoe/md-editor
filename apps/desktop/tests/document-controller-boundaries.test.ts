@@ -35,18 +35,35 @@ const documentUiStoreSource = readFileSync(
 );
 
 describe("desktop document controller boundaries", () => {
-  it("routes open, recent, tree, folder, and linked Markdown through document replacement", () => {
-    expect(documentActionsSource).toContain("commitWorkspaceNavigation(");
-    expect(documentActionsSource).toContain("replaceDocument(loaded.document)");
-    expect(documentActionsSource).toContain(
-      'result.status === "applied" || result.status === "noop"',
-    );
-    expect(documentActionsSource).toContain("onOpenedSource?.(loaded.sourcePath");
-    expect(documentActionsSource).toContain("sourcePath: firstMarkdownPath");
-    expect(documentActionsSource).toContain("openWorkspaceDocumentAtPath(filePath)");
+  it("routes open, recent, tree, folder, and linked Markdown through guarded replacement", () => {
+    const part = (start: string, end: string) => {
+      const from = documentActionsSource.indexOf(start);
+      return documentActionsSource.slice(from, documentActionsSource.indexOf(end, from));
+    };
+    const open = part("const openDocument =", "const openRecentFile =");
+    expect(open).toContain("navigateWorkspace(");
+    expect(open).toContain("fileService.openDocument()");
+    const recent = part("const openRecentFile =", "const openRecentDocument =");
+    expect(recent).toContain("navigateWorkspace(");
+    expect(recent).toContain("fileService.openDocumentAtPath(filePath)");
+    expect(recent).toContain("sourcePath: filePath");
+    const folder = part("const openFolder =", "const openWorkspaceDocumentAtPath =");
+    expect(folder).toContain("navigateWorkspace(");
+    expect(folder).toContain("fileService.openDocumentAtPath(firstMarkdownPath)");
+    expect(folder).toContain("sourcePath: firstMarkdownPath");
+    const tree = part("const openDocumentFromTree =", "  return {");
+    expect(tree).toContain("openWorkspaceDocumentAtPath(filePath)");
     expect(desktopControllerSource).toContain(
       "openWorkspaceDocumentAtPath(linked.path, { intent })",
     );
+    const commit = part("const committed = commitNavigation", "if (committed)");
+    expect(commit).toMatch(
+      /commitNavigation\(\s*\(\) =>\s*canLand\(\) &&\s*commitWorkspaceNavigation\(/u,
+    );
+    expect(commit).toContain("if (!loaded.document) return startBlankDocument()");
+    expect(commit).toContain("replaceDocument(loaded.document)");
+    expect(commit).toContain('result.status === "applied" || result.status === "noop"');
+    expect(documentActionsSource).toContain("onOpenedSource?.(loaded.sourcePath");
     expect(documentActionsSource).toMatch(
       /if \(!document\) \{\s*return;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
     );

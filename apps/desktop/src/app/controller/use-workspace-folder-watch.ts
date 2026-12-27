@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
@@ -41,16 +41,22 @@ export function useWorkspaceFolderWatch(
   operations?: WorkspaceFolderOperations,
 ) {
   const { t } = useTranslation();
-  const whenIdle = operations?.whenIdle;
-  const guard = operations?.commitNavigation;
+  const latest = useRef({ operations, showToast, t });
+  latest.current = { operations, showToast, t };
   useEffect(() => {
     const reactions = createFolderWatchReactions({
       owns: folderWatchLifecycle.owns,
       refreshRevision: getWorkspaceRefreshRevision,
-      refreshFolder: () => useFileTreeStore.getState().refreshOpenedFolder(fileService),
+      refreshFolder: (owner, stillOwned) =>
+        useFileTreeStore
+          .getState()
+          .refreshOpenedFolder(fileService, stillOwned, () =>
+            folderWatchLifecycle.completeRecovery(owner),
+          ),
       deferMissing: deferWorkspaceMissing,
       inspectRoot: (owner) => inspectAuthorizedWorkspaceRoot(owner.rootPath),
       clearFolder: (workspaceSession, canClear) => {
+        const guard = latest.current.operations?.commitNavigation;
         const clear = () =>
           canClear() ? useFileTreeStore.getState().clearFolder(workspaceSession) : "stale";
         if (!guard) return clear();
@@ -61,23 +67,30 @@ export function useWorkspaceFolderWatch(
         });
         return outcome ?? (canClear() ? "busy" : "stale");
       },
-      whenIdle,
+      get whenIdle() {
+        return latest.current.operations?.whenIdle;
+      },
       rearm: folderWatchLifecycle.rearm,
       stopWatching: folderWatchLifecycle.stop,
       notify: (notice) => {
+        const { showToast, t } = latest.current;
         showToast(
           t(notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed"),
         );
       },
     });
-    const disposeChanged = listenToFolderChanged(reactions.onFolderChanged);
+    const disposeChanged = listenToFolderChanged(reactions.refresh);
     const disposeMissing = listenToFolderMissing(reactions.onFolderMissing);
+    const disposeRecovery = folderWatchLifecycle.subscribeToRecovery(reactions.refresh);
+    const pending = folderWatchLifecycle.pendingRecovery();
+    if (pending) reactions.refresh(pending);
     return () => {
       reactions.dispose();
+      disposeRecovery();
       disposeChanged?.();
       disposeMissing?.();
     };
-  }, [fileService, showToast, t, guard, whenIdle]);
+  }, [fileService]);
 
   return useCallback(
     (documentPath: string) => prepareWorkspaceImageRefresh(fileService, documentPath),

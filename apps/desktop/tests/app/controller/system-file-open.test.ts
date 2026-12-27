@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   listen: vi.fn(),
   openDocumentAtPath: vi.fn(),
+  openFolder: vi.fn(),
+  onOpenedSource: vi.fn(),
   enqueueSaveJob: vi.fn<(job: FileSaveJob) => Promise<SaveOutcome>>(),
   getRendererPorts: vi.fn(),
   confirmation: vi.fn(),
@@ -66,6 +68,7 @@ async function mount() {
     actions = useDocumentActionsController({
       fileService: {
         openDocumentAtPath: mocks.openDocumentAtPath,
+        openFolder: mocks.openFolder,
         refreshFolder: mocks.refreshFolder,
         enqueueSaveJob: mocks.enqueueSaveJob,
       } as unknown as RuntimeFileService,
@@ -74,6 +77,7 @@ async function mount() {
         await mocks.refreshFolder(path);
       },
       requestConfirmation: mocks.confirmation,
+      onOpenedSource: mocks.onOpenedSource,
       runFileAction: mocks.runFileAction,
       setHasActiveDocument: (value) => {
         hasActiveDocument = typeof value === "function" ? value(hasActiveDocument) : value;
@@ -117,6 +121,8 @@ beforeEach(() => {
     return vi.fn();
   });
   mocks.openDocumentAtPath.mockReset();
+  mocks.openFolder.mockReset();
+  mocks.onOpenedSource.mockReset();
   mocks.enqueueSaveJob.mockReset();
   mocks.getRendererPorts.mockReset().mockReturnValue({ status: "unavailable" });
   mocks.confirmation.mockReset().mockResolvedValue("secondary");
@@ -133,6 +139,56 @@ afterEach(() => {
 });
 
 describe("system file open integration", () => {
+  it("opens an empty folder as a blank untitled document", async () => {
+    runtime.document.replaceDocument(
+      { markdown: "old", savedMarkdown: "old", filePath: "/old.md" },
+      { kind: "command", commandId: "fixture.clean" },
+    );
+    const folder = await mocks.refreshFolder("/empty");
+    mocks.openFolder.mockResolvedValue(folder);
+    await mount();
+    await act(async () => actions.openFolder());
+    expect(runtime.document.getSnapshot()).toMatchObject({ filePath: null, markdown: "" });
+    expect(useFileTreeStore.getState().folder).toBe(folder);
+    expect(mocks.openDocumentAtPath).not.toHaveBeenCalled();
+    expect(mocks.onOpenedSource).not.toHaveBeenCalled();
+  });
+
+  it("records the first tree alias with the landed workspace session and canonical document", async () => {
+    const path = "/notes/alias.md";
+    const folder = {
+      rootPath: "/notes",
+      rootName: "notes",
+      tree: {
+        kind: "directory" as const,
+        path: "/notes",
+        name: "notes",
+        children: [{ kind: "markdown" as const, path, name: "alias.md" }],
+      },
+    };
+    const sessions: number[] = [];
+    mocks.onOpenedSource.mockImplementation(() => {
+      sessions.push(useFileTreeStore.getState().workspaceSession);
+    });
+    mocks.openFolder.mockResolvedValue(folder);
+    mocks.openDocumentAtPath.mockResolvedValue({
+      filePath: "/notes/canonical.md",
+      markdown: "# open",
+      version: "raw-v1",
+    });
+    await mount();
+    await act(async () => actions.openFolder());
+    const snapshot = runtime.document.getSnapshot();
+    expect(mocks.openDocumentAtPath).toHaveBeenCalledWith(path);
+    expect(snapshot.filePath).toBe("/notes/canonical.md");
+    expect(mocks.onOpenedSource).toHaveBeenCalledWith(
+      path,
+      snapshot.filePath,
+      snapshot.documentGeneration,
+    );
+    expect(sessions).toEqual([useFileTreeStore.getState().workspaceSession]);
+  });
+
   it("ignores a superseded save confirmation even if the newer navigation cancels", async () => {
     runtime.document.replaceDocument(
       { markdown: "edited", savedMarkdown: "old", filePath: "/a/current.md" },
