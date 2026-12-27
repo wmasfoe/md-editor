@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.1 - 2026-12-27 (#412)
+
+- The desktop app now checks the new download center first for updates, with the original address and GitHub available as fallback sources.
+
 ## 0.32.0 - 2026-12-27 (#401, #402, #403, #407)
 
 - The title bar stays visible as you scroll. A red dot beside the file name appears only when there are unsaved changes.
