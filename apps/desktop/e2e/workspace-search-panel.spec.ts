@@ -77,6 +77,7 @@ for (const theme of ["light", "dark"] as const) {
       .locator('button[data-search-row][aria-current="page"]')
       .first()
       .evaluate((element) => {
+        // oxlint-disable-next-line unicorn/consistent-function-scoping -- Playwright serializes only the evaluate callback.
         const parse = (value: string) => {
           const parts = value.match(/[\d.]+/g)?.map(Number) ?? [];
           return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1];
@@ -96,6 +97,7 @@ for (const theme of ["light", "dark"] as const) {
               .concat(opacity);
           if (opacity >= 1) break;
         }
+        // oxlint-disable-next-line unicorn/consistent-function-scoping -- Playwright serializes only the evaluate callback.
         const luminance = (color: number[]) =>
           [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
             const channel = color[index]! / 255;
