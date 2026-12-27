@@ -32,6 +32,8 @@ it("keeps a failed rename editable and submits only once while pending", async (
         renameResultItem: rename,
         sourceIsCurrent: () => true,
         interactionIsCurrent: () => true,
+        sessionIsCurrent: () => true,
+        onFailureAfterExit: vi.fn(),
         onComplete: complete,
         onCancel: vi.fn(),
       }),
@@ -47,7 +49,10 @@ it("keeps a failed rename editable and submits only once while pending", async (
   expect(rename).toHaveBeenCalledOnce();
   await act(async () => finish({ kind: "failed", workspaceSession: 3, message: "cannot rename" }));
   expect(input.value).toBe("a.md");
-  expect(element.querySelector('[role="alert"]')?.textContent).toBe("cannot rename");
+  const error = element.querySelector('[role="alert"]');
+  expect(error?.textContent).toBe("cannot rename");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(input.getAttribute("aria-describedby")).toBe(error?.id);
   expect(complete).not.toHaveBeenCalled();
   act(() => root.unmount());
   element.remove();
@@ -79,6 +84,8 @@ it("uses the actual affected path and never restores focus after the user leaves
         renameResultItem: rename,
         sourceIsCurrent: () => true,
         interactionIsCurrent: () => true,
+        sessionIsCurrent: () => true,
+        onFailureAfterExit: vi.fn(),
         onComplete: complete,
         onCancel: vi.fn(),
       }),
@@ -101,3 +108,54 @@ it("uses the actual affected path and never restores focus after the user leaves
   element.remove();
   outside.remove();
 });
+
+it.each([true, false])(
+  "only reports a failure after exit when its session is current: %s",
+  async (sessionCurrent) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const element = document.createElement("div");
+    const outside = document.createElement("button");
+    document.body.append(element, outside);
+    const root = createRoot(element);
+    let finish!: (result: SearchRenameResult) => void;
+    const notify = vi.fn();
+    const rename = vi.fn(
+      () =>
+        new Promise<SearchRenameResult>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await act(async () =>
+      root.render(
+        createElement(SearchRenameRow, {
+          workspaceSession: 3,
+          sourcePath: "/a.md",
+          originalName: "a.md",
+          label: "Rename a.md",
+          busyMessage: "busy",
+          staleMessage: "stale",
+          renameResultItem: rename,
+          sourceIsCurrent: () => true,
+          interactionIsCurrent: () => true,
+          sessionIsCurrent: () => sessionCurrent,
+          onFailureAfterExit: notify,
+          onComplete: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      ),
+    );
+    const input = element.querySelector("input")!;
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    act(() => root.unmount());
+    outside.focus();
+    await act(async () =>
+      finish({ kind: "failed", workspaceSession: 3, message: "name conflict" }),
+    );
+    expect(notify.mock.calls).toEqual(sessionCurrent ? [["name conflict"]] : []);
+    expect(document.activeElement).toBe(outside);
+    element.remove();
+    outside.remove();
+  },
+);

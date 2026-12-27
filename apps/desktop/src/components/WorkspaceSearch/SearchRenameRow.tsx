@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
 
 export type SearchRenameResult =
@@ -23,6 +23,8 @@ export interface SearchRenameRowProps {
   }) => Promise<SearchRenameResult>;
   readonly sourceIsCurrent: (session: number, path: string) => boolean;
   readonly interactionIsCurrent: (session: number) => boolean;
+  readonly sessionIsCurrent: (session: number) => boolean;
+  readonly onFailureAfterExit: (message: string) => void;
   readonly onComplete: (result: SearchRenameResult, restoreFocus: boolean) => void;
   readonly onCancel: (restoreFocus: boolean) => void;
 }
@@ -39,9 +41,12 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
     renameResultItem,
     sourceIsCurrent,
     interactionIsCurrent,
+    sessionIsCurrent,
+    onFailureAfterExit,
     onComplete,
     onCancel,
   } = props;
+  const errorId = useId();
   const input = useRef<HTMLInputElement>(null);
   const pending = useRef(false);
   const focusEpoch = useRef(0);
@@ -88,7 +93,15 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
       result = { kind: "failed", workspaceSession, message: staleMessage };
     }
     pending.current = false;
-    if (cancelled.current || !interactionIsCurrent(workspaceSession)) return;
+    if (cancelled.current || !interactionIsCurrent(workspaceSession)) {
+      if (
+        result.kind === "failed" &&
+        result.workspaceSession === workspaceSession &&
+        sessionIsCurrent(workspaceSession)
+      )
+        onFailureAfterExit(result.message);
+      return;
+    }
     setSaving(false);
     if (
       result.workspaceSession !== workspaceSession ||
@@ -128,6 +141,7 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
         ref={input}
         aria-label={label}
         aria-invalid={Boolean(error)}
+        aria-describedby={error ? errorId : undefined}
         aria-busy={saving}
         value={value}
         onChange={(event) => setValue(event.target.value)}
@@ -138,7 +152,11 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
         className="h-7 w-full min-w-0 rounded-lg border-0 bg-[var(--theme-surface)] px-2 text-[13px] text-[var(--theme-title)] focus-visible:outline-2 focus-visible:outline-[var(--theme-primary)]"
       />
       {error && (
-        <p role="alert" className="m-0 pt-1 text-[12px] text-[var(--theme-danger-text)]">
+        <p
+          id={errorId}
+          role="alert"
+          className="m-0 pt-1 text-[12px] text-[var(--theme-danger-text)]"
+        >
           {error}
         </p>
       )}
