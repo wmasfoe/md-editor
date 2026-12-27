@@ -19,6 +19,7 @@ export default defineConfig({
     /codemirror-mermaid-host-viewer\.spec\.ts$/u,
     /codemirror-syntax-plugin-translator\.spec\.ts$/u,
     /mermaid-export-readability\.spec\.ts$/u,
+    /workspace-text-search\.spec\.ts$/u,
   ],
   outputDir: "./test-results/playwright-webkit",
   fullyParallel: false,

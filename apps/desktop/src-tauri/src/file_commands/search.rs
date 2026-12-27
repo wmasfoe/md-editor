@@ -223,6 +223,25 @@ mod tests {
     }
 
     #[test]
+    fn workspace_search_serializes_the_desktop_reader_contract() {
+        let path = "/fixture/post.md".to_string();
+        assert_eq!(
+            serde_json::to_value(SearchFileRead::Eligible {
+                file_path: path.clone()
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "eligible", "filePath": path })
+        );
+        assert_eq!(
+            serde_json::to_value(SearchFileRead::Skipped {
+                reason: SearchSkipReason::InvalidUtf8
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "skipped", "reason": "invalid-utf8" })
+        );
+    }
+
+    #[test]
     fn workspace_search_reads_exact_limit_and_versions_original_bytes() {
         let root = Fixture::new("exact");
         let path = root.0.join("post.MDX");
@@ -342,6 +361,70 @@ mod tests {
                     reason: SearchSkipReason::OutsideWorkspace
                 }
             ));
+        }
+    }
+
+    #[test]
+    #[ignore = "synthetic local disk benchmark"]
+    fn workspace_search_bench_native_reader() {
+        use std::{thread, time::Instant};
+
+        for count in [1_000, 10_000] {
+            let root = Fixture::new("bench");
+            let small = vec![b'x'; 16 * 1024];
+            let large = vec![b'x'; 1536 * 1024];
+            let skipped = vec![b'x'; 3 * 1024 * 1024];
+            let paths: Vec<_> = (0..count)
+                .map(|index| {
+                    let extension = if index % 2 == 0 { "md" } else { "mdx" };
+                    let path = root.0.join(format!("sample-{index}.{extension}"));
+                    let bytes = match index % 250 {
+                        248 => &large,
+                        249 => &skipped,
+                        _ => &small,
+                    };
+                    fs::write(&path, bytes).unwrap();
+                    path
+                })
+                .collect();
+            let started = Instant::now();
+            let (read_bytes, too_large) = thread::scope(|scope| {
+                let workers: Vec<_> = (0..6)
+                    .map(|offset| {
+                        let root = &root.0;
+                        let paths = &paths;
+                        scope.spawn(move || {
+                            let mut bytes = 0;
+                            let mut too_large = 0;
+                            for path in paths.iter().skip(offset).step_by(6) {
+                                match read_search_file(root, path, false).unwrap() {
+                                    SearchFileRead::Read { document } => {
+                                        bytes += document.markdown.len()
+                                    }
+                                    SearchFileRead::Skipped {
+                                        reason: SearchSkipReason::TooLarge,
+                                    } => too_large += 1,
+                                    _ => panic!("unexpected benchmark fixture result"),
+                                }
+                            }
+                            (bytes, too_large)
+                        })
+                    })
+                    .collect();
+                workers.into_iter().fold((0, 0), |(sum, skipped), worker| {
+                    let (worker_bytes, worker_skips) = worker.join().unwrap();
+                    (sum + worker_bytes, skipped + worker_skips)
+                })
+            });
+            assert_eq!(too_large, count / 250);
+            assert_eq!(
+                read_bytes,
+                (count - 2 * too_large) * small.len() + too_large * large.len()
+            );
+            println!(
+                "[workspace-search-native] files={count} read_bytes={read_bytes} skipped={too_large} elapsed_ms={:.2}",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
         }
     }
 }

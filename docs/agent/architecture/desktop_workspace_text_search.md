@@ -1,10 +1,10 @@
 # 桌面工作区正文搜索
 
-用途：供侧栏搜索和显式跳转接入，并记录本地只读搜索的范围、结果和复验契约。
+本文供侧栏搜索和显式跳转接入，记录本地只读搜索的范围、结果和复验契约。
 
 ## 接入
 
-从 `apps/desktop/src/app/search/desktop-workspace-search.ts` 导入 `createDesktopWorkspaceSearch`。每个搜索面板创建一个服务实例，查询更新时复用，组件卸载时调用 `dispose()`。服务自动取消切换或清空工作区之前的任务。面板可在去抖等待前调用 `cancel()` 使旧查询立即失效。面板在同根目录树刷新或编辑内容变化后可以重新查询。
+从 `apps/desktop/src/app/search/desktop-workspace-search.ts` 导入 `createDesktopWorkspaceSearch`。每个搜索面板创建一个服务实例，查询更新时复用，组件卸载时调用 `dispose()`。服务自动取消切换或清空工作区之前的任务。面板可在去抖等待前调用 `cancel()` 使旧查询立即失效。面板在同根目录树刷新或编辑内容变化后可以重新查询，由宿主通过编辑器端口先提交仍待同步的输入。
 
 ```ts
 const search = createDesktopWorkspaceSearch();
@@ -37,3 +37,5 @@ function runSearch(query: string, caseSensitive: boolean) {
 后台扫描和复核只用 `read_workspace_search_file`。这条命令不开放资产目录。原生层用工作区与目标的实际句柄约束边界，只读取受支持的普通 Markdown 文件。读取上限 2 MiB，多读一字节用于区分增长与恰达上限，再解码和计算版本。实时稿用同等 UTF-8 上限，空稿和超限稿仍占据同路径的覆盖位置。六个读取额度供各代次及复核共用，已经发出的 IPC 在返回时释放额度。
 
 范围只来自当前打开的文件树和当前 `runtime.document`。该适配层不读取 Hot Exit 恢复库，也不持久化正文。没有工作区时返回 `no-workspace`。异步批次结果持有范围、短上下文和版本，服务不缓存磁盘正文。
+
+合成数据规模、性能实测和复验命令见[桌面工作区正文搜索 A2 验证记录](../status/workspace_text_search_verification.md)。

@@ -43,8 +43,12 @@ function fixture(root = "/notes") {
         listeners.delete(listener);
       };
     },
-    async read(root: string, path: string, metadataOnly: boolean): Promise<WorkspaceSearchRead> {
-      reads.push({ root, path, metadataOnly });
+    async read(
+      readerRoot: string,
+      path: string,
+      metadataOnly: boolean,
+    ): Promise<WorkspaceSearchRead> {
+      reads.push({ root: readerRoot, path, metadataOnly });
       const file = disk.get(path);
       if (!file) return { kind: "skipped", reason: "missing" };
       if (metadataOnly) return { kind: "eligible", filePath: path };
@@ -257,6 +261,21 @@ describe("desktop workspace body search", () => {
     search.dispose();
   });
 
+  it("preserves distinct case-sensitive Windows tree members", async () => {
+    const root = "C:\\Notes";
+    const upper = "C:\\Notes\\Note.md";
+    const lower = "C:\\Notes\\note.md";
+    const fx = fixture(root);
+    addFiles(fx, root, { [upper]: "disk needle", [lower]: "disk needle" });
+    fx.setLive({ filePath: "c:/Notes/Note.md", markdown: "live needle" });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+    const { groups } = await collect(search, "needle");
+    expect(groups.find((group) => group.path === upper)?.source.kind).toBe("live");
+    expect(groups.find((group) => group.path === lower)?.source.kind).toBe("disk");
+    expect(new Set(groups.map((group) => group.id)).size).toBe(2);
+    search.dispose();
+  });
+
   it("counts malformed, oversized and I/O errors once, without opening assets or retaining full errors", async () => {
     const fx = fixture();
     fx.setTree(
@@ -291,22 +310,21 @@ describe("desktop workspace body search", () => {
     const pending: Array<() => void> = [];
     let reads = 0;
     const batches: WorkspaceSearchBatch[] = [];
-    const search = createWorkspaceTextSearch(
-      createWorkspaceSearchPorts({
-        ...fx.host,
-        read: (_, path) => {
-          reads += 1;
-          return new Promise((resolve) =>
-            pending.push(() =>
-              resolve({
-                kind: "read",
-                document: { filePath: path, markdown: "old and new", version: "v" },
-              }),
-            ),
-          );
-        },
-      }),
-    );
+    const ports = createWorkspaceSearchPorts({
+      ...fx.host,
+      read: (_, path) => {
+        reads += 1;
+        return new Promise((resolve) =>
+          pending.push(() =>
+            resolve({
+              kind: "read",
+              document: { filePath: path, markdown: "old and new", version: "v" },
+            }),
+          ),
+        );
+      },
+    });
+    const search = createWorkspaceTextSearch(ports);
     const started = search.start({ query: "old" }, (batch) => batches.push(batch));
     await Promise.resolve();
     expect(pending).toHaveLength(6);
@@ -328,10 +346,21 @@ describe("desktop workspace body search", () => {
     fx.setTree(folderWith("/other", "/other/new.md"));
     expect(await latest.done).toMatchObject({ status: "cancelled", progress: { totalMatches: 0 } });
     expect(search.isCurrent(latest.generation)).toBe(false);
+    search.dispose();
+    const reopened = createWorkspaceTextSearch(ports);
+    const readsBeforeReopen = reads;
+    const newRootRun = collect(reopened, "new");
+    await Promise.resolve();
+    expect(reads).toBe(readsBeforeReopen);
     for (const settle of pending.splice(0)) settle();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pending).toHaveLength(1);
+    pending.shift()!();
+    const reopenedResult = await newRootRun;
+    expect(reopenedResult.result.generation).toBeGreaterThan(latest.generation);
+    expect(reopenedResult.groups).toMatchObject([{ path: "/other/new.md" }]);
     expect(batches).toHaveLength(1);
-    search.dispose();
+    reopened.dispose();
   });
 
   it("checks latest tree membership after a read starts, even when the root stays the same", async () => {
@@ -355,6 +384,18 @@ describe("desktop workspace body search", () => {
     const { result, groups } = await run;
     expect(result.progress.issueCounts.missing).toBe(1);
     expect(groups).toEqual([]);
+    search.dispose();
+  });
+
+  it("reports fatal batch delivery errors on the current generation", async () => {
+    const fx = fixture();
+    addFiles(fx, "/notes", { "/notes/a.md": "needle" });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+    const run = search.start({ query: "needle" }, () => {
+      throw new Error("delivery interrupted");
+    });
+    expect(await run.done).toMatchObject({ status: "failed", error: "delivery interrupted" });
+    expect(search.isCurrent(run.generation)).toBe(true);
     search.dispose();
   });
 });
