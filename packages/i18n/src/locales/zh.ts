@@ -499,6 +499,7 @@ export const zh = {
       revealInFinder: "在访达中显示",
       revealInExplorer: "在文件资源管理器中显示",
       rename: "重命名",
+      renameInTree: "在文件树中重命名",
       delete: "删除",
     },
     errors: {
@@ -506,6 +507,7 @@ export const zh = {
       alreadyExists: "已存在同名文件或文件夹",
       deleteFailed: "删除失败: {{error}}",
       renameFailed: "重命名失败: {{error}}",
+      revealMissing: "无法在文件树中定位此项目。",
       createFailed: "创建失败: {{error}}",
     },
     drag: {

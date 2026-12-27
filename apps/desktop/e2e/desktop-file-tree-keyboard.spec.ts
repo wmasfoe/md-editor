@@ -1092,6 +1092,81 @@ test("晚到的改名回执不抢正文、其他行或离开后重回的输入�
   }
 });
 
+test("旧文件名结果显式转到树中改名，展开实际祖先且不会打开文档", async ({ page }) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  await treeItem(page, NESTED).focus();
+  await page.keyboard.press("ArrowLeft");
+  await treeItem(page, NOTES).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(treeItem(page, NOTES)).toHaveAttribute("aria-expanded", "false");
+  await page.getByTestId("sidebar-top-tools").getByRole("button", { name: "搜索文件" }).click();
+  const query = page.getByRole("searchbox");
+  await query.fill("00-deep");
+  const result = page.getByRole("button", { name: /00-deep.md/u });
+  await result.click({ button: "right" });
+  const rename = page.getByRole("menuitem", { name: "在文件树中重命名" });
+  await expect(rename).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(result).toBeFocused();
+  await expect(query).toHaveValue("00-deep");
+
+  await result.click({ button: "right" });
+  await rename.click();
+  await expect(query).toHaveCount(0);
+  await expect(treeItem(page, NOTES)).toHaveAttribute("aria-expanded", "true");
+  await expect(treeItem(page, NESTED)).toHaveAttribute("aria-expanded", "true");
+  await expect(inlineInput(page)).toBeFocused();
+  await expect(inlineInput(page)).toHaveValue("00-deep.md");
+  await page.keyboard.press("Escape");
+  await expect(treeItem(page, ACTIVE)).toBeFocused();
+  await expectRowFullyVisibleAboveFade(page, ACTIVE);
+  expect(await activeDocumentPath(page)).toBe(ALPHA);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 0 });
+});
+
+test("菜单按触发顺序双向 Tab，普通字符不误写，点击正文保留新焦点", async ({
+  page,
+  browserName,
+}) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  const editor = page.locator(".cm-content");
+  const menu = page.getByRole("menu");
+  const first = menu.getByRole("menuitem", { name: "新建文件", exact: true });
+  const last = menu.getByRole("menuitem", { name: "删除", exact: true });
+  const before = await editorMarkdown(page);
+  const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
+  const backTab = browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab";
+
+  await editor.click();
+  await treeRow(page, ALPHA).click({ button: "right" });
+  await expect(first).toBeFocused();
+  await page.keyboard.press("x");
+  await expect(first).toBeFocused();
+  expect(await editorMarkdown(page)).toBe(before);
+  await page.keyboard.press("End");
+  await expect(last).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(first).toBeFocused();
+  await page.keyboard.press(backTab);
+  await expect(menu).toHaveCount(0);
+  await expect(newFileButton(page)).toBeFocused();
+
+  await treeItem(page, ALPHA).focus();
+  await page.keyboard.press(tab);
+  const next = page.locator(":focus");
+  const nextLabel = await next.getAttribute("aria-label");
+  expect(nextLabel).toBeTruthy();
+  await treeRow(page, ALPHA).click({ button: "right" });
+  await page.keyboard.press(tab);
+  await expect(menu).toHaveCount(0);
+  await expect(next).toHaveAttribute("aria-label", nextLabel!);
+
+  await treeRow(page, ALPHA).click({ button: "right" });
+  await editor.click();
+  await expect(menu).toHaveCount(0);
+  await expect(editor).toBeFocused();
+});
+
 test("拖放子行不误触祖先行、不打开文件或折叠根", async ({ page }) => {
   await openTreeWorkspace(page);
   await expect(treeItem(page, ROOT)).toHaveAttribute("aria-expanded", "true");

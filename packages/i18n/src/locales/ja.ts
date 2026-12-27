@@ -510,6 +510,7 @@ export const ja: TranslationSchema = {
       revealInFinder: "Finder で表示",
       revealInExplorer: "エクスプローラーで表示",
       rename: "名前を変更",
+      renameInTree: "ファイルツリーで名前を変更",
       delete: "削除",
     },
     errors: {
@@ -517,6 +518,7 @@ export const ja: TranslationSchema = {
       alreadyExists: "同名のファイルまたはフォルダーが既に存在します",
       deleteFailed: "削除に失敗しました: {{error}}",
       renameFailed: "名前の変更に失敗しました: {{error}}",
+      revealMissing: "ファイルツリーでこの項目を見つけられませんでした。",
       createFailed: "作成に失敗しました: {{error}}",
     },
     drag: {

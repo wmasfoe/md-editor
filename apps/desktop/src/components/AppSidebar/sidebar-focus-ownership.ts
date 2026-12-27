@@ -6,17 +6,19 @@ export type SidebarFocusOwner = () => boolean;
  */
 export function captureSidebarFocusOwner(
   origin: Element | null = document.activeElement,
-  allowTarget?: (target: Node) => boolean,
+  allowTarget?: (target: Node, event?: Event) => boolean,
+  onLost?: () => void,
 ): { readonly ownsFocus: SidebarFocusOwner; readonly release: () => void } {
   const lifetime = new AbortController();
   let delegatedFocus: Node | null = null;
   const release = () => lifetime.abort();
   const moved = (event: Event) => {
-    if (event.target instanceof Node && allowTarget?.(event.target)) {
+    if (event.target instanceof Node && allowTarget?.(event.target, event)) {
       if (event.type === "focusin") delegatedFocus = event.target;
       return;
     }
     release();
+    onLost?.();
   };
   const options = { capture: true, signal: lifetime.signal };
   document.addEventListener("focusin", moved, options);

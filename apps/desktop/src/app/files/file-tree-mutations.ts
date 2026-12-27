@@ -51,6 +51,19 @@ export function findFileTreeNode(
   return null;
 }
 
+/** Use actual ancestry from the tree so exact lookup does not normalize a search result alias. */
+export function findFileTreeAncestors(
+  root: MarkdownFileTreeNode,
+  path: string,
+): readonly string[] | null {
+  if (root.path === path) return [];
+  for (const child of root.children ?? []) {
+    const ancestors = findFileTreeAncestors(child, path);
+    if (ancestors) return [root.path, ...ancestors];
+  }
+  return null;
+}
+
 function relocatePathAfterMutation(
   currentPath: string,
   result: FileTreeMutationResult,

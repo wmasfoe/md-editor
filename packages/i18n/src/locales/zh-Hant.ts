@@ -500,6 +500,7 @@ export const zhHant: TranslationSchema = {
       revealInFinder: "在 Finder 中顯示",
       revealInExplorer: "在檔案總管中顯示",
       rename: "重新命名",
+      renameInTree: "在檔案樹中重新命名",
       delete: "刪除",
     },
     errors: {
@@ -507,6 +508,7 @@ export const zhHant: TranslationSchema = {
       alreadyExists: "已存在同名檔案或資料夾",
       deleteFailed: "刪除失敗: {{error}}",
       renameFailed: "重新命名失敗: {{error}}",
+      revealMissing: "無法在檔案樹中定位此項目。",
       createFailed: "建立失敗: {{error}}",
     },
     drag: {

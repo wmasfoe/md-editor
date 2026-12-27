@@ -9,7 +9,7 @@ export const FILE_TREE_TOP_MARGIN_PX = 4;
 export type FileTreeFocusLease = ReturnType<typeof captureSidebarFocusOwner>;
 
 export type FileTreeFocusRequest = (
-  | { readonly kind: "rows"; readonly candidates: readonly string[] }
+  | { readonly kind: "rows"; readonly candidates: readonly string[]; readonly exact?: boolean }
   | { readonly kind: "new-file-button" }
 ) & {
   readonly lease?: FileTreeFocusLease;
@@ -82,8 +82,6 @@ export function useFileTreeFocus({
       if (next.tabIndex !== desired) next.tabIndex = desired;
     }
   }, []);
-
-  const getTabbablePath = useCallback(() => tabStop.current, []);
 
   const registerRow = useCallback((path: string, element: HTMLElement | null) => {
     if (element) rowElements.current.set(path, element);
@@ -173,12 +171,14 @@ export function useFileTreeFocus({
         const requested = currentRequest.candidates.find((path) => indexByPath.has(path));
         const candidate =
           requested ??
-          resolveFileTreeFocusFallback({
-            rows: visibleRows,
-            previousRows: oldRows,
-            lostPath: remembered,
-            activeFilePath,
-          });
+          (currentRequest.exact
+            ? null
+            : resolveFileTreeFocusFallback({
+                rows: visibleRows,
+                previousRows: oldRows,
+                lostPath: remembered,
+                activeFilePath,
+              }));
         if (candidate && moveFocusTo(candidate)) completedPath = candidate;
       }
     }
@@ -234,7 +234,6 @@ export function useFileTreeFocus({
   return {
     containerRef,
     newFileButtonRef,
-    getTabbablePath,
     registerRow,
     registerFocus,
     moveFocusTo,

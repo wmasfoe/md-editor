@@ -25,6 +25,8 @@ import {
   isCurrentFileTreeWorkspace,
   useFileTreeStore,
 } from "../../app/stores/file-tree-store";
+import type { RevealTreeMember } from "../../app/files/file-tree-reveal";
+import type { PendingTreeReveal } from "../AppSidebar/use-sidebar-tree-reveal";
 import type { FileTreeWorkspace } from "../../app/files/file-tree-action-results";
 import { captureSidebarFocusOwner } from "../AppSidebar/sidebar-focus-ownership";
 import type { TreeItemKind } from "../../types";
@@ -50,6 +52,7 @@ import {
   type FileTreeFocusLease,
 } from "./use-file-tree-focus";
 import type { OpenFileTreeContextMenu } from "./use-file-tree-context-menu";
+import { useFileTreeRevealHandoff } from "./use-file-tree-reveal-handoff";
 import { useFileTreeDrag } from "./useFileTreeDrag";
 import "./FileTreePanel.css";
 
@@ -59,6 +62,8 @@ export interface FileTreePanelProps {
   readonly focusMemory: React.RefObject<FileTreeFocusMemory | null>;
   readonly showContextMenu: OpenFileTreeContextMenu;
   readonly contextMenuOpenRef: React.RefObject<boolean>;
+  readonly revealTreeMember: RevealTreeMember;
+  readonly pendingTreeReveal: PendingTreeReveal | null;
 }
 
 export function FileTreePanel({
@@ -67,6 +72,8 @@ export function FileTreePanel({
   focusMemory,
   showContextMenu,
   contextMenuOpenRef,
+  revealTreeMember,
+  pendingTreeReveal,
 }: FileTreePanelProps) {
   const { t } = useTranslation();
   const { getRendererPorts } = useEditorUiActions();
@@ -141,6 +148,17 @@ export function FileTreePanel({
       editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
       memory: focusMemory,
     });
+
+  useFileTreeRevealHandoff({
+    pending: pendingTreeReveal,
+    folder,
+    treeReady:
+      !normalizedSearchQuery && !!folder && collapsedPathsRootRef.current === folder.rootPath,
+    collapsedPaths,
+    indexByPath,
+    setCollapsedPaths,
+    requestFocus,
+  });
 
   // 拖拽控制器把「拖到哪个目录」交给 store：打开文档路径跟随、最近文件与风格学习同步
   // 全在 store 里完成，面板不硬算移动影响面。
@@ -302,7 +320,7 @@ export function FileTreePanel({
     (node: MarkdownFileTreeNode, workspace = getFileTreeWorkspace()) => {
       const member = getCurrentFileTreeMember(workspace, node.path);
       if (
-        normalizedSearchQuery ||
+        !containerRef.current ||
         !member ||
         member.kind !== node.kind ||
         member.path === workspace.rootPath
@@ -310,7 +328,7 @@ export function FileTreePanel({
         return;
       updateEditingState({ mode: "rename", node: member, workspace });
     },
-    [normalizedSearchQuery, updateEditingState],
+    [containerRef, updateEditingState],
   );
 
   const captureTreeFocus = useCallback(
@@ -618,6 +636,25 @@ export function FileTreePanel({
       if (!trigger) return;
       const view = viewLifetime.current;
       const workspace = getFileTreeWorkspace();
+      const renameInTree =
+        normalizedSearchQuery && node
+          ? async () => {
+              const outcome = await revealTreeMember({
+                workspaceSession: workspace.workspaceSession,
+                path: node.path,
+              });
+              if (outcome === "missing" && isCurrentFileTreeWorkspace(workspace)) {
+                showFileActionError(new Error(t("fileTree.errors.revealMissing")));
+                return;
+              }
+              if (
+                outcome === "revealed" &&
+                document.activeElement?.getAttribute("data-file-tree-item") === node.path
+              ) {
+                startRename(node, workspace);
+              }
+            }
+          : undefined;
       showContextMenu(event, {
         workspaceSession: workspace.workspaceSession,
         sourcePath: node?.path ?? null,
@@ -627,8 +664,8 @@ export function FileTreePanel({
           ? undefined
           : (parentPath, kind, defaultName, owner) =>
               startCreate(parentPath, kind, defaultName, undefined, owner),
-        onRequestRename:
-          !node || normalizedSearchQuery ? undefined : () => startRename(node, workspace),
+        onRequestRename: node ? (renameInTree ?? (() => startRename(node, workspace))) : undefined,
+        renameLabel: renameInTree ? t("fileTree.contextMenu.renameInTree") : undefined,
         onRequestDelete: normalizedSearchQuery ? undefined : handleDeleteTreeItem,
         styleLearning,
       });
@@ -637,7 +674,10 @@ export function FileTreePanel({
       containerRef,
       handleDeleteTreeItem,
       normalizedSearchQuery,
+      revealTreeMember,
       showContextMenu,
+      showFileActionError,
+      t,
       startCreate,
       startRename,
       styleLearning,

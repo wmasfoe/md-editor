@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
@@ -6,6 +14,7 @@ import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
 import { FileTreeContextMenu } from "../FileTreePanel/FileTreeContextMenu";
 import { useFileTreeContextMenu } from "../FileTreePanel/use-file-tree-context-menu";
+import { useSidebarTreeReveal } from "./use-sidebar-tree-reveal";
 import type { FileTreeFocusMemory } from "../FileTreePanel/use-file-tree-focus";
 import { startTitleBarDrag } from "../../app/AppWindowChrome";
 import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../app/window-chrome-metrics";
@@ -68,6 +77,14 @@ export function AppSidebar({
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
+  const showTreeForReveal = useCallback(() => {
+    const restoreSearch = isFileSearchOpen;
+    setSidebarMode("files");
+    if (!isSidebarVisible) setSidebarVisible(true, "file-tree");
+    setIsFileSearchOpen(false);
+    return () => setIsFileSearchOpen(restoreSearch);
+  }, [isFileSearchOpen, isSidebarVisible, setSidebarMode]);
+  const { revealTreeMember, pendingTreeReveal } = useSidebarTreeReveal(showTreeForReveal);
   const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
   const {
     contextMenu,
@@ -288,6 +305,8 @@ export function AppSidebar({
                 focusMemory={fileTreeFocusMemory}
                 showContextMenu={openContextMenu}
                 contextMenuOpenRef={contextMenuOpenRef}
+                revealTreeMember={revealTreeMember}
+                pendingTreeReveal={isSidebarVisible && !isPanelAnimating ? pendingTreeReveal : null}
                 searchQuery={showFileSearch ? fileSearchQuery : ""}
               />
             ) : (
