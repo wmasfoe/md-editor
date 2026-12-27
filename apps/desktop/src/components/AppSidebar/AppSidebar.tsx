@@ -28,6 +28,7 @@ import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
+import { protectButtonEditing } from "../../lib/protect-button-editing";
 import { WorkspaceSearchResults } from "../WorkspaceSearch/WorkspaceSearchResults";
 import { useWorkspaceSearch } from "../WorkspaceSearch/use-workspace-search";
 import { collectSearchResults } from "../FileTreePanel/utils";
@@ -277,6 +278,7 @@ export function AppSidebar({
               <button
                 ref={searchButtonRef}
                 type="button"
+                onKeyDown={protectButtonEditing}
                 className={cx(
                   sidebarIconButtonBaseClassName,
                   isFileSearchOpen

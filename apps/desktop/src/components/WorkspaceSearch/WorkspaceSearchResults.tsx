@@ -21,6 +21,7 @@ import { collectSearchResults } from "../FileTreePanel/utils";
 import type { SearchResultNode } from "../FileTreePanel/types";
 import { cx } from "../../lib/cx";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
+import { protectButtonEditing } from "../../lib/protect-button-editing";
 import { SearchRenameRow, type SearchRenameRowProps } from "./SearchRenameRow";
 import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
 
@@ -198,6 +199,7 @@ export function WorkspaceSearchResults(props: Props) {
     : 0;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    protectButtonEditing(event);
     if (isComposingKeyboardEvent(event.nativeEvent)) return;
     if (event.key === "Escape") {
       event.preventDefault();

@@ -9,6 +9,7 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { cx } from "../lib/cx";
+import { protectButtonEditing } from "../lib/protect-button-editing";
 import { splitFileDisplayName } from "../lib/file-display-name";
 import { TitleBarHintBubble, useTitleBarHint } from "../components/TitleBarHint";
 import { TITLE_BAR_HEIGHT_CLASS, type TitleBarVariant } from "./window-chrome-metrics";
@@ -269,6 +270,7 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
         {activeToast.action ? (
           <button
             type="button"
+            onKeyDown={protectButtonEditing}
             className="ml-1 shrink-0 rounded-full border border-[var(--theme-border)] px-2 py-0.5 text-[12px] font-semibold text-[var(--theme-primary)] hover:bg-[var(--theme-control-hover)]"
             onClick={(event) => {
               event.stopPropagation();
