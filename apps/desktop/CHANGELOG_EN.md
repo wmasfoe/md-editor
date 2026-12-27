@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.3 - 2026-12-27 (#414)
+
+- Added a native Windows ARM64 installer with automatic updates. The native build avoids the overhead of x64 emulation.
+
 ## 0.32.2 - 2026-12-27 (#413)
 
 - Added a native Windows ARM64 installer with automatic updates. The native build avoids the overhead of x64 emulation.
