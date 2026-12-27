@@ -114,6 +114,7 @@ it.skipIf(process.env.WORKSPACE_SEARCH_BENCH !== "1").each([1000, 10000])(
       const search = createWorkspaceTextSearch(
         createWorkspaceSearchPorts({
           getFolder: () => folder,
+          getWorkspaceSession: () => 1,
           getDocument: () => ({
             filePath: join(root, "not-in-tree.md"),
             markdown: "",
@@ -121,6 +122,9 @@ it.skipIf(process.env.WORKSPACE_SEARCH_BENCH !== "1").each([1000, 10000])(
             contentRevision: 1,
           }),
           subscribeToFolder: () => () => {},
+          subscribeToDocument: () => () => {},
+          expectedVersionFor: () => undefined,
+          pathStyle: "posix",
           read,
         }),
       );

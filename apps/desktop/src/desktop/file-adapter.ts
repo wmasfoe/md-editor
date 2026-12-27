@@ -127,14 +127,16 @@ export function readWorkspaceSearchFile(
   rootPath: string,
   path: string,
   metadataOnly: boolean,
+  livePath: string | null,
 ): Promise<WorkspaceSearchRead> {
   if (workspaceSearchReaderOverride)
-    return workspaceSearchReaderOverride(rootPath, path, metadataOnly);
+    return workspaceSearchReaderOverride(rootPath, path, metadataOnly, livePath);
   assertDesktopRuntime();
   return invoke<WorkspaceSearchRead>("read_workspace_search_file", {
     rootPath,
     path,
     metadataOnly,
+    livePath,
   });
 }
 

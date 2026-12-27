@@ -1,126 +1,139 @@
-import type { DocumentSnapshot } from "@md-editor/core";
-import { isSameOrChildPath, normalizePath, type MarkdownFolder } from "@md-editor/file-system";
+import type { MarkdownFolder } from "@md-editor/file-system";
+import {
+  workspacePathContains,
+  workspacePathIdentity,
+  type WorkspacePathStyle,
+} from "../files/workspace-path";
 import type {
   WorkspaceSearchCandidate,
+  WorkspaceSearchLiveDocument,
   WorkspaceSearchPorts,
   WorkspaceSearchScope,
 } from "./workspace-search-types";
 
-type SearchSnapshot = Pick<
-  DocumentSnapshot,
-  "markdown" | "filePath" | "documentGeneration" | "contentRevision"
->;
-
 interface WorkspaceSearchHost {
   readonly getFolder: () => MarkdownFolder | null;
-  readonly getDocument: () => SearchSnapshot;
+  readonly getWorkspaceSession: () => number;
+  readonly getDocument: () => WorkspaceSearchLiveDocument;
+  readonly expectedVersionFor: WorkspaceSearchPorts["expectedVersionFor"];
   readonly subscribeToFolder: (callback: () => void) => () => void;
+  readonly subscribeToDocument: (callback: () => void) => () => void;
+  readonly pathStyle: WorkspacePathStyle;
   readonly read: WorkspaceSearchPorts["read"];
 }
 
-function isWindowsPath(path: string): boolean {
-  return /^(?:[a-z]:[\\/]|[\\/]{2})/iu.test(path);
+export function sameLiveRevision(
+  left: Pick<WorkspaceSearchLiveDocument, "filePath" | "documentGeneration" | "contentRevision">,
+  right: Pick<WorkspaceSearchLiveDocument, "filePath" | "documentGeneration" | "contentRevision">,
+): boolean {
+  return (
+    left.filePath === right.filePath &&
+    left.documentGeneration === right.documentGeneration &&
+    left.contentRevision === right.contentRevision
+  );
 }
 
-function pathIdentity(path: string): string {
-  // Preserve literal backslashes in POSIX file names. Drive and UNC roots take
-  // the same slash and prefix rules as the desktop file service.
-  return isWindowsPath(path) ? normalizePath(path) : path;
-}
-
-function samePath(left: string, right: string): boolean {
-  if (isWindowsPath(left) && isWindowsPath(right)) {
-    return pathIdentity(left).toLowerCase() === pathIdentity(right).toLowerCase();
-  }
-  return left === right;
-}
-
-function filesFromTree(folder: MarkdownFolder) {
-  const files = new Map<string, string>();
-  const windowsAliases = new Map<string, string | null>();
-  const visit = (node: MarkdownFolder["tree"]) => {
-    if (node.kind === "markdown") {
-      if (!samePath(node.path, folder.rootPath) && isSameOrChildPath(node.path, folder.rootPath)) {
-        const id = `file:${pathIdentity(node.path)}`;
-        if (files.has(id)) return;
-        files.set(id, node.path);
-        if (isWindowsPath(node.path)) {
-          const alias = id.toLowerCase();
-          // Windows can opt individual directories into case sensitivity.
-          windowsAliases.set(alias, windowsAliases.has(alias) ? null : id);
-        }
-      }
-    } else if (node.kind === "directory") {
-      for (const child of node.children ?? []) visit(child);
-    }
-  };
-  visit(folder.tree);
-  return { files, windowsAliases };
-}
-
-/** Captures the displayed tree and the current editor buffer. There is no session-store port. */
+/** The tree establishes visible membership. Only the native read establishes target identity. */
 export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): WorkspaceSearchPorts {
-  // Cache only membership by immutable tree identity. This map also guards each
-  // read against a deletion/rename when the displayed tree is refreshed mid-query.
-  const membersByFolder = new WeakMap<MarkdownFolder, ReturnType<typeof filesFromTree>>();
+  const membersByFolder = new WeakMap<MarkdownFolder, Map<string, WorkspaceSearchCandidate>>();
+  const pathIdentity = (path: string) => workspacePathIdentity(path, host.pathStyle);
+  const memberId = (path: string) => `file:${pathIdentity(path)}`;
+  let lastScope: { readonly value: WorkspaceSearchScope; readonly untitledId?: string } | null =
+    null;
+
+  function collectMembers(folder: MarkdownFolder): Map<string, WorkspaceSearchCandidate> {
+    const members = new Map<string, WorkspaceSearchCandidate>();
+    const visit = (node: MarkdownFolder["tree"]) => {
+      if (node.kind === "directory") {
+        for (const child of node.children ?? []) visit(child);
+      } else if (
+        node.kind === "markdown" &&
+        pathIdentity(node.path) !== pathIdentity(folder.rootPath) &&
+        workspacePathContains(node.path, folder.rootPath, host.pathStyle)
+      ) {
+        const id = memberId(node.path);
+        if (!members.has(id)) members.set(id, { id, path: node.path });
+      }
+    };
+    visit(folder.tree);
+    return members;
+  }
 
   function getScope(): WorkspaceSearchScope | null {
     const folder = host.getFolder();
-    if (!folder) return null;
-    let members = membersByFolder.get(folder);
-    if (!members) {
-      members = filesFromTree(folder);
-      membersByFolder.set(folder, members);
+    if (!folder) {
+      lastScope = null;
+      return null;
     }
-    const { files, windowsAliases } = members;
-    const { filePath, documentGeneration, contentRevision, markdown } = host.getDocument();
-    const exactId =
-      filePath === null ? `untitled:${documentGeneration}` : `file:${pathIdentity(filePath)}`;
-    const liveId =
-      filePath !== null && isWindowsPath(filePath) && !files.has(exactId)
-        ? (windowsAliases.get(exactId.toLowerCase()) ?? exactId)
-        : exactId;
-    const live = (path: string | null): WorkspaceSearchCandidate => ({
-      kind: "live",
-      id: liveId,
-      path,
-      markdown,
-      documentGeneration,
-      contentRevision,
-    });
-    const getCandidate = (id: string): WorkspaceSearchCandidate | undefined => {
-      if (id === liveId && filePath === null) return live(null);
-      const path = files.get(id);
-      if (path === undefined) return;
-      return id === liveId ? live(path) : { kind: "disk", id, path };
+    const session = host.getWorkspaceSession();
+    const { filePath, documentGeneration } = host.getDocument();
+    const untitledId = filePath === null ? `untitled:${documentGeneration}` : undefined;
+    if (
+      lastScope?.value.tree === folder &&
+      lastScope.value.session === session &&
+      lastScope.untitledId === untitledId
+    )
+      return lastScope.value;
+    const membersForTree = () => {
+      let members = membersByFolder.get(folder);
+      if (!members) {
+        members = collectMembers(folder);
+        membersByFolder.set(folder, members);
+      }
+      return members;
     };
-    return {
+    const untitled: WorkspaceSearchCandidate | null =
+      untitledId === undefined ? null : { id: untitledId, path: null };
+    const value: WorkspaceSearchScope = {
       rootPath: folder.rootPath,
+      session,
+      tree: folder,
       candidates: {
         *[Symbol.iterator]() {
-          const current = getCandidate(liveId);
-          if (current) yield current;
-          for (const [id, path] of files) {
-            if (id !== liveId) yield { kind: "disk", id, path };
-          }
+          if (untitled) yield untitled;
+          yield* membersForTree().values();
         },
       },
-      getCandidate,
+      getCandidate: (id) => (untitled?.id === id ? untitled : membersForTree().get(id)),
+      getMemberByPath: (path) => membersForTree().get(memberId(path)),
     };
+    lastScope = { value, untitledId };
+    return value;
+  }
+
+  function liveIdentity() {
+    const { filePath, documentGeneration, contentRevision } = host.getDocument();
+    return { filePath, documentGeneration, contentRevision };
   }
 
   return {
     getScope,
-    isSamePath: samePath,
+    getDocument: host.getDocument,
+    expectedVersionFor: host.expectedVersionFor,
+    pathIdentity,
     read: host.read,
-    subscribeToRootChange(callback) {
-      let rootPath = host.getFolder()?.rootPath;
-      return host.subscribeToFolder(() => {
-        const next = host.getFolder()?.rootPath;
-        if (rootPath === next) return;
-        rootPath = next;
+    subscribeToScopeChange(callback) {
+      let folder = host.getFolder();
+      let session = host.getWorkspaceSession();
+      let live = liveIdentity();
+      const unsubscribeFolder = host.subscribeToFolder(() => {
+        const next = host.getFolder();
+        const nextSession = host.getWorkspaceSession();
+        if (folder === next && session === nextSession) return;
+        folder = next;
+        session = nextSession;
         callback();
       });
+      const unsubscribeDocument = host.subscribeToDocument(() => {
+        const next = liveIdentity();
+        if (sameLiveRevision(next, live)) return;
+        live = next;
+        callback();
+      });
+      return () => {
+        unsubscribeFolder();
+        unsubscribeDocument();
+      };
     },
   };
 }
