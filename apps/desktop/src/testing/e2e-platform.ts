@@ -13,8 +13,10 @@ import {
   type NativeSaveRuntimeRegistration,
   type RuntimeFileService,
 } from "@md-editor/file-system";
+import { WORKSPACE_SEARCH_MAX_BYTES } from "../app/search/workspace-search-types";
 import {
   setWorkspacePathsExistOverride,
+  setWorkspaceSearchReaderOverride,
   setWorkspaceTextEditsOverride,
 } from "../desktop/file-adapter";
 import type {
@@ -298,6 +300,16 @@ function rollbackTextEdits(
 
 // e2e 构建把批量写接到内存夹具；生产构建不会加载本模块（注入处也会拒绝）。
 setWorkspaceTextEditsOverride(applyE2eWorkspaceTextEdits);
+setWorkspaceSearchReaderOverride(async (rootPath, path, metadataOnly) => {
+  if (!isSameOrChildPath(path, rootPath)) return { kind: "skipped", reason: "outside-workspace" };
+  const document = documentAt(path);
+  if (!document) return { kind: "skipped", reason: "missing" };
+  if (metadataOnly) return { kind: "eligible", filePath: document.filePath };
+  if (new TextEncoder().encode(document.markdown).byteLength > WORKSPACE_SEARCH_MAX_BYTES) {
+    return { kind: "skipped", reason: "too-large" };
+  }
+  return { kind: "read", document };
+});
 
 function createE2eFileAdapter(): FileServiceAdapter {
   return {

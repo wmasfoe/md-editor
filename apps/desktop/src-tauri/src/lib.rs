@@ -43,6 +43,7 @@ use app_menu::{
 use app_menu::{MENU_ACTION_EVENT, SELECT_ALL_MENU_EVENT, SELECT_ALL_MENU_ITEM};
 use document_sync::read_markdown_document_version;
 use document_watcher::{unwatch_markdown_document, watch_markdown_document, DocumentWatcherState};
+use file_commands::search::read_workspace_search_file;
 use file_commands::{
     allow_asset_path, apply_workspace_text_edits, are_document_paths_equivalent,
     attach_save_runtime, check_path_exists, check_workspace_paths_exist, copy_file_tree_path,
@@ -234,6 +235,7 @@ pub fn run() {
             open_markdown_document_at_path,
             are_document_paths_equivalent,
             read_workspace_markdown_file,
+            read_workspace_search_file,
             file_open::take_pending_file_open,
             open_markdown_folder,
             refresh_markdown_folder,

@@ -24,6 +24,10 @@ import type {
   WorkspaceTextEditPayload,
   WorkspaceTextEditResult,
 } from "../types";
+import type {
+  WorkspaceSearchPorts,
+  WorkspaceSearchRead,
+} from "../app/search/workspace-search-types";
 
 /**
  * 创建用于 Tauri 桌面端的文件系统操作适配器。
@@ -109,6 +113,29 @@ export function createDesktopNativeSaveAdapter(): NativeSaveAdapter {
       });
     },
   };
+}
+
+let workspaceSearchReaderOverride: WorkspaceSearchPorts["read"] | undefined;
+
+/** Installs a synthetic reader in browser E2E builds, which have no native IPC. */
+export function setWorkspaceSearchReaderOverride(reader: WorkspaceSearchPorts["read"]): void {
+  if (import.meta.env.MODE === "e2e") workspaceSearchReaderOverride = reader;
+}
+
+/** Read or check one Markdown file without opening it or granting asset access. */
+export function readWorkspaceSearchFile(
+  rootPath: string,
+  path: string,
+  metadataOnly: boolean,
+): Promise<WorkspaceSearchRead> {
+  if (workspaceSearchReaderOverride)
+    return workspaceSearchReaderOverride(rootPath, path, metadataOnly);
+  assertDesktopRuntime();
+  return invoke<WorkspaceSearchRead>("read_workspace_search_file", {
+    rootPath,
+    path,
+    metadataOnly,
+  });
 }
 
 /**
