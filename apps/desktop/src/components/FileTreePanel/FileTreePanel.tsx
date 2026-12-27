@@ -271,7 +271,12 @@ export function FileTreePanel({
     ensureFileTreeElementVisible(container, input);
     const lease = captureSidebarFocusOwner(input);
     const frame = window.requestAnimationFrame(() => {
-      if (lease.ownsFocus() && input === document.activeElement && editingRef.current === editing) {
+      if (
+        lease.ownsFocus() &&
+        input === document.activeElement &&
+        editingRef.current === editing &&
+        isCurrentFileTreeWorkspace(editing.workspace)
+      ) {
         ensureFileTreeElementVisible(container, input);
       }
       lease.release();
@@ -438,7 +443,7 @@ export function FileTreePanel({
         )
           return;
         if (result.kind === "applied") {
-          requestFocus({ kind: "rows", candidates: [result.affectedPath], lease });
+          requestFocus({ kind: "rows", candidates: [result.affectedPath], exact: true, lease });
           handedOff = true;
         } else if (result.kind === "unchanged" || result.kind === "cancelled") {
           requestFocusAfterEditCancel(current, lease);

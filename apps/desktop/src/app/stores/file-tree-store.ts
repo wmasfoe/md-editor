@@ -373,12 +373,13 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         }
         // Convenience history has no bearing on the completed disk operation.
         void Promise.resolve()
-          .then(() =>
-            recentFilesStore.move(member.path, {
+          .then(() => {
+            if (!isCurrentFileTreeWorkspace(workspace)) return;
+            return recentFilesStore.move(member.path, {
               path: affectedPath,
               name: affectedPath.split("/").pop() || trimmed,
-            }),
-          )
+            });
+          })
           .catch(() => undefined);
       },
     });
