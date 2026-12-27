@@ -1,6 +1,8 @@
+import { imagePasteZh } from "./partials/image-paste/zh";
 import { settingsAiZh } from "./partials/settings-ai/zh";
 
 export const zh = {
+  imagePaste: imagePasteZh,
   documentEditLock: {
     locked: "已锁定编辑。",
     unlocked: "已解锁编辑。",

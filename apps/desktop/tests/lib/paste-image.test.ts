@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { changeLanguage, getCurrentLocale } from "@md-editor/i18n";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { documentEditLock, runtime } from "../../src/app/runtime/editor-runtime";
 import { pasteImageInput, type PasteImageRuntime } from "../../src/lib/paste-image";
 
@@ -47,8 +48,16 @@ function setupActions() {
   return { actions, save, insertion, lockDuringInsertion, storage };
 }
 
-afterEach(() => {
+let previousLocale: ReturnType<typeof getCurrentLocale>;
+
+beforeEach(async () => {
+  previousLocale = getCurrentLocale();
+  await changeLanguage("zh");
+});
+
+afterEach(async () => {
   documentEditLock.setLocked(runtime.document.getSnapshot(), false);
+  await changeLanguage(previousLocale);
 });
 
 describe("desktop image write admission", () => {
@@ -64,16 +73,70 @@ describe("desktop image write admission", () => {
     expect(documentEditLock.setLocked(runtime.document.getSnapshot(), true)).toBe(true);
   });
 
-  it("cancels before native storage even if the document has since been unlocked", async () => {
-    const { actions, save } = setupActions();
-    const checked = deferred<boolean>();
-    const checkDirectoryExists = vi.fn(() => checked.promise);
-    const pending = pasteImageInput(image, { ...actions, checkDirectoryExists });
-    await vi.waitFor(() => expect(checkDirectoryExists).toHaveBeenCalledOnce());
-    expect(documentEditLock.setLocked(runtime.document.getSnapshot(), true)).toBe(true);
-    expect(documentEditLock.setLocked(runtime.document.getSnapshot(), false)).toBe(true);
-    checked.resolve(true);
-    await expect(pending).rejects.toThrow("文档已变化");
-    expect(save).not.toHaveBeenCalled();
+  it.each([
+    ["zh", "文档已变化或编辑器暂不可用，请重新插入图片。"],
+    ["en", "The document changed or the editor is unavailable. Try inserting the image again."],
+  ] as const)(
+    "reports a stale image before storage in %s even after unlocking",
+    async (locale, message) => {
+      const { actions, save } = setupActions();
+      const checked = deferred<boolean>();
+      const checkDirectoryExists = vi.fn(() => checked.promise);
+      const pending = pasteImageInput(image, { ...actions, checkDirectoryExists });
+      await vi.waitFor(() => expect(checkDirectoryExists).toHaveBeenCalledOnce());
+      expect(documentEditLock.setLocked(runtime.document.getSnapshot(), true)).toBe(true);
+      expect(documentEditLock.setLocked(runtime.document.getSnapshot(), false)).toBe(true);
+      await changeLanguage(locale);
+      checked.resolve(true);
+      await expect(pending).rejects.toMatchObject({ message });
+      expect(save).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["zh", "请将光标放在一个单元格内，再粘贴图片。"],
+    ["zh-Hant", "請將游標放在單一儲存格內，再貼上圖片。"],
+    ["en", "Place the cursor in a single table cell, then paste the image again."],
+    ["ja", "カーソルを表のセル1つの中に置いてから、画像を貼り付けてください。"],
+  ] as const)(
+    "reports unsupported cell selections before storage in %s",
+    async (locale, message) => {
+      const { actions, save } = setupActions();
+      await changeLanguage(locale);
+      await expect(
+        pasteImageInput(image, {
+          ...actions,
+          prepareImageInsertion: () => ({ status: "unavailable", reason: "table-selection" }),
+        }),
+      ).rejects.toMatchObject({ message });
+      expect(save).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses the current language and shows the stored path once", async () => {
+    const { actions, save, storage } = setupActions();
+    const pending = pasteImageInput(image, actions);
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await changeLanguage("ja");
+    storage.resolve({ src: "assets/試写 (1)&x.png" });
+    await expect(pending).rejects.toMatchObject({
+      message: "画像を挿入できませんでした。ファイルは assets/試写 (1)&x.png に保存されています。",
+    });
+  });
+
+  it("preserves a storage failure without reporting a saved path", async () => {
+    const { actions, insertion } = setupActions();
+    const failure = new Error("Image storage failed.");
+    await expect(
+      pasteImageInput(image, {
+        ...actions,
+        storageProvider: {
+          async save() {
+            throw failure;
+          },
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(insertion).not.toHaveBeenCalled();
   });
 });

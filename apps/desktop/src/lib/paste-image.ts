@@ -16,7 +16,10 @@ import {
 import type { PastedImageInput } from "../types";
 
 const imageStorageProvider = createLocalAssetsImageStorageProvider();
-const staleImageMessage = "文档已变化或编辑器暂不可用，请重新插入图片。";
+
+function staleImageError() {
+  return new Error(t("imagePaste.documentChanged"));
+}
 
 export interface PasteImageRuntime {
   readonly ensureDocumentSaved: SaveForImageInsertion;
@@ -95,7 +98,7 @@ export async function pasteImageInput(
   }
   function assertCurrent() {
     if (!sameDocument() || runtime.document.getSnapshot().contentRevision !== contentRevision)
-      throw new Error(staleImageMessage);
+      throw staleImageError();
   }
   if (!sameDocument()) return;
   const editor = runtimeActions.editor;
@@ -117,13 +120,12 @@ export async function pasteImageInput(
     try {
       // Capture first, then accept only synchronous settlement from this renderer.
       const preparation = runtimeActions.prepareImageInsertion({ alt, eventTarget });
-      if (!valid) throw new Error(staleImageMessage);
+      if (!valid) throw staleImageError();
       if (preparation.status === "unavailable") {
         if (preparation.reason === "table-selection")
-          throw new Error("请将光标放在一个单元格内，再粘贴图片。");
-        throw new Error(
-          preparation.reason === "busy" ? t("documentEditLock.operationBusy") : staleImageMessage,
-        );
+          throw new Error(t("imagePaste.selectSingleCell"));
+        if (preparation.reason === "busy") throw new Error(t("documentEditLock.operationBusy"));
+        throw staleImageError();
       }
       contentRevision = flushRevision;
       assertCurrent();
@@ -143,7 +145,7 @@ export async function pasteImageInput(
   }
   await runtimeActions.runFileAction(label, async () => {
     assertCurrent();
-    if (!insertion.isCurrent()) throw new Error(staleImageMessage);
+    if (!insertion.isCurrent()) throw staleImageError();
 
     if (!filePath) {
       const request = {
@@ -174,7 +176,7 @@ export async function pasteImageInput(
         ) ||
         !insertion.acceptFirstSave(saved)
       )
-        throw new Error(staleImageMessage);
+        throw staleImageError();
       // The old unnamed signal is retired when the proven first save assigns its path.
       ({
         path: filePath,
@@ -214,7 +216,7 @@ export async function pasteImageInput(
     // A cell edited during the read may only now affect the revision. Preserve
     // its text, then cancel this paste against the original prepared selection.
     assertCurrent();
-    if (!insertion.isCurrent()) throw new Error(staleImageMessage);
+    if (!insertion.isCurrent()) throw staleImageError();
     const release = editSignal
       ? documentEditLock.beginNativeWrite([{ path: filePath, signal: editSignal }])
       : null;
@@ -236,10 +238,9 @@ export async function pasteImageInput(
         if (editor && (editor.isComposing() || !editor.settlePendingEdits?.()))
           throw new Error(t("documentEditLock.operationBusy"));
         assertCurrent();
-        if (insertion.insert(savedImage.src).status !== "applied")
-          throw new Error(staleImageMessage);
+        if (insertion.insert(savedImage.src).status !== "applied") throw staleImageError();
       } catch (cause) {
-        throw new Error(`未能插入图片。文件已保存为 ${savedImage.src}`, { cause });
+        throw new Error(t("imagePaste.savedWithoutInsert", { src: savedImage.src }), { cause });
       }
     } finally {
       release();

@@ -1,8 +1,10 @@
 import type { TranslationSchema } from "./zh";
+import { imagePasteJa } from "./partials/image-paste/ja";
 import { linksRepairJa } from "./partials/links-repair/ja";
 import { settingsAiJa } from "./partials/settings-ai/ja";
 
 export const ja: TranslationSchema = {
+  imagePaste: imagePasteJa,
   documentEditLock: {
     locked: "編集をロックしました。",
     unlocked: "編集のロックを解除しました。",

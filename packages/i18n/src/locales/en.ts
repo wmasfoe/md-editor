@@ -1,7 +1,9 @@
 import type { TranslationSchema } from "./zh";
+import { imagePasteEn } from "./partials/image-paste/en";
 import { settingsAiEn } from "./partials/settings-ai/en";
 
 export const en: TranslationSchema = {
+  imagePaste: imagePasteEn,
   documentEditLock: {
     locked: "Editing locked.",
     unlocked: "Editing unlocked.",
