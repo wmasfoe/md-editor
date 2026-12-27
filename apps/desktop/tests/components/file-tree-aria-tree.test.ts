@@ -8,7 +8,7 @@
  * - data-file-tree-node 落在实际行命中区，子行点击/右键/焦点不误触父项；
  * - 鼠标点击把焦点落到 treeitem（供“鼠标换行后 Tab”沿用）。
  */
-import { act, createElement } from "react";
+import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
@@ -16,6 +16,15 @@ import {
   FileTreeNodeView,
   type FileTreeNodeViewProps,
 } from "../../src/components/FileTreePanel/FileTreeNodeView";
+
+import {
+  collectVisibleFileTreeRows,
+  indexVisibleFileTreeRows,
+} from "../../src/components/FileTreePanel/file-tree-keyboard";
+import {
+  useFileTreeFocus,
+  type FileTreeFocusMemory,
+} from "../../src/components/FileTreePanel/use-file-tree-focus";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,7 +55,6 @@ let root: Root;
 
 interface HarnessProps {
   readonly activeFilePath?: string | null;
-  readonly tabbablePath?: string | null;
   readonly editing?: FileTreeNodeViewProps["editing"];
   readonly onOpenFile?: (path: string) => void;
   readonly onToggleCollapsed?: (path: string) => void;
@@ -55,34 +63,52 @@ interface HarnessProps {
   readonly onRowKeyDown?: FileTreeNodeViewProps["onRowKeyDown"];
 }
 
-function renderHarness(props: HarnessProps = {}): void {
-  act(() =>
-    root.render(
-      createElement(
-        "div",
-        { role: "tree" },
-        createElement(FileTreeNodeView, {
-          node: tree,
-          activeFilePath: props.activeFilePath ?? README,
-          collapsedPaths: new Set<string>(),
-          depth: 0,
-          editing: props.editing ?? null,
-          dragState: null,
-          tabbablePath: props.tabbablePath ?? README,
-          reserveRootActionSpace: true,
-          onToggleCollapsed: props.onToggleCollapsed ?? vi.fn(),
-          onOpenFile: props.onOpenFile ?? vi.fn(),
-          onOpenAsset: vi.fn(),
-          onOpenContextMenu: props.onOpenContextMenu ?? vi.fn(),
-          onCommitEdit: vi.fn(),
-          onCancelEdit: vi.fn(),
-          registerRow: vi.fn(),
-          onRowFocus: props.onRowFocus ?? vi.fn(),
-          onRowKeyDown: props.onRowKeyDown ?? vi.fn(),
-        }) as React.ReactElement,
-      ),
-    ),
+const collapsedPaths = new Set<string>();
+const visibleRows = collectVisibleFileTreeRows(tree, collapsedPaths, ROOT);
+const indexByPath = indexVisibleFileTreeRows(visibleRows);
+
+function TreeHarness(props: HarnessProps) {
+  const memory = useRef<FileTreeFocusMemory | null>(null);
+  const editing = props.editing ?? null;
+  const activeFilePath = props.activeFilePath ?? README;
+  const focus = useFileTreeFocus({
+    visibleRows,
+    indexByPath,
+    workspaceKey: ROOT,
+    activeFilePath,
+    treeVisible: true,
+    editingActive: editing !== null,
+    editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
+    memory,
+  });
+  return createElement(
+    "div",
+    { role: "tree", ref: focus.containerRef },
+    createElement(FileTreeNodeView, {
+      node: tree,
+      activeFilePath,
+      collapsedPaths,
+      editing,
+      dragState: null,
+      reserveRootActionSpace: true,
+      onToggleCollapsed: props.onToggleCollapsed ?? vi.fn(),
+      onOpenFile: props.onOpenFile ?? vi.fn(),
+      onOpenAsset: vi.fn(),
+      onOpenContextMenu: props.onOpenContextMenu ?? vi.fn(),
+      onCommitEdit: vi.fn(),
+      onCancelEdit: vi.fn(),
+      registerRow: focus.registerRow,
+      onRowFocus: (path) => {
+        focus.registerFocus(path);
+        props.onRowFocus?.(path);
+      },
+      onRowKeyDown: props.onRowKeyDown ?? vi.fn(),
+    }),
   );
+}
+
+function renderHarness(props: HarnessProps = {}): void {
+  act(() => root.render(createElement(TreeHarness, props)));
 }
 
 function treeItem(path: string): HTMLElement {
@@ -145,7 +171,7 @@ describe("single-select ARIA tree semantics", () => {
   });
 
   it("uses a single roving tab stop, and removes the row from Tab order while renaming", () => {
-    renderHarness({ activeFilePath: NESTED, tabbablePath: NESTED });
+    renderHarness({ activeFilePath: NESTED });
 
     expect(treeItem(NESTED).getAttribute("tabindex")).toBe("0");
     for (const path of [ROOT, README, NOTES, EMPTY]) {
@@ -154,7 +180,6 @@ describe("single-select ARIA tree semantics", () => {
 
     renderHarness({
       activeFilePath: NESTED,
-      tabbablePath: NESTED,
       editing: { mode: "rename", node: { kind: "markdown", name: "nested.md", path: NESTED } },
     });
     const input = container.querySelector<HTMLInputElement>('input[type="text"]');

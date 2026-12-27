@@ -4,6 +4,7 @@ import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
+import type { FileTreeFocusMemory } from "../FileTreePanel/use-file-tree-focus";
 import { startTitleBarDrag } from "../../app/AppWindowChrome";
 import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../app/window-chrome-metrics";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
@@ -65,6 +66,7 @@ export function AppSidebar({
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
+  const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
 
   // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
   // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
@@ -271,6 +273,7 @@ export function AppSidebar({
             {sidebarMode === "files" ? (
               <FileTreePanel
                 fileService={fileService}
+                focusMemory={fileTreeFocusMemory}
                 searchQuery={showFileSearch ? fileSearchQuery : ""}
               />
             ) : (

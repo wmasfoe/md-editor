@@ -81,6 +81,12 @@ export function collectVisibleFileTreeRows(
 
 export type FileTreeMoveDirection = "up" | "down" | "left" | "right" | "first" | "last";
 
+export function indexVisibleFileTreeRows(
+  rows: readonly VisibleFileTreeRow[],
+): ReadonlyMap<string, number> {
+  return new Map(rows.map((row, index) => [row.path, index]));
+}
+
 export type FileTreeNavigationResult =
   | { readonly kind: "focus"; readonly path: string }
   | { readonly kind: "expand"; readonly path: string }
@@ -96,11 +102,12 @@ export type FileTreeNavigationResult =
  */
 export function resolveFileTreeNavigation(
   rows: readonly VisibleFileTreeRow[],
+  indexByPath: ReadonlyMap<string, number>,
   currentPath: string,
   direction: FileTreeMoveDirection,
 ): FileTreeNavigationResult {
-  const index = rows.findIndex((row) => row.path === currentPath);
-  if (index < 0) {
+  const index = indexByPath.get(currentPath);
+  if (index === undefined) {
     return null;
   }
 

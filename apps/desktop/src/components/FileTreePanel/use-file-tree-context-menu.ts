@@ -26,7 +26,7 @@ import type { FileTreeFocusRequest } from "./use-file-tree-focus";
 export interface UseFileTreeContextMenuOptions {
   readonly folder: MarkdownFolder | null;
   readonly styleLearning: ReturnType<typeof useFileTreeStyleLearning>;
-  readonly tabbablePath: string | null;
+  readonly getTabbablePath: () => string | null;
   readonly registerFocus: (path: string) => void;
   readonly requestFocus: (request: FileTreeFocusRequest) => void;
   readonly startCreate: (
@@ -54,7 +54,7 @@ export interface FileTreeContextMenuController {
 export function useFileTreeContextMenu({
   folder,
   styleLearning,
-  tabbablePath,
+  getTabbablePath,
   registerFocus,
   requestFocus,
   startCreate,
@@ -95,7 +95,7 @@ export function useFileTreeContextMenu({
       event.stopPropagation();
       closeContextMenu();
       if (event.key === "Escape") {
-        const returnPath = contextMenuReturnPathRef.current ?? tabbablePath;
+        const returnPath = contextMenuReturnPathRef.current ?? getTabbablePath();
         if (returnPath) {
           requestFocus({ kind: "rows", candidates: [returnPath] });
         }
@@ -107,16 +107,16 @@ export function useFileTreeContextMenu({
       window.removeEventListener("click", closeOnClick);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [closeContextMenu, contextMenu, contextMenuOpenRef, requestFocus, tabbablePath]);
+  }, [closeContextMenu, contextMenu, contextMenuOpenRef, requestFocus, getTabbablePath]);
 
   const focusMenuTarget = useCallback(
     (menu: FileTreeContextMenuState) => {
-      const targetPath = menu.node?.path ?? contextMenuReturnPathRef.current ?? tabbablePath;
+      const targetPath = menu.node?.path ?? contextMenuReturnPathRef.current ?? getTabbablePath();
       if (targetPath) {
         requestFocus({ kind: "rows", candidates: [targetPath] });
       }
     },
-    [requestFocus, tabbablePath],
+    [requestFocus, getTabbablePath],
   );
 
   const runContextMenuAction = useCallback(
@@ -220,7 +220,7 @@ export function useFileTreeContextMenu({
         node,
       };
       contextMenuTargetRef.current = menu;
-      contextMenuReturnPathRef.current = node?.path ?? tabbablePath;
+      contextMenuReturnPathRef.current = node?.path ?? getTabbablePath();
       if (node) {
         // 右键目标即为下一次 Esc/菜单动作的焦点归属；roving 游标同步到该行。
         registerFocus(node.path);
@@ -243,7 +243,7 @@ export function useFileTreeContextMenu({
       contextMenuOpenRef.current = true;
       setContextMenu(menu);
     },
-    [contextMenuOpenRef, registerFocus, showFileActionError, styleLearning, tabbablePath],
+    [contextMenuOpenRef, registerFocus, showFileActionError, styleLearning, getTabbablePath],
   );
 
   return {

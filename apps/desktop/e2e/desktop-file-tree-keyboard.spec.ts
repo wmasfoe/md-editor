@@ -992,6 +992,49 @@ test("刷新 / 删除 / 重命名后焦点可恢复并滚入视口", async ({ pa
   await expectRowFullyVisibleAboveFade(page, renamedLast);
 });
 
+test("展开长目录时只按直属行计算焦点和可见区", async ({ page, browserName }) => {
+  const files = workspaceFiles();
+  const directory = `${ROOT}/large-directory`;
+  const children = Array.from(
+    { length: 67 },
+    (_, index) => `${directory}/${String(index).padStart(2, "0")}.md`,
+  );
+  for (const path of children) files[path] = "# Fixture\n";
+  const last = children.at(-1)!;
+  await openTreeWorkspace(page, { files, active: last });
+  const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
+  const backTab = browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab";
+  await newFileButton(page).focus();
+  await page.keyboard.press(tab);
+  await expect(treeItem(page, last)).toBeFocused();
+  await expectRowFullyVisibleAboveFade(page, last);
+
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Home");
+  await expect(treeItem(page, ROOT)).toBeFocused();
+  await expectRowFullyVisibleAboveFade(page, ROOT);
+
+  await treeItem(page, last).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(treeItem(page, directory)).toBeFocused();
+  await expectRowFullyVisibleAboveFade(page, directory);
+  await page.keyboard.press(backTab);
+  await expect(newFileButton(page)).toBeFocused();
+  await page.keyboard.press(tab);
+  await expect(treeItem(page, directory)).toBeFocused();
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.refreshFolder());
+  await expect(treeItem(page, directory)).toBeFocused();
+  await expectRowFullyVisibleAboveFade(page, directory);
+
+  const tools = page.getByTestId("sidebar-top-tools");
+  await tools.getByRole("button", { name: "大纲", exact: true }).click();
+  await tools.getByRole("button", { name: "文件", exact: true }).click();
+  await newFileButton(page).focus();
+  await page.keyboard.press(tab);
+  await expect(treeItem(page, directory)).toBeFocused();
+  await expectRowFullyVisibleAboveFade(page, directory);
+});
+
 test("拖放子行不误触祖先行、不打开文件或折叠根", async ({ page }) => {
   await openTreeWorkspace(page);
   await expect(treeItem(page, ROOT)).toHaveAttribute("aria-expanded", "true");

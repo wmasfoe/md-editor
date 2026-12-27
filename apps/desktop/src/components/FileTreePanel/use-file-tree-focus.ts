@@ -1,68 +1,44 @@
-/**
- * @file useFileTreeFocus.ts
- * @description
- * 文件树 roving tabindex 与焦点交接：单一 Tab 停靠点、焦点独立于打开文件、
- * 折叠/刷新/删除/重命名后的可见性回退与滚动定位。
- *
- * 结构变化（树节点刷新、折叠、删除、重命名）后由布局副作用统一对账：
- * 1. 聚焦行失效时回退到最近可见父行（或显式候选/下一行/当前文件/根行）；
- * 2. 只有焦点确实还在树内（或刚因行卸载掉回 body）时才把 DOM 焦点抢回来；
- * 3. 所有聚焦都滚入视口并避开底部 52px 渐隐层与工具按钮。
- */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { RefObject } from "react";
-import {
-  resolveFileTreeFocusFallback,
-  resolveInitialFileTreeTabPath,
-  type VisibleFileTreeRow,
-} from "./file-tree-keyboard";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { captureSidebarFocusOwner } from "../AppSidebar/sidebar-focus-ownership";
+import { resolveFileTreeFocusFallback, type VisibleFileTreeRow } from "./file-tree-keyboard";
 
-/** 底部 52px 渐隐层 + 悬浮工具按钮占据的不可用视口高度（DESIGN.md §5.3）。 */
+/** Space reserved for the sidebar fade and dock. */
 export const FILE_TREE_BOTTOM_OCCLUSION_PX = 52;
-/** 聚焦行顶部保留的呼吸间距。 */
 export const FILE_TREE_TOP_MARGIN_PX = 4;
 
-export type FileTreeFocusRequest =
-  | {
-      readonly kind: "rows";
-      readonly candidates: readonly string[];
-      readonly focusDom?: boolean;
-    }
-  | { readonly kind: "new-file-button" };
+export type FileTreeFocusLease = ReturnType<typeof captureSidebarFocusOwner>;
 
-export interface UseFileTreeFocusOptions {
+export type FileTreeFocusRequest = (
+  | { readonly kind: "rows"; readonly candidates: readonly string[] }
+  | { readonly kind: "new-file-button" }
+) & {
+  readonly lease?: FileTreeFocusLease;
+  readonly onSettled?: (focusedPath: string | null) => void;
+};
+
+export interface FileTreeFocusMemory {
+  readonly workspaceKey: string;
+  readonly path: string;
+}
+
+interface UseFileTreeFocusOptions {
   readonly visibleRows: readonly VisibleFileTreeRow[];
+  readonly indexByPath: ReadonlyMap<string, number>;
+  readonly workspaceKey: string;
   readonly activeFilePath: string | null;
-  /** 重命名/新建输入框挂载期间不抢 DOM 焦点（输入框自己接管）。 */
+  readonly treeVisible: boolean;
   readonly editingActive: boolean;
+  readonly editingPath?: string;
+  readonly memory: RefObject<FileTreeFocusMemory | null>;
 }
 
-export interface FileTreeFocusController {
-  readonly containerRef: RefObject<HTMLDivElement | null>;
-  readonly newFileButtonRef: RefObject<HTMLButtonElement | null>;
-  readonly tabbablePath: string | null;
-  readonly registerRow: (path: string, element: HTMLElement | null) => void;
-  readonly registerFocus: (path: string) => void;
-  readonly moveFocusTo: (path: string) => void;
-  readonly requestFocus: (request: FileTreeFocusRequest) => void;
-  readonly handleContainerFocus: (event: React.FocusEvent<HTMLElement>) => void;
-  readonly handleContainerBlur: (event: React.FocusEvent<HTMLElement>) => void;
-}
-
-/**
- * 让元素在滚动容器内完整可见，并避开底部固定渐隐/工具层。
- * jsdom 无布局尺寸时安全 no-op（真实浏览器由 Playwright 验证）。
- */
 export function ensureFileTreeElementVisible(container: HTMLElement, element: HTMLElement): void {
   const containerRect = container.getBoundingClientRect();
   const elementRect = element.getBoundingClientRect();
-  if (containerRect.height <= 0 || elementRect.height <= 0) {
-    return;
-  }
+  if (containerRect.height <= 0 || elementRect.height <= 0) return;
 
   const topLimit = containerRect.top + FILE_TREE_TOP_MARGIN_PX;
   const bottomLimit = Math.max(topLimit, containerRect.bottom - FILE_TREE_BOTTOM_OCCLUSION_PX);
-
   if (elementRect.top < topLimit) {
     container.scrollTop -= topLimit - elementRect.top;
   } else if (elementRect.bottom > bottomLimit) {
@@ -72,253 +48,196 @@ export function ensureFileTreeElementVisible(container: HTMLElement, element: HT
 
 export function useFileTreeFocus({
   visibleRows,
+  indexByPath,
+  workspaceKey,
   activeFilePath,
+  treeVisible,
   editingActive,
-}: UseFileTreeFocusOptions): FileTreeFocusController {
-  const [focusedPath, setFocusedPathState] = useState<string | null>(null);
+  editingPath,
+  memory,
+}: UseFileTreeFocusOptions) {
   const [focusNonce, setFocusNonce] = useState(0);
-  const focusedPathRef = useRef<string | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const newFileButtonRef = useRef<HTMLButtonElement | null>(null);
-  const rowElementsRef = useRef(new Map<string, HTMLElement>());
-  const previousRowsRef = useRef<readonly VisibleFileTreeRow[]>([]);
-  const focusRequestRef = useRef<FileTreeFocusRequest | null>(null);
-  const treeFocusStaleRef = useRef(false);
-  const focusVisibilityFrameRef = useRef<number | null>(null);
-  const blurCheckFrameRef = useRef<number | null>(null);
-  const editingActiveRef = useRef(editingActive);
-  editingActiveRef.current = editingActive;
+  const containerRef = useRef<HTMLDivElement>(null);
+  const newFileButtonRef = useRef<HTMLButtonElement>(null);
+  const rowElements = useRef(new Map<string, HTMLElement>());
+  const tabStop = useRef<string | null>(null);
+  const committedEditingPath = useRef<string | undefined>(undefined);
+  const previousRows = useRef<readonly VisibleFileTreeRow[]>([]);
+  const previousWorkspace = useRef(workspaceKey);
+  const request = useRef<(FileTreeFocusRequest & { lease: FileTreeFocusLease }) | null>(null);
+  const rowOwner = useRef<FileTreeFocusLease | null>(null);
+  const frame = useRef<number | null>(null);
+  const committedWorkspace = useRef(workspaceKey);
 
-  const setFocusedPath = useCallback((path: string | null) => {
-    focusedPathRef.current = path;
-    setFocusedPathState(path);
-  }, []);
-
-  const treeRootElement = useCallback((): HTMLElement | null => {
-    return containerRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null;
-  }, []);
-
-  const activeElementInTree = useCallback((): boolean => {
-    const tree = treeRootElement();
-    const active = document.activeElement;
-    return Boolean(tree && active instanceof Node && tree.contains(active));
-  }, [treeRootElement]);
-
-  const isTreeFocusOwner = useCallback((): boolean => {
-    if (activeElementInTree()) {
-      return true;
+  const updateTabStop = useCallback((path: string | null) => {
+    const before = tabStop.current;
+    if (before && before !== path) {
+      const old = rowElements.current.get(before);
+      if (old?.tabIndex === 0) old.tabIndex = -1;
     }
-    const active = document.activeElement;
-    return treeFocusStaleRef.current && (active === null || active === document.body);
-  }, [activeElementInTree]);
-
-  const ensureElementVisible = useCallback((element: HTMLElement) => {
-    const container = containerRef.current;
-    if (!container) {
-      return;
+    tabStop.current = path;
+    const next = path ? rowElements.current.get(path) : undefined;
+    if (next) {
+      const desired = path === committedEditingPath.current ? -1 : 0;
+      if (next.tabIndex !== desired) next.tabIndex = desired;
     }
-    ensureFileTreeElementVisible(container, element);
   }, []);
+
+  const getTabbablePath = useCallback(() => tabStop.current, []);
 
   const registerRow = useCallback((path: string, element: HTMLElement | null) => {
-    if (element) {
-      rowElementsRef.current.set(path, element);
-      return;
-    }
-    rowElementsRef.current.delete(path);
+    if (element) rowElements.current.set(path, element);
+    else rowElements.current.delete(path);
   }, []);
 
-  const moveFocusTo = useCallback(
-    (path: string) => {
-      setFocusedPath(path);
-      const element = rowElementsRef.current.get(path);
-      if (!element) {
-        return;
-      }
-      element.focus({ preventScroll: true });
-      ensureElementVisible(element);
-    },
-    [ensureElementVisible, setFocusedPath],
-  );
-
-  const scheduleFocusedVisibilityCheck = useCallback(
-    (path: string) => {
-      if (focusVisibilityFrameRef.current !== null) {
-        window.cancelAnimationFrame(focusVisibilityFrameRef.current);
-      }
-      focusVisibilityFrameRef.current = window.requestAnimationFrame(() => {
-        focusVisibilityFrameRef.current = null;
-        if (!activeElementInTree()) {
-          return;
-        }
-        const element = rowElementsRef.current.get(path);
-        if (element) {
-          ensureElementVisible(element);
-        }
-      });
-    },
-    [activeElementInTree, ensureElementVisible],
-  );
+  const revealRow = useCallback((element: HTMLElement) => {
+    const container = containerRef.current;
+    // The focused treeitem also contains descendants. Its rectangle is not the row.
+    const row = element.firstElementChild;
+    if (container && row instanceof HTMLElement && row.hasAttribute("data-file-tree-node")) {
+      ensureFileTreeElementVisible(container, row);
+    }
+  }, []);
 
   const registerFocus = useCallback(
     (path: string) => {
-      treeFocusStaleRef.current = true;
-      if (focusedPathRef.current !== path) {
-        focusedPathRef.current = path;
-        setFocusedPathState(path);
-      }
-      // 浏览器默认 Tab 聚焦只保证“进入滚动视口”，可能落在底部渐隐层下；
-      // 聚焦后补一次可见性校正，保证聚焦行完整露出。
-      scheduleFocusedVisibilityCheck(path);
+      const element = rowElements.current.get(path);
+      if (!element) return;
+      memory.current = { workspaceKey: committedWorkspace.current, path };
+      updateTabStop(path);
+
+      rowOwner.current?.release();
+      const lease = captureSidebarFocusOwner(element);
+      rowOwner.current = lease;
+      if (frame.current !== null) window.cancelAnimationFrame(frame.current);
+      frame.current = window.requestAnimationFrame(() => {
+        frame.current = null;
+        if (lease.ownsFocus() && element === document.activeElement) revealRow(element);
+      });
     },
-    [scheduleFocusedVisibilityCheck],
+    [memory, revealRow, updateTabStop],
   );
 
-  const requestFocus = useCallback((request: FileTreeFocusRequest) => {
-    focusRequestRef.current = request;
+  const moveFocusTo = useCallback(
+    (path: string): boolean => {
+      const element = rowElements.current.get(path);
+      if (!element) return false;
+      element.focus({ preventScroll: true });
+      if (element !== document.activeElement) return false;
+      revealRow(element);
+      return true;
+    },
+    [revealRow],
+  );
+
+  const requestFocus = useCallback((next: FileTreeFocusRequest) => {
+    const lease = next.lease ?? captureSidebarFocusOwner();
+    const previous = request.current;
+    request.current = { ...next, lease };
+    previous?.lease.release();
+    previous?.onSettled?.(null);
     setFocusNonce((nonce) => nonce + 1);
   }, []);
 
-  const handleContainerFocus = useCallback(
-    (event: React.FocusEvent<HTMLElement>) => {
-      const target = event.target;
-      const tree = treeRootElement();
-      if (tree && target instanceof Node && tree.contains(target)) {
-        treeFocusStaleRef.current = true;
-      }
-    },
-    [treeRootElement],
-  );
-
-  const handleContainerBlur = useCallback(
-    (event: React.FocusEvent<HTMLElement>) => {
-      const related = event.relatedTarget;
-      if (related) {
-        const tree = treeRootElement();
-        treeFocusStaleRef.current = Boolean(
-          tree && related instanceof Node && tree.contains(related),
-        );
-        return;
-      }
-      // 点击空白或聚焦行被卸载时 relatedTarget 为空：等本帧布局/副作用
-      // 完成（可能触发焦点恢复）后再决定是否清除“树曾持焦”标记。
-      if (blurCheckFrameRef.current !== null) {
-        window.cancelAnimationFrame(blurCheckFrameRef.current);
-      }
-      blurCheckFrameRef.current = window.requestAnimationFrame(() => {
-        blurCheckFrameRef.current = null;
-        if (!activeElementInTree()) {
-          treeFocusStaleRef.current = false;
-        }
-      });
-    },
-    [activeElementInTree, treeRootElement],
-  );
-
-  const tabbablePath = useMemo(() => {
-    if (focusedPath && visibleRows.some((row) => row.path === focusedPath)) {
-      return focusedPath;
-    }
-    return resolveInitialFileTreeTabPath(visibleRows, activeFilePath);
-  }, [activeFilePath, focusedPath, visibleRows]);
-
-  // 结构变化后的统一对账：消费显式焦点请求、回退失效焦点、保持刷新时的可见性。
   useLayoutEffect(() => {
-    const rows = visibleRows;
-    const visible = new Set(rows.map((row) => row.path));
-    const request = focusRequestRef.current;
-    focusRequestRef.current = null;
-    const previousRows = previousRowsRef.current;
-    previousRowsRef.current = rows;
-    const previousFocused = focusedPathRef.current;
-    const skipDomFocus = editingActiveRef.current;
-
-    if (request?.kind === "new-file-button") {
-      treeFocusStaleRef.current = false;
-      const button = newFileButtonRef.current;
-      if (button) {
-        button.focus({ preventScroll: true });
-        ensureElementVisible(button);
-      }
+    committedWorkspace.current = workspaceKey;
+    committedEditingPath.current = editingPath;
+    const oldRows = previousRows.current;
+    previousRows.current = visibleRows;
+    const sameWorkspace = previousWorkspace.current === workspaceKey;
+    previousWorkspace.current = workspaceKey;
+    const remembered = memory.current?.workspaceKey === workspaceKey ? memory.current.path : null;
+    const focusedRow = rowElements.current.get(remembered ?? "");
+    const treeOwnsFocus =
+      rowOwner.current?.ownsFocus() === true || focusedRow === document.activeElement;
+    const currentRequest = request.current;
+    request.current = null;
+    if (!treeVisible) {
+      rowOwner.current?.release();
+      currentRequest?.lease.release();
+      currentRequest?.onSettled?.(null);
       return;
     }
 
-    let nextFocused = previousFocused;
-    let shouldFocusDom = false;
-
-    if (request?.kind === "rows") {
-      const preferred = request.candidates.find((path) => visible.has(path));
-      if (preferred) {
-        nextFocused = preferred;
-        shouldFocusDom = request.focusDom !== false;
-      } else if (previousFocused && visible.has(previousFocused)) {
-        shouldFocusDom = request.focusDom !== false;
-      } else {
-        nextFocused = resolveFileTreeFocusFallback({
-          rows,
-          previousRows,
-          lostPath: previousFocused,
-          activeFilePath,
-          preferredPaths: request.candidates,
-        });
-        shouldFocusDom = request.focusDom !== false;
-      }
-    } else if (previousFocused && !visible.has(previousFocused)) {
-      const treeOwnedFocus = isTreeFocusOwner();
-      nextFocused = resolveFileTreeFocusFallback({
-        rows,
-        previousRows,
-        lostPath: previousFocused,
-        activeFilePath,
-      });
-      shouldFocusDom = treeOwnedFocus;
-    } else if (!skipDomFocus && rows !== previousRows && isTreeFocusOwner()) {
-      // 刷新/折叠兄弟分支后原聚焦行仍存在：保持可见，不改变roving游标。
-      shouldFocusDom = true;
-    }
-
-    if (nextFocused !== previousFocused) {
-      focusedPathRef.current = nextFocused;
-      setFocusedPathState(nextFocused);
-    }
-
-    if (nextFocused && shouldFocusDom && !skipDomFocus) {
-      const element = rowElementsRef.current.get(nextFocused);
-      if (element) {
-        treeFocusStaleRef.current = true;
-        element.focus({ preventScroll: true });
-        ensureElementVisible(element);
+    let completedPath: string | null = null;
+    if (currentRequest?.lease.ownsFocus()) {
+      if (currentRequest.kind === "new-file-button") {
+        const button = newFileButtonRef.current;
+        if (button) {
+          button.focus({ preventScroll: true });
+          if (containerRef.current && button === document.activeElement) {
+            ensureFileTreeElementVisible(containerRef.current, button);
+          }
+        }
+      } else if (!editingActive) {
+        const requested = currentRequest.candidates.find((path) => indexByPath.has(path));
+        const candidate =
+          requested ??
+          resolveFileTreeFocusFallback({
+            rows: visibleRows,
+            previousRows: oldRows,
+            lostPath: remembered,
+            activeFilePath,
+          });
+        if (candidate && moveFocusTo(candidate)) completedPath = candidate;
       }
     }
+
+    const next =
+      completedPath ??
+      (remembered && indexByPath.has(remembered)
+        ? remembered
+        : resolveFileTreeFocusFallback({
+            rows: visibleRows,
+            previousRows: oldRows,
+            lostPath: remembered,
+            activeFilePath,
+          }));
+    updateTabStop(next);
+
+    if (
+      !currentRequest &&
+      !editingActive &&
+      next &&
+      treeOwnsFocus &&
+      (visibleRows !== oldRows || !sameWorkspace)
+    ) {
+      moveFocusTo(next);
+    }
+
+    currentRequest?.lease.release();
+    currentRequest?.onSettled?.(completedPath);
   }, [
     activeFilePath,
     editingActive,
-    ensureElementVisible,
+    editingPath,
     focusNonce,
-    isTreeFocusOwner,
+    indexByPath,
+    memory,
+    moveFocusTo,
+    treeVisible,
+    updateTabStop,
     visibleRows,
+    workspaceKey,
   ]);
 
-  useLayoutEffect(() => {
-    return () => {
-      if (focusVisibilityFrameRef.current !== null) {
-        window.cancelAnimationFrame(focusVisibilityFrameRef.current);
-      }
-      if (blurCheckFrameRef.current !== null) {
-        window.cancelAnimationFrame(blurCheckFrameRef.current);
-      }
-    };
-  }, []);
+  useLayoutEffect(
+    () => () => {
+      if (frame.current !== null) window.cancelAnimationFrame(frame.current);
+      rowOwner.current?.release();
+      request.current?.lease.release();
+      request.current?.onSettled?.(null);
+    },
+    [],
+  );
 
   return {
     containerRef,
     newFileButtonRef,
-    tabbablePath,
+    getTabbablePath,
     registerRow,
     registerFocus,
     moveFocusTo,
     requestFocus,
-    handleContainerFocus,
-    handleContainerBlur,
   };
 }

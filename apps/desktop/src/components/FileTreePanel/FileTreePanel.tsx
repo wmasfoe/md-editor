@@ -20,7 +20,7 @@ import { NARROW_SIDEBAR_MEDIA_QUERY } from "../AppSidebar/use-narrow-sidebar-dra
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useFileActionStore } from "../../app/stores/file-action-store";
-import { useFileTreeStore } from "../../app/stores/file-tree-store";
+import { getFileTreeWorkspace, useFileTreeStore } from "../../app/stores/file-tree-store";
 import type { TreeItemKind } from "../../types";
 import { FileTreeNodeView } from "./FileTreeNodeView";
 import { SearchResultRow } from "./SearchResultRow";
@@ -32,12 +32,17 @@ import { normalizeSearchQuery, collectSearchResults } from "./utils";
 import type { FileTreeDropRejection } from "./file-tree-drag";
 import {
   collectVisibleFileTreeRows,
+  indexVisibleFileTreeRows,
   isUnmodifiedEditingDefault,
   resolveFileTreeNavigation,
   resolveFileTreeRowKey,
   resolveFocusCandidatesAfterRemoval,
 } from "./file-tree-keyboard";
-import { ensureFileTreeElementVisible, useFileTreeFocus } from "./use-file-tree-focus";
+import {
+  ensureFileTreeElementVisible,
+  useFileTreeFocus,
+  type FileTreeFocusMemory,
+} from "./use-file-tree-focus";
 import { useFileTreeContextMenu } from "./use-file-tree-context-menu";
 import { useFileTreeDrag } from "./useFileTreeDrag";
 import "./FileTreePanel.css";
@@ -45,13 +50,15 @@ import "./FileTreePanel.css";
 export interface FileTreePanelProps {
   readonly fileService: RuntimeFileService;
   readonly searchQuery?: string;
+  readonly focusMemory: React.RefObject<FileTreeFocusMemory | null>;
 }
 
-export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelProps) {
+export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: FileTreePanelProps) {
   const { t } = useTranslation();
   const { getRendererPorts } = useEditorUiActions();
-  const { folder, createTreeItem, renameTreeItem, moveTreeItem, deleteTreeItem } =
-    useFileTreeStore();
+  const fileTree = useFileTreeStore();
+  const { folder, createTreeItem, renameTreeItem, moveTreeItem, deleteTreeItem } = fileTree;
+  const { workspaceSession } = getFileTreeWorkspace(fileTree);
   const { openAssetFromTree } = useDocumentUiStore();
   const { dispatchCommand, openDocumentFromTree } = useDesktopEditorActions();
   const { showFileActionError } = useFileActionStore();
@@ -95,6 +102,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     () => (folder ? collectVisibleFileTreeRows(folder.tree, collapsedPaths, folder.rootPath) : []),
     [collapsedPaths, folder],
   );
+  const indexByPath = useMemo(() => indexVisibleFileTreeRows(visibleRows), [visibleRows]);
 
   const updateEditingState = useCallback((next: EditingState | null) => {
     editingRef.current = next;
@@ -104,17 +112,20 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
   const {
     containerRef,
     newFileButtonRef,
-    tabbablePath,
+    getTabbablePath,
     registerRow,
     registerFocus,
     moveFocusTo,
     requestFocus,
-    handleContainerFocus,
-    handleContainerBlur,
   } = useFileTreeFocus({
     visibleRows,
+    indexByPath,
+    workspaceKey: JSON.stringify([workspaceSession, folder?.rootPath]),
     activeFilePath,
+    treeVisible: !normalizedSearchQuery,
     editingActive: editing !== null,
+    editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
+    memory: focusMemory,
   });
 
   // 拖拽控制器把「拖到哪个目录」交给 store：打开文档路径跟随、最近文件与风格学习同步
@@ -419,7 +430,12 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       event.stopPropagation();
 
       if (resolution.action === "move" && resolution.direction) {
-        const navigation = resolveFileTreeNavigation(visibleRows, node.path, resolution.direction);
+        const navigation = resolveFileTreeNavigation(
+          visibleRows,
+          indexByPath,
+          node.path,
+          resolution.direction,
+        );
         if (!navigation) return;
         if (navigation.kind === "focus") {
           moveFocusTo(navigation.path);
@@ -447,6 +463,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     [
       activateTreeNode,
       folder,
+      indexByPath,
       isNarrowDrawer,
       moveFocusTo,
       requestFocus,
@@ -506,7 +523,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     useFileTreeContextMenu({
       folder,
       styleLearning,
-      tabbablePath,
+      getTabbablePath,
       registerFocus,
       requestFocus,
       startCreate,
@@ -608,8 +625,6 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       onPointerMove={moveDrag}
       onPointerUp={endDrag}
       onPointerCancel={cancelDrag}
-      onFocus={handleContainerFocus}
-      onBlur={handleContainerBlur}
     >
       <div className="relative">
         {/* ＋ 是独立原生按钮：DOM 顺序位于整个树行集合之前（Tab: 前一控件 → ＋ → 当前树行），
@@ -645,7 +660,6 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
             collapsedPaths={collapsedPaths}
             editing={editing}
             dragState={dragState}
-            tabbablePath={tabbablePath}
             reserveRootActionSpace
             onToggleCollapsed={toggleCollapsed}
             onOpenFile={guardedOpenFile}

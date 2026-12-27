@@ -103,7 +103,6 @@ function render(
         collapsedPaths: options.collapsedPaths ?? new Set<string>(),
         editing: options.editing ?? null,
         dragState: null,
-        tabbablePath: null,
         onToggleCollapsed: vi.fn(),
         onOpenFile: vi.fn(),
         onOpenAsset: vi.fn(),

@@ -9,6 +9,7 @@ import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { findFileTreeNode } from "../../src/app/files/file-tree-mutations";
 import {
   collectVisibleFileTreeRows,
+  indexVisibleFileTreeRows,
   resolveFileTreeFocusFallback,
   resolveFileTreeNavigation,
   resolveFileTreeRowKey,
@@ -110,22 +111,30 @@ describe("collectVisibleFileTreeRows", () => {
 });
 
 describe("resolveFileTreeNavigation", () => {
+  function navigate(
+    rows: ReturnType<typeof collectVisibleFileTreeRows>,
+    path: string,
+    direction: Parameters<typeof resolveFileTreeNavigation>[3],
+  ) {
+    return resolveFileTreeNavigation(rows, indexVisibleFileTreeRows(rows), path, direction);
+  }
+
   it("moves up/down only across visible rows and clamps at both ends", () => {
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/readme.md`, "up")).toEqual({
+    expect(navigate(ALL_ROWS, `${ROOT}/readme.md`, "up")).toEqual({
       kind: "focus",
       path: ROOT,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, ROOT, "up")).toBeNull();
-    expect(resolveFileTreeNavigation(ALL_ROWS, ROOT, "down")).toEqual({
+    expect(navigate(ALL_ROWS, ROOT, "up")).toBeNull();
+    expect(navigate(ALL_ROWS, ROOT, "down")).toEqual({
       kind: "focus",
       path: `${ROOT}/readme.md`,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/cover.png`, "down")).toBeNull();
+    expect(navigate(ALL_ROWS, `${ROOT}/cover.png`, "down")).toBeNull();
   });
 
   it("skips hidden descendants when navigating down from a collapsed folder", () => {
     const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
-    expect(resolveFileTreeNavigation(rows, `${ROOT}/notes`, "down")).toEqual({
+    expect(navigate(rows, `${ROOT}/notes`, "down")).toEqual({
       kind: "focus",
       path: `${ROOT}/empty`,
     });
@@ -133,45 +142,45 @@ describe("resolveFileTreeNavigation", () => {
 
   it("Right expands a collapsed folder, enters first child when expanded, and does nothing on leaves", () => {
     const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
-    expect(resolveFileTreeNavigation(rows, `${ROOT}/notes`, "right")).toEqual({
+    expect(navigate(rows, `${ROOT}/notes`, "right")).toEqual({
       kind: "expand",
       path: `${ROOT}/notes`,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/notes`, "right")).toEqual({
+    expect(navigate(ALL_ROWS, `${ROOT}/notes`, "right")).toEqual({
       kind: "focus",
       path: LONG_FILE,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/readme.md`, "right")).toBeNull();
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/empty`, "right")).toBeNull();
+    expect(navigate(ALL_ROWS, `${ROOT}/readme.md`, "right")).toBeNull();
+    expect(navigate(ALL_ROWS, `${ROOT}/empty`, "right")).toBeNull();
   });
 
   it("Left collapses an expanded folder, otherwise moves to the parent, and stops at root", () => {
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/notes`, "left")).toEqual({
+    expect(navigate(ALL_ROWS, `${ROOT}/notes`, "left")).toEqual({
       kind: "collapse",
       path: `${ROOT}/notes`,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, LONG_FILE, "left")).toEqual({
+    expect(navigate(ALL_ROWS, LONG_FILE, "left")).toEqual({
       kind: "focus",
       path: `${ROOT}/notes`,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/empty`, "left")).toEqual({
+    expect(navigate(ALL_ROWS, `${ROOT}/empty`, "left")).toEqual({
       kind: "focus",
       path: ROOT,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, ROOT, "left")).toEqual({
+    expect(navigate(ALL_ROWS, ROOT, "left")).toEqual({
       kind: "collapse",
       path: ROOT,
     });
     const collapsedRoot = collectVisibleFileTreeRows(tree, new Set([ROOT]), ROOT);
-    expect(resolveFileTreeNavigation(collapsedRoot, ROOT, "left")).toBeNull();
+    expect(navigate(collapsedRoot, ROOT, "left")).toBeNull();
   });
 
   it("Home/End move to the first/last visible row", () => {
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/notes`, "first")).toEqual({
+    expect(navigate(ALL_ROWS, `${ROOT}/notes`, "first")).toEqual({
       kind: "focus",
       path: ROOT,
     });
-    expect(resolveFileTreeNavigation(ALL_ROWS, `${ROOT}/notes`, "last")).toEqual({
+    expect(navigate(ALL_ROWS, `${ROOT}/notes`, "last")).toEqual({
       kind: "focus",
       path: `${ROOT}/cover.png`,
     });

@@ -53,7 +53,6 @@ function render(drag: FileTreeDragState | null): void {
         collapsedPaths: new Set<string>(),
         editing: null,
         dragState: drag,
-        tabbablePath: null,
         onToggleCollapsed: vi.fn(),
         onOpenFile: vi.fn(),
         onOpenAsset: vi.fn(),

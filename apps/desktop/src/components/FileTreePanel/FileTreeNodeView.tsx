@@ -36,8 +36,6 @@ export interface FileTreeNodeViewProps {
   readonly editing: EditingState | null;
   /** 当前拖拽会话；只用于渲染拖拽态与放置高亮，指针事件由面板容器统一接管。 */
   readonly dragState: FileTreeDragState | null;
-  /** roving tabindex：整个树只有一个可见行拥有 Tab 停靠点。 */
-  readonly tabbablePath: string | null;
   /** 根行右侧为「新建文件」＋按钮让出空间（＋本身在 DOM 中位于树集合之前）。 */
   readonly reserveRootActionSpace?: boolean;
   readonly onToggleCollapsed: (path: string) => void;
@@ -68,7 +66,6 @@ export function FileTreeNodeView({
   depth = 0,
   editing,
   dragState,
-  tabbablePath,
   reserveRootActionSpace = false,
   onToggleCollapsed,
   onOpenFile,
@@ -110,8 +107,6 @@ export function FileTreeNodeView({
   const isCurrent = node.path === activeFilePath;
   const isDirectory = node.kind === "directory";
   const isRenaming = editing?.mode === "rename" && editing.node.path === node.path;
-  // 树行外层是唯一焦点/无障碍语义承载者；重命名编辑框期间不再作为 Tab 停靠点。
-  const treeItemTabIndex = isRenaming ? -1 : node.path === tabbablePath ? 0 : -1;
 
   // 拖拽源与放置目标用同一份属性渲染，e2e 靠 data-* 断言，不依赖 class 名。
   const isDragSource = dragState?.path === node.path;
@@ -167,7 +162,8 @@ export function FileTreeNodeView({
     "aria-label": node.name,
     "aria-selected": isCurrent,
     "data-file-tree-item": node.path,
-    tabIndex: treeItemTabIndex,
+    // The focus controller assigns the one tab stop without rerendering the tree.
+    tabIndex: -1,
     className: "file-tree-treeitem",
     onFocus: handleTreeItemFocus,
     onKeyDown: handleTreeItemKeyDown,
@@ -292,7 +288,6 @@ export function FileTreeNodeView({
               depth={depth + 1}
               editing={editing}
               dragState={dragState}
-              tabbablePath={tabbablePath}
               reserveRootActionSpace={reserveRootActionSpace}
               onToggleCollapsed={onToggleCollapsed}
               onOpenFile={onOpenFile}
