@@ -1340,3 +1340,84 @@ test.describe("模拟 Linux 键位", () => {
     await verifyDefaultPlatformConvention(page, "Linux x86_64");
   });
 });
+
+for (const control of ["row", "plus", "menu"] as const) {
+  test(`Shift 删除键不修改侧栏焦点背后的正文（${control}）`, async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 700 });
+    await openTreeWorkspace(page, {
+      active: ALPHA,
+      files: { ...workspaceFiles(), [ALPHA]: "# Active\n\nabcdef ghi.\n" },
+    });
+    const editor = page.locator(".cm-content");
+    const text = editor.getByText("abcdef ghi.", { exact: true });
+    const documentState = () =>
+      page.evaluate(() => {
+        const { snapshot, renderer, platform } = window.__MD_EDITOR_E2E__!.getDiagnostics();
+        return {
+          markdown: renderer?.markdown,
+          revision: snapshot.contentRevision,
+          dirty: snapshot.isDirty,
+          undo: renderer?.undoDepth,
+          counts: platform.treeMutationCounts,
+        };
+      });
+    await page.evaluate(() => {
+      const editor = document.querySelector(".cm-content")!;
+      for (const type of ["beforeinput", "cut", "copy"]) {
+        editor.addEventListener(type, (event) => {
+          editor.setAttribute(`data-observed-${type}`, "");
+          // The regression must not change the host clipboard even when run on a broken build.
+          if (type !== "beforeinput") event.preventDefault();
+        });
+      }
+    });
+    const before = await documentState();
+    for (const selected of [true, false]) {
+      await text.click();
+      await page.keyboard.press("ArrowLeft");
+      if (selected) await page.keyboard.press("Shift+ArrowLeft");
+      let focused: Locator;
+      if (control === "menu") {
+        await treeRow(page, ALPHA).click({ button: "right" });
+        focused = page.getByRole("menuitem", { name: "新建文件", exact: true });
+      } else {
+        focused = control === "plus" ? newFileButton(page) : treeItem(page, ALPHA);
+        await focused.focus();
+      }
+      await expect(focused).toBeFocused();
+      const selection = () =>
+        editor.evaluate((element) => {
+          const range = element.ownerDocument.getSelection()!;
+          return { text: range.toString(), inEditor: element.contains(range.anchorNode) };
+        });
+      const initialSelection = await selection();
+      if (selected) {
+        expect(initialSelection).toEqual({ text: "i", inEditor: true });
+      } else {
+        expect(initialSelection.text).toBe("");
+      }
+      await page.keyboard.down("Shift");
+      try {
+        for (const key of ["Backspace", "Delete"]) {
+          await page.keyboard.down(key);
+          await page.keyboard.down(key);
+          await page.keyboard.up(key);
+          await expect(focused).toBeFocused();
+          expect(await documentState()).toEqual(before);
+          expect(await selection()).toEqual(initialSelection);
+        }
+      } finally {
+        await page.keyboard.up("Shift");
+      }
+      await expect(editor).not.toHaveAttribute("data-observed-beforeinput");
+      await expect(editor).not.toHaveAttribute("data-observed-cut");
+      if (control === "menu") await page.keyboard.press("Escape");
+    }
+
+    await text.click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("z");
+    await expect.poll(async () => (await documentState()).revision).toBe(before.revision + 1);
+    expect((await documentState()).markdown).toContain("ghi.z");
+  });
+}

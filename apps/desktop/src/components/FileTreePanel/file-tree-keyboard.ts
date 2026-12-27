@@ -19,10 +19,8 @@ export function isUnmodifiedEditingDefault(event: KeyboardEvent): boolean {
   ) {
     return false;
   }
-  return (
-    /^.$/u.test(event.key) ||
-    (!event.shiftKey && (event.key === "Backspace" || event.key === "Delete"))
-  );
+  // Shift can participate in a native deletion or cut as well as a printable key.
+  return /^.$/u.test(event.key) || event.key === "Backspace" || event.key === "Delete";
 }
 
 export interface VisibleFileTreeRow {
