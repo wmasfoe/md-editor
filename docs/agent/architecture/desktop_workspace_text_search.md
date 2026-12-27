@@ -32,7 +32,7 @@ function runSearch(query: string, caseSensitive: boolean) {
 点击结果时，宿主先刷新编辑器的待提交改动。对需要切换文档的磁盘结果，沿用桌面保存确认，并在确认完成后调用 `await search.resolve(generation, group)`。遇到 `stale` 时刷新结果。服务在检查前后核对当前代次、根目录及最新树成员。实时稿检查当前文档代际与正文版本，磁盘结果使用同一受限读取复核规范路径与原始字节版本。
 
 - `live` 的文档已打开。提交选区前再次确认当前路径、文档代际与正文版本。
-- `disk` 返回本次通过复核的 `MarkdownDocumentFile`。显式打开流程可用它交给既有文档替换与基线接线。完成后确认当前根、已加载文档身份与版本，并核对编辑器的 LF 文本等于 `normalizeLineEndings(document.markdown)`，再应用命中范围。跨异步步骤时同时检查 `search.isCurrent(generation)`。
+- `disk` 返回本次通过复核的文件快照，包含规范路径、原始正文和磁盘版本。显式打开流程可用它交给既有文档替换与基线接线。完成后确认当前根、已加载文档身份与版本，并核对编辑器的 LF 文本等于 `normalizeLineEndings(document.markdown)`，再应用命中范围。跨异步步骤时同时检查 `search.isCurrent(generation)`。
 
 后台扫描和复核只用 `read_workspace_search_file`。这条命令不开放资产目录。原生层用工作区与目标的实际句柄约束边界，只读取受支持的普通 Markdown 文件。读取上限 2 MiB，多读一字节用于区分增长与恰达上限，再解码和计算版本。实时稿用同等 UTF-8 上限，空稿和超限稿仍占据同路径的覆盖位置。六个读取额度供各代次及复核共用，已经发出的 IPC 在返回时释放额度。
 

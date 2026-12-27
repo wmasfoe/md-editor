@@ -41,3 +41,9 @@ cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib work
 CI=1 PLAYWRIGHT_RETRIES=0 pnpm --filter @md-editor/desktop test:browser workspace-text-search.spec.ts --workers=1
 CI=1 pnpm --filter @md-editor/desktop exec playwright test --config playwright.webkit.config.ts workspace-text-search.spec.ts --workers=1 --retries=0
 ```
+
+## 仓库校验
+
+- `pnpm lint` 和 `pnpm typecheck` 通过。桌面前端用 `env -u SENTRY_AUTH_TOKEN pnpm --filter @md-editor/desktop build` 本地构建，原生用 `cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml` 构建。
+- 全仓测试首轮有一项侧栏动画计时用例失败，单文件复验通过。以 `VITEST_MAX_FORKS=2 VITEST_MIN_FORKS=1 npm_config_workspace_concurrency=2 pnpm test` 复跑时，工作区单测、发布脚本、结构、风格评估、包体与公开包检查均通过。末尾的文档扫描对文件快照的旧措辞报错，更新措辞后单独运行 `pnpm test:docs` 通过。
+- macOS Rust 库套件复测通过 336 项。运行命令为 `cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- --skip text_substitutions::tests::writes_disabled_flags_into_app_user_defaults`，跳过 AppKit 偏好写入测试。
