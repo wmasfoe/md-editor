@@ -1122,6 +1122,15 @@ test("旧文件名结果显式转到树中改名，展开实际祖先且不会�
   await expectRowFullyVisibleAboveFade(page, ACTIVE);
   expect(await activeDocumentPath(page)).toBe(ALPHA);
   expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 0 });
+
+  await page.getByTestId("sidebar-top-tools").getByRole("button", { name: "搜索文件" }).click();
+  await result.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "删除" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "删除" }).click();
+  await expect(result).toHaveCount(0);
+  await expect(query).toHaveValue("00-deep");
+  expect(await activeDocumentPath(page)).toBe(ALPHA);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 1 });
 });
 
 test("菜单按触发顺序双向 Tab，普通字符不误写，点击正文保留新焦点", async ({

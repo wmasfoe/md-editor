@@ -638,6 +638,7 @@ export function FileTreePanel({
         confirmation = useConfirmationStore.getState().confirmation;
         const { kind } = await result;
         if (
+          containerRef.current &&
           (kind === "applied" || kind === "cancelled" || kind === "failed") &&
           lease.ownsFocus()
         ) {
@@ -652,7 +653,7 @@ export function FileTreePanel({
         if (!handedOff) lease.release();
       }
     },
-    [captureTreeFocus, deleteTreeItem, fileService, requestFocus, visibleRows],
+    [captureTreeFocus, containerRef, deleteTreeItem, fileService, requestFocus, visibleRows],
   );
 
   const openContextMenu = useCallback(
@@ -693,7 +694,7 @@ export function FileTreePanel({
               startCreate(parentPath, kind, defaultName, undefined, owner),
         onRequestRename: node ? (renameInTree ?? (() => startRename(node, workspace))) : undefined,
         renameLabel: renameInTree ? t("fileTree.contextMenu.renameInTree") : undefined,
-        onRequestDelete: normalizedSearchQuery ? undefined : handleDeleteTreeItem,
+        onRequestDelete: handleDeleteTreeItem,
         styleLearning,
       });
     },
