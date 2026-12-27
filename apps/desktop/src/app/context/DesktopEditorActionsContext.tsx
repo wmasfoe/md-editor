@@ -1,9 +1,12 @@
 import { createContext, use } from "react";
 import type { CommandContext } from "@md-editor/core";
 import type { PendingBlockInsertion } from "../stores/document-ui-store";
+import type { DocumentActionsController } from "../controller/useDocumentActionsController";
 import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
+  readonly decideDiscard: DocumentActionsController["decideDiscard"];
+  readonly replaceDocument: DocumentActionsController["replaceDocument"];
   readonly dispatchCommand: (id: string) => Promise<void>;
   /**
    * 当前分发上下文（document + 本次渲染的 command actions）。命令面板用它读取

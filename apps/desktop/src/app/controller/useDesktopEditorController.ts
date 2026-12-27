@@ -137,6 +137,7 @@ export function useDesktopEditorController({
   const {
     checkLinks,
     createNewDocument,
+    decideDiscard,
     ensureDiscardAllowed,
     openDocument,
     openDocumentFromTree,
@@ -1179,6 +1180,8 @@ export function useDesktopEditorController({
   });
 
   return {
+    decideDiscard,
+    replaceDocument,
     dispatchCommand,
     getCommandContext,
     openDocumentFromTree,
