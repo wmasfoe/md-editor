@@ -1,5 +1,6 @@
 import { Description, Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
 import { useTranslation } from "@md-editor/i18n";
+import { isComposingKeyboardEvent } from "../keyboard";
 
 export type ConfirmationChoice = "confirm" | "secondary" | "cancel";
 
@@ -30,7 +31,20 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
     >
       <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.18)]" />
       <div className="fixed inset-0 grid place-items-center p-6">
-        <DialogPanel className="ink-glass-surface ink-pop-in w-[min(420px,100%)] rounded-xl border-0 p-5">
+        <DialogPanel
+          className="ink-glass-surface ink-pop-in w-[min(420px,100%)] rounded-xl border-0 p-5"
+          onKeyDown={(event) => {
+            // A held Enter from the opener must not activate the newly focused button.
+            if (
+              event.key !== "Enter" ||
+              !event.repeat ||
+              isComposingKeyboardEvent(event.nativeEvent)
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
           <DialogTitle className="m-0 text-[15px] font-semibold leading-[1.4] text-[var(--theme-title)]">
             {confirmation?.title}
           </DialogTitle>

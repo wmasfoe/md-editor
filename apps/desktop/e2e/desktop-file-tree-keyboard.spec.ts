@@ -1542,3 +1542,46 @@ for (const theme of ["light", "dark"] as const) {
     await expectVisibleFocus("新建文件");
   });
 }
+
+test("从菜单长按 Enter 不激活确认框按钮，松开后仅删除一次", async ({ page }) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  const successor = `${ROOT}/04-after-assets.md`;
+  await page.evaluate(
+    async (files) => {
+      const bridge = window.__MD_EDITOR_E2E__!;
+      bridge.setWorkspaceFiles(files);
+      await bridge.refreshFolder();
+    },
+    { ...workspaceFiles(), [successor]: "# Successor" },
+  );
+  await treeItem(page, ASSETS_DIR).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(treeItem(page, COVER)).toBeVisible();
+  const menu = page.getByRole("menu");
+  await treeRow(page, ASSETS_DIR).click({ button: "right" });
+  await page.keyboard.press("End");
+  await expect(menu.getByRole("menuitem", { name: "删除" })).toBeFocused();
+  await page.keyboard.down("Enter");
+
+  const dialog = page.getByRole("dialog");
+  const cancel = dialog.getByRole("button", { name: "取消" });
+  const confirm = dialog.getByRole("button", { name: "删除", exact: true });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(dialog.getByRole("heading")).toBeVisible();
+  await expect(cancel).toBeFocused();
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 0 });
+
+  await confirm.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(treeItem(page, ASSETS_DIR)).toHaveCount(0);
+  await expect(treeItem(page, COVER)).toHaveCount(0);
+  await expect(treeItem(page, successor)).toBeFocused();
+  await expect(treeRow(page, successor)).toHaveCSS("outline-width", "2px");
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 1 });
+  await page.keyboard.press("ArrowDown");
+  await expect(treeItem(page, NOTES)).toBeFocused();
+});
