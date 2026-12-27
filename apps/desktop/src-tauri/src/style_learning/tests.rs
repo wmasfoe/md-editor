@@ -187,7 +187,7 @@ fn r_sp_1_reading_rejects_paths_outside_scope_and_without_a_root() {
 
     let scope = StyleLearningScope::default();
     assert!(scope.root().is_err());
-    scope.set_root(&workspace.0);
+    scope.commit(1, Some(workspace.0.clone())).unwrap();
     assert_eq!(scope.root().unwrap(), workspace.0);
 }
 
@@ -308,10 +308,16 @@ fn reads_are_rejected_after_the_workspace_changes() {
     let first = TempDir::new("root-a");
     let second = TempDir::new("root-b");
     let scope = StyleLearningScope::default();
-    scope.set_root(&first.0);
+    scope.commit(1, Some(first.0.clone())).unwrap();
     let first_root = first.0.to_string_lossy().into_owned();
     assert_eq!(scope.expect_root(&first_root).unwrap(), first.0);
 
-    scope.set_root(&second.0);
+    scope.commit(2, Some(second.0.clone())).unwrap();
     assert!(scope.expect_root(&first_root).is_err());
+
+    scope.commit(1, Some(first.0.clone())).unwrap();
+    assert_eq!(scope.root().unwrap(), second.0);
+    scope.commit(3, None).unwrap();
+    scope.commit(2, Some(second.0.clone())).unwrap();
+    assert!(scope.root().is_err());
 }

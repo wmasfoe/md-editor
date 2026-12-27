@@ -1,104 +1,146 @@
-/**
- * 文件监听失败策略：监听事件触发的刷新一旦失败，必须吞掉拒绝、停止监听、只提示一次。
- *
- * 回归对象是 INKPOINT-F/G/H/J/M/N：旧接线 `void refreshOpenedFolder(...)` 让
- * `refresh_markdown_folder` 的拒绝直接冒成全局 unhandledrejection，于是每次工作区被
- * 删除或改名都会进 Sentry，用户却看不到任何提示。
- */
 import { describe, expect, it, vi } from "vitest";
-import {
-  createFolderWatchReactions,
-  type FolderWatchNotice,
-  type FolderWatchPorts,
-} from "../../../src/app/controller/folder-watch-reactions";
+import type { FolderWatchOwner } from "../../../src/desktop/folder-watcher-events";
+import { createFolderWatchReactions } from "../../../src/app/controller/folder-watch-reactions";
 
-interface Recorder {
-  readonly ports: FolderWatchPorts;
-  readonly notices: FolderWatchNotice[];
-  readonly clearFolder: ReturnType<typeof vi.fn>;
-  readonly stopWatching: ReturnType<typeof vi.fn>;
+const owner: FolderWatchOwner = { rootPath: "/a", workspaceSession: 1, watchId: "a1" };
+
+function deferred() {
+  let release!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((resolve, fail) => {
+    release = resolve;
+    reject = fail;
+  });
+  return { promise, release, reject };
 }
 
-function createRecorder(refreshFolder: () => Promise<void>): Recorder {
-  const notices: FolderWatchNotice[] = [];
-  const clearFolder = vi.fn();
-  const stopWatching = vi.fn();
+function fixture() {
+  let active: FolderWatchOwner | null = owner;
+  let refreshRevision = 0;
+  const ports = {
+    refreshRevision: () => refreshRevision,
+    owns: (event: FolderWatchOwner) =>
+      active?.watchId === event.watchId &&
+      active.rootPath === event.rootPath &&
+      active.workspaceSession === event.workspaceSession,
+    refreshFolder: vi.fn(async () => {
+      refreshRevision += 1;
+    }),
+    deferMissing: vi.fn((_session: number, _recheck: () => void) => false),
+    isMissing: vi.fn(async () => true),
+    clearFolder: vi.fn((_session: number): "cleared" | "busy" | "stale" => {
+      active = null;
+      return "cleared";
+    }),
+    whenIdle: vi.fn(async () => {}),
+    stopWatching: vi.fn((event: FolderWatchOwner) => {
+      if (ports.owns(event)) active = null;
+    }),
+    notify: vi.fn(),
+  };
   return {
-    notices,
-    clearFolder,
-    stopWatching,
-    ports: {
-      refreshFolder,
-      clearFolder,
-      stopWatching,
-      notify: (notice) => notices.push(notice),
+    ports,
+    reactions: createFolderWatchReactions(ports),
+    switchTo: (next: FolderWatchOwner) => {
+      active = next;
     },
   };
 }
 
-/** 等一轮微任务 + 宏任务，让任何逃逸的 rejection 有机会被 process 捕获。 */
-async function flushUnhandledRejections(): Promise<unknown[]> {
-  const captured: unknown[] = [];
-  const onUnhandled = (reason: unknown) => captured.push(reason);
-  process.on("unhandledRejection", onUnhandled);
-  try {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  } finally {
-    process.off("unhandledRejection", onUnhandled);
-  }
-  return captured;
-}
+describe("folder watcher ownership", () => {
+  it("refreshes changes and stops a genuine current failure once", async () => {
+    const { reactions, ports } = fixture();
+    reactions.onFolderChanged(owner);
+    await vi.waitFor(() => expect(ports.refreshFolder).toHaveBeenCalledTimes(1));
+    expect(ports.notify).not.toHaveBeenCalled();
 
-describe("文件监听失败策略", () => {
-  it("刷新成功时不打扰用户，也不停止监听", async () => {
-    const recorder = createRecorder(async () => {});
-    const reactions = createFolderWatchReactions(recorder.ports);
-
-    reactions.onFolderChanged();
-    expect(await flushUnhandledRejections()).toEqual([]);
-
-    expect(recorder.notices).toEqual([]);
-    expect(recorder.stopWatching).not.toHaveBeenCalled();
-    expect(recorder.clearFolder).not.toHaveBeenCalled();
+    ports.refreshFolder.mockRejectedValue(new Error("fixture read failed"));
+    reactions.onFolderChanged(owner);
+    reactions.onFolderChanged(owner);
+    await vi.waitFor(() => expect(ports.notify).toHaveBeenCalledWith("folder-refresh-failed"));
+    expect(ports.stopWatching.mock.calls).toEqual([[owner]]);
   });
 
-  it("刷新失败时不冒未捕获 rejection，停止监听并提示一次", async () => {
-    const recorder = createRecorder(async () => {
-      throw new Error("Failed to resolve root folder /tmp/gone: No such file or directory");
-    });
-    const reactions = createFolderWatchReactions(recorder.ports);
-
-    reactions.onFolderChanged();
-    expect(await flushUnhandledRejections()).toEqual([]);
-
-    expect(recorder.stopWatching).toHaveBeenCalledTimes(1);
-    expect(recorder.notices).toEqual(["folder-refresh-failed"]);
+  it.each([
+    { rootPath: "/b", workspaceSession: 2, watchId: "b2" },
+    { rootPath: "/a", workspaceSession: 2, watchId: "a2" },
+    { rootPath: "/a", workspaceSession: 1, watchId: "a-reinstalled" },
+  ])("ignores obsolete changes, missing events and late failures ($watchId)", async (next) => {
+    const { reactions, ports, switchTo } = fixture();
+    const old = deferred();
+    ports.refreshFolder.mockReturnValueOnce(old.promise);
+    reactions.onFolderChanged(owner);
+    switchTo(next);
+    reactions.onFolderMissing(owner);
+    reactions.onFolderChanged(owner);
+    old.reject(new Error("obsolete"));
+    await Promise.resolve();
+    expect(ports.clearFolder).not.toHaveBeenCalled();
+    expect(ports.stopWatching).not.toHaveBeenCalled();
+    expect(ports.notify).not.toHaveBeenCalled();
+    reactions.onFolderChanged(next);
+    expect(ports.refreshFolder).toHaveBeenCalledTimes(2);
   });
 
-  it("根目录消失时清空工作区状态，且重复事件只提示一次", () => {
-    const recorder = createRecorder(async () => {});
-    const reactions = createFolderWatchReactions(recorder.ports);
-
-    reactions.onFolderMissing();
-    reactions.onFolderMissing();
-
-    expect(recorder.clearFolder).toHaveBeenCalledTimes(1);
-    expect(recorder.stopWatching).toHaveBeenCalledTimes(1);
-    expect(recorder.notices).toEqual(["folder-missing"]);
+  it("ignores pending work from a disposed subscription", async () => {
+    const { reactions, ports } = fixture();
+    const old = deferred();
+    ports.refreshFolder.mockReturnValueOnce(old.promise);
+    reactions.onFolderChanged(owner);
+    reactions.dispose();
+    reactions.onFolderMissing(owner);
+    old.reject(new Error("obsolete"));
+    await Promise.resolve();
+    expect(ports.stopWatching).not.toHaveBeenCalled();
+    expect(ports.clearFolder).not.toHaveBeenCalled();
   });
 
-  it("根目录消失后迟到的刷新失败不再重复提示", async () => {
-    const recorder = createRecorder(async () => {
-      throw new Error("Failed to resolve root folder /tmp/gone: No such file or directory");
-    });
-    const reactions = createFolderWatchReactions(recorder.ports);
+  it.each(["same-root", "switch", "restored", "refreshed", "missing"])(
+    "rechecks a busy clear before acting (%s)",
+    async (outcome) => {
+      const { reactions, ports, switchTo } = fixture();
+      const idle = deferred();
+      ports.clearFolder.mockReturnValueOnce("busy");
+      ports.whenIdle.mockReturnValueOnce(idle.promise);
+      reactions.onFolderMissing(owner);
+      reactions.onFolderMissing(owner);
+      await vi.waitFor(() => expect(ports.clearFolder).toHaveBeenCalledTimes(1));
+      expect(ports.clearFolder.mock.calls).toEqual([[1]]);
+      expect(ports.stopWatching).not.toHaveBeenCalled();
 
-    reactions.onFolderMissing();
-    reactions.onFolderChanged();
-    expect(await flushUnhandledRejections()).toEqual([]);
+      if (outcome === "switch") switchTo({ rootPath: "/b", workspaceSession: 2, watchId: "b2" });
+      if (outcome === "same-root") switchTo({ ...owner, workspaceSession: 2, watchId: "a2" });
+      if (outcome === "restored") ports.isMissing.mockResolvedValueOnce(false);
+      if (outcome === "refreshed") reactions.onFolderChanged(owner);
+      idle.release();
+      await idle.promise;
+      await Promise.resolve();
+      const cleared = outcome === "missing";
+      await vi.waitFor(() =>
+        expect(ports.notify.mock.calls).toEqual(cleared ? [["folder-missing"]] : []),
+      );
+      expect(ports.clearFolder.mock.calls).toEqual(cleared ? [[1], [1]] : [[1]]);
+      expect(ports.stopWatching.mock.calls).toEqual(cleared ? [[owner]] : []);
+      if (cleared) reactions.onFolderMissing(owner);
+      expect(ports.clearFolder).toHaveBeenCalledTimes(cleared ? 2 : 1);
+    },
+  );
 
-    expect(recorder.notices).toEqual(["folder-missing"]);
-    // 停止监听在两种情况下都会发生，事件本身不再触发第二次。
-    expect(recorder.stopWatching).toHaveBeenCalledTimes(2);
-  });
+  it.each([true, false])(
+    "defers older missing events during navigation (lands: %s)",
+    async (lands) => {
+      const { reactions, ports, switchTo } = fixture();
+      let recheck!: () => void;
+      ports.deferMissing.mockImplementationOnce((_session, callback) => {
+        recheck = callback;
+        return true;
+      });
+      reactions.onFolderMissing(owner);
+      expect(ports.clearFolder).not.toHaveBeenCalled();
+      if (lands) switchTo({ rootPath: "/b", workspaceSession: 2, watchId: "b2" });
+      recheck();
+      await vi.waitFor(() => expect(ports.clearFolder.mock.calls).toEqual(lands ? [] : [[1]]));
+      expect(ports.isMissing.mock.calls).toEqual(lands ? [] : [[owner]]);
+    },
+  );
 });

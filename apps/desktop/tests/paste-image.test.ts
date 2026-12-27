@@ -180,7 +180,7 @@ describe("paste-image helpers", () => {
     expect(insertedImage).toEqual({ src: "./imgs/logo.png", alt: "logo" });
   });
 
-  it("calls afterSaveImage callback with document path after image is saved", async () => {
+  it("prepares a workspace refresh for the source and invokes it after writing", async () => {
     runtime.document.replaceDocument(
       {
         markdown: "Content",
@@ -201,7 +201,7 @@ describe("paste-image helpers", () => {
       prepareImageInsertion: () => () => ({ status: "noop" }),
       assetsDirectory: "assets",
       checkDirectoryExists: async () => true,
-      afterSaveImage: async (filePath) => {
+      prepareWorkspaceRefresh: (filePath) => async () => {
         afterSaveDocumentPath = filePath;
       },
       storageProvider: {

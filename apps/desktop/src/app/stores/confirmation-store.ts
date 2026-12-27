@@ -14,6 +14,8 @@ let confirmationResolver: ((choice: ConfirmationChoice) => void) | null = null;
 export const useConfirmationStore = create<ConfirmationStore>((set) => ({
   confirmation: null,
   requestConfirmation: (confirmation) => {
+    // The dialog only shows one request. Replacing it must also settle the displaced action.
+    confirmationResolver?.("cancel");
     return new Promise<ConfirmationChoice>((resolve) => {
       confirmationResolver = resolve;
       set({ confirmation });

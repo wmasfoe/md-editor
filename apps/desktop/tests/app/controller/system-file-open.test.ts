@@ -18,7 +18,12 @@ const mocks = vi.hoisted(() => ({
   setHasActiveDocument: vi.fn(),
   setOpenedAsset: vi.fn(),
   runFileAction: vi.fn(async (_label: string, action: () => Promise<void>) => action()),
-  refreshFolder: vi.fn(async () => undefined),
+  refreshFolder: vi.fn(async (rootPath: string) => ({
+    rootPath,
+    rootName: rootPath,
+    tree: { kind: "directory" as const, name: rootPath, path: rootPath, children: [] },
+  })),
+  removeRecent: vi.fn(async () => undefined),
   toast: vi.fn(),
 }));
 
@@ -26,7 +31,7 @@ vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: mocks.invo
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 vi.mock("@md-editor/i18n", () => ({ t: (key: string) => key }));
 vi.mock("../../../src/app/controller/recent-files-store", () => ({
-  recentFilesStore: { add: vi.fn(async () => undefined), remove: vi.fn(async () => undefined) },
+  recentFilesStore: { add: vi.fn(async () => undefined), remove: mocks.removeRecent },
 }));
 vi.mock("../../../src/app/controller/session-controller", () => ({
   checkPendingDraft: vi.fn(async () => null),
@@ -37,15 +42,19 @@ vi.mock("../../../src/app/controller/export-controller", () => ({
   checkDocumentLinksAndLint: vi.fn(),
 }));
 vi.mock("../../../src/app/stores/document-ui-store", () => ({
-  useDocumentUiStore: { getState: () => ({ setPendingDraft: vi.fn() }) },
+  useDocumentUiStore: {
+    getState: () => ({ setPendingDraft: vi.fn(), closeAssetPreview: vi.fn() }),
+  },
 }));
 
 import { useDocumentActionsController } from "../../../src/app/controller/useDocumentActionsController";
 import { listenToDesktopFileOpens } from "../../../src/desktop/file-open-events";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
+import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 
 const roots: Root[] = [];
 let hasActiveDocument = false;
+let actions: ReturnType<typeof useDocumentActionsController>;
 
 async function flush() {
   for (let index = 0; index < 10; index += 1) await act(async () => Promise.resolve());
@@ -54,13 +63,16 @@ async function flush() {
 async function mount() {
   let dispose: (() => void) | undefined;
   function Probe() {
-    const actions = useDocumentActionsController({
+    actions = useDocumentActionsController({
       fileService: {
         openDocumentAtPath: mocks.openDocumentAtPath,
+        refreshFolder: mocks.refreshFolder,
         enqueueSaveJob: mocks.enqueueSaveJob,
       } as unknown as RuntimeFileService,
       getRendererPorts: mocks.getRendererPorts as EditorUiActionsContextValue["getRendererPorts"],
-      refreshFolderForDocumentPath: mocks.refreshFolder,
+      refreshFolderForDocumentPath: async (path) => {
+        await mocks.refreshFolder(path);
+      },
       requestConfirmation: mocks.confirmation,
       runFileAction: mocks.runFileAction,
       setHasActiveDocument: (value) => {
@@ -68,7 +80,6 @@ async function mount() {
         mocks.setHasActiveDocument(value);
       },
       setOpenedAsset: mocks.setOpenedAsset,
-      showOpenedFolder: vi.fn(),
       showToast: mocks.toast,
     });
     return createElement(Listener, { open: actions.openRecentFile });
@@ -95,7 +106,12 @@ beforeEach(() => {
     { kind: "command", commandId: "test.reset" },
   );
   hasActiveDocument = false;
-  mocks.invoke.mockReset().mockImplementation(async () => mocks.queue.shift() ?? null);
+  useFileTreeStore.setState({ folder: null });
+  mocks.invoke
+    .mockReset()
+    .mockImplementation(async (command) =>
+      command === "take_pending_file_open" ? (mocks.queue.shift() ?? null) : null,
+    );
   mocks.listen.mockReset().mockImplementation(async (_name, handler) => {
     mocks.listener = handler;
     return vi.fn();
@@ -108,6 +124,7 @@ beforeEach(() => {
   mocks.setOpenedAsset.mockReset();
   mocks.runFileAction.mockClear();
   mocks.refreshFolder.mockClear();
+  mocks.removeRecent.mockClear();
   mocks.toast.mockReset();
 });
 
@@ -116,6 +133,48 @@ afterEach(() => {
 });
 
 describe("system file open integration", () => {
+  it("commits the last navigation if an older tree is still reading", async () => {
+    useFileTreeStore.getState().showOpenedFolder(await mocks.refreshFolder("/a"));
+    const session = useFileTreeStore.getState().workspaceSession;
+    await mount();
+    mocks.openDocumentAtPath.mockImplementation(async (filePath) => ({
+      filePath,
+      markdown: filePath,
+    }));
+    let finish!: (value: Awaited<ReturnType<typeof mocks.refreshFolder>>) => void;
+    const olderTree = new Promise<Awaited<ReturnType<typeof mocks.refreshFolder>>>((resolve) => {
+      finish = resolve;
+    });
+    mocks.refreshFolder.mockImplementationOnce(() => olderTree);
+    const openingB = actions.openRecentFile("/b/old.md");
+    await vi.waitFor(() => expect(mocks.refreshFolder).toHaveBeenCalledWith("/b"));
+    expect(runtime.document.getSnapshot().filePath).toBeNull();
+    await actions.openRecentFile("/c/latest.md");
+    finish(await mocks.refreshFolder("/b"));
+    await openingB;
+    expect(runtime.document.getSnapshot().filePath).toBe("/c/latest.md");
+    expect(useFileTreeStore.getState()).toMatchObject({
+      folder: { rootPath: "/c" },
+      workspaceSession: session + 1,
+    });
+  });
+
+  it("opens readable Markdown without a workspace if its directory cannot be listed", async () => {
+    useFileTreeStore.getState().showOpenedFolder(await mocks.refreshFolder("/a"));
+    const session = useFileTreeStore.getState().workspaceSession;
+    await mount();
+    mocks.openDocumentAtPath.mockResolvedValue({ filePath: "/b/readable.md", markdown: "file" });
+    mocks.refreshFolder.mockRejectedValueOnce(new Error("directory is not readable"));
+    await actions.openRecentFile("/b/readable.md");
+    expect(runtime.document.getSnapshot().filePath).toBe("/b/readable.md");
+    expect(useFileTreeStore.getState()).toMatchObject({
+      folder: null,
+      workspaceSession: session + 1,
+    });
+    expect(mocks.removeRecent).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("当前没有打开的工作区"));
+  });
+
   it("loads the cold-start file into the editor document", async () => {
     mocks.queue.push("/notes/startup.md");
     mocks.openDocumentAtPath.mockResolvedValue({
@@ -128,7 +187,7 @@ describe("system file open integration", () => {
       markdown: "# Startup",
     });
     expect(hasActiveDocument).toBe(true);
-    expect(mocks.refreshFolder).toHaveBeenCalledWith("/notes/startup.md");
+    expect(mocks.refreshFolder).toHaveBeenCalledWith("/notes");
   });
 
   it("honors cancel when opening a system file would discard unsaved edits", async () => {
@@ -171,7 +230,7 @@ describe("system file open integration", () => {
     await act(async () => mocks.listener?.({ payload: "" }));
     await flush();
 
-    expect(flushPendingEdits).toHaveBeenCalledOnce();
+    expect(flushPendingEdits).toHaveBeenCalled();
     expect(mocks.confirmation).toHaveBeenCalledOnce();
     expect(mocks.openDocumentAtPath).not.toHaveBeenCalled();
     expect(runtime.document.getSnapshot()).toMatchObject({

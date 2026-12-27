@@ -12,15 +12,19 @@ use crate::file_commands::path_utils::{
 /// 记录用户当前在文件树中打开的工作区根目录。学习只允许读取这个目录内的文件。
 #[derive(Default)]
 pub(crate) struct StyleLearningScope {
-    root: Mutex<Option<PathBuf>>,
+    workspace: Mutex<(u64, Option<PathBuf>)>,
 }
 
 impl StyleLearningScope {
-    /// 用户打开或刷新工作区时登记根目录（必须是已规范化的现存目录）。
-    pub(crate) fn set_root(&self, root: &Path) {
-        if let Ok(mut current) = self.root.lock() {
-            *current = Some(root.to_path_buf());
+    pub(super) fn commit(&self, session: u64, root: Option<PathBuf>) -> Result<(), String> {
+        let mut current = self
+            .workspace
+            .lock()
+            .map_err(|_| "风格学习范围状态锁已损坏。".to_string())?;
+        if session > current.0 {
+            *current = (session, root);
         }
+        Ok(())
     }
 
     /// 返回当前工作区根目录，并确认它与调用方期望的根目录一致。
@@ -37,11 +41,44 @@ impl StyleLearningScope {
 
     /// 返回当前工作区根目录；未打开任何工作区时拒绝一切学习读取。
     pub(crate) fn root(&self) -> Result<PathBuf, String> {
-        self.root
+        self.workspace
             .lock()
             .map_err(|_| "风格学习范围状态锁已损坏。".to_string())?
+            .1
             .clone()
             .ok_or_else(|| "当前没有打开的工作区，无法进行风格学习。".to_string())
+    }
+}
+
+/// Only the editor's committed workspace may change the learning scope.
+#[tauri::command]
+pub(crate) fn set_workspace_style_scope(
+    window: tauri::WebviewWindow,
+    scope: tauri::State<'_, StyleLearningScope>,
+    workspace_session: u64,
+    root_path: Option<String>,
+) -> Result<(), String> {
+    if !crate::platform_contract::is_main_webview(window.label()) {
+        return Err("Only the editor window can commit the workspace learning scope".into());
+    }
+    let root = root_path
+        .map(|path| {
+            let canonical = canonicalize_existing_path(&path, "workspace")?;
+            if canonical != Path::new(&path) || !canonical.is_dir() {
+                return Err(
+                    "The learning scope must be a canonical workspace directory".to_string()
+                );
+            }
+            Ok(canonical)
+        })
+        .transpose();
+    // An unavailable new root must also invalidate the old root.
+    match root {
+        Ok(root) => scope.commit(workspace_session, root),
+        Err(error) => {
+            scope.commit(workspace_session, None)?;
+            Err(error)
+        }
     }
 }
 

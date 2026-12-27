@@ -84,7 +84,7 @@ use settings_window::{close_settings_window, open_settings_window};
 use style_learning::{
     clear_style_learning_document, get_style_learning_root, load_style_learning_document,
     read_style_learning_sample, save_style_learning_document, scan_style_learning_samples,
-    StyleLearningScope,
+    set_workspace_style_scope, StyleLearningScope,
 };
 use system_info::get_system_specs;
 use update_prompt::{load_update_prompt_state, save_update_prompt_state};
@@ -248,6 +248,7 @@ pub fn run() {
             save_style_learning_document,
             clear_style_learning_document,
             get_style_learning_root,
+            set_workspace_style_scope,
             create_markdown_tree_item,
             rename_markdown_tree_item,
             move_markdown_tree_item,

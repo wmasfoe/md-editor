@@ -12,6 +12,7 @@ import { desktopLocalAiBridge, onLocalAiUse, readLocalAiModelStatus } from "../l
 import { runtime } from "../../runtime/editor-runtime";
 import { useAppSettings } from "../../settings-context";
 import { useFileTreeStore } from "../../stores/file-tree-store";
+import { folderWatchLifecycle } from "../../stores/folder-watch-lifecycle";
 import type { DesktopEditorActions } from "../../context/DesktopEditorActionsContext";
 import { useToastStore } from "../../stores/toast-store";
 import { listenToFolderChanged } from "../../../desktop/folder-watcher-events";
@@ -130,7 +131,9 @@ export function useStyleLearning(
         coordinator.noteWorkspaceChanged();
       }
     });
-    const unlistenFolder = listenToFolderChanged(() => coordinator.noteWorkspaceChanged());
+    const unlistenFolder = listenToFolderChanged((owner) => {
+      if (folderWatchLifecycle.owns(owner)) coordinator.noteWorkspaceChanged();
+    });
     // 写作模型为 Lite 时，用户刚用过本地模型就不为学习切换到 Standard。
     const unlistenLocalAi = onLocalAiUse(() => coordinator.noteLocalAiUse());
     // 设置页或文件树排除/恢复文件后立即重新聚合，并在空闲时补读恢复的文件。
