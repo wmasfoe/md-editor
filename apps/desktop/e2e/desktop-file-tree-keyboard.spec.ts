@@ -1621,3 +1621,145 @@ test("从菜单长按 Enter 不激活确认框按钮，松开后仅删除一次"
   await page.keyboard.press("ArrowDown");
   await expect(treeItem(page, NOTES)).toBeFocused();
 });
+
+async function readCreateFocusDocument(page: Page) {
+  return page.evaluate(() => {
+    const { snapshot, renderer } = window.__MD_EDITOR_E2E__!.getDiagnostics();
+    return {
+      path: snapshot.filePath,
+      markdown: renderer?.markdown,
+      revision: snapshot.contentRevision,
+      dirty: snapshot.isDirty,
+      undo: renderer?.undoDepth,
+      selection: renderer?.selectionRanges,
+    };
+  });
+}
+
+const pendingCreateCases = [
+  { source: "根＋", name: "held-root", path: `${ROOT}/held-root.md`, submit: "keyboard" },
+  {
+    source: "新建 MDX 文件",
+    name: "held.mdx",
+    path: `${NOTES}/held.mdx`,
+    submit: "blur",
+  },
+  {
+    source: "新建文件夹",
+    name: "held-folder",
+    path: `${NOTES}/held-folder`,
+    submit: "keyboard",
+  },
+] as const;
+
+for (const { source, name, path, submit } of pendingCreateCases) {
+  test(`新建回执交接重回的实际等待框（${source} / ${submit}）`, async ({ page }) => {
+    await openTreeWorkspace(page, { active: ALPHA });
+    await page.locator(".cm-content").getByText("alpha-body-中文").click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+ArrowLeft");
+    const before = await readCreateFocusDocument(page);
+    expect(before.selection?.[0]?.anchor).not.toBe(before.selection?.[0]?.head);
+
+    if (source === "根＋") {
+      await newFileButton(page).focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await treeRow(page, NOTES).click({ button: "right" });
+      await page.getByRole("menuitem", { name: source, exact: true }).click();
+    }
+    const input = inlineInput(page);
+    const tabStop = treeItem(page, LONG_FILE);
+    await expect(input).toBeFocused();
+    await input.fill(name);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.holdTreeCreateReceipt());
+    if (submit === "keyboard") await page.keyboard.press("Enter");
+    await tabStop.focus();
+    await expect(tabStop).toBeFocused();
+    await expect(input).toHaveAttribute("readonly", "");
+    await input.click();
+    await expect(input).toBeFocused();
+    // Switch to keyboard modality without moving focus out of the waiting input.
+    await page.keyboard.press("ArrowLeft");
+    expect(await readTreeMutationCounts(page)).toEqual({ create: 1, rename: 0, delete: 0 });
+
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.releaseTreeCreateReceipt());
+    await expect(treeItem(page, path)).toBeVisible();
+    await expect(input).toHaveCount(0);
+    await expect(tabStop).toBeFocused();
+    await expect(treeRow(page, LONG_FILE)).toHaveCSS("outline-width", "2px");
+    await expect(treeRow(page, LONG_FILE)).toHaveCSS("outline-offset", "-2px");
+    await page.keyboard.press("ArrowDown");
+    await expect(treeItem(page, EMPTY_DIR)).toBeFocused();
+    expect(await readCreateFocusDocument(page)).toEqual(before);
+    expect(await readTreeMutationCounts(page)).toEqual({ create: 1, rename: 0, delete: 0 });
+  });
+}
+
+test("新建回执不抢再次离开等待框后的正文或新视图焦点", async ({ page }) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  const editor = page.locator(".cm-content");
+  const tools = page.getByTestId("sidebar-top-tools");
+  const outline = tools.getByRole("button", { name: "大纲", exact: true });
+  const files = tools.getByRole("button", { name: "文件", exact: true });
+  const input = inlineInput(page);
+  for (const [index, target] of [editor, outline].entries()) {
+    const name = `stay-external-${index}.md`;
+    await newFileButton(page).focus();
+    await page.keyboard.press("Enter");
+    await input.fill(name);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.holdTreeCreateReceipt());
+    await page.keyboard.press("Enter");
+    await expect(input).toHaveAttribute("readonly", "");
+    await treeItem(page, LONG_FILE).focus();
+    await input.click();
+    await expect(input).toBeFocused();
+    await target.focus();
+    if (target === outline) await page.keyboard.press("Enter");
+    await expect(target).toBeFocused();
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.releaseTreeCreateReceipt());
+    await expect(input).toHaveCount(0);
+    if (target === outline) {
+      // Wait for the receipt while the original tree panel is unmounted.
+      await expect(page.getByText("正在创建", { exact: true })).toHaveCount(0);
+    } else {
+      await expect(treeItem(page, `${ROOT}/${name}`)).toBeVisible();
+    }
+    await expect(target).toBeFocused();
+    if (target === outline) {
+      await files.click();
+      await expect(treeItem(page, `${ROOT}/${name}`)).toBeVisible();
+    }
+  }
+  expect(await activeDocumentPath(page)).toBe(ALPHA);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 2, rename: 0, delete: 0 });
+});
+
+test("新建延迟拒绝保留重回的输入，独立重试按实际路径定位", async ({ page }) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  await newFileButton(page).focus();
+  await page.keyboard.press("Enter");
+  const input = inlineInput(page);
+  await input.fill("00-alpha");
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.holdTreeCreateReceipt());
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveAttribute("readonly", "");
+  await treeItem(page, LONG_FILE).focus();
+  await input.click();
+  await expect(input).toBeFocused();
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.releaseTreeCreateReceipt());
+  await expect(input).not.toHaveAttribute("readonly");
+  await expect(input).toHaveValue("00-alpha");
+  await expect(input).toBeFocused();
+  await expect(
+    page.locator('[data-toast-tone="error"]').getByText(/创建失败.*already exists/u),
+  ).toHaveCount(1);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 1, rename: 0, delete: 0 });
+
+  await input.fill("fixed-creation");
+  await page.keyboard.press("Enter");
+  await expect(treeItem(page, `${ROOT}/fixed-creation.md`)).toBeFocused();
+  await expect(input).toHaveCount(0);
+  expect(await activeDocumentPath(page)).toBe(ALPHA);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 2, rename: 0, delete: 0 });
+});

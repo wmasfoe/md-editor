@@ -71,7 +71,7 @@ describe("InlineInput", () => {
     });
     keyDown(input, "Enter");
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith("renamed.md", { kind: "keyboard" });
+    expect(onCommit).toHaveBeenCalledWith("renamed.md", { kind: "keyboard", input });
     expect(onCancel).not.toHaveBeenCalled();
 
     act(() => {
@@ -88,7 +88,7 @@ describe("InlineInput", () => {
       input.blur();
     });
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith("blurred.md", { kind: "blur" });
+    expect(onCommit).toHaveBeenCalledWith("blurred.md", { kind: "blur", input });
     expect(onCancel).not.toHaveBeenCalled();
   });
 
@@ -124,7 +124,7 @@ describe("InlineInput", () => {
     });
     keyDown(input, "Enter");
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith("中文输入.md", { kind: "keyboard" });
+    expect(onCommit).toHaveBeenCalledWith("中文输入.md", { kind: "keyboard", input });
     expect(onCancel).not.toHaveBeenCalled();
   });
 

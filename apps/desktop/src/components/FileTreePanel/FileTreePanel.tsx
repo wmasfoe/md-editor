@@ -112,13 +112,17 @@ export function FileTreePanel({
   const [editing, setEditing] = useState<EditingState | null>(null);
   const editingRef = useRef<EditingState | null>(null);
   const editStartLease = useRef<FileTreeFocusLease | null>(null);
-  const submittingEditRef = useRef<EditingState | null>(null);
+  const submittingEditRef = useRef<{
+    edit: EditingState;
+    releaseFocus: () => void;
+  } | null>(null);
   const removalFocus = useRef<FileTreeFocusLease | null>(null);
   const searchResultsRef = useRef<HTMLDivElement>(null);
   const viewLifetime = useRef({});
   useLayoutEffect(
     () => () => {
       viewLifetime.current = {};
+      submittingEditRef.current?.releaseFocus();
     },
     [searchQuery],
   );
@@ -140,6 +144,10 @@ export function FileTreePanel({
 
   const updateEditingState = useCallback(
     (next: EditingState | null, lease: FileTreeFocusLease | null = null) => {
+      if (submittingEditRef.current?.edit !== next) {
+        submittingEditRef.current?.releaseFocus();
+        submittingEditRef.current = null;
+      }
       editStartLease.current?.release();
       editStartLease.current = lease;
       editingRef.current = next;
@@ -265,7 +273,7 @@ export function FileTreePanel({
     if (
       normalizedSearchQuery ||
       !isCurrentFileTreeWorkspace(current.workspace) ||
-      (submittingEditRef.current !== current && !hasEditMember(current))
+      (submittingEditRef.current?.edit !== current && !hasEditMember(current))
     )
       updateEditingState(null);
   }, [folder, normalizedSearchQuery, updateEditingState, workspaceSession]);
@@ -426,31 +434,36 @@ export function FileTreePanel({
         updateEditingState(null);
         return;
       }
-      const lease = source.kind === "keyboard" ? captureTreeFocus(current.workspace) : null;
+      const { input } = source;
+      const view = viewLifetime.current;
+      let keyboardLease =
+        source.kind === "keyboard" ? captureTreeFocus(current.workspace, input) : null;
       const trimmed = rawName.trim();
       if (!trimmed) {
         updateEditingState(null);
-        if (lease) requestFocusAfterEditCancel(current, lease);
+        if (keyboardLease) requestFocusAfterEditCancel(current, keyboardLease);
         return;
       }
-      submittingEditRef.current = current;
-      let handedOff = false;
-      const input =
-        current.mode === "rename"
-          ? containerRef.current?.querySelector<HTMLInputElement>("[data-file-tree-inline-input]")
-          : null;
-      const returnFocus: { lease?: FileTreeFocusLease } = {};
+      const returnFocus = { lease: null as FileTreeFocusLease | null };
       const trackReturn = () => {
+        if (!input.readOnly || editingRef.current !== current) return;
         returnFocus.lease?.release();
-        // The rebased handoff can only land on the current tab stop, even if this input
-        // disappears during the store update before the rename promise resolves.
         returnFocus.lease = captureTreeFocus(
           current.workspace,
           input,
           (target) => target === input,
         );
       };
-      input?.addEventListener("focus", trackReturn);
+      const submission = {
+        edit: current,
+        releaseFocus: () => {
+          input.removeEventListener("focus", trackReturn);
+          keyboardLease?.release();
+          returnFocus.lease?.release();
+        },
+      };
+      submittingEditRef.current = submission;
+      input.addEventListener("focus", trackReturn);
       try {
         const result =
           current.mode === "create"
@@ -462,38 +475,48 @@ export function FileTreePanel({
                 current.workspace,
               )
             : await renameTreeItem(fileService, current.node, trimmed, current.workspace);
-        if (editingRef.current !== current) return;
+        if (submittingEditRef.current !== submission || viewLifetime.current !== view) return;
         if (result.kind === "failed" || result.kind === "busy") return;
-        updateEditingState(null);
-        if (result.workspaceSession !== current.workspace.workspaceSession) return;
-        if (!lease?.ownsFocus()) {
-          const fallback = returnFocus.lease;
-          if (result.kind === "applied" && fallback?.ownsFocus()) {
-            requestFocus({ kind: "tab-stop", lease: fallback });
-            returnFocus.lease = undefined;
+        if (result.workspaceSession === current.workspace.workspaceSession) {
+          if (keyboardLease?.ownsFocus()) {
+            if (result.kind === "applied") {
+              requestFocus({
+                kind: "rows",
+                candidates: [result.affectedPath],
+                exact: true,
+                lease: keyboardLease,
+              });
+              keyboardLease = null;
+            } else if (result.kind === "unchanged" || result.kind === "cancelled") {
+              requestFocusAfterEditCancel(current, keyboardLease);
+              keyboardLease = null;
+            }
+          } else if (
+            result.kind === "applied" &&
+            returnFocus.lease?.ownsFocus() &&
+            // A rename may already have replaced its row. Create still owns its input
+            // until this receipt closes the edit, so verify its actual focus here.
+            (current.mode === "rename" || input.ownerDocument.activeElement === input)
+          ) {
+            requestFocus({ kind: "tab-stop", lease: returnFocus.lease });
+            returnFocus.lease = null;
           }
-          return;
         }
-        if (result.kind === "applied") {
-          requestFocus({ kind: "rows", candidates: [result.affectedPath], exact: true, lease });
-          handedOff = true;
-        } else if (result.kind === "unchanged" || result.kind === "cancelled") {
-          requestFocusAfterEditCancel(current, lease);
-          handedOff = true;
-        }
+        updateEditingState(null);
       } catch (error) {
-        if (editingRef.current === current && isCurrentFileTreeWorkspace(current.workspace))
+        if (
+          submittingEditRef.current === submission &&
+          viewLifetime.current === view &&
+          isCurrentFileTreeWorkspace(current.workspace)
+        )
           showFileActionError(error);
       } finally {
-        input?.removeEventListener("focus", trackReturn);
-        returnFocus.lease?.release();
-        if (submittingEditRef.current === current) submittingEditRef.current = null;
-        if (!handedOff) lease?.release();
+        submission.releaseFocus();
+        if (submittingEditRef.current === submission) submittingEditRef.current = null;
       }
     },
     [
       captureTreeFocus,
-      containerRef,
       createTreeItem,
       fileService,
       renameTreeItem,

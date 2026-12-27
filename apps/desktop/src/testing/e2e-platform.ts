@@ -112,7 +112,17 @@ const saveBehaviors: E2eSaveBehavior[] = [];
 const saveLog: E2eSaveLogEntry[] = [];
 const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
 const openedMarkdownPaths: string[] = [];
+let heldCreateReceipt: PromiseWithResolvers<void> | null = null;
 let heldRenameReceipt: { promise: Promise<void>; resolve: () => void } | null = null;
+
+export function holdE2eTreeCreateReceipt(): void {
+  heldCreateReceipt = Promise.withResolvers<void>();
+}
+
+export function releaseE2eTreeCreateReceipt(): void {
+  heldCreateReceipt?.resolve();
+  heldCreateReceipt = null;
+}
 
 export function holdE2eTreeRenameReceipt(): void {
   let resolve: (() => void) | undefined;
@@ -364,19 +374,26 @@ function createE2eFileAdapter(): FileServiceAdapter {
     },
     async createMarkdownTreeItem(input) {
       treeMutationCounts.create += 1;
-      const name = requireFixtureChildName(input.name);
-      const path = joinPath(
-        input.parentPath,
-        input.kind === "markdown" ? withDefaultMarkdownExtension(name) : name,
-      );
-      if (findFileTreeNode(fixtureFolder().tree, path)) throw new Error(`${path} already exists.`);
-      if (input.kind === "markdown") {
-        requireFixtureMarkdownName(basename(path));
-        files.set(path, "");
-      } else {
-        workspaceEmptyDirectories = [...workspaceEmptyDirectories, path];
+      const held = heldCreateReceipt;
+      try {
+        const name = requireFixtureChildName(input.name);
+        const path = joinPath(
+          input.parentPath,
+          input.kind === "markdown" ? withDefaultMarkdownExtension(name) : name,
+        );
+        if (findFileTreeNode(fixtureFolder().tree, path))
+          throw new Error(`${path} already exists.`);
+        if (input.kind === "markdown") {
+          requireFixtureMarkdownName(basename(path));
+          files.set(path, "");
+        } else {
+          workspaceEmptyDirectories = [...workspaceEmptyDirectories, path];
+        }
+        return { folder: fixtureFolder(), affectedPath: path };
+      } finally {
+        // Keep even a conflict pending so tests can leave and revisit the input.
+        if (held) await held.promise;
       }
-      return { folder: fixtureFolder(), affectedPath: path };
     },
     async renameMarkdownTreeItem(input) {
       treeMutationCounts.rename += 1;

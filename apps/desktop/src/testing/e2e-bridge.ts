@@ -26,8 +26,10 @@ import { getS1CapabilityInventory } from "../app/s1-capability-inventory";
 import {
   enqueueE2eSaveBehavior,
   getE2ePlatformDiagnostics,
+  holdE2eTreeCreateReceipt,
   holdE2eTreeRenameReceipt,
   readE2eMarkdown,
+  releaseE2eTreeCreateReceipt,
   releaseE2eTreeRenameReceipt,
   setE2eFolderEmpty,
   setE2eWorkspaceEmptyDirectories,
@@ -59,6 +61,8 @@ export interface EditorE2eBridge {
   setWorkspaceEmptyDirectories(paths: readonly string[]): void;
   /** 仅 e2e：手动触发一次当前工作区刷新（等价于目录监听/保存后的重新扫描）。 */
   refreshFolder(): Promise<void>;
+  holdTreeCreateReceipt(): void;
+  releaseTreeCreateReceipt(): void;
   holdTreeRenameReceipt(): void;
   releaseTreeRenameReceipt(): void;
   replaceDocument(
@@ -167,6 +171,8 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
     async refreshFolder() {
       await useFileTreeStore.getState().refreshOpenedFolder(_fileService);
     },
+    holdTreeCreateReceipt: holdE2eTreeCreateReceipt,
+    releaseTreeCreateReceipt: releaseE2eTreeCreateReceipt,
     holdTreeRenameReceipt: holdE2eTreeRenameReceipt,
     releaseTreeRenameReceipt: releaseE2eTreeRenameReceipt,
     setAiActivity(active: boolean) {

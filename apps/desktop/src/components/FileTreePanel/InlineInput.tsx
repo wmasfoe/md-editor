@@ -5,6 +5,7 @@ import { isComposingKeyboardEvent } from "../../lib/keyboard";
 export interface InlineInputCommitSource {
   /** 键盘 Enter 提交（确认后焦点回到重命名/新建结果行）。 */
   readonly kind: "keyboard" | "blur";
+  readonly input: HTMLInputElement;
 }
 
 export interface InlineInputProps {
@@ -55,7 +56,9 @@ export function InlineInput({
       onCancel();
       return;
     }
-    const commit = onCommit(inputRef.current?.value ?? "", { kind: source });
+    const input = inputRef.current;
+    if (!input) return;
+    const commit = onCommit(input.value, { kind: source, input });
     if (commit) {
       setPending(true);
       const finish = () => {
