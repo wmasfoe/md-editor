@@ -23,7 +23,7 @@ import {
   selectPhaseEntries,
 } from "./consumer-verification.mjs";
 import { loadConsumerCases } from "./consumer-cases.mjs";
-import { collectModuleExports } from "./public-surface.mjs";
+import { collectModuleExports } from "./module-exports.mjs";
 import { selectPublicationPackages, validatePublicationClosure } from "./publication.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

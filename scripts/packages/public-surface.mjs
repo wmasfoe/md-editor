@@ -14,8 +14,6 @@ import ts from "typescript";
 import { CONTRACT_PATH, describeContracts } from "./public-contracts.mjs";
 import { collectModuleExports } from "./module-exports.mjs";
 
-export { classifySymbol, collectModuleExports } from "./module-exports.mjs";
-
 export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 /** 需要纳入公开契约的包（私有的 app-ui / ai / i18n 等不在此列）。 */
