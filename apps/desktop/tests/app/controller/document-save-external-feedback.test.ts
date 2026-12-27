@@ -114,7 +114,6 @@ function Probe(): null {
     runFileAction: (label, action) => Promise.resolve(action()).then(() => undefined),
     setHasActiveDocument: () => undefined,
     setOpenedAsset: () => undefined,
-    showOpenedFolder: () => undefined,
     showToast: mocks.showToast,
   });
   return null;

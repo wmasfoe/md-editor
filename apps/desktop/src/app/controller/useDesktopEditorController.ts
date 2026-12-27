@@ -17,8 +17,7 @@ import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
 import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
-import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { areDocumentPathsEquivalent, unwatchFolder } from "../../desktop/file-adapter";
+import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
@@ -36,7 +35,7 @@ import {
 } from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
-import { useWorkspaceSearchNavigation } from "./use-workspace-search-navigation";
+import { useDesktopWorkspaceSearchNavigation } from "./use-desktop-workspace-search-navigation";
 import { useExternalConflictResolution } from "./use-external-conflict-resolution";
 import {
   cjkTypographyNoticeKey,
@@ -55,8 +54,18 @@ import { useConfirmationStore } from "../stores/confirmation-store";
 import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
-import { useFileTreeStore } from "../stores/file-tree-store";
-import { createFolderWatchReactions } from "./folder-watch-reactions";
+import {
+  beginWorkspaceNavigation,
+  endWorkspaceNavigation,
+  getWorkspaceUserNavigationVersion,
+  ownsWorkspaceNavigation,
+  useFileTreeStore,
+  type CommitWorkspaceNavigation,
+} from "../stores/file-tree-store";
+import {
+  useWorkspaceFolderWatch,
+  type WorkspaceFolderOperations,
+} from "./use-workspace-folder-watch";
 import { closeInvalidatedConflictReview } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useDocumentWatcher } from "./use-document-watcher";
@@ -71,11 +80,15 @@ import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
+  readonly workspaceOperations?: WorkspaceFolderOperations & {
+    readonly commitNavigation: CommitWorkspaceNavigation;
+  };
 }
 
 export function useDesktopEditorController({
   fileService,
   showToast,
+  workspaceOperations,
 }: UseDesktopEditorControllerInput): DesktopEditorActions {
   const {
     settings,
@@ -115,10 +128,14 @@ export function useDesktopEditorController({
   const refreshFolderForDocumentPathWithService = useFileTreeStore(
     (state) => state.refreshFolderForDocumentPath,
   );
-  const showOpenedFolder = useFileTreeStore((state) => state.showOpenedFolder);
   const refreshFolderForDocumentPath = useCallback(
-    (documentPath: string) => refreshFolderForDocumentPathWithService(fileService, documentPath),
-    [fileService, refreshFolderForDocumentPathWithService],
+    (documentPath: string) =>
+      refreshFolderForDocumentPathWithService(
+        fileService,
+        documentPath,
+        workspaceOperations?.commitNavigation,
+      ),
+    [fileService, refreshFolderForDocumentPathWithService, workspaceOperations],
   );
   const { workspaceSearch, openWorkspaceSearch, recordOpenedSource, getOpenedSource } =
     useWorkspaceSearchWindow();
@@ -132,7 +149,7 @@ export function useDesktopEditorController({
     runFileAction,
     setHasActiveDocument,
     setOpenedAsset,
-    showOpenedFolder,
+    commitNavigation: workspaceOperations?.commitNavigation,
     showToast,
   });
   const {
@@ -145,28 +162,19 @@ export function useDesktopEditorController({
     openFolder,
     openRecentDocument,
     openRecentFile,
+    openWorkspaceDocumentAtPath,
     replaceDocument,
     saveDocument,
     switchMode: switchDocumentMode,
   } = docActions;
 
-  const workspaceNavigation = useWorkspaceSearchNavigation({
+  const workspaceNavigation = useDesktopWorkspaceSearchNavigation({
     search: workspaceSearch,
-    getRendererPorts,
-    decideDiscard,
-    replaceDocument,
+    actions: docActions,
     getOpenedSource,
+    getRendererPorts,
     showToast,
-    unavailableMessage: t("sidebar.workspaceOriginUnavailable"),
-    staleMessage: t("sidebar.workspaceTargetStale"),
-    tooLargeMessage: t("sidebar.workspaceTargetTooLarge"),
-    // Integration replaces this preflight with A4's shared workspace guard.
-    tryAcquireCommit: (session) =>
-      useFileTreeStore.getState().workspaceSession === session &&
-      !useFileActionStore.getState().pendingAction &&
-      !runtime.document.isMutationBusy?.()
-        ? () => {}
-        : null,
+    commitNavigation: workspaceOperations?.commitNavigation,
   });
 
   const switchMode = useCallback(
@@ -834,6 +842,8 @@ export function useDesktopEditorController({
     async (href: string) => {
       const parts = splitLinkHref(href);
       if (parts.path === "" && parts.fragment !== null) {
+        const anchorIntent = beginWorkspaceNavigation();
+        endWorkspaceNavigation(anchorIntent);
         if (parts.fragment) {
           jumpToMarkdownFragment(runtime.document.getSnapshot().markdown, parts.fragment);
           return;
@@ -862,12 +872,22 @@ export function useDesktopEditorController({
         return;
       }
 
-      await runFileAction("正在打开链接", async () => {
+      const intent = beginWorkspaceNavigation();
+      const userNavigationVersion = getWorkspaceUserNavigationVersion();
+      try {
         const linked = await inspectLocalLinkTarget(
           current.filePath!,
           href,
           useFileTreeStore.getState().folder?.rootPath ?? null,
         );
+        const latest = runtime.document.getSnapshot();
+        if (
+          !ownsWorkspaceNavigation(intent) ||
+          latest.documentGeneration !== current.documentGeneration ||
+          latest.filePath !== current.filePath ||
+          latest.contentRevision !== current.contentRevision
+        )
+          return;
         if (!linked) {
           showToast("无法解析链接目标。");
           return;
@@ -879,27 +899,38 @@ export function useDesktopEditorController({
         }
 
         if (linked.kind === "markdown") {
-          if (!(await ensureDiscardAllowed())) return;
-          const document = await fileService.openDocumentAtPath(linked.path);
-          replaceDocument(document, linked.path);
-          await refreshFolderForDocumentPath(document.filePath);
-          if (parts.fragment) {
-            jumpToMarkdownFragment(document.markdown, parts.fragment);
+          const opened = await openWorkspaceDocumentAtPath(linked.path, { intent });
+          const displayed = runtime.document.getSnapshot();
+          if (
+            opened &&
+            getWorkspaceUserNavigationVersion() === userNavigationVersion &&
+            useDocumentUiStore.getState().openedAsset === null &&
+            parts.fragment &&
+            opened.filePath === displayed.filePath &&
+            opened.documentGeneration === displayed.documentGeneration &&
+            opened.contentRevision === displayed.contentRevision
+          ) {
+            jumpToMarkdownFragment(opened.markdown, parts.fragment);
           }
           return;
         }
 
         await openExternalTarget(linked.path);
-      });
+      } catch (error) {
+        if (ownsWorkspaceNavigation(intent)) {
+          await runFileAction("正在打开链接", () => {
+            throw error;
+          });
+        }
+      } finally {
+        endWorkspaceNavigation(intent);
+      }
     },
     [
-      ensureDiscardAllowed,
-      fileService,
       getRendererPorts,
       jumpToMarkdownFragment,
       openAssetPath,
-      refreshFolderForDocumentPath,
-      replaceDocument,
+      openWorkspaceDocumentAtPath,
       runFileAction,
       showToast,
     ],
@@ -983,30 +1014,6 @@ export function useDesktopEditorController({
       }),
     [],
   );
-
-  useEffect(() => {
-    // 监听触发的后台刷新失败不能冒成全局 unhandledrejection：工作区被删除/改名时
-    // 这类拒绝会稳定地变成 Sentry 告警，而用户什么也看不到。策略见
-    // `folder-watch-reactions.ts`（停止监听 + 只提示一次 + 根目录消失时清空状态）。
-    const reactions = createFolderWatchReactions({
-      refreshFolder: () => useFileTreeStore.getState().refreshOpenedFolder(fileService),
-      clearFolder: () => useFileTreeStore.getState().clearFolder(),
-      stopWatching: () => {
-        void unwatchFolder();
-      },
-      notify: (notice) => {
-        showToast(
-          t(notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed"),
-        );
-      },
-    });
-    const disposeChanged = listenToFolderChanged(reactions.onFolderChanged);
-    const disposeMissing = listenToFolderMissing(reactions.onFolderMissing);
-    return () => {
-      disposeChanged?.();
-      disposeMissing?.();
-    };
-  }, [fileService, showToast, t]);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 959px)");
@@ -1164,16 +1171,17 @@ export function useDesktopEditorController({
 
   const resolveExternalConflict = useExternalConflictResolution(saveDocument, showToast);
 
-  // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
-    ensureDiscardAllowed,
-    fileService,
-    replaceDocument,
-    refreshFolderForDocumentPath,
+    openWorkspaceDocumentAtPath,
     getRendererPorts,
     getSnapshot: runtime.document.getSnapshot,
     arePathsEquivalent: areDocumentPathsEquivalent,
   });
+  const prepareWorkspaceImageRefresh = useWorkspaceFolderWatch(
+    fileService,
+    showToast,
+    workspaceOperations,
+  );
 
   return {
     workspaceSearch,
@@ -1190,7 +1198,7 @@ export function useDesktopEditorController({
     runEditorUpdateAction,
     insertBlock,
     applyCjkTypography,
-    refreshFolderForDocumentPath,
+    prepareWorkspaceImageRefresh,
     openAbout,
     resolveExternalConflict,
   };

@@ -26,7 +26,6 @@ const MAX_TREE_DEPTH: usize = 32;
 #[tauri::command]
 pub(crate) async fn open_markdown_folder(
     app: tauri::AppHandle,
-    style_scope: tauri::State<'_, StyleLearningScope>,
 ) -> Result<Option<MarkdownFolder>, String> {
     let selected = app
         .dialog()
@@ -43,8 +42,6 @@ pub(crate) async fn open_markdown_folder(
         .map_err(|error| format!("Selected folder path is not readable: {error}"))?;
     let path = canonicalize_existing_path(&path_to_string(&path), "root folder").unwrap_or(path);
     let _ = allow_asset_directory(&app, &path);
-    // 风格学习只允许读取用户当前打开的工作区。
-    style_scope.set_root(&path);
     Ok(Some(build_markdown_folder(&path)?))
 }
 
@@ -52,14 +49,56 @@ pub(crate) async fn open_markdown_folder(
 #[tauri::command]
 pub(crate) fn refresh_markdown_folder(
     app: tauri::AppHandle,
-    style_scope: tauri::State<'_, StyleLearningScope>,
     root_path: String,
 ) -> Result<MarkdownFolder, String> {
     let root = canonicalize_existing_path(&root_path, "root folder")?;
     let _ = allow_asset_directory(&app, &root);
-    // 会话恢复时前端通过刷新重新打开上次的工作区，同样登记为学习范围。
-    style_scope.set_root(&root);
     build_markdown_folder(&root)
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkspaceRootPresence {
+    Present,
+    Missing,
+    Unknown,
+}
+
+pub(super) fn classify_workspace_root(
+    result: std::io::Result<fs::Metadata>,
+) -> WorkspaceRootPresence {
+    match result {
+        Ok(_) => WorkspaceRootPresence::Present,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            WorkspaceRootPresence::Missing
+        }
+        Err(_) => WorkspaceRootPresence::Unknown,
+    }
+}
+
+/// Check only the root granted to the main workspace. A failed probe cannot
+/// be mistaken for a missing directory.
+#[tauri::command]
+pub(crate) async fn inspect_workspace_root_presence(
+    window: tauri::WebviewWindow,
+    style_scope: tauri::State<'_, StyleLearningScope>,
+    expected_root: String,
+) -> Result<WorkspaceRootPresence, &'static str> {
+    if !crate::platform_contract::is_main_webview(window.label()) {
+        return Ok(WorkspaceRootPresence::Unknown);
+    }
+    let Ok(root) = style_scope.expect_root(&expected_root) else {
+        return Ok(WorkspaceRootPresence::Unknown);
+    };
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        classify_workspace_root(fs::symlink_metadata(root))
+    })
+    .await
+    .unwrap_or(WorkspaceRootPresence::Unknown);
+    if style_scope.expect_root(&expected_root).is_err() {
+        return Ok(WorkspaceRootPresence::Unknown);
+    }
+    Ok(status)
 }
 
 /// 授予 Tauri asset 协议对指定目录的访问权限（供 webview 加载图片预览）。

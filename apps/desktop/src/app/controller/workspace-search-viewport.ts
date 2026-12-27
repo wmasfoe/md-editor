@@ -48,7 +48,7 @@ export function captureSearchViewport(): SearchViewport | null {
 export function restoreSearchViewport(
   saved: SearchViewport,
   isCurrent: () => boolean,
-  onReady: (anchor: number, head: number) => void,
+  onReady: (anchor: number, head: number) => boolean,
   onFallback: (line: number) => void,
 ): Promise<boolean> {
   return new Promise((resolve) => {
@@ -84,7 +84,10 @@ export function restoreSearchViewport(
         else finish(false);
         return;
       }
-      onReady(saved.anchor, saved.head);
+      if (!onReady(saved.anchor, saved.head)) {
+        finish(false);
+        return;
+      }
       view.requestMeasure({
         read: () => {
           if (done || !isCurrent()) return null;

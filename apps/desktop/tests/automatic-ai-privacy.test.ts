@@ -73,7 +73,7 @@ vi.mock("../src/app/context/DesktopEditorActionsContext", () => ({
   useDesktopEditorActions: () => ({
     openWysiwygLink: vi.fn(),
     dispatchCommand: vi.fn(),
-    refreshFolderForDocumentPath: vi.fn(),
+    prepareWorkspaceImageRefresh: vi.fn(),
   }),
 }));
 vi.mock("../src/lib/markdown-preview", () => ({ resolvePreviewImageSrc: vi.fn() }));

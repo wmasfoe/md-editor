@@ -48,12 +48,12 @@ use file_commands::{
     allow_asset_path, apply_workspace_text_edits, are_document_paths_equivalent,
     attach_save_runtime, check_path_exists, check_workspace_paths_exist, copy_file_tree_path,
     create_markdown_tree_item, delete_markdown_tree_item, export_html_to_pdf, inspect_linked_file,
-    inspect_markdown_link_targets, inspect_resolved_path, move_markdown_tree_item,
-    open_external_target, open_markdown_document, open_markdown_document_at_path,
-    open_markdown_folder, pick_theme_css_file, read_theme_css_file, read_workspace_markdown_file,
-    refresh_markdown_folder, rename_markdown_tree_item, reveal_file_tree_item_in_finder,
-    save_markdown_document_ordered, save_pasted_image, show_file_tree_context_menu,
-    write_exported_files,
+    inspect_markdown_link_targets, inspect_resolved_path, inspect_workspace_root_presence,
+    move_markdown_tree_item, open_external_target, open_markdown_document,
+    open_markdown_document_at_path, open_markdown_folder, pick_theme_css_file, read_theme_css_file,
+    read_workspace_markdown_file, refresh_markdown_folder, rename_markdown_tree_item,
+    reveal_file_tree_item_in_finder, save_markdown_document_ordered, save_pasted_image,
+    show_file_tree_context_menu, write_exported_files,
 };
 use folder_watcher::{unwatch_folder, watch_folder, FolderWatcherState};
 use local_ai_completion::{cancel_local_ai_request, request_local_ai_continuation};
@@ -84,7 +84,7 @@ use settings_window::{close_settings_window, open_settings_window};
 use style_learning::{
     clear_style_learning_document, get_style_learning_root, load_style_learning_document,
     read_style_learning_sample, save_style_learning_document, scan_style_learning_samples,
-    StyleLearningScope,
+    set_workspace_style_scope, StyleLearningScope,
 };
 use system_info::get_system_specs;
 use update_prompt::{load_update_prompt_state, save_update_prompt_state};
@@ -239,6 +239,7 @@ pub fn run() {
             file_open::take_pending_file_open,
             open_markdown_folder,
             refresh_markdown_folder,
+            inspect_workspace_root_presence,
             allow_asset_path,
             watch_folder,
             unwatch_folder,
@@ -248,6 +249,7 @@ pub fn run() {
             save_style_learning_document,
             clear_style_learning_document,
             get_style_learning_root,
+            set_workspace_style_scope,
             create_markdown_tree_item,
             rename_markdown_tree_item,
             move_markdown_tree_item,

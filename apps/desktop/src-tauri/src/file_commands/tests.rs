@@ -1845,3 +1845,31 @@ fn markdown_commit_verifies_the_baseline_before_renaming() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn workspace_root_presence_requires_not_found() {
+    use super::tree::{classify_workspace_root, WorkspaceRootPresence};
+    use std::io::{Error, ErrorKind};
+
+    let path = unique_test_directory("workspace-root-presence");
+    fs::create_dir_all(&path).unwrap();
+    assert_eq!(
+        classify_workspace_root(fs::symlink_metadata(&path)),
+        WorkspaceRootPresence::Present
+    );
+    fs::remove_dir_all(&path).unwrap();
+    assert_eq!(
+        classify_workspace_root(fs::symlink_metadata(&path)),
+        WorkspaceRootPresence::Missing
+    );
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::TimedOut,
+        ErrorKind::InvalidInput,
+    ] {
+        assert_eq!(
+            classify_workspace_root(Err(Error::from(kind))),
+            WorkspaceRootPresence::Unknown
+        );
+    }
+}

@@ -5,14 +5,16 @@ import {
   listenToFolderMissing,
   FOLDER_CHANGED_EVENT,
   FOLDER_MISSING_EVENT,
+  watchFolder,
+  unwatchFolder,
 } from "../src/desktop/folder-watcher-events";
-import { watchFolder, unwatchFolder } from "../src/desktop/file-adapter";
 import type { RuntimeFileService, MarkdownFolder } from "@md-editor/file-system";
 
 describe("folder watcher and tree sync", () => {
   it("gracefully handles watchFolder and unwatchFolder in non-Tauri environment", async () => {
-    await expect(watchFolder("/test/path")).resolves.toBeUndefined();
-    await expect(unwatchFolder()).resolves.toBeUndefined();
+    const owner = { rootPath: "/test/path", workspaceSession: 1, watchId: "first" };
+    await expect(watchFolder(owner)).resolves.toBeUndefined();
+    await expect(unwatchFolder(owner)).resolves.toBeUndefined();
   });
 
   it("returns undefined for folder listeners outside Tauri", () => {

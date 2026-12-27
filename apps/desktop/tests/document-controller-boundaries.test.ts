@@ -36,17 +36,16 @@ const documentUiStoreSource = readFileSync(
 
 describe("desktop document controller boundaries", () => {
   it("routes open, recent, tree, folder, and linked Markdown through document replacement", () => {
-    expect(documentActionsSource).toMatch(
-      /const document = await fileService\.openDocument\(\);[\s\S]{0,160}replaceDocument\(document\)/u,
+    expect(documentActionsSource).toContain("commitWorkspaceNavigation(");
+    expect(documentActionsSource).toContain("replaceDocument(loaded.document)");
+    expect(documentActionsSource).toContain(
+      'result.status === "applied" || result.status === "noop"',
     );
-    expect(documentActionsSource).toMatch(
-      /const document = await fileService\.openDocumentAtPath\(filePath\);[\s\S]{0,160}replaceDocument\(document, filePath\)/u,
-    );
-    expect(documentActionsSource).toMatch(
-      /const firstDocument = firstMarkdownPath[\s\S]{0,280}replaceDocument\(firstDocument, firstMarkdownPath \?\? undefined\)[\s\S]{0,80}startBlankDocument\(\)/u,
-    );
-    expect(desktopControllerSource).toMatch(
-      /const document = await fileService\.openDocumentAtPath\(linked\.path\);[\s\S]{0,160}replaceDocument\(document, linked\.path\)/u,
+    expect(documentActionsSource).toContain("onOpenedSource?.(loaded.sourcePath");
+    expect(documentActionsSource).toContain("sourcePath: firstMarkdownPath");
+    expect(documentActionsSource).toContain("openWorkspaceDocumentAtPath(filePath)");
+    expect(desktopControllerSource).toContain(
+      "openWorkspaceDocumentAtPath(linked.path, { intent })",
     );
     expect(documentActionsSource).toMatch(
       /if \(!document\) \{\s*return;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,

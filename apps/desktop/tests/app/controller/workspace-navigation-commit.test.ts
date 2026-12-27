@@ -75,3 +75,30 @@ describe("prepared workspace navigation commit", () => {
     expect(order).toEqual(["acquire", "validate", "replace", "release"]);
   });
 });
+
+describe("shared callback guard", () => {
+  it("distinguishes busy, stale, rejected and applied without nested acquisition", () => {
+    const replace = vi.fn(() => true);
+    const guard = vi.fn((action: () => boolean) => action());
+    const common = { expectedWorkspaceSession: 1, replace };
+    expect(
+      commitWorkspaceNavigation({ ...common, commit: () => false, isCurrent: () => true }),
+    ).toBe("busy");
+    expect(commitWorkspaceNavigation({ ...common, commit: guard, isCurrent: () => false })).toBe(
+      "stale",
+    );
+    expect(
+      commitWorkspaceNavigation({
+        ...common,
+        commit: guard,
+        isCurrent: () => true,
+        replace: () => false,
+      }),
+    ).toBe("rejected");
+    expect(commitWorkspaceNavigation({ ...common, commit: guard, isCurrent: () => true })).toBe(
+      "applied",
+    );
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(guard).toHaveBeenCalledTimes(3);
+  });
+});

@@ -95,6 +95,11 @@ vi.mock("../../../src/app/controller/use-workspace-search-window", () => ({
   useWorkspaceSearchWindow: () => ({ workspaceSearch: null, openWorkspaceSearch: vi.fn() }),
 }));
 
+vi.mock("../../../src/app/controller/use-workspace-folder-watch", () => ({
+  useWorkspaceFolderWatch: vi.fn(),
+  prepareWorkspaceImageRefresh: vi.fn(),
+}));
+
 vi.mock("../../../src/app/controller/use-workspace-search-navigation", () => ({
   useWorkspaceSearchNavigation: () => ({ origin: null, returnToOrigin: vi.fn() }),
 }));

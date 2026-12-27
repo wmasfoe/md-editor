@@ -290,36 +290,6 @@ export function areDocumentPathsEquivalent(left: string, right: string): Promise
 }
 
 /**
- * 启动对目标文件夹的底层文件系统变更监听（由 notify crate 支持）。
- *
- * @param path 目标工作空间根目录绝对路径
- */
-export async function watchFolder(path: string): Promise<void> {
-  if (!isTauri()) {
-    return;
-  }
-  try {
-    await invoke("watch_folder", { path });
-  } catch (error) {
-    console.warn("Failed to watch folder:", path, error);
-  }
-}
-
-/**
- * 停止对当前监听文件夹的后台监控进程。
- */
-export async function unwatchFolder(): Promise<void> {
-  if (!isTauri()) {
-    return;
-  }
-  try {
-    await invoke("unwatch_folder");
-  } catch (error) {
-    console.warn("Failed to unwatch folder:", error);
-  }
-}
-
-/**
  * 读取目标路径的磁盘内容与内容版本令牌。
  *
  * 返回 `null` 表示文件确实不存在（原生层已跨过原子替换的瞬时缺失窗口）。

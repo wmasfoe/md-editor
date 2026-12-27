@@ -11,6 +11,8 @@ import type {
 const mocks = vi.hoisted(() => ({
   document: null as unknown as DocumentState,
   version: "a-version",
+  userNavigationVersion: 1,
+  userNavigationPending: false,
   invalidQuery: false,
   rendererReady: true,
   positions: [] as [number, number][],
@@ -47,6 +49,11 @@ vi.mock("../../../src/app/controller/document-disk-sync", () => ({
   expectedVersionFor: () => mocks.version,
 }));
 vi.mock("../../../src/app/stores/file-tree-store", () => ({
+  getWorkspaceUserNavigationVersion: () => mocks.userNavigationVersion,
+  isWorkspaceUserNavigationCurrent: (session: number, version: number) =>
+    session === 1 && version === mocks.userNavigationVersion,
+  canCommitWorkspaceSearch: (session: number, version: number) =>
+    session === 1 && version === mocks.userNavigationVersion && !mocks.userNavigationPending,
   useFileTreeStore: {
     getState: () => ({ workspaceSession: 1, folder: mocks.folder }),
     subscribe: () => () => {},
@@ -78,11 +85,10 @@ vi.mock("../../../src/app/controller/workspace-search-viewport", () => ({
   restoreSearchViewport: async (
     _viewport: unknown,
     current: () => boolean,
-    ready: (anchor: number, head: number) => void,
+    ready: (anchor: number, head: number) => boolean,
   ) => {
     if (!current()) return false;
-    ready(2, 1);
-    return true;
+    return ready(2, 1);
   },
 }));
 import { useWorkspaceSearchNavigation } from "../../../src/app/controller/use-workspace-search-navigation";
@@ -144,10 +150,19 @@ it("keeps the first origin through A→B→C and returns after the query generat
       },
     }),
   );
-  mocks.service.resolveOrigin.mockResolvedValue({
+  const originResult = {
     kind: "disk",
     document: { filePath: "/notes/a.md", markdown: "origin", version: "a-version" },
-  });
+  };
+  mocks.service.resolveOrigin
+    .mockReset()
+    .mockImplementationOnce(async () => {
+      // Simulate an ordinary refresh finishing while the origin read is in flight.
+      mocks.folder = { ...mocks.folder };
+      return originResult;
+    })
+    .mockResolvedValue(originResult);
+  let allowCommit = true;
   let navigation: ReturnType<typeof useWorkspaceSearchNavigation>;
   function Probe() {
     navigation = useWorkspaceSearchNavigation({
@@ -158,7 +173,14 @@ it("keeps the first origin through A→B→C and returns after the query generat
       getOpenedSource: () => "/notes/a.md",
       showToast: vi.fn(),
       unavailableMessage: "unavailable",
-      tryAcquireCommit: () => mocks.release,
+      commitNavigation: (action) => {
+        if (!allowCommit) return false;
+        try {
+          return action();
+        } finally {
+          mocks.release();
+        }
+      },
     });
     return null;
   }
@@ -174,6 +196,13 @@ it("keeps the first origin through A→B→C and returns after the query generat
     expect(await navigation!.navigate(2, group("c"), match)).toBe(true);
   });
   expect(navigation!.origin?.filePath).toBe("/notes/a.md");
+  allowCommit = false;
+  await act(async () => {
+    expect(await navigation!.returnToOrigin()).toBe(false);
+  });
+  expect(mocks.document.getSnapshot().filePath).toBe("/notes/c.md");
+  expect(navigation!.origin?.filePath).toBe("/notes/a.md");
+  allowCommit = true;
   await act(async () => {
     expect(await navigation!.returnToOrigin()).toBe(true);
   });
@@ -181,6 +210,7 @@ it("keeps the first origin through A→B→C and returns after the query generat
   expect(navigation!.origin).toBeNull();
   expect(mocks.positions.at(-1)).toEqual([2, 1]);
   expect(mocks.service.releaseOrigin).toHaveBeenCalledOnce();
+  expect(mocks.service.resolveOrigin).toHaveBeenCalledTimes(3);
   useWorkspaceSearchUiStore.getState().cancelNavigation();
   act(() => root.unmount());
 });
@@ -221,7 +251,13 @@ it("opens a filename alias of the current document without confirmation or selec
       getOpenedSource: () => null,
       showToast: vi.fn(),
       unavailableMessage: "unavailable",
-      tryAcquireCommit: () => mocks.release,
+      commitNavigation: (action) => {
+        try {
+          return action();
+        } finally {
+          mocks.release();
+        }
+      },
     });
     return null;
   }
@@ -269,7 +305,13 @@ it("refuses a filename target that changes during confirmation", async () => {
       getOpenedSource: () => null,
       showToast: vi.fn(),
       unavailableMessage: "unavailable",
-      tryAcquireCommit: () => mocks.release,
+      commitNavigation: (action) => {
+        try {
+          return action();
+        } finally {
+          mocks.release();
+        }
+      },
     });
     return null;
   }
@@ -281,5 +323,59 @@ it("refuses a filename target that changes during confirmation", async () => {
   expect(replace).not.toHaveBeenCalled();
   expect(mocks.document.getSnapshot().filePath).toBe("/notes/a.md");
   expect(navigation!.origin).toBeNull();
+  act(() => root.unmount());
+});
+
+it("does not land a delayed hit after a later user navigation starts and cancels", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  mocks.invalidQuery = false;
+  mocks.userNavigationVersion = 1;
+  mocks.userNavigationPending = false;
+  mocks.document.replaceDocument(
+    { filePath: "/notes/a.md", markdown: "origin", savedMarkdown: "origin" },
+    { kind: "command", commandId: "test" },
+  );
+  let finish!: (value: unknown) => void;
+  mocks.service.resolve.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const replace = vi.fn();
+  const ports = { isComposing: () => false, flushPendingEdits: () => true };
+  let navigation: ReturnType<typeof useWorkspaceSearchNavigation>;
+  function Probe() {
+    navigation = useWorkspaceSearchNavigation({
+      search: mocks.service as never,
+      getRendererPorts: () => ({ status: "available", ports }) as never,
+      decideDiscard: async () => ({ kind: "clean", document: mocks.document.getSnapshot() }),
+      replaceDocument: replace as never,
+      getOpenedSource: () => null,
+      showToast: vi.fn(),
+      unavailableMessage: "unavailable",
+      commitNavigation: (action) => action(),
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Probe)));
+  let pending!: Promise<boolean>;
+  await act(async () => {
+    pending = navigation!.navigate(1, group("b"), match);
+  });
+  expect(mocks.service.resolve).toHaveBeenCalled();
+  mocks.userNavigationVersion++;
+  mocks.userNavigationPending = false;
+  await act(async () => {
+    finish({
+      kind: "disk",
+      document: { filePath: "/notes/b.md", markdown: "hit", version: "b-version" },
+    });
+    expect(await pending).toBe(false);
+  });
+  expect(replace).not.toHaveBeenCalled();
+  expect(navigation!.origin).toBeNull();
+  expect(mocks.document.getSnapshot().filePath).toBe("/notes/a.md");
   act(() => root.unmount());
 });

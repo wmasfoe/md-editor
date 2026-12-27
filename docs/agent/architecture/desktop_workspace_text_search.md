@@ -29,6 +29,10 @@ function runSearch(query: string, caseSensitive: boolean) {
 
 ## 跳转与失效
 
+`useFileTreeStore.getState().workspaceSession` 由主窗口拥有。显式打开工作区（含重开同一根）、清空工作区及切根成功时各增加一次。普通读取和同根树刷新保留会话。`beginWorkspaceNavigation()` 在用户动作开始时领取意图，文件和目录准备完成后由 `commitWorkspaceNavigation()` 同步提交。新意图、替换的文档及过期会话会使旧请求失效。
+
+窗口操作守卫通过 `useDesktopEditorController({ ..., workspaceOperations })` 注入。`workspaceOperations.commitNavigation(commit)` 仅包裹同步提交，文件读取和用户确认留在守卫外。`workspaceOperations.whenIdle()` 只用于 `clearFolder(expectedSession)` 返回 `busy` 后重试。监听通过 `isAuthorizedWorkspaceRootMissing(owner.rootPath)` 核验已授权根状态，只有明确确认目录消失才清理。清理前复核原监听的根、会话、安装 ID 和同会话最近成功刷新，只有实际清理后才按原监听条件停止及提示。
+
 显式激活文件名结果中的 Markdown 条目时，先调用 `await search.resolveTreeMember({ workspaceSession, path: entry.path, signal })`，再决定是否需要保存确认。`path` 取真实树条目的原样路径，树没有独立条目 ID。`disk.document` 是本次受限读取的完整文档及原始字节版本，可直接提交。`live` 是已打开文档且支持别名，不重复装载。两者都须在宿主提交入口同步检查 `result.isCurrent()`。`stale.reason` 提供失效、取消或读取原因。文件名激活没有正文命中范围，也不改变工作区。确认或捕获原点导致等待后，磁盘目标需再次受限复核同一规范路径和原始版本；中途变为实时稿时重新按 live 处理。图片继续用既有预览入口。
 
 点击结果时，宿主先刷新编辑器的待提交改动。对需要切换文档的磁盘结果，沿用桌面保存确认，并在确认完成后调用 `await search.resolve(generation, group, signal)`。遇到 `stale` 时刷新结果。服务在检查前后核对当前代次、工作区会话及最新树成员。实时稿检查当前文档代际与正文版本，磁盘结果使用同一受限读取复核规范路径与原始字节版本。

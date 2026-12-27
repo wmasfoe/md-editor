@@ -17,6 +17,7 @@ import {
   resolveReplaceIntent,
   switchEditorModeSafely,
   type DocumentSaveExecution,
+  type DocumentSnapshot,
   type EditorMode,
 } from "@md-editor/core";
 import type {
@@ -59,6 +60,16 @@ import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { checkPendingDraft, recordDocumentHistory, sessionStore } from "./session-controller";
 import { checkDocumentLinksAndLint } from "./export-controller";
 import { useDocumentUiStore } from "../stores/document-ui-store";
+import {
+  beginWorkspaceNavigation,
+  commitWorkspaceNavigation,
+  endWorkspaceNavigation,
+  ownsWorkspaceNavigation,
+  prepareWorkspaceForDocument,
+  type CommitWorkspaceNavigation,
+  type WorkspaceNavigationIntent,
+} from "../stores/file-tree-store";
+import { desktopPathStyle, workspacePathContains } from "../files/workspace-path";
 
 /**
  * 文档动作控制器入参配置。
@@ -80,11 +91,19 @@ interface UseDocumentActionsControllerOptions {
   readonly setHasActiveDocument: Dispatch<SetStateAction<boolean>>;
   /** 设置当前打开的非 Markdown 资产（如图片预览） */
   readonly setOpenedAsset: Dispatch<SetStateAction<OpenedAsset | null>>;
-  /** 展示打开的整个文件夹工作空间 */
-  readonly showOpenedFolder: (folder: MarkdownFolder) => void;
+  /** Optional synchronous window-operation guard around the final navigation commit. */
+  readonly commitNavigation?: CommitWorkspaceNavigation | undefined;
   /** 弹出轻提示 Toast */
   readonly showToast: (message: string | null) => void;
 }
+
+type WorkspaceOpen = {
+  readonly document: MarkdownDocumentFile | null;
+  readonly folder?: MarkdownFolder;
+  readonly sourcePath?: string;
+};
+
+const commitDirectly: CommitWorkspaceNavigation = (commit) => commit();
 
 let nextDesktopOperationSequence = 1;
 
@@ -110,7 +129,7 @@ export function useDocumentActionsController({
   runFileAction,
   setHasActiveDocument,
   setOpenedAsset,
-  showOpenedFolder,
+  commitNavigation = commitDirectly,
   showToast,
 }: UseDocumentActionsControllerOptions) {
   /**
@@ -231,6 +250,7 @@ export function useDocumentActionsController({
       // 打开即观测：原生读到的文本与内容版本一起成为「期望基线」。
       // 只在替换真正落地时登记，否则基线会指向一份根本没被装载的内容。
       if (replaced.status !== "applied" && replaced.status !== "noop") return replaced;
+      if (runtime.document.getSnapshot().filePath !== document.filePath) return;
       adoptOpenedDocument({
         filePath: document.filePath,
         markdown: document.markdown,
@@ -262,18 +282,24 @@ export function useDocumentActionsController({
    * 重置并初始化一个空白未命名的 Markdown 文档。
    */
   const startBlankDocument = useCallback(() => {
-    runtime.document.replaceDocument(
+    const result = runtime.document.replaceDocument(
       { markdown: "", savedMarkdown: "", filePath: null },
       { kind: "command", commandId: "file.new" },
     );
+    if (result.status !== "applied" && result.status !== "noop") return false;
+    const opened = runtime.document.getSnapshot();
     clearDocumentDiskBaseline();
     showToast(null);
     setOpenedAsset(null);
     setHasActiveDocument(true);
 
     void checkPendingDraft(null).then((draft) => {
-      useDocumentUiStore.getState().setPendingDraft(draft);
+      const current = runtime.document.getSnapshot();
+      if (current.documentGeneration === opened.documentGeneration && current.filePath === null) {
+        useDocumentUiStore.getState().setPendingDraft(draft);
+      }
     });
+    return true;
   }, [setHasActiveDocument, setOpenedAsset, showToast]);
 
   /**
@@ -348,6 +374,7 @@ export function useDocumentActionsController({
   const saveDocument = useCallback(
     async (forceDialog = false): Promise<boolean> => {
       let savedCurrentDocument = false;
+      let refreshPath: string | null = null;
       let savedRevision: { generation: number; revision: number; path: string | null } | null =
         null;
       const access = getRendererPorts();
@@ -436,12 +463,20 @@ export function useDocumentActionsController({
                 savedPath: authoritativePath,
               })
             ) {
-              await refreshFolderForDocumentPath(authoritativePath);
+              refreshPath = authoritativePath;
             }
           }
         },
         { feedback: "quiet" },
       );
+      // The write action has settled before root publication attempts to acquire the window guard.
+      if (refreshPath) {
+        try {
+          await refreshFolderForDocumentPath(refreshPath);
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : t("common.error"));
+        }
+      }
       // Folder refresh and other save effects can yield; re-check after all of them settle.
       const renderer = getRendererPorts();
       if (renderer.status === "available") renderer.ports.flushPendingEdits?.();
@@ -482,7 +517,7 @@ export function useDocumentActionsController({
    */
   const discardDecisionPending = useRef(false);
   const decideDiscard = useCallback(
-    async (description?: string) => {
+    async (description?: string, isStillCurrent: () => boolean = () => true) => {
       if (discardDecisionPending.current) return { kind: "failed" } as const;
       discardDecisionPending.current = true;
       try {
@@ -507,6 +542,7 @@ export function useDocumentActionsController({
               secondaryLabel: t("dialogs.dontSave"),
             }),
           save: () => saveDocument(false),
+          isCurrent: isStillCurrent,
         });
       } finally {
         discardDecisionPending.current = false;
@@ -515,93 +551,161 @@ export function useDocumentActionsController({
     [getRendererPorts, requestConfirmation, saveDocument],
   );
 
-  // Existing callers only need authorization; search navigation also needs the actual choice.
   const ensureDiscardAllowed = useCallback(
-    async (description?: string) => {
-      const result = await decideDiscard(description);
+    async (description?: string, isStillCurrent?: () => boolean) => {
+      const result = await decideDiscard(description, isStillCurrent);
       return result.kind === "clean" || result.kind === "saved" || result.kind === "discarded";
     },
     [decideDiscard],
   );
 
-  /**
-   * 新建文档（附带未保存防丢保护）。
-   */
-  const createNewDocument = useCallback(async () => {
-    if (!(await ensureDiscardAllowed())) {
-      return;
-    }
+  const navigateWorkspace = useCallback(
+    async (
+      label: string,
+      load: (canLand: () => boolean) => Promise<WorkspaceOpen | null>,
+      options: {
+        readonly intent?: WorkspaceNavigationIntent;
+        readonly onReadFailure?: () => Promise<unknown>;
+        readonly signal?: AbortSignal;
+      } = {},
+    ): Promise<DocumentSnapshot | null> => {
+      const intent = options.intent ?? beginWorkspaceNavigation();
+      const currentIntent = () => !options.signal?.aborted && ownsWorkspaceNavigation(intent);
+      const flush = () => {
+        const renderer = getRendererPorts();
+        if (renderer.status === "available") renderer.ports.flushPendingEdits?.();
+        return runtime.document.getSnapshot();
+      };
+      try {
+        if (!currentIntent()) return null;
+        const before = flush();
+        if (!(await ensureDiscardAllowed(undefined, currentIntent)) || !currentIntent())
+          return null;
+        const authorized = flush();
+        if (
+          authorized.documentGeneration !== before.documentGeneration ||
+          authorized.contentRevision !== before.contentRevision
+        )
+          return null;
+        const canLand = () => {
+          const latest = flush();
+          return (
+            currentIntent() &&
+            latest.documentGeneration === authorized.documentGeneration &&
+            latest.contentRevision === authorized.contentRevision &&
+            latest.filePath === authorized.filePath
+          );
+        };
+        let landed: DocumentSnapshot | null = null;
+        await runFileAction(label, async () => {
+          try {
+            if (!canLand()) return;
+            let loaded;
+            try {
+              loaded = await load(canLand);
+            } catch (error) {
+              if (canLand()) await options.onReadFailure?.();
+              throw error;
+            }
+            if (!loaded || !canLand()) return;
 
-    const nextDocument = fileService.newDocument("");
-    runtime.document.replaceDocument(
-      {
-        markdown: nextDocument.markdown,
-        savedMarkdown: nextDocument.markdown,
-        filePath: nextDocument.filePath,
-      },
-      { kind: "command", commandId: "file.new" },
-    );
-    clearDocumentDiskBaseline();
-    showToast(null);
-    setOpenedAsset(null);
-    setHasActiveDocument(true);
-  }, [ensureDiscardAllowed, fileService, setHasActiveDocument, setOpenedAsset, showToast]);
-
-  /**
-   * 弹出系统文件选择框打开 Markdown 文档。
-   */
-  const openDocument = useCallback(async () => {
-    if (!(await ensureDiscardAllowed())) {
-      return;
-    }
-
-    await runFileAction("正在打开", async () => {
-      const document = await fileService.openDocument();
-      replaceDocument(document);
-      if (document) {
-        await refreshFolderForDocumentPath(document.filePath);
+            let prepared: MarkdownFolder | null | undefined = loaded.folder;
+            let folderFailure = false;
+            if (
+              loaded.folder &&
+              loaded.document &&
+              !workspacePathContains(
+                loaded.document.filePath,
+                loaded.folder.rootPath,
+                desktopPathStyle(),
+              )
+            ) {
+              throw new Error("所选文件夹的首篇文档已不在工作区内。");
+            }
+            if (loaded.document && !loaded.folder) {
+              try {
+                prepared = await prepareWorkspaceForDocument(fileService, loaded.document.filePath);
+              } catch {
+                // A readable document can still open when its directory cannot be listed.
+                folderFailure = true;
+                prepared = null;
+              }
+            }
+            const committed = commitNavigation(
+              () =>
+                canLand() &&
+                commitWorkspaceNavigation(
+                  intent,
+                  prepared,
+                  () => {
+                    if (!loaded.document) return startBlankDocument();
+                    const result = replaceDocument(loaded.document);
+                    return Boolean(
+                      result && (result.status === "applied" || result.status === "noop"),
+                    );
+                  },
+                  loaded.folder !== undefined,
+                ),
+            );
+            if (committed) {
+              landed = runtime.document.getSnapshot();
+              if (
+                loaded.sourcePath &&
+                loaded.document &&
+                landed.filePath === loaded.document.filePath
+              )
+                onOpenedSource?.(loaded.sourcePath, landed.filePath, landed.documentGeneration);
+              if (folderFailure)
+                showToast("文件已打开，但无法读取所在文件夹。当前没有打开的工作区。");
+            }
+          } catch (error) {
+            if (canLand()) throw error;
+          }
+        });
+        return landed;
+      } finally {
+        endWorkspaceNavigation(intent);
       }
-    });
-  }, [
-    ensureDiscardAllowed,
-    fileService,
-    refreshFolderForDocumentPath,
-    replaceDocument,
-    runFileAction,
-  ]);
-
-  /**
-   * 打开指定路径的最近文件。
-   */
-  const openRecentFile = useCallback(
-    async (filePath: string) => {
-      if (!(await ensureDiscardAllowed())) {
-        return;
-      }
-
-      await runFileAction("正在打开", async () => {
-        try {
-          const document = await fileService.openDocumentAtPath(filePath);
-          replaceDocument(document, filePath);
-          await refreshFolderForDocumentPath(document.filePath);
-        } catch (error) {
-          await recentFilesStore.remove(filePath);
-          throw error;
-        }
-      });
     },
     [
+      commitNavigation,
       ensureDiscardAllowed,
       fileService,
-      refreshFolderForDocumentPath,
+      getRendererPorts,
+      onOpenedSource,
       replaceDocument,
       runFileAction,
+      showToast,
+      startBlankDocument,
     ],
   );
 
-  /**
-   * 打开最近文档提示。
-   */
+  /** 新建文档也淘汰更早尚未结束的文档导航。 */
+  const createNewDocument = useCallback(async () => {
+    await navigateWorkspace("正在新建", async () => ({ document: null }));
+  }, [navigateWorkspace]);
+
+  const openDocument = useCallback(async () => {
+    await navigateWorkspace("正在打开", async () => {
+      const document = await fileService.openDocument();
+      return document ? { document, sourcePath: document.filePath } : null;
+    });
+  }, [fileService, navigateWorkspace]);
+
+  const openRecentFile = useCallback(
+    async (filePath: string) => {
+      await navigateWorkspace(
+        "正在打开",
+        async () => ({
+          document: await fileService.openDocumentAtPath(filePath),
+          sourcePath: filePath,
+        }),
+        { onReadFailure: () => recentFilesStore.remove(filePath) },
+      );
+    },
+    [fileService, navigateWorkspace],
+  );
+
   const openRecentDocument = useCallback(async () => {
     const recentFiles = recentFilesStore.list();
     showToast(
@@ -609,66 +713,39 @@ export function useDocumentActionsController({
     );
   }, [showToast]);
 
-  /**
-   * 打开工作空间根文件夹，并自动打开其中第一个 Markdown 文件。
-   */
   const openFolder = useCallback(async () => {
-    if (!(await ensureDiscardAllowed())) {
-      return;
-    }
-
-    await runFileAction("正在打开文件夹", async () => {
-      const openedFolder = await fileService.openFolder();
-      if (!openedFolder) {
-        return;
-      }
-      // 切换工作区意味着旧工作区的资源不再可达：预览必须在这里就关掉，
-      // 而不是等后面 replaceDocument 顺手清——中间还有一次异步读文件，
-      // 失败时预览会留在旧工作区的路径上。
-      setOpenedAsset(null);
-      const firstMarkdownPath = findFirstMarkdownPath(openedFolder.tree);
-      const firstDocument = firstMarkdownPath
+    await navigateWorkspace("正在打开文件夹", async (canLand) => {
+      const folder = await fileService.openFolder();
+      if (!folder || !canLand()) return null;
+      const firstMarkdownPath = findFirstMarkdownPath(folder.tree);
+      const document = firstMarkdownPath
         ? await fileService.openDocumentAtPath(firstMarkdownPath)
         : null;
-      showOpenedFolder(openedFolder);
-      if (firstDocument) {
-        replaceDocument(firstDocument, firstMarkdownPath ?? undefined);
-      } else {
-        startBlankDocument();
-      }
+      return { folder, document, ...(firstMarkdownPath ? { sourcePath: firstMarkdownPath } : {}) };
     });
-  }, [
-    ensureDiscardAllowed,
-    fileService,
-    replaceDocument,
-    runFileAction,
-    setOpenedAsset,
-    showOpenedFolder,
-    startBlankDocument,
-  ]);
+  }, [fileService, navigateWorkspace]);
 
-  /**
-   * 从侧边栏文件树中单击打开文档。
-   */
+  const openWorkspaceDocumentAtPath = useCallback(
+    async (
+      filePath: string,
+      options?: { readonly intent?: WorkspaceNavigationIntent; readonly signal?: AbortSignal },
+    ) =>
+      navigateWorkspace(
+        "正在打开",
+        async () => ({
+          document: await fileService.openDocumentAtPath(filePath),
+          sourcePath: filePath,
+        }),
+        options,
+      ),
+    [fileService, navigateWorkspace],
+  );
+
   const openDocumentFromTree = useCallback(
     async (filePath: string) => {
-      if (!(await ensureDiscardAllowed())) {
-        return;
-      }
-
-      await runFileAction("正在打开", async () => {
-        const document = await fileService.openDocumentAtPath(filePath);
-        replaceDocument(document, filePath);
-        await refreshFolderForDocumentPath(document.filePath);
-      });
+      await openWorkspaceDocumentAtPath(filePath);
     },
-    [
-      ensureDiscardAllowed,
-      fileService,
-      refreshFolderForDocumentPath,
-      replaceDocument,
-      runFileAction,
-    ],
+    [openWorkspaceDocumentAtPath],
   );
 
   return {
@@ -685,6 +762,7 @@ export function useDocumentActionsController({
     openRecentDocument,
     openFolder,
     openDocumentFromTree,
+    openWorkspaceDocumentAtPath,
   };
 }
 

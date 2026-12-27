@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDocumentState } from "@md-editor/core";
 import { resolveDiscardDecision } from "../../../src/app/controller/discard-decision";
 
@@ -51,6 +51,23 @@ describe("discard decisions", () => {
         save: async () => true,
       }),
     ).toMatchObject({ kind: "failed" });
+  });
+
+  it("never saves a confirmation whose navigation was superseded", async () => {
+    const { snapshot } = fixture();
+    let current = true;
+    const save = vi.fn(async () => true);
+    const decision = await resolveDiscardDecision({
+      snapshot,
+      confirm: async () => {
+        current = false;
+        return "confirm";
+      },
+      save,
+      isCurrent: () => current,
+    });
+    expect(decision.kind).toBe("cancelled");
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("does not claim success when the save reports success but the draft remains dirty", async () => {

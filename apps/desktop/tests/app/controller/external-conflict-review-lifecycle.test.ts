@@ -18,6 +18,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocumentState, SaveOutcome } from "@md-editor/core";
+import type * as FolderWatcherEvents from "../../../src/desktop/folder-watcher-events";
 import { t } from "@md-editor/i18n";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import type * as AppUi from "@md-editor/app-ui";
@@ -175,7 +176,8 @@ vi.mock("../../../src/app/events/window-guards", () => ({
   bindBrowserDirtyDocumentGuard: vi.fn(),
   bindTauriCloseGuard: vi.fn(),
 }));
-vi.mock("../../../src/desktop/folder-watcher-events", () => ({
+vi.mock("../../../src/desktop/folder-watcher-events", async (importOriginal) => ({
+  ...(await importOriginal<typeof FolderWatcherEvents>()),
   listenToFolderChanged: vi.fn(),
   listenToFolderMissing: vi.fn(),
 }));
@@ -235,7 +237,6 @@ function Probe(): null {
     runFileAction,
     setHasActiveDocument: () => undefined,
     setOpenedAsset: () => undefined,
-    showOpenedFolder: () => undefined,
     showToast: mocks.showToast,
   });
   saveDocument = docActions.saveDocument;

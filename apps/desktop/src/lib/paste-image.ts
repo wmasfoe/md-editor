@@ -14,7 +14,7 @@ export interface PasteImageRuntime {
   readonly ensureDocumentSaved: () => Promise<boolean>;
   readonly runFileAction: (label: string, action: () => Promise<void> | void) => Promise<void>;
   readonly prepareImageInsertion: CodeMirrorEditorPorts["prepareImageInsertion"];
-  readonly afterSaveImage?: (documentPath: string) => Promise<void> | void;
+  readonly prepareWorkspaceRefresh?: (documentPath: string) => (() => Promise<void>) | undefined;
   readonly assetsDirectory?: string;
   readonly requestConfirmation?: (state: ConfirmationState) => Promise<ConfirmationChoice>;
   readonly checkDirectoryExists?: (path: string) => Promise<boolean>;
@@ -81,6 +81,7 @@ export async function pasteImageInput(
     }
 
     const insertImage = runtimeActions.prepareImageInsertion();
+    const refreshWorkspace = runtimeActions.prepareWorkspaceRefresh?.(current.filePath);
     const pattern = runtimeActions.assetsDirectory ?? "assets";
     const resolved = resolveAssetsDirectoryForDocument(current.filePath, pattern);
     const targetDir = resolved.assetsDirectory;
@@ -122,6 +123,6 @@ export async function pasteImageInput(
     ) {
       throw new Error("文档已变化或编辑器暂不可用，请重新插入图片。");
     }
-    await runtimeActions.afterSaveImage?.(current.filePath);
+    await refreshWorkspace?.();
   });
 }

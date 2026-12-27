@@ -1,23 +1,32 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
 import type { DocumentSnapshot } from "@md-editor/core";
+import { normalizePath } from "@md-editor/file-system";
 import {
-  normalizePath,
-  type MarkdownDocumentFile,
-  type RuntimeFileService,
-} from "@md-editor/file-system";
+  beginWorkspaceNavigation,
+  endWorkspaceNavigation,
+  getWorkspaceUserNavigationVersion,
+  isWorkspaceUserNavigationCurrent,
+  ownsWorkspaceNavigation,
+  useFileTreeStore,
+  type WorkspaceNavigationIntent,
+} from "../stores/file-tree-store";
 import {
   extractReferenceSource,
   LARGE_REFERENCE_DOCUMENT_CHARS,
 } from "../references/reference-extraction";
 import type { ReferenceLocation } from "../references/reference-index";
+import { useDocumentUiStore } from "../stores/document-ui-store";
 import { extractReferenceSourceInWorker } from "../references/reference-worker";
 
 export interface DocumentSourceNavigationDeps {
-  readonly ensureDiscardAllowed: () => Promise<boolean>;
-  readonly fileService: Pick<RuntimeFileService, "openDocumentAtPath">;
-  readonly replaceDocument: (document: MarkdownDocumentFile, sourcePath?: string) => void;
-  readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
+  readonly openWorkspaceDocumentAtPath: (
+    documentPath: string,
+    options: {
+      readonly intent: WorkspaceNavigationIntent;
+      readonly signal: AbortSignal;
+    },
+  ) => Promise<DocumentSnapshot | null>;
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
   readonly getSnapshot: () => DocumentSnapshot;
   readonly arePathsEquivalent: (left: string, right: string) => Promise<boolean>;
@@ -51,21 +60,17 @@ async function resolveReferenceLine(
 export function useDocumentSourceNavigation(
   deps: DocumentSourceNavigationDeps,
 ): (location: ReferenceLocation) => Promise<void> {
-  const {
-    ensureDiscardAllowed,
-    fileService,
-    replaceDocument,
-    refreshFolderForDocumentPath,
-    getRendererPorts,
-    getSnapshot,
-    arePathsEquivalent,
-  } = deps;
+  const { openWorkspaceDocumentAtPath, getRendererPorts, getSnapshot, arePathsEquivalent } = deps;
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
 
   return useCallback(
     async (location: ReferenceLocation) => {
       pending.current?.abort();
+      const intent = beginWorkspaceNavigation();
+      const userNavigationVersion = getWorkspaceUserNavigationVersion();
+      let session = useFileTreeStore.getState().workspaceSession;
+      let asset = useDocumentUiStore.getState().openedAsset;
       const controller = new AbortController();
       pending.current = controller;
       const { signal } = controller;
@@ -78,6 +83,8 @@ export function useDocumentSourceNavigation(
         const current = flushEdits();
         return (
           !signal.aborted &&
+          isWorkspaceUserNavigationCurrent(session, userNavigationVersion) &&
+          useDocumentUiStore.getState().openedAsset === asset &&
           isSameDocumentRevision(snapshot, current) &&
           snapshot.filePath === current.filePath
         );
@@ -90,24 +97,20 @@ export function useDocumentSourceNavigation(
           before.filePath !== null &&
           (normalizePath(before.filePath) === normalizePath(sourcePath) ||
             (await arePathsEquivalent(before.filePath, sourcePath)));
-        if (!isCurrent(before)) return;
+        if (!ownsWorkspaceNavigation(intent) || !isCurrent(before)) return;
 
         let target = before;
         if (!alreadyOpen) {
-          if (!(await ensureDiscardAllowed()) || signal.aborted) return;
-          // Save and Continue can assign the first path. Capture the authorized state after saving.
-          const authorized = flushEdits();
-          if (!isSameDocumentRevision(before, authorized)) return;
-          const document = await fileService.openDocumentAtPath(sourcePath);
-          if (!isCurrent(authorized)) return;
-          replaceDocument(document, sourcePath);
-          target = getSnapshot();
+          const opened = await openWorkspaceDocumentAtPath(sourcePath, { intent, signal });
           if (
-            !target.filePath ||
-            normalizePath(target.filePath) !== normalizePath(document.filePath)
+            !opened ||
+            getWorkspaceUserNavigationVersion() !== userNavigationVersion ||
+            useDocumentUiStore.getState().openedAsset !== null
           )
             return;
-          await refreshFolderForDocumentPath(document.filePath);
+          target = opened;
+          session = useFileTreeStore.getState().workspaceSession;
+          asset = null;
         }
         if (!isCurrent(target)) return;
         // Read positions from the live LF buffer. Indexed disk offsets may use CRLF or predate edits.
@@ -117,19 +120,13 @@ export function useDocumentSourceNavigation(
         const access = getRendererPorts();
         if (access.status === "available") access.ports.scrollToLine(line);
       } catch (error) {
-        if (!signal.aborted) throw error;
+        if (!signal.aborted && isWorkspaceUserNavigationCurrent(session, userNavigationVersion))
+          throw error;
       } finally {
+        endWorkspaceNavigation(intent);
         if (pending.current === controller) pending.current = null;
       }
     },
-    [
-      arePathsEquivalent,
-      ensureDiscardAllowed,
-      fileService,
-      getRendererPorts,
-      getSnapshot,
-      refreshFolderForDocumentPath,
-      replaceDocument,
-    ],
+    [arePathsEquivalent, getRendererPorts, getSnapshot, openWorkspaceDocumentAtPath],
   );
 }

@@ -19,12 +19,15 @@ export async function resolveDiscardDecision(deps: {
   readonly snapshot: () => DocumentSnapshot;
   readonly confirm: (snapshot: DocumentSnapshot) => Promise<ConfirmationChoice>;
   readonly save: () => Promise<boolean>;
+  readonly isCurrent?: () => boolean;
 }): Promise<DiscardDecision> {
+  const isCurrent = deps.isCurrent ?? (() => true);
+  if (!isCurrent()) return { kind: "cancelled" };
   const before = deps.snapshot();
   if (!isDiscardProtectionRequired(before)) return { kind: "clean", document: identity(before) };
 
   const choice = await deps.confirm(before);
-  if (choice === "cancel") return { kind: "cancelled" };
+  if (choice === "cancel" || !isCurrent()) return { kind: "cancelled" };
   const authorized = deps.snapshot();
   if (
     authorized.documentGeneration !== before.documentGeneration ||
@@ -37,6 +40,7 @@ export async function resolveDiscardDecision(deps: {
   const saved = await deps.save();
   const after = deps.snapshot();
   return saved &&
+    isCurrent() &&
     after.documentGeneration === authorized.documentGeneration &&
     after.contentRevision === authorized.contentRevision &&
     !after.isDirty &&
