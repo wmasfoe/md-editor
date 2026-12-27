@@ -544,13 +544,19 @@ async function editImageFixtureCell(page: Page) {
 test("persists the pending table cell before saving and inserting a pasted image exactly once", async ({
   page,
 }) => {
-  await editImageFixtureCell(page);
+  const cell = await editImageFixtureCell(page);
   const receipt = await page.evaluate(async () => {
     const bridge = window.__MD_EDITOR_E2E__!;
     let calls = 0;
     let markdownAtStorage = "";
     let bytes = 0;
-    await bridge.pasteImage(new File(["image fixture"], "fixture.png", { type: "image/png" }), {
+    const png = Uint8Array.from(
+      atob(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQ0AAAAASUVORK5CYII=",
+      ),
+      (byte) => byte.charCodeAt(0),
+    );
+    await bridge.pasteImage(new File([png], "fixture.png", { type: "image/png" }), {
       save: async (input) => {
         calls++;
         bytes = input.bytes.length;
@@ -560,18 +566,26 @@ test("persists the pending table cell before saving and inserting a pasted image
     });
     return { calls, bytes, markdownAtStorage };
   });
-  expect(receipt).toMatchObject({ calls: 1, bytes: 13 });
+  expect(receipt).toMatchObject({ calls: 1, bytes: 68 });
   expect(receipt.markdownAtStorage).toMatch(/\| .*typed \|/);
   const markdown = (await snapshot(page)).markdown;
-  expect(markdown.match(/!\[fixture\]\(assets\/fixture\.png\)/gu)).toHaveLength(1);
+  expect(markdown).toBe(
+    receipt.markdownAtStorage.replace("typed |", "typed![fixture](assets/fixture.png) |"),
+  );
+  await expect(page.locator(".cm-md-table-widget")).toHaveCount(1);
+  await expect(page.locator(".cm-md-table-widget tbody td")).toHaveCount(2);
+  await expect(cell).toContainText("typed![fixture](assets/fixture.png)");
+  await expect(cell).toBeFocused();
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("file.save"));
   const persisted = await page.evaluate(
     (path) => window.__MD_EDITOR_E2E__!.readPersistedMarkdown(path),
     PATH,
   );
   expect(persisted).toBe(markdown);
-  expect(await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo())).toBe(true);
-  expect((await snapshot(page)).markdown).toBe(receipt.markdownAtStorage);
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+  await expect.poll(async () => (await snapshot(page)).markdown).toBe(receipt.markdownAtStorage);
+  await expect(cell).toContainText("typed");
+  await expect(cell).toBeFocused();
 });
 
 test("reports image storage failure while preserving the submitted table text", async ({

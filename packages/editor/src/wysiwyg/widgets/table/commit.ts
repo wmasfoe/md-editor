@@ -66,11 +66,15 @@ export function finishTableCellFocus(
  */
 export function extractCellEditorText(cell: HTMLElement): string {
   const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
+  return readNormalizedCellEditorText(editor).trim();
+}
+
+export function readNormalizedCellEditorText(editor: HTMLElement): string {
   return normalizeCellLineBreaks(
     readCellEditorContent(editor)
       .replace(/\u00a0/g, " ")
       .replace(/\r\n?/g, "\n"),
-  ).trim();
+  );
 }
 
 /**

@@ -277,7 +277,14 @@ export interface CodeMirrorEditorBridge {
   destroy(): void;
 }
 
-const rendererByPorts = new WeakMap<CodeMirrorEditorPorts, CodeMirrorRenderer>();
+const rendererByPorts = new WeakMap<
+  CodeMirrorEditorPorts,
+  {
+    readonly renderer: CodeMirrorRenderer;
+    readonly document: DocumentState;
+    readonly isDestroyed: () => boolean;
+  }
+>();
 
 function defaultWriteClipboardText(text: string): Promise<void> {
   const writeText = globalThis.navigator?.clipboard?.writeText;
@@ -606,7 +613,11 @@ export function createCodeMirrorEditorBridge(
     fixAllMarkdownLint: renderer.fixAllMarkdownLint,
     clearMarkdownLint: renderer.clearMarkdownLint,
   });
-  rendererByPorts.set(ports, renderer);
+  rendererByPorts.set(ports, {
+    renderer,
+    document: options.document,
+    isDestroyed: () => destroyed,
+  });
 
   return Object.freeze({
     ports,
@@ -627,11 +638,19 @@ export function createCodeMirrorEditorBridge(
 }
 
 function requireRendererForPorts(ports: CodeMirrorEditorPorts): CodeMirrorRenderer {
-  const renderer = rendererByPorts.get(ports);
-  if (!renderer) {
+  const binding = rendererByPorts.get(ports);
+  if (!binding) {
     throw new Error("The editor ports were not created by this package instance.");
   }
-  return renderer;
+  return binding.renderer;
+}
+
+/** @internal Package-private binding for the desktop asset adapter. */
+export function getDesktopImageContext(ports: CodeMirrorEditorPorts) {
+  const binding = rendererByPorts.get(ports);
+  if (!binding || binding.isDestroyed()) return null;
+  const view = controllerByRenderer.get(binding.renderer)?.portContext().view.editorView;
+  return view ? { ...binding, view } : null;
 }
 
 /**

@@ -20,6 +20,22 @@ export type PreparedImageInsertion = (
 
 let nextImageOperation = 1;
 
+export function makeImageOperationId(): string {
+  return `image:${nextImageOperation++}`;
+}
+
+export function inlineImageMarkdown(image: ImageInsertionInput, tableCell = false): string {
+  const alt = image.alt.replace(/[\r\n]+/gu, " ").replace(/[\\[\]]/gu, "\\$&");
+  const urlCharacters = tableCell ? /[\s()<>\\|]/gu : /[\s()<>\\]/gu;
+  const src = image.src.replace(urlCharacters, (char) =>
+    encodeURIComponent(char).replace(
+      /[()]/gu,
+      (bracket) => `%${bracket.charCodeAt(0).toString(16)}`,
+    ),
+  );
+  return `![${alt}](${src})`;
+}
+
 export function prepareImageInsertion(
   document: DocumentState,
   renderer: {
@@ -34,7 +50,7 @@ export function prepareImageInsertion(
   const editSignal = document.getEditSignal?.();
   const { from, to } = renderer.getSelectionSnapshot();
   const layout = options.layout ?? "inline";
-  const operationId = `image:${nextImageOperation++}`;
+  const operationId = makeImageOperationId();
   let consumed = false;
   return (image) => {
     if (consumed) return { status: "cancelled", operationId, reason: "superseded" };
@@ -57,13 +73,6 @@ export function prepareImageInsertion(
     }
     const before = snapshot.markdown.slice(0, from);
     const after = snapshot.markdown.slice(to);
-    const alt = image.alt.replace(/[\r\n]+/gu, " ").replace(/[\\[\]]/gu, "\\$&");
-    const src = image.src.replace(/[\s()<>\\]/gu, (char) =>
-      encodeURIComponent(char).replace(
-        /[()]/gu,
-        (bracket) => `%${bracket.charCodeAt(0).toString(16)}`,
-      ),
-    );
     const prefix =
       layout === "block" && before && !before.endsWith("\n\n")
         ? before.endsWith("\n")
@@ -76,7 +85,7 @@ export function prepareImageInsertion(
           ? "\n"
           : "\n\n"
         : "";
-    const insert = `${prefix}![${alt}](${src})${suffix}`;
+    const insert = `${prefix}${inlineImageMarkdown(image)}${suffix}`;
     return apply({
       operationId,
       markdown: `${before}${insert}${after}`,

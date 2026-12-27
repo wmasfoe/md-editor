@@ -9,6 +9,7 @@ import type {
   SuggestionInput,
 } from "@md-editor/editor";
 import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
+import { prepareDesktopImageInsertion } from "@md-editor/editor/internals";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import type { UpdateStatus } from "../app/settings/app-settings";
 import { setE2eUpdateStatusOverride } from "../app/updates/e2e-update-status";
@@ -226,7 +227,7 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
           isEditorCurrent: () => ports === editor,
           ensureDocumentSaved: async () => ({ status: "did-not-save" }),
           checkDirectoryExists: async () => true,
-          prepareImageInsertion: editor.prepareImageInsertion,
+          prepareImageInsertion: (input) => prepareDesktopImageInsertion(editor, input),
           runFileAction: async (_label, action) => {
             try {
               await action();

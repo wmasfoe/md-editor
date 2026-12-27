@@ -13,7 +13,7 @@ export function bindPasteImageListener(runtimeActions: PasteImageRuntime) {
 
     event.preventDefault();
     event.stopPropagation();
-    void pasteImageInput(image, runtimeActions);
+    void pasteImageInput(image, runtimeActions, undefined, event.target);
   };
 
   window.addEventListener("paste", listener, true);

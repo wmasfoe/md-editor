@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CodeMirrorEditorExternalEditSettlement } from "@md-editor/editor";
 import { documentEditLock, runtime } from "../../src/app/runtime/editor-runtime";
 import { pasteImageInput, type PasteImageRuntime } from "../../src/lib/paste-image";
 
@@ -23,23 +22,29 @@ const image = {
 function setupActions() {
   runtime.document.replaceDocument({ filePath: path, markdown: "draft" }, origin);
   const storage = deferred<{ src: string }>();
-  const inserted = deferred<CodeMirrorEditorExternalEditSettlement>();
   const save = vi.fn(() => storage.promise);
-  const insertion = vi.fn(() => ({
-    status: "queued-composition" as const,
-    operationId: "fixture:insert",
-    settled: inserted.promise,
-  }));
+  const lockDuringInsertion = vi.fn(() =>
+    documentEditLock.setLocked(runtime.document.getSnapshot(), true),
+  );
+  const insertion = vi.fn(() => {
+    lockDuringInsertion();
+    return { status: "cancelled", reason: "aborted", operationId: "fixture:insert" } as const;
+  });
   const actions: PasteImageRuntime = {
     ensureDocumentSaved: async () => ({ status: "did-not-save" }),
     runFileAction: async (_label, action) => {
       await action();
     },
-    prepareImageInsertion: () => insertion,
+    prepareImageInsertion: () => ({
+      status: "ready",
+      acceptFirstSave: () => false,
+      isCurrent: () => true,
+      insert: insertion,
+    }),
     checkDirectoryExists: async () => true,
     storageProvider: { save },
   };
-  return { actions, save, insertion, storage, inserted };
+  return { actions, save, insertion, lockDuringInsertion, storage };
 }
 
 afterEach(() => {
@@ -48,15 +53,14 @@ afterEach(() => {
 
 describe("desktop image write admission", () => {
   it("rejects lock while storage or the image edit settlement is in flight", async () => {
-    const { actions, save, insertion, storage, inserted } = setupActions();
+    const { actions, save, insertion, lockDuringInsertion, storage } = setupActions();
     const pending = pasteImageInput(image, actions);
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(documentEditLock.setLocked(runtime.document.getSnapshot(), true)).toBe(false);
     storage.resolve({ src: "assets/fixture.png" });
-    await vi.waitFor(() => expect(insertion).toHaveBeenCalledOnce());
-    expect(documentEditLock.setLocked(runtime.document.getSnapshot(), true)).toBe(false);
-    inserted.resolve({ status: "noop", operationId: "fixture:insert" });
-    await pending;
+    await expect(pending).rejects.toThrow("未能插入图片。文件已保存为 assets/fixture.png");
+    expect(insertion).toHaveBeenCalledOnce();
+    expect(lockDuringInsertion).toHaveReturnedWith(false);
     expect(documentEditLock.setLocked(runtime.document.getSnapshot(), true)).toBe(true);
   });
 

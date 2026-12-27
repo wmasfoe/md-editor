@@ -13,6 +13,7 @@ import {
   type SuggestionItem,
   type CodeMirrorEditorPorts,
 } from "@md-editor/editor";
+import { prepareDesktopImageInsertion } from "@md-editor/editor/internals";
 import { createBuiltInKeymaps, resolveKeymaps } from "@md-editor/core";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -140,10 +141,10 @@ export function DesktopCodeMirrorEditor({
           showToast(error instanceof Error ? error.message : String(error));
         }
       },
-      prepareImageInsertion: () => {
-        if (!ports) throw new Error("编辑器尚未就绪");
-        return ports.prepareImageInsertion();
-      },
+      prepareImageInsertion: (input) =>
+        ports
+          ? prepareDesktopImageInsertion(ports, input)
+          : { status: "unavailable", reason: "stale" },
       assetsDirectory: settings.assetsDirectory,
       requestConfirmation: (state) => useConfirmationStore.getState().requestConfirmation(state),
       afterSaveImage: async (documentPath) => {

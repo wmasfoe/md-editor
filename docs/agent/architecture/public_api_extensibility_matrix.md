@@ -77,6 +77,7 @@
 | `matchLineBreakHtmlTagPrefix` | `@md-editor/shared/internals` | 行内 HTML 换行标签的前缀判定；仅供编辑器与编译器共用同一语法，避免各自复刻正则 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `normalizeCodeMirrorKey` | `@md-editor/editor/internals` | 格式化命令的底层实现；正式入口是 `ports.executeFormatting` 或 core 的命令注册表 | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `openMediaViewer` | `@md-editor/editor/internals` | 媒体查看器实现；正式入口是 `syntaxPluginHostPorts.openMediaViewer` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
+| `prepareDesktopImageInsertion` | `@md-editor/editor/internals` | 仅桌面粘图和拖图使用。存储前捕获正文或单格选区，校验已确认的首存检查点及当前视图，再通过编辑器事务插图。正式入口仍为 `ports.prepareImageInsertion` | 稳定图片端口能承接预检与首存交接后，迁移桌面并删除此入口 |
 | `runLinkValidation` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `runMarkdownLint` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
 | `runMarkdownLintCommand` | `@md-editor/editor/internals` | lint 实现细节；正式入口是 `ports.runDocumentLint` 与命令 `lint.run` | 出现 ≥2 个真实外部需求时提升为语义化正式 API |
