@@ -14,7 +14,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import {
   executeDocumentSave,
-  isDiscardProtectionRequired,
   resolveReplaceIntent,
   switchEditorModeSafely,
   type DocumentSaveExecution,
@@ -37,6 +36,7 @@ import { findFirstMarkdownPath } from "../files/file-tree-mutations";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
+import { resolveDiscardDecision } from "./discard-decision";
 import {
   createDesktopSavePort,
   desktopSaveDestination,
@@ -338,6 +338,8 @@ export function useDocumentActionsController({
   const saveDocument = useCallback(
     async (forceDialog = false): Promise<boolean> => {
       let savedCurrentDocument = false;
+      let savedRevision: { generation: number; revision: number; path: string | null } | null =
+        null;
       const access = getRendererPorts();
       if (access.status === "available") {
         access.ports.flushPendingEdits?.();
@@ -392,11 +394,20 @@ export function useDocumentActionsController({
 
           const latest = runtime.document.getSnapshot();
           savedCurrentDocument =
+            outcome.status === "succeeded" &&
+            settlement.status === "applied" &&
+            settlement.authoritativeCheckpointId === checkpoint.id &&
             latest.documentGeneration === checkpoint.documentGeneration &&
+            latest.markdown === checkpoint.markdownLf &&
             latest.persistenceStatus.kind === "verified" &&
             !latest.isDirty;
 
           if (savedCurrentDocument) {
+            savedRevision = {
+              generation: latest.documentGeneration,
+              revision: latest.contentRevision,
+              path: latest.filePath,
+            };
             void sessionStore.clearActiveSession();
             useDocumentUiStore.getState().setPendingDraft(null);
           }
@@ -421,7 +432,24 @@ export function useDocumentActionsController({
         },
         { feedback: "quiet" },
       );
-      return savedCurrentDocument;
+      // Folder refresh and other save effects can yield; re-check after all of them settle.
+      const renderer = getRendererPorts();
+      if (renderer.status === "available") renderer.ports.flushPendingEdits?.();
+      const finalSnapshot = runtime.document.getSnapshot();
+      const settledRevision = savedRevision as {
+        generation: number;
+        revision: number;
+        path: string | null;
+      } | null;
+      return Boolean(
+        savedCurrentDocument &&
+        settledRevision &&
+        finalSnapshot.documentGeneration === settledRevision.generation &&
+        finalSnapshot.contentRevision === settledRevision.revision &&
+        finalSnapshot.filePath === settledRevision.path &&
+        !finalSnapshot.isDirty &&
+        finalSnapshot.persistenceStatus.kind === "verified",
+      );
     },
     [
       adoptSettlementBaseline,
@@ -442,46 +470,48 @@ export function useDocumentActionsController({
    * @param description 弹窗提示的自定义描述
    * @returns 若允许继续关闭或切换文档返回 true；若用户点击取消则返回 false
    */
-  const ensureDiscardAllowed = useCallback(
+  const discardDecisionPending = useRef(false);
+  const decideDiscard = useCallback(
     async (description?: string) => {
-      // OS file opens bypass command dispatch. Commit buffered editor input
-      // before checking dirty state so switching files cannot discard it silently.
-      const access = getRendererPorts();
-      if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
+      if (discardDecisionPending.current) return { kind: "failed" } as const;
+      discardDecisionPending.current = true;
+      try {
+        return await resolveDiscardDecision({
+          snapshot: () => {
+            const access = getRendererPorts();
+            if (access.status === "available") access.ports.flushPendingEdits?.();
+            return runtime.document.getSnapshot();
+          },
+          confirm: (current) =>
+            requestConfirmation({
+              title:
+                current.persistenceStatus.kind === "verification-required"
+                  ? t("dialogs.saveUnconfirmedTitle")
+                  : t("dialogs.unsavedTitle"),
+              description:
+                description ??
+                (current.persistenceStatus.kind === "verification-required"
+                  ? t("dialogs.saveUnconfirmedDesc")
+                  : t("dialogs.saveDiscardDesc")),
+              confirmLabel: t("dialogs.saveAndContinue"),
+              secondaryLabel: t("dialogs.dontSave"),
+            }),
+          save: () => saveDocument(false),
+        });
+      } finally {
+        discardDecisionPending.current = false;
       }
-      const current = runtime.document.getSnapshot();
-      const requiresProtection = isDiscardProtectionRequired(current);
-      if (!requiresProtection) {
-        return true;
-      }
-
-      const choice = await requestConfirmation({
-        title:
-          current.persistenceStatus.kind === "verification-required"
-            ? t("dialogs.saveUnconfirmedTitle")
-            : t("dialogs.unsavedTitle"),
-        description:
-          description ??
-          (current.persistenceStatus.kind === "verification-required"
-            ? t("dialogs.saveUnconfirmedDesc")
-            : t("dialogs.saveDiscardDesc")),
-        confirmLabel: t("dialogs.saveAndContinue"),
-        secondaryLabel: t("dialogs.dontSave"),
-      });
-
-      if (choice === "secondary") {
-        return true;
-      }
-      if (choice !== "confirm") {
-        return false;
-      }
-
-      await saveDocument(false);
-      const latest = runtime.document.getSnapshot();
-      return !latest.isDirty && latest.persistenceStatus.kind === "verified";
     },
     [getRendererPorts, requestConfirmation, saveDocument],
+  );
+
+  // Existing callers only need authorization; search navigation also needs the actual choice.
+  const ensureDiscardAllowed = useCallback(
+    async (description?: string) => {
+      const result = await decideDiscard(description);
+      return result.kind === "clean" || result.kind === "saved" || result.kind === "discarded";
+    },
+    [decideDiscard],
   );
 
   /**
@@ -638,6 +668,7 @@ export function useDocumentActionsController({
     replaceDocument,
     saveDocument,
     ensureDiscardAllowed,
+    decideDiscard,
     createNewDocument,
     openDocument,
     openRecentFile,
