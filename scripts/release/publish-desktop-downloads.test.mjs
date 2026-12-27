@@ -19,6 +19,7 @@ const storage = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.c
 const token = "dct_synthetic-test-token";
 const version = "0.0.7";
 const betaVersion = "0.0.8-beta.1";
+const generation = "rel_0123456789abcdef01234567.gen_abcdef0123456789abcdef01";
 let root;
 let stableFixture;
 let betaFixture;
@@ -47,6 +48,7 @@ async function centerMock(t, settings = {}) {
   let firstPutFailed = false;
   let servingStable = "0.0.6";
   const app = settings.app ?? "inkpoint";
+  const bucket = app === "inkpoint" ? "inkpoint-releases" : "downloads-staging-releases";
   const releases = `/api/publish/${app}/releases`;
   const server = http.createServer(async (req, res) => {
     try {
@@ -124,20 +126,30 @@ async function centerMock(t, settings = {}) {
         assert.equal(origin, app === "inkpoint" ? production : staging);
         assert.equal(req.headers.authorization, `Bearer ${token}`);
         const request = JSON.parse(body.toString());
-        const draft = { ...request, id: "draft-1", app, status: "draft" };
+        const draft = { ...request, id: generation, app, status: "draft" };
+        const existing = Boolean(registered);
         if (registered) assert.deepEqual(draft, registered);
         registered = draft;
         if (settings.registrationConflict) return reply(409, { code: "conflict" });
-        return reply(201, {
+        return reply(existing ? 200 : 201, {
           release: registered,
           uploads: request.assets.map(({ fileName }) => {
-            const objectKey = `${settings.uploadApp ?? app}/desktop/${request.version}/${fileName}`;
+            const objectKey = [
+              "release-staging",
+              app,
+              "desktop",
+              request.channel,
+              request.version,
+              generation,
+              fileName,
+            ].join("/");
+            const url = `${settings.uploadOrigin ?? storage}/${bucket}/${objectKey}?synthetic=1`;
             return {
               fileName,
               objectKey,
               method: "PUT",
-              url: `${settings.uploadOrigin ?? storage}/mock-bucket/${objectKey}?synthetic=1`,
-              headers: {},
+              url: settings.changeUploadUrl ? settings.changeUploadUrl(url) : url,
+              headers: settings.uploadHeaders ?? {},
             };
           }),
         });
@@ -158,7 +170,7 @@ async function centerMock(t, settings = {}) {
         uploads.set(fileName, body);
         return reply(200);
       }
-      if (req.method === "POST" && pathname === `${releases}/draft-1/complete`) {
+      if (req.method === "POST" && pathname === `${releases}/${generation}/complete`) {
         assert.equal(req.headers.authorization, `Bearer ${token}`);
         assert.equal(uploads.size, registered.assets.length);
         if (registered.channel === "stable") servingStable = registered.version;
@@ -202,7 +214,7 @@ async function run(t, mock, options = {}) {
     },
     metadata: {
       version: options.version ?? version,
-      notes: "Desktop release test",
+      notes: options.notes ?? "Desktop release test",
       publicKey: fixture.publicKey,
       ...(options.environment === "staging"
         ? {}
@@ -269,7 +281,7 @@ test("publishes the existing stable artifact names and six Tauri payloads throug
   const writes = mock.calls.filter(({ method }) => method === "POST");
   assert.deepEqual(
     writes.map(({ pathname }) => pathname),
-    ["/api/publish/inkpoint/releases", "/api/publish/inkpoint/releases/draft-1/complete"],
+    ["/api/publish/inkpoint/releases", `/api/publish/inkpoint/releases/${generation}/complete`],
   );
   assert.deepEqual(
     mock.calls.slice(0, 4).map(({ origin }) => origin),
@@ -412,7 +424,7 @@ test("resumes an interrupted upload for the same GitHub release without republis
   await assert.rejects(run(t, mock), /Upload failed with 403/u);
   assert.equal(mock.currentStable(), "0.0.6");
   const result = await run(t, mock);
-  assert.equal(result.id, "draft-1");
+  assert.equal(result.id, generation);
   assert.equal(mock.currentStable(), version);
   assert.deepEqual(mock.states, ["available", "draft"]);
   await assert.rejects(run(t, mock), /HTTP 409/u);
@@ -421,7 +433,7 @@ test("resumes an interrupted upload for the same GitHub release without republis
     [
       "/api/publish/inkpoint/releases",
       "/api/publish/inkpoint/releases",
-      "/api/publish/inkpoint/releases/draft-1/complete",
+      `/api/publish/inkpoint/releases/${generation}/complete`,
     ],
   );
   assert.equal(mock.calls.filter(({ origin }) => origin === github).length, 2);
@@ -440,20 +452,144 @@ test("server conflict wins over a matching GitHub mirror and mismatched bytes ne
   assert.ok(changed.calls.every(({ method }) => ["GET", "HEAD"].includes(method)));
 });
 
+test("beta resumes the same staging generation without changing stable", async (t) => {
+  const mock = await centerMock(t, { failUploadOnce: "Inkpoint.app.tar.gz" });
+  const inputs = { version: betaVersion, fixture: betaFixture };
+  await assert.rejects(run(t, mock, inputs), /Upload failed with 403/u);
+  assert.ok(mock.calls.every(({ pathname }) => !pathname.endsWith("/complete")));
+  assert.equal((await run(t, mock, inputs)).id, generation);
+  assert.deepEqual(mock.states, ["available", "draft"]);
+  assert.equal(mock.currentStable(), "0.0.6");
+  assert.ok(
+    mock.calls
+      .filter(({ method }) => method === "PUT")
+      .every(({ pathname }) =>
+        pathname.startsWith(
+          `/inkpoint-releases/release-staging/inkpoint/desktop/beta/${betaVersion}/${generation}/`,
+        ),
+      ),
+  );
+  await assertUploadedFiles(mock, betaFixture, betaVersion, legacy, "inkpoint");
+});
+
 test("SDK rejects an unexpected upload destination, registration conflict and failed upload without completing", async (t) => {
   for (const settings of [
     { uploadOrigin: legacy },
-    { uploadApp: "inkpoint-staging" },
+    { changeUploadUrl: (url) => url.replace("/inkpoint/", "/inkpoint-staging/") },
+    {
+      changeUploadUrl: (url) => url.replace("/inkpoint-releases/", "/downloads-staging-releases/"),
+    },
+    { changeUploadUrl: (url) => url.replace("/release-staging/", "/public/") },
+    { changeUploadUrl: (url) => url.replace("/stable/", "/beta/") },
+    { changeUploadUrl: (url) => url.replace(`/${generation}/`, "/rel_dead.gen_beef/") },
+    {
+      changeUploadUrl: (url) =>
+        url.replace(`/${generation}/`, `/${generation.replace("abc", "123")}/`),
+    },
+    { changeUploadUrl: (url) => url.replace(/[^/]+\?synthetic=1$/u, "unlisted.dmg?synthetic=1") },
+    { uploadHeaders: { Authorization: `Bearer ${token}` } },
     { registrationConflict: true },
     { failUpload: "updater.json" },
   ]) {
     const mock = await centerMock(t, settings);
     await assert.rejects(run(t, mock));
+    if (!settings.failUpload) assert.ok(mock.calls.every(({ method }) => method !== "PUT"));
     assert.deepEqual(
       mock.calls.filter(({ method }) => method === "POST").map(({ pathname }) => pathname),
       ["/api/publish/inkpoint/releases"],
     );
   }
+});
+
+test("clean tap recovery uses the original tag and rejects changed committed bytes", async (t) => {
+  const work = path.join(root, "tap-recovery");
+  const checkout = path.join(work, "source");
+  const committed = path.join(work, "committed");
+  const app = path.join(checkout, "apps/desktop");
+  const notes = `## ${version}\n- Original release notes`;
+  const tag = `desktop-v${version}`;
+  await fs.mkdir(path.join(app, "src-tauri"), { recursive: true });
+  await fs.mkdir(committed);
+  await fs.writeFile(path.join(app, "CHANGELOG.md"), `${notes}\n`);
+  await fs.writeFile(
+    path.join(app, "src-tauri/tauri.conf.json"),
+    JSON.stringify({
+      version,
+      plugins: { updater: { pubkey: stableFixture.publicKey } },
+    }),
+  );
+  await fs.cp(
+    fileURLToPath(new URL("./", import.meta.url)),
+    path.join(checkout, "scripts/release"),
+    { recursive: true },
+  );
+  await fs.symlink(
+    fileURLToPath(new URL("../../node_modules", import.meta.url)),
+    path.join(checkout, "node_modules"),
+    "dir",
+  );
+  const exec = promisify(execFile);
+  const git = (...args) => exec("git", args, { cwd: checkout });
+  await git("init", "-q");
+  await git("add", "apps", "scripts");
+  await git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "fixture",
+  );
+  await git("-c", "tag.gpgsign=false", "tag", tag);
+
+  const mock = await centerMock(t);
+  await run(t, mock, { notes });
+  for (const name of ["updater.json", "install.sh", "install.ps1"]) {
+    await fs.writeFile(path.join(committed, name), mock.uploads.get(name));
+  }
+  const recover = (output) =>
+    exec(
+      process.execPath,
+      [
+        fileURLToPath(new URL("./recover-desktop-tap.mjs", import.meta.url)),
+        tag,
+        stableFixture.artifactsDir,
+        committed,
+        output,
+      ],
+      { cwd: checkout },
+    );
+  const output = path.join(work, "tap");
+  await recover(output);
+  assert.deepEqual(
+    await fs.readFile(path.join(output, "install-md-editor.sh")),
+    mock.uploads.get("install.sh"),
+  );
+  assert.deepEqual(
+    await fs.readFile(path.join(output, "install-md-editor.ps1")),
+    mock.uploads.get("install.ps1"),
+  );
+  assert.match(
+    await fs.readFile(path.join(output, "Casks/md-editor.rb"), "utf8"),
+    /sha256 "[a-f0-9]{64}"/u,
+  );
+  const updater = JSON.parse(await fs.readFile(path.join(output, "md-editor-latest.json"), "utf8"));
+  assert.equal(
+    updater.platforms["darwin-aarch64"].url,
+    `https://github.com/wmasfoe/homebrew-tap/releases/download/md-editor-${tag}/Inkpoint.app.tar.gz`,
+  );
+  assert.equal(
+    updater.platforms["darwin-aarch64"].signature,
+    JSON.parse(mock.uploads.get("updater.json")).platforms["darwin-aarch64"].signature,
+  );
+
+  await fs.appendFile(path.join(committed, "install.ps1"), "\n");
+  const rejected = path.join(work, "rejected");
+  await assert.rejects(recover(rejected), /Committed install.ps1 differs/u);
+  await assert.rejects(fs.access(rejected), { code: "ENOENT" });
 });
 
 test(
