@@ -105,10 +105,14 @@ let folderEmpty = false;
 const saveBehaviors: E2eSaveBehavior[] = [];
 const saveLog: E2eSaveLogEntry[] = [];
 const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
-let heldRenameReceipt: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+let heldRenameReceipt: { promise: Promise<void>; resolve: () => void } | null = null;
 
 export function holdE2eTreeRenameReceipt(): void {
-  heldRenameReceipt = Promise.withResolvers<void>();
+  let resolve = () => {};
+  const promise = new Promise<void>((resume) => {
+    resolve = resume;
+  });
+  heldRenameReceipt = { promise, resolve };
 }
 
 export function releaseE2eTreeRenameReceipt(): void {
