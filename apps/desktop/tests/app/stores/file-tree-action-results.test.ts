@@ -140,6 +140,10 @@ describe("desktop tree action receipts", () => {
       kind: "unchanged",
       workspaceSession,
     });
+    await expect(renameResultItem(files, { ...request, newName: "  old  " })).resolves.toEqual({
+      kind: "unchanged",
+      workspaceSession,
+    });
     expect(renameTreeItem).not.toHaveBeenCalled();
 
     const pending = renameResultItem(files, request);
@@ -152,6 +156,29 @@ describe("desktop tree action receipts", () => {
     await expect(pending).resolves.toEqual({ kind: "stale", workspaceSession });
     expect(renameTreeItem).toHaveBeenCalledTimes(1);
     expect(useFileTreeStore.getState().folder).toBe(folder);
+  });
+
+  it("passes case-only renames through to the service after suffix resolution", async () => {
+    const casePath = "/docs/Old.md";
+    const renameTreeItem = vi.fn(async () => ({
+      affectedPath: casePath,
+      folder: {
+        ...folder,
+        tree: {
+          ...folder.tree,
+          children: [{ ...source, name: "Old.md", path: casePath }, conflict],
+        },
+      },
+    }));
+    await expect(
+      renameResultItem(service({ renameTreeItem }), { ...request, newName: "Old" }),
+    ).resolves.toEqual({ kind: "applied", workspaceSession, affectedPath: casePath });
+    expect(renameTreeItem).toHaveBeenCalledTimes(1);
+    expect(renameTreeItem).toHaveBeenCalledWith({
+      rootPath: folder.rootPath,
+      path: source.path,
+      name: "Old",
+    });
   });
 
   it("checks the original member again after confirmation, before any delete", async () => {

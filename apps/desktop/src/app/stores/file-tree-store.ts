@@ -15,6 +15,7 @@ import {
   resolveOpenDocumentMutation,
 } from "../files/file-tree-mutations";
 import { formatFileTreeRenameError } from "../files/file-tree-rename-errors";
+import { fileTreeRenameTargetName, isFileTreeChildName } from "../files/file-tree-item-names";
 import type {
   FileTreeActionResult,
   FileTreeWorkspace,
@@ -342,7 +343,12 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       return { kind: "stale", workspaceSession };
     }
     const trimmed = name.trim();
-    if (!trimmed || trimmed === member.name) return { kind: "unchanged", workspaceSession };
+    if (
+      !trimmed ||
+      (isFileTreeChildName(trimmed) && fileTreeRenameTargetName(member, trimmed) === member.name)
+    ) {
+      return { kind: "unchanged", workspaceSession };
+    }
 
     // Capture the link-index generation before the successful tree update starts a rescan.
     const baselineScanGeneration = captureScanGeneration();

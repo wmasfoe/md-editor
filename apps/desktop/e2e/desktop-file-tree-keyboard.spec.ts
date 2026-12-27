@@ -1021,6 +1021,28 @@ test("展开长目录时只按直属行计算焦点和可见区", async ({ page,
   await expectRowFullyVisibleAboveFade(page, directory);
 });
 
+test("改名补回相同扩展名不写入，大小写改名仍真正执行", async ({ page }) => {
+  const lower = `${ROOT}/foo.md`;
+  await openTreeWorkspace(page, {
+    active: ALPHA,
+    files: { ...workspaceFiles(), [lower]: "# Foo" },
+  });
+  await treeItem(page, lower).focus();
+  await page.keyboard.press("Enter");
+  await inlineInput(page).fill("foo");
+  await page.keyboard.press("Enter");
+  await expect(treeItem(page, lower)).toBeFocused();
+  await expect(inlineInput(page)).toHaveCount(0);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 0 });
+
+  await page.keyboard.press("Enter");
+  await inlineInput(page).fill("Foo");
+  await page.keyboard.press("Enter");
+  await expect(treeItem(page, `${ROOT}/Foo.md`)).toBeFocused();
+  await expect(treeItem(page, lower)).toHaveCount(0);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 1, delete: 0 });
+});
+
 test("新建和改名按实际路径交接，冲突可在同一输入框纠正", async ({ page }) => {
   await openTreeWorkspace(page);
   await newFileButton(page).focus();
