@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "@md-editor/i18n";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
 
 export interface InlineInputCommitSource {
@@ -9,7 +10,8 @@ export interface InlineInputCommitSource {
 export interface InlineInputProps {
   readonly defaultValue: string;
   readonly paddingLeft: number;
-  readonly onCommit: (name: string, source: InlineInputCommitSource) => void;
+  readonly action?: "rename" | "newFile" | "newFolder";
+  readonly onCommit: (name: string, source: InlineInputCommitSource) => void | Promise<void>;
   readonly onCancel: () => void;
 }
 
@@ -21,10 +23,18 @@ export interface InlineInputProps {
  * 3. IME 组字期间不处理 Enter/Escape，交给输入法先消费候选与取消；
  * 4. Escape 阻止冒泡/默认行为，避免连带关闭窄窗抽屉或触发外层快捷键。
  */
-export function InlineInput({ defaultValue, paddingLeft, onCommit, onCancel }: InlineInputProps) {
+export function InlineInput({
+  defaultValue,
+  paddingLeft,
+  action = "rename",
+  onCommit,
+  onCancel,
+}: InlineInputProps) {
+  const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement>(null);
   const settledRef = useRef(false);
   const composingRef = useRef(false);
+  const [pending, setPending] = useState(false);
 
   useLayoutEffect(() => {
     const el = inputRef.current;
@@ -42,7 +52,15 @@ export function InlineInput({ defaultValue, paddingLeft, onCommit, onCancel }: I
       onCancel();
       return;
     }
-    onCommit(inputRef.current?.value ?? "", { kind: source });
+    const commit = onCommit(inputRef.current?.value ?? "", { kind: source });
+    if (commit) {
+      setPending(true);
+      const finish = () => {
+        settledRef.current = false;
+        setPending(false);
+      };
+      void commit.then(finish, finish);
+    }
   };
 
   return (
@@ -51,6 +69,8 @@ export function InlineInput({ defaultValue, paddingLeft, onCommit, onCancel }: I
         ref={inputRef}
         type="text"
         data-file-tree-inline-input=""
+        aria-label={t(`fileTree.contextMenu.${action}`)}
+        readOnly={pending}
         defaultValue={defaultValue}
         className="h-6 w-full min-w-0 rounded-md border border-[var(--theme-primary)] bg-[var(--theme-surface)] px-2 text-[13px] leading-tight text-[var(--theme-title)] ring-2 ring-[var(--theme-primary-soft)] outline-none"
         onCompositionStart={() => {

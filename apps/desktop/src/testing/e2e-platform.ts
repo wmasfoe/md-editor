@@ -22,6 +22,7 @@ import type {
   WorkspaceTextEditPayload,
   WorkspaceTextEditResult,
 } from "../types";
+import { findFileTreeNode } from "../app/files/file-tree-mutations";
 
 const EPOCH_STORAGE_KEY = "md-editor:e2e:save-runtime-epoch";
 const DEFAULT_FIXTURE_PATH = "/fixtures/s1-scroll.md";
@@ -104,6 +105,16 @@ let folderEmpty = false;
 const saveBehaviors: E2eSaveBehavior[] = [];
 const saveLog: E2eSaveLogEntry[] = [];
 const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
+let heldRenameReceipt: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+
+export function holdE2eTreeRenameReceipt(): void {
+  heldRenameReceipt = Promise.withResolvers<void>();
+}
+
+export function releaseE2eTreeRenameReceipt(): void {
+  heldRenameReceipt?.resolve();
+  heldRenameReceipt = null;
+}
 
 export interface E2eSaveBehavior {
   readonly status: "success" | "warning" | "failure" | "cancel" | "indeterminate";
@@ -339,22 +350,44 @@ function createE2eFileAdapter(): FileServiceAdapter {
     },
     async createMarkdownTreeItem(input) {
       treeMutationCounts.create += 1;
-      const extension = input.kind === "markdown" && !/\.mdx?$/u.test(input.name) ? ".md" : "";
+      const extension = input.kind === "markdown" && !/\.[^.]+$/u.test(input.name) ? ".md" : "";
       const path = `${input.parentPath}/${input.name}${extension}`.replace(/\/+/gu, "/");
+      if (findFileTreeNode(fixtureFolder().tree, path)) throw new Error(`${path} already exists.`);
       if (input.kind === "markdown") {
+        if (!MARKDOWN_FILE_PATTERN.test(path)) throw new Error("Expected a Markdown extension.");
         files.set(path, "");
+      } else {
+        workspaceEmptyDirectories = [...workspaceEmptyDirectories, path];
       }
       return { folder: fixtureFolder(), affectedPath: path };
     },
     async renameMarkdownTreeItem(input) {
       treeMutationCounts.rename += 1;
-      const nextPath = `${input.path.slice(0, input.path.lastIndexOf("/"))}/${input.name}`;
-      const markdown = files.get(input.path);
-      if (markdown !== undefined) {
-        files.delete(input.path);
-        files.set(nextPath, markdown);
+      const tree = fixtureFolder().tree;
+      const source = findFileTreeNode(tree, input.path);
+      if (!source) throw new Error(`Missing fixture: ${input.path}`);
+      const suffix =
+        source.kind === "markdown"
+          ? ".md"
+          : source.kind === "asset"
+            ? (/\.[^.]+$/u.exec(source.name)?.[0] ?? "")
+            : "";
+      const name = /\.[^.]+$/u.test(input.name) ? input.name : `${input.name}${suffix}`;
+      const nextPath = `${input.path.slice(0, input.path.lastIndexOf("/"))}/${name}`;
+      if (nextPath !== input.path && findFileTreeNode(tree, nextPath)) {
+        throw new Error(`${nextPath} already exists.`);
       }
-      return { folder: fixtureFolder(), affectedPath: nextPath };
+      for (const [path, markdown] of [...files]) {
+        if (!isSameOrChildPath(path, input.path)) continue;
+        files.delete(path);
+        files.set(`${nextPath}${path.slice(input.path.length)}`, markdown);
+      }
+      workspaceEmptyDirectories = workspaceEmptyDirectories.map((path) =>
+        isSameOrChildPath(path, input.path) ? `${nextPath}${path.slice(input.path.length)}` : path,
+      );
+      const result = { folder: fixtureFolder(), affectedPath: nextPath };
+      await heldRenameReceipt?.promise;
+      return result;
     },
     async moveMarkdownTreeItem(input) {
       if (isSameOrChildPath(input.parentPath, input.path)) {
@@ -379,7 +412,10 @@ function createE2eFileAdapter(): FileServiceAdapter {
     },
     async deleteMarkdownTreeItem(input) {
       treeMutationCounts.delete += 1;
-      files.delete(input.path);
+      for (const path of files.keys()) if (isSameOrChildPath(path, input.path)) files.delete(path);
+      workspaceEmptyDirectories = workspaceEmptyDirectories.filter(
+        (path) => !isSameOrChildPath(path, input.path),
+      );
       return { folder: fixtureFolder(), affectedPath: null };
     },
   };

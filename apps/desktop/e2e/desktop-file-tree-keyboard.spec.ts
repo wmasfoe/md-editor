@@ -1035,6 +1035,63 @@ test("展开长目录时只按直属行计算焦点和可见区", async ({ page,
   await expectRowFullyVisibleAboveFade(page, directory);
 });
 
+test("新建和改名按实际路径交接，冲突可在同一输入框纠正", async ({ page }) => {
+  await openTreeWorkspace(page);
+  await newFileButton(page).focus();
+  await page.keyboard.press("Enter");
+  await inlineInput(page).fill("extensionless");
+  await page.keyboard.press("Enter");
+  const actual = `${ROOT}/extensionless.md`;
+  await expect(treeItem(page, actual)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(inlineInput(page)).toHaveAccessibleName("重命名");
+  await inlineInput(page).fill("00-alpha.md");
+  await page.keyboard.press("Enter");
+  await expect(inlineInput(page)).toBeFocused();
+  await expect(inlineInput(page)).toHaveValue("00-alpha.md");
+  await expect(inlineInput(page)).not.toHaveAttribute("readonly");
+  await expect(treeItem(page, ALPHA)).not.toBeFocused();
+  await expect(page.getByText(/重命名失败.*already exists/u)).toHaveCount(1);
+
+  await inlineInput(page).fill("corrected");
+  await page.keyboard.press("Enter");
+  await expect(treeItem(page, `${ROOT}/corrected.md`)).toBeFocused();
+  await expect(treeItem(page, ALPHA)).toBeVisible();
+  await expect(treeItem(page, actual)).toHaveCount(0);
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 1, rename: 2, delete: 0 });
+});
+
+test("晚到的改名回执不抢正文、其他行或离开后重回的输入框", async ({ page }) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  let path = LONG_FILE;
+  const editor = page.locator(".cm-content");
+  for (const [index, target] of ["editor", "row", "return-to-input"].entries()) {
+    await treeItem(page, path).focus();
+    await page.keyboard.press("Enter");
+    const name = `late-${index}.md`;
+    await inlineInput(page).fill(name);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.holdTreeRenameReceipt());
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await readTreeMutationCounts(page)).rename).toBe(index + 1);
+    if (target === "editor") {
+      await editor.click();
+      await expect(editor).toBeFocused();
+    } else {
+      await treeItem(page, ALPHA).focus();
+      if (target === "return-to-input") await inlineInput(page).focus();
+    }
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.releaseTreeRenameReceipt());
+    path = `${ROOT}/${name}`;
+    await expect(treeItem(page, path)).toBeVisible();
+    await expect(inlineInput(page)).toHaveCount(0);
+    await expect(treeItem(page, path)).not.toBeFocused();
+    if (target === "editor") await expect(editor).toBeFocused();
+    if (target === "row") await expect(treeItem(page, ALPHA)).toBeFocused();
+    if (target === "return-to-input")
+      await expect(treeItem(page, ALPHA)).toHaveAttribute("tabindex", "0");
+  }
+});
+
 test("拖放子行不误触祖先行、不打开文件或折叠根", async ({ page }) => {
   await openTreeWorkspace(page);
   await expect(treeItem(page, ROOT)).toHaveAttribute("aria-expanded", "true");

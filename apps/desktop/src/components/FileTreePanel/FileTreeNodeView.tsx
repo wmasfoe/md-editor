@@ -42,8 +42,12 @@ export interface FileTreeNodeViewProps {
   readonly onOpenFile: (filePath: string) => void;
   readonly onOpenAsset: (node: MarkdownFileTreeNode) => void;
   readonly onOpenContextMenu: (event: ReactMouseEvent, node: MarkdownFileTreeNode) => void;
-  readonly onCommitEdit: (name: string, source: InlineInputCommitSource) => void;
-  readonly onCancelEdit: () => void;
+  readonly onCommitEdit: (
+    editing: EditingState,
+    name: string,
+    source: InlineInputCommitSource,
+  ) => void | Promise<void>;
+  readonly onCancelEdit: (editing: EditingState) => void;
   readonly registerRow: (path: string, element: HTMLElement | null) => void;
   readonly onRowFocus: (path: string) => void;
   readonly onRowKeyDown: (
@@ -179,8 +183,8 @@ export function FileTreeNodeView({
           <InlineInput
             defaultValue={node.name}
             paddingLeft={BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX + CHEVRON_SLOT_OFFSET_PX}
-            onCommit={onCommitEdit}
-            onCancel={onCancelEdit}
+            onCommit={(name, source) => onCommitEdit(editing, name, source)}
+            onCancel={() => onCancelEdit(editing)}
           />
         </div>
       </div>
@@ -307,8 +311,9 @@ export function FileTreeNodeView({
                 paddingLeft={
                   BASE_PADDING_LEFT_PX + (depth + 1) * DEPTH_INDENT_PX + CHEVRON_SLOT_OFFSET_PX
                 }
-                onCommit={onCommitEdit}
-                onCancel={onCancelEdit}
+                action={editing.kind === "markdown" ? "newFile" : "newFolder"}
+                onCommit={(name, source) => onCommitEdit(editing, name, source)}
+                onCancel={() => onCancelEdit(editing)}
               />
             </div>
           )}

@@ -9,9 +9,13 @@ export function captureSidebarFocusOwner(
   allowTarget?: (target: Node) => boolean,
 ): { readonly ownsFocus: SidebarFocusOwner; readonly release: () => void } {
   const lifetime = new AbortController();
+  let delegatedFocus: Node | null = null;
   const release = () => lifetime.abort();
   const moved = (event: Event) => {
-    if (event.target instanceof Node && allowTarget?.(event.target)) return;
+    if (event.target instanceof Node && allowTarget?.(event.target)) {
+      if (event.type === "focusin") delegatedFocus = event.target;
+      return;
+    }
     release();
   };
   const options = { capture: true, signal: lifetime.signal };
@@ -24,7 +28,8 @@ export function captureSidebarFocusOwner(
       const active = document.activeElement;
       return (
         active === origin ||
-        (active === document.body && !origin?.isConnected) ||
+        (active === document.body &&
+          (!origin?.isConnected || delegatedFocus?.isConnected === false)) ||
         (!!active && !!allowTarget?.(active))
       );
     },

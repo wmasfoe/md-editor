@@ -180,7 +180,11 @@ describe("single-select ARIA tree semantics", () => {
 
     renderHarness({
       activeFilePath: NESTED,
-      editing: { mode: "rename", node: { kind: "markdown", name: "nested.md", path: NESTED } },
+      editing: {
+        mode: "rename",
+        workspace: { rootPath: ROOT, workspaceSession: 0 },
+        node: { kind: "markdown", name: "nested.md", path: NESTED },
+      },
     });
     const input = container.querySelector<HTMLInputElement>('input[type="text"]');
     expect(input).not.toBeNull();

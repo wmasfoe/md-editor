@@ -267,7 +267,13 @@ describe("file tree indent guides", () => {
 
   it("renders a guide for an expanded empty folder that is being created into", () => {
     render({
-      editing: { mode: "create", parentPath: SUB_PATH, kind: "markdown", defaultName: "untitled" },
+      editing: {
+        mode: "create",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
+        parentPath: SUB_PATH,
+        kind: "markdown",
+        defaultName: "untitled",
+      },
     });
 
     // 空目录默认没有子节点，但新建行本身就在子节点容器里，需要引导线承载层级。
@@ -280,6 +286,7 @@ describe("file tree inline editors", () => {
     render({
       editing: {
         mode: "rename",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
         node: { kind: "markdown", name: "001test.md", path: SIBLING_FILE_PATH },
       },
     });
@@ -294,7 +301,11 @@ describe("file tree inline editors", () => {
 
   it("aligns a renamed folder input with the folder icon column", () => {
     render({
-      editing: { mode: "rename", node: { kind: "directory", name: "img", path: IMG_PATH } },
+      editing: {
+        mode: "rename",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
+        node: { kind: "directory", name: "img", path: IMG_PATH },
+      },
     });
 
     const input = container.querySelector<HTMLElement>('input[type="text"]');
@@ -305,7 +316,13 @@ describe("file tree inline editors", () => {
 
   it("aligns the create-inside input with the child icon column", () => {
     render({
-      editing: { mode: "create", parentPath: IMG_PATH, kind: "markdown", defaultName: "untitled" },
+      editing: {
+        mode: "create",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
+        parentPath: IMG_PATH,
+        kind: "markdown",
+        defaultName: "untitled",
+      },
     });
 
     const inputs = container.querySelectorAll<HTMLElement>('input[type="text"]');
