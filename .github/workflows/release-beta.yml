@@ -180,58 +180,27 @@ jobs:
             apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage.zsync
             apps/desktop/src-tauri/target/release/bundle/deb/*.deb
 
-  build-windows-x64:
-    name: Build Beta Windows (x64)
-    runs-on: windows-latest
+  build-windows:
+    name: Build Beta Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
     permissions:
       contents: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.6.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-
-      - name: Derive beta version
-        run: node scripts/release/derive-beta-version.mjs
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace packages
-        run: pnpm -r --sort build
-
-      - name: Build Windows app
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
-        run: node scripts/release/note-sentry-auth.mjs && pnpm build:windows
-
-      - name: Assert no shipped sourcemaps
-        run: node scripts/release/assert-no-sourcemaps.mjs apps/desktop/dist apps/desktop/src-tauri/target/release/bundle
-
-      - name: Upload Windows x64 artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: beta-artifacts-windows-x64
-          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      arch: ${{ matrix.arch }}
+      artifact-name: beta-artifacts-windows-${{ matrix.arch }}
+      channel: beta
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
   publish-beta-release:
     name: Publish multi-platform beta release
-    needs: [verify, build-macos, build-linux-x64, build-windows-x64]
+    needs: [verify, build-macos, build-linux-x64, build-windows]
     # beta 发布只做 `gh release` 创建/更新，没有任何 macOS 专属操作，跑在 ubuntu 上
     # 以避免 macOS runner 排队（15m01s 超时取消）把发布拖挂。
     runs-on: ubuntu-latest
@@ -256,6 +225,9 @@ jobs:
         with:
           path: beta-release-artifacts
 
+      - name: Verify both signed Windows installers before publishing
+        run: node scripts/release/validate-windows-bundle.mjs release beta-release-artifacts
+
       - name: Create or update beta GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -274,7 +246,7 @@ jobs:
           files=()
           while IFS= read -r file; do
             [[ -n "$file" ]] && files+=("$file")
-          done <<< "$(find beta-release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.AppImage.zsync' -o -name '*.deb' -o -name '*.exe' -o -name '*.zip' -o -name '*.app.tar.gz*' \))"
+          done <<< "$(find beta-release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.AppImage.zsync' -o -name '*.deb' -o -name '*.exe' -o -name '*.exe.sig' -o -name '*.zip' -o -name '*.app.tar.gz*' \))"
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" \

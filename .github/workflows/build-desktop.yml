@@ -439,6 +439,16 @@ jobs:
             apps/desktop/src-tauri/target/release/bundle/deb/*.deb
           if-no-files-found: error
 
+  build-windows-arm64:
+    name: Build Windows ARM64 NSIS
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      arch: arm64
+      artifact-name: markdown-editor-windows-arm64-pr
+
   ci-status:
     name: All Checks Passed
     if: always()
@@ -454,6 +464,7 @@ jobs:
       - test-e2e-web-diagram
       - test-rust
       - build-linux-appimage
+      - build-windows-arm64
     runs-on: ubuntu-latest
     steps:
       - name: Evaluate status
@@ -464,9 +475,9 @@ jobs:
           node <<'NODE'
           const results = JSON.parse(process.env.NEEDS_JSON);
 
-          // build-linux-appimage 只在 pull_request 上运行；手动 dispatch 时它必然 skipped。
+          // 原生打包验证只在 pull_request 上运行；手动 dispatch 时它们必然 skipped。
           // 其余任何 skipped / cancelled / failure 都属于真实问题。
-          const maySkipOutsidePullRequest = new Set(["build-linux-appimage"]);
+          const maySkipOutsidePullRequest = new Set(["build-linux-appimage", "build-windows-arm64"]);
 
           let failed = false;
           for (const [job, { result }] of Object.entries(results)) {
@@ -511,11 +522,6 @@ jobs:
               apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
               apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage.zsync
               apps/desktop/src-tauri/target/release/bundle/deb/*.deb
-          - name: Windows
-            os: windows-latest
-            build_cmd: pnpm build:windows
-            artifact_name: markdown-editor-windows
-            artifact_path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -564,3 +570,18 @@ jobs:
           name: ${{ matrix.platform.artifact_name }}
           path: ${{ matrix.platform.artifact_path }}
           if-no-files-found: error
+
+  build-desktop-windows:
+    name: Build Desktop Windows (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch'
+    needs: ci-status
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      arch: ${{ matrix.arch }}
+      artifact-name: ${{ matrix.arch == 'x64' && 'markdown-editor-windows' || 'markdown-editor-windows-arm64' }}

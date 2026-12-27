@@ -15,7 +15,7 @@ env:
   # Linux aarch64 构建允许失败（build-linux-arm64 设了 continue-on-error），因此不列入。
   # 注意：continue-on-error 只决定“失败是否让整个 workflow 变红”，不决定时序——
   # publish-release 仍然 needs 它，所以 arm64 跑完（成功或失败）才会开始发布。
-  REQUIRED_UPDATER_PLATFORMS: darwin-aarch64,windows-x86_64,linux-x86_64-appimage,linux-x86_64-deb
+  REQUIRED_UPDATER_PLATFORMS: darwin-aarch64,windows-x86_64,linux-x86_64-appimage,linux-x86_64-deb,windows-aarch64,windows-aarch64-nsis
 
 jobs:
   # 这个 tag 指向的是发版脚本自己生成的 `chore(release): release x.y.z` 提交，
@@ -249,61 +249,28 @@ jobs:
             apps/desktop/src-tauri/target/release/bundle/deb/*.deb
             apps/desktop/src-tauri/target/release/bundle/deb/*.deb.sig
 
-  build-windows-x64:
-    name: Build Windows (x64)
-    runs-on: windows-latest
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
     permissions:
       contents: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.6.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build workspace packages
-        run: pnpm -r --sort build
-
-      - name: Build Windows app
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
-        run: node scripts/release/note-sentry-auth.mjs --require && pnpm build:windows:release
-
-      - name: Assert no shipped sourcemaps
-        run: node scripts/release/assert-no-sourcemaps.mjs apps/desktop/dist apps/desktop/src-tauri/target/release/bundle
-
-      - name: Upload Windows x64 artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: artifacts-windows-x64
-          path: |
-            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
-            apps/desktop/src-tauri/target/release/bundle/nsis/*.zip
-            apps/desktop/src-tauri/target/release/bundle/nsis/*.sig
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      arch: ${{ matrix.arch }}
+      artifact-name: artifacts-windows-${{ matrix.arch }}
+      channel: stable
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
   publish-release:
     name: Publish tagged release & update tap
     # build-linux-arm64 必须列在这里：它的 continue-on-error 只保证“失败不红”。
-    # 不放进 needs 时它是独立节点，三个构建一完就发布，此时 arm64 的 artifact
+    # 不放进 needs 时它是独立节点，其他构建一完就发布，此时 arm64 的 artifact
     # 可能还没上传，download-artifact 只能拿到已完成 job 的产物 →
     # Linux ARM64 安装包会被静默漏发（R2 / GitHub Release / tap 都缺），
     # 而且补跑也追不回来（发布 job 已经跑完）。
@@ -317,7 +284,7 @@ jobs:
       - build-macos
       - build-linux-x64
       - build-linux-arm64
-      - build-windows-x64
+      - build-windows
     # 发布 job 本身只是 shell + node + `gh` + wrangler，没有任何 macOS 专属操作
     # （Tauri 更新包签名早在各平台构建 job 内完成，CI 目前也没有 Apple 公证步骤），因此跑在 ubuntu 上。
     # 曾经的 macos-latest 会因 macOS runner 排队满 15m01s 被 GitHub 自动取消，
@@ -401,6 +368,18 @@ jobs:
         with:
           path: release-artifacts
 
+      - name: Verify both signed Windows installers before publishing
+        run: node scripts/release/validate-windows-bundle.mjs release release-artifacts
+
+      - name: Preflight the legacy updater manifest before publishing
+        if: steps.distribution.outputs.mode == 'legacy'
+        env:
+          RELEASE_VERSION: ${{ steps.release_version.outputs.version }}
+          RELEASE_NOTES_FILE: ${{ steps.release_notes.outputs.notes_file }}
+          ARTIFACTS_DIR: release-artifacts
+          OUTPUT_PATH: ${{ runner.temp }}/legacy-updater-preflight.json
+        run: node scripts/release/write-r2-updater-manifest.mjs
+
       # Preflight must run before the GitHub Release can enter the legacy catalog.
       - name: Publish desktop artifacts with the Download Center SDK
         if: steps.distribution.outputs.mode == 'sdk'
@@ -423,7 +402,7 @@ jobs:
           files=()
           while IFS= read -r file; do
             [[ -n "$file" ]] && files+=("$file")
-          done <<< "$(find release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.AppImage.zsync' -o -name '*.deb' -o -name '*.exe' -o -name '*.exe.sig' -o -name '*.AppImage.sig' -o -name '*.deb.sig' -o -name '*.zip' -o -name '*.app.tar.gz*' \))"
+          done <<< "$(find release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.AppImage.zsync' -o -name '*.deb' -o -name '*.exe' -o -name '*.exe.sig' -o -name '*.AppImage.sig' -o -name '*.deb.sig' -o -name '*.zip' -o -name '*.zip.sig' -o -name '*.app.tar.gz*' \))"
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             edit_flags=()
@@ -461,7 +440,7 @@ jobs:
           files=()
           while IFS= read -r file; do
             [[ -n "$file" ]] && files+=("$file")
-          done <<< "$(find release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.exe' -o -name '*.zip' -o -name '*.app.tar.gz*' \))"
+          done <<< "$(find release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.exe' -o -name '*.exe.sig' -o -name '*.zip' -o -name '*.zip.sig' -o -name '*.app.tar.gz*' \))"
           if gh release view "$RELEASE_TAG" --repo wmasfoe/homebrew-tap >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --repo wmasfoe/homebrew-tap --clobber
           else
@@ -484,8 +463,8 @@ jobs:
           dmg_file="$(find release-artifacts -type f -name '*.dmg' -print -quit)"
           linux_x64_file="$(find release-artifacts -type f \( -name '*amd64.AppImage' -o -name '*x86_64.AppImage' \) -print -quit)"
           linux_arm64_file="$(find release-artifacts -type f \( -name '*arm64.AppImage' -o -name '*aarch64.AppImage' \) -print -quit)"
-          win_x64_file="$(find release-artifacts -type f \( -name '*x64-setup.exe' -o -name '*x64*.exe' \) -print -quit)"
-          win_arm64_file="$(find release-artifacts -type f \( -name '*arm64-setup.exe' -o -name '*arm64*.exe' \) -print -quit)"
+          win_x64_file="$(find release-artifacts -type f -name "Inkpoint_${RELEASE_VERSION}_x64-setup.exe" -print -quit)"
+          win_arm64_file="$(find release-artifacts -type f -name "Inkpoint_${RELEASE_VERSION}_arm64-setup.exe" -print -quit)"
           distribution_base="https://download.jiaqi.im/inkpoint/desktop"
 
           to_url() {
@@ -609,16 +588,12 @@ jobs:
           linux_arm64_file="$(find release-artifacts -type f \( -name '*arm64.AppImage' -o -name '*aarch64.AppImage' \) -print -quit)"
           linux_deb_x64="$(find release-artifacts -type f -name '*amd64.deb' -print -quit)"
           linux_deb_arm64="$(find release-artifacts -type f -name '*arm64.deb' -print -quit)"
-          win_x64_file="$(find release-artifacts -type f \( -name '*x64-setup.exe' -o -name '*x64*.exe' \) -print -quit)"
-          win_arm64_file="$(find release-artifacts -type f \( -name '*arm64-setup.exe' -o -name '*arm64*.exe' \) -print -quit)"
+          win_x64_file="$(find release-artifacts -type f -name "Inkpoint_${VERSION}_x64-setup.exe" -print -quit)"
+          win_arm64_file="$(find release-artifacts -type f -name "Inkpoint_${VERSION}_arm64-setup.exe" -print -quit)"
           mac_updater_file="$(find release-artifacts -type f -name '*.app.tar.gz' -print -quit)"
           win_updater_file="$(find release-artifacts -type f -name '*x64*.nsis.zip' -print -quit)"
           if [ -z "$win_updater_file" ]; then
             win_updater_file="$(find release-artifacts -type f -name '*x64*.zip' -print -quit)"
-          fi
-          if [ -z "$win_updater_file" ]; then
-            # Tauri v2 的 NSIS 更新产物就是安装器本体（随包生成同名 .sig）
-            win_updater_file="$(find release-artifacts -type f -name '*x64-setup.exe' -print -quit)"
           fi
 
           linux_bundles=("$linux_x64_file" "$linux_arm64_file" "$linux_deb_x64" "$linux_deb_arm64")
@@ -642,15 +617,13 @@ jobs:
             npx wrangler r2 object put "$object.sig" --file "$bundle.sig" --remote
           done
 
-          if [ -n "$win_x64_file" ]; then
-            win_name="$(basename "$win_x64_file")"
-            npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${win_name}" --file "$win_x64_file" --remote
-          fi
-
-          if [ -n "$win_arm64_file" ]; then
-            win_arm_name="$(basename "$win_arm64_file")"
-            npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${win_arm_name}" --file "$win_arm64_file" --remote
-          fi
+          # Tauri v2 使用 NSIS 安装器本身做更新，两架构的包和签名在发布前已校验。
+          for bundle in "$win_x64_file" "$win_arm64_file"; do
+            [[ -n "$bundle" ]] || continue
+            object="${BUCKET}/inkpoint/desktop/${VERSION}/$(basename "$bundle")"
+            npx wrangler r2 object put "$object" --file "$bundle" --remote
+            npx wrangler r2 object put "$object.sig" --file "$bundle.sig" --remote
+          done
 
           # 2. 上传更新包与签名到 R2
           if [ -n "$mac_updater_file" ]; then
@@ -661,6 +634,7 @@ jobs:
             fi
           fi
 
+          # 保留旧 x64 更新 ZIP（优先 .nsis.zip）以及它对应的签名。
           if [ -n "$win_updater_file" ]; then
             win_updater_name="$(basename "$win_updater_file")"
             npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${win_updater_name}" --file "$win_updater_file" --remote

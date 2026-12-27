@@ -174,11 +174,20 @@ describe("sentry sourcemap upload contract", () => {
     );
     expect(releaseDesktop).toContain("SENTRY_AUTH_TOKEN");
     expect(releaseBeta).toContain("SENTRY_AUTH_TOKEN");
-    expect(releaseDesktop.match(/note-sentry-auth\.mjs --require/gu)).toHaveLength(4);
+    expect(releaseDesktop.match(/note-sentry-auth\.mjs --require/gu)).toHaveLength(3);
     expect(releaseDesktop).toContain(
       "node scripts/release/note-sentry-auth.mjs --require && pnpm build:macos:release",
     );
-    expect(releaseBeta.match(/note-sentry-auth\.mjs &&/gu)).toHaveLength(3);
+    expect(releaseBeta.match(/note-sentry-auth\.mjs &&/gu)).toHaveLength(2);
     expect(releaseBeta).not.toContain("--require");
+    const windowsPackager = readFileSync(
+      new URL("../../../.github/workflows/build-windows.yml", import.meta.url),
+      "utf8",
+    );
+    expect(windowsPackager).toContain("if: inputs.channel != 'unsigned'");
+    expect(windowsPackager).toContain("REQUIRE_SENTRY: ${{ inputs.channel == 'stable' }}");
+    expect(windowsPackager).toContain(
+      'node scripts/release/note-sentry-auth.mjs "${sentry_flags[@]}"',
+    );
   });
 });
