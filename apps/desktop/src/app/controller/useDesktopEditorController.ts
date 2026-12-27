@@ -61,6 +61,7 @@ import {
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useDocumentWatcher } from "./use-document-watcher";
 import { useExternalConflictStore } from "../stores/external-conflict-store";
+import { NARROW_SIDEBAR_MEDIA_QUERY } from "../../components/AppSidebar/sidebar-reveal-geometry";
 import { setSidebarVisible, toggleSidebarVisible } from "./sidebar-visibility";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
 import { listenUpdateCommands } from "../updates/update-bridge";
@@ -979,7 +980,7 @@ export function useDesktopEditorController({
   );
 
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 959px)");
+    const media = window.matchMedia(NARROW_SIDEBAR_MEDIA_QUERY);
     const collapse = (event: MediaQueryListEvent) => {
       // 窗口缩到 <960px：布局自己切成抽屉模式，同样从唯一入口收起（§5.2.1）。
       if (event.matches) setSidebarVisible(false, "viewport");

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isNarrowSidebarViewport } from "../../components/AppSidebar/sidebar-reveal-geometry";
 import type { SidebarMode } from "../../types";
 
 export interface SidebarStore {
@@ -9,7 +10,7 @@ export interface SidebarStore {
 }
 
 export const useSidebarStore = create<SidebarStore>((set) => ({
-  isSidebarVisible: typeof window !== "undefined" ? window.innerWidth >= 960 : true,
+  isSidebarVisible: !isNarrowSidebarViewport(),
   sidebarMode: "files",
   setIsSidebarVisible: (value) =>
     set((state) => ({

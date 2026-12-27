@@ -38,6 +38,16 @@ export const REVEAL_HANDLE_RADIUS = 12;
 
 /** 桌面分栏 / 窄窗抽屉的分界宽度：`< 960px` 时侧栏是覆盖抽屉，不参与主区重排 */
 export const SIDEBAR_DRAWER_MAX_WIDTH = 960;
+/** 与 Tailwind `max-[960px]` 一样排除 960px，同时覆盖 959 到 960 之间的分数宽度。 */
+export const NARROW_SIDEBAR_MEDIA_QUERY = `not all and (min-width: ${SIDEBAR_DRAWER_MAX_WIDTH}px)`;
+
+export function isNarrowSidebarViewport(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.matchMedia?.(NARROW_SIDEBAR_MEDIA_QUERY).matches ??
+    window.innerWidth < SIDEBAR_DRAWER_MAX_WIDTH
+  );
+}
 /** 窄窗抽屉模式下侧栏宽度上限要扣掉的窗口边距（`calc(100vw - 64px)`） */
 export const SIDEBAR_DRAWER_GUTTER = 64;
 

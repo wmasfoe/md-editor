@@ -303,9 +303,9 @@ describe("显现 / 消失时序", () => {
     const ui = await render();
     const className = ui.handle()!.className;
     expect(className).toMatch(/\bopacity-0\b/u);
-    expect(className).toMatch(/max-\[959px\]:opacity-\[0\.32\]/u);
-    expect(className).toMatch(/max-\[959px\]:translate-x-0/u);
-    expect(className).toMatch(/max-\[959px\]:pointer-events-auto/u);
+    expect(className).toMatch(/max-\[960px\]:opacity-\[0\.32\]/u);
+    expect(className).toMatch(/max-\[960px\]:translate-x-0/u);
+    expect(className).toMatch(/max-\[960px\]:pointer-events-auto/u);
   });
 
   it("显现时从 translateX(-6px) 滑入", async () => {

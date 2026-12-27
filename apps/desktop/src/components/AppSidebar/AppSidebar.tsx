@@ -110,7 +110,7 @@ export function AppSidebar({
         <button
           type="button"
           {...SIDEBAR_FOCUS_VACATES_ATTRS}
-          className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[959px]:block"
+          className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[960px]:block"
           aria-label={t("sidebar.closeSidebar")}
           onClick={() => setSidebarVisible(false, "drawer")}
         />
@@ -124,10 +124,10 @@ export function AppSidebar({
         className={cx(
           // 宽度 / flex-basis **不再做过渡**（§4.3 红线：布局属性不做动画）：折叠与展开的整段
           // 运动由 `sidebarPanelMotion` 用 transform 编排，DOM 这里只负责两个静态终态。
-          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[959px]:fixed max-[959px]:inset-y-0 max-[959px]:left-0 max-[959px]:z-30 max-[959px]:shadow-[var(--theme-shadow)]",
+          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[960px]:fixed max-[960px]:inset-y-0 max-[960px]:left-0 max-[960px]:z-30 max-[960px]:shadow-[var(--theme-shadow)]",
           isPanelAnimating && "pointer-events-none",
           isSidebarVisible &&
-            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[959px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[959px]:min-w-[min(220px,calc(100vw_-_64px))] max-[959px]:max-w-[calc(100vw_-_64px)] max-[959px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
+            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[960px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[960px]:min-w-[min(220px,calc(100vw_-_64px))] max-[960px]:max-w-[calc(100vw_-_64px)] max-[960px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
           pendingCollapse
             ? "opacity-45 -translate-x-1.5 motion-reduce:translate-x-0"
             : isSidebarVisible

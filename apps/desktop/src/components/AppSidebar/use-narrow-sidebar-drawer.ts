@@ -1,12 +1,6 @@
 import { useEffect, useState } from "react";
 
-/**
- * 窄窗（<960px）抽屉断点的**唯一数值来源**（前端侧）。
- *
- * 与 `AppSidebar` 的 `max-[959px]:*` 工具类、`useDesktopEditorController` 的
- * `matchMedia("(max-width: 959px)")` 表达同一个断点；改动时三处必须一起改。
- */
-export const NARROW_SIDEBAR_MEDIA_QUERY = "(max-width: 959px)";
+import { isNarrowSidebarViewport, NARROW_SIDEBAR_MEDIA_QUERY } from "./sidebar-reveal-geometry";
 
 /**
  * 窄窗抽屉的交互契约（<960px 专用，≥960px 的分栏模式完全不参与）。
@@ -25,7 +19,7 @@ export const NARROW_SIDEBAR_MEDIA_QUERY = "(max-width: 959px)";
  * 卸载/关闭时移除监听，所以中途缩放到 ≥960px 也不会残留键盘封锁。
  */
 export function useNarrowSidebarDrawer(open: boolean, onClose: () => void): boolean {
-  const [isNarrow, setIsNarrow] = useState(isNarrowViewport);
+  const [isNarrow, setIsNarrow] = useState(isNarrowSidebarViewport);
   const isDrawerOpen = open && isNarrow;
 
   useEffect(() => {
@@ -57,9 +51,4 @@ export function useNarrowSidebarDrawer(open: boolean, onClose: () => void): bool
 /** 页面里是否已有声明 `aria-modal` 的对话框（含媒体查看器等 body 级浮层）。 */
 function hasOpenModalDialog(): boolean {
   return document.querySelector('[aria-modal="true"]') !== null;
-}
-
-function isNarrowViewport(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.matchMedia(NARROW_SIDEBAR_MEDIA_QUERY).matches;
 }

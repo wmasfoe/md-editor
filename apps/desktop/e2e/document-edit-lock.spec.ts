@@ -696,6 +696,40 @@ test("sidebar shortcut preserves wide focus and hands off at the 959px drawer bo
   expect((await metrics(page)).top).toBe(top);
 });
 
+test("the desktop drawer, mask, and inert region switch together at 960 CSS pixels", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 961, height: 520 });
+  await openFixture(page);
+  const drawer = page.locator("[data-sidebar-surface]");
+  const region = page.locator("[data-sidebar-editor-region]");
+  const mask = page.getByRole("button", { name: "关闭侧栏", exact: true });
+
+  // Visit the breakpoint in both directions with the sidebar already open.
+  let wasNarrow = false;
+  for (const width of [961, 960, 959, 958, 760, 959, 960, 959, 961]) {
+    const narrow = width < 960;
+    await page.setViewportSize({ width, height: 520 });
+    if (narrow && !wasNarrow) {
+      await expect(drawer).toHaveAttribute("aria-hidden", "true");
+      await expect(drawer).toHaveAttribute("data-panel-motion", "idle");
+      await page.keyboard.press("Meta+Shift+b");
+    }
+    wasNarrow = narrow;
+    await expect(drawer).toHaveAttribute("aria-hidden", "false");
+    await expect(drawer).toHaveAttribute("data-panel-motion", "idle");
+    await expect(drawer).toHaveCSS("position", narrow ? "fixed" : "relative");
+    if (narrow) {
+      await expect(mask).toBeVisible();
+      await expect(region).toHaveAttribute("inert", "");
+    } else {
+      await expect(mask).toBeHidden();
+      await expect(region).not.toHaveAttribute("inert");
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+});
+
 test("WebKit plain Tab observation keeps the simulated native menu gap separate", async ({
   page,
   browserName,

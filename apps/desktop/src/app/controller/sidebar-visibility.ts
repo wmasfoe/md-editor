@@ -13,6 +13,7 @@
  */
 
 import {
+  isNarrowSidebarViewport,
   prefersReducedMotion,
   readRevealHintSeen,
   resolveHoldMs,
@@ -24,7 +25,6 @@ import {
   SIDEBAR_FOCUS_VACATES_SELECTOR,
   SIDEBAR_SURFACE_SELECTOR,
 } from "../../components/AppSidebar/sidebar-focus";
-import { NARROW_SIDEBAR_MEDIA_QUERY } from "../../components/AppSidebar/use-narrow-sidebar-drawer";
 import { useSidebarChromeStore } from "../stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../stores/sidebar-motion-store";
 import { useSidebarStore } from "../stores/sidebar-store";
@@ -94,9 +94,7 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
   }
 
   const chrome = useSidebarChromeStore.getState();
-  const narrow =
-    typeof window !== "undefined" &&
-    window.matchMedia?.(NARROW_SIDEBAR_MEDIA_QUERY).matches === true;
+  const narrow = isNarrowSidebarViewport();
   const active = typeof document !== "undefined" ? document.activeElement : null;
   const openingFromEditor =
     next &&
