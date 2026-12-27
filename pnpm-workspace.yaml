@@ -90,3 +90,7 @@ overrides:
   "mermaid>marked": "18.0.11"
   "style-mod": "4.1.4"
   crelt: "1.0.7"
+
+minimumReleaseAgeExclude:
+  - "@jiaqili/downloads-contract@0.1.0"
+  - "@jiaqili/downloads@0.1.0"

@@ -329,6 +329,19 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select desktop distribution backend
+        id: distribution
+        env:
+          DISTRIBUTION_MODE: ${{ vars.DESKTOP_DOWNLOAD_PUBLISH_MODE }}
+        run: |
+          case "$DISTRIBUTION_MODE" in
+            ""|legacy) echo "mode=legacy" >> "$GITHUB_OUTPUT" ;;
+            sdk) echo "mode=sdk" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::DESKTOP_DOWNLOAD_PUBLISH_MODE must be legacy or sdk"; exit 1 ;;
+          esac
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -387,6 +400,17 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
+
+      # Preflight must run before the GitHub Release can enter the legacy catalog.
+      - name: Publish desktop artifacts with the Download Center SDK
+        if: steps.distribution.outputs.mode == 'sdk'
+        env:
+          DOWNLOAD_CENTER_TOKEN: ${{ secrets.DOWNLOAD_CENTER_TOKEN }}
+          DOWNLOAD_CENTER_URL: ${{ vars.DOWNLOAD_CENTER_URL }}
+          RELEASE_VERSION: ${{ steps.release_version.outputs.version }}
+          RELEASE_TAG: ${{ steps.release_version.outputs.tag }}
+          RELEASE_NOTES_FILE: ${{ steps.release_notes.outputs.notes_file }}
+        run: node scripts/release/publish-desktop-downloads.mjs
 
       - name: Create or update GitHub Release
         env:
@@ -453,6 +477,7 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           RELEASE_VERSION: ${{ steps.release_version.outputs.version }}
           RELEASE_TAG: md-editor-${{ steps.release_version.outputs.tag }}
+          DISTRIBUTION_MODE: ${{ steps.distribution.outputs.mode }}
           # tap 的 md-editor-latest.json 是第二 update endpoint，同样需要真实更新内容
           RELEASE_NOTES_FILE: ${{ steps.release_notes.outputs.notes_file }}
         run: |
@@ -496,7 +521,9 @@ jobs:
           export LINUX_ARM64_SHA256="$( [ -n "$linux_arm64_file" ] && sha256sum "$linux_arm64_file" | awk '{print $1}' || echo "" )"
           export INSTALL_SCRIPT_OUTPUT_PATH="homebrew-tap/install-md-editor.sh"
 
-          node scripts/release/write-install-script.mjs
+          if [[ "$DISTRIBUTION_MODE" == "legacy" ]]; then
+            node scripts/release/write-install-script.mjs
+          fi
 
           export WIN_X64_DOWNLOAD_URL="$win_x64_url"
           export WIN_X64_SHA256="$( [ -n "$win_x64_file" ] && sha256sum "$win_x64_file" | awk '{print $1}' || echo "" )"
@@ -504,7 +531,13 @@ jobs:
           export WIN_ARM64_SHA256="$( [ -n "$win_arm64_file" ] && sha256sum "$win_arm64_file" | awk '{print $1}' || echo "" )"
           export WINDOWS_INSTALL_SCRIPT_OUTPUT_PATH="homebrew-tap/install-md-editor.ps1"
 
-          node scripts/release/write-install-script-windows.mjs
+          if [[ "$DISTRIBUTION_MODE" == "sdk" ]]; then
+            # The tap receives the same installer bytes as the public download aliases.
+            install -m 755 dist-desktop/install-md-editor.sh "$INSTALL_SCRIPT_OUTPUT_PATH"
+            install -m 644 dist-desktop/install-md-editor.ps1 "$WINDOWS_INSTALL_SCRIPT_OUTPUT_PATH"
+          else
+            node scripts/release/write-install-script-windows.mjs
+          fi
 
           # 应用内更新的备用 endpoint：与 R2 清单同一生成器、同一组平台，只是下载地址指向 tap Release。
           ARTIFACTS_DIR=release-artifacts \
@@ -536,6 +569,7 @@ jobs:
           git push origin main
 
       - name: Upload Desktop Artifacts & Manifests to Cloudflare R2
+        if: steps.distribution.outputs.mode == 'legacy'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -579,31 +613,26 @@ jobs:
             win_updater_file="$(find release-artifacts -type f -name '*x64-setup.exe' -print -quit)"
           fi
 
+          linux_bundles=("$linux_x64_file" "$linux_arm64_file" "$linux_deb_x64" "$linux_deb_arm64")
+          for bundle in "${linux_bundles[@]}"; do
+            if [[ -n "$bundle" && ! -s "$bundle.sig" ]]; then
+              echo "::error::Missing updater signature for $(basename "$bundle")"
+              exit 1
+            fi
+          done
+
           # 1. 上传各架构安装包（唯一版本化存储，latest 别名由 Worker 基于 version.json 动态路由，无需物理重复存储）
           if [ -n "$dmg_file" ]; then
             dmg_name="$(basename "$dmg_file")"
             npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${dmg_name}" --file "$dmg_file" --remote
           fi
 
-          if [ -n "$linux_x64_file" ]; then
-            linux_name="$(basename "$linux_x64_file")"
-            npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${linux_name}" --file "$linux_x64_file" --remote
-          fi
-
-          if [ -n "$linux_arm64_file" ]; then
-            linux_arm_name="$(basename "$linux_arm64_file")"
-            npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${linux_arm_name}" --file "$linux_arm64_file" --remote
-          fi
-
-          if [ -n "$linux_deb_x64" ]; then
-            deb_name="$(basename "$linux_deb_x64")"
-            npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${deb_name}" --file "$linux_deb_x64" --remote
-          fi
-
-          if [ -n "$linux_deb_arm64" ]; then
-            deb_arm_name="$(basename "$linux_deb_arm64")"
-            npx wrangler r2 object put "${BUCKET}/inkpoint/desktop/${VERSION}/${deb_arm_name}" --file "$linux_deb_arm64" --remote
-          fi
+          for bundle in "${linux_bundles[@]}"; do
+            [[ -n "$bundle" ]] || continue
+            object="${BUCKET}/inkpoint/desktop/${VERSION}/$(basename "$bundle")"
+            npx wrangler r2 object put "$object" --file "$bundle" --remote
+            npx wrangler r2 object put "$object.sig" --file "$bundle.sig" --remote
+          done
 
           if [ -n "$win_x64_file" ]; then
             win_name="$(basename "$win_x64_file")"

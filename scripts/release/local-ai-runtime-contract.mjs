@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { createReadStream } from "node:fs";
+import { readFile } from "node:fs/promises";
 
 /**
  * @file local-ai-runtime-contract.mjs
@@ -650,6 +652,31 @@ export function verifyMinisignSignature({ data, signatureText, publicKey }) {
   if (!Buffer.isBuffer(data)) {
     throw new Error("Signature verification requires a Buffer payload");
   }
+  const { key, signature } = resolveMinisignInputs(signatureText, publicKey);
+  if (!signature.trustedComment.includes("file:manifest.json")) {
+    throw new Error("Minisign trusted comment does not reference file:manifest.json");
+  }
+  const signedMessage = signature.prehashed
+    ? crypto.createHash("blake2b512").update(data).digest()
+    : data;
+  return verifyMinisignMessage(signedMessage, signature, key);
+}
+
+/** Verify a Tauri updater payload without buffering modern, prehashed bundles. */
+export async function verifyMinisignFile(file, signatureText, publicKey) {
+  const { key, signature } = resolveMinisignInputs(signatureText, publicKey);
+  let signedMessage;
+  if (signature.prehashed) {
+    const hash = crypto.createHash("blake2b512");
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    signedMessage = hash.digest();
+  } else {
+    signedMessage = await readFile(file);
+  }
+  return verifyMinisignMessage(signedMessage, signature, key);
+}
+
+function resolveMinisignInputs(signatureText, publicKey) {
   const key = typeof publicKey === "string" ? parseMinisignPublicKey(publicKey) : publicKey;
   if (!key || !Buffer.isBuffer(key.publicKey) || !Buffer.isBuffer(key.keyId)) {
     throw new Error("Invalid parsed minisign public key");
@@ -658,12 +685,10 @@ export function verifyMinisignSignature({ data, signatureText, publicKey }) {
   if (!key.keyId.equals(signature.keyId)) {
     throw new Error("Minisign signature key id does not match the App updater public key");
   }
-  if (!signature.trustedComment.includes("file:manifest.json")) {
-    throw new Error("Minisign trusted comment does not reference file:manifest.json");
-  }
-  const signedMessage = signature.prehashed
-    ? crypto.createHash("blake2b512").update(data).digest()
-    : data;
+  return { key, signature };
+}
+
+function verifyMinisignMessage(signedMessage, signature, key) {
   const ed25519Key = crypto.createPublicKey({
     key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), key.publicKey]),
     format: "der",

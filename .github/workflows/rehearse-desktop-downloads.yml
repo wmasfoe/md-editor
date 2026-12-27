@@ -1,0 +1,49 @@
+name: Rehearse Desktop Downloads (Staging)
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Staging channel for the synthetic release
+        type: choice
+        options:
+          - beta
+          - stable
+        default: beta
+
+concurrency:
+  group: desktop-downloads-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-rehearsal:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    environment: downloads-staging
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.6.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Publish synthetic bundles signed with a temporary key
+        env:
+          DOWNLOAD_CENTER_URL: ${{ vars.DOWNLOAD_CENTER_STAGING_URL }}
+          DOWNLOAD_CENTER_TOKEN: ${{ secrets.DOWNLOAD_CENTER_STAGING_TOKEN }}
+          REHEARSAL_CHANNEL: ${{ inputs.channel }}
+        run: node scripts/release/rehearse-desktop-downloads.mjs
