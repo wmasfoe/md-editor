@@ -1,5 +1,3 @@
-import type { MarkdownDocumentFile } from "@md-editor/file-system";
-
 /** Same hard ceiling as the native bounded reader, measured in UTF-8 bytes. */
 export const WORKSPACE_SEARCH_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -13,12 +11,19 @@ export type WorkspaceSearchIssueReason =
   | "read-failed";
 
 export type WorkspaceSearchRead =
-  | { readonly kind: "read"; readonly document: MarkdownDocumentFile }
+  | { readonly kind: "read"; readonly document: WorkspaceSearchDiskDocument }
   | { readonly kind: "eligible"; readonly filePath: string }
   | {
       readonly kind: "skipped";
       readonly reason: Exclude<WorkspaceSearchIssueReason, "read-failed">;
+      readonly filePath?: string;
     };
+
+export interface WorkspaceSearchDiskDocument {
+  readonly filePath: string;
+  readonly markdown: string;
+  readonly version: string;
+}
 
 export interface LiveSearchRevision {
   readonly documentGeneration: number;
@@ -26,33 +31,40 @@ export interface LiveSearchRevision {
 }
 
 export type WorkspaceSearchSource =
-  | ({ readonly kind: "live" } & LiveSearchRevision)
+  | ({ readonly kind: "live"; readonly filePath: string | null } & LiveSearchRevision)
   | { readonly kind: "disk"; readonly version: string; readonly filePath: string };
 
-export type WorkspaceSearchCandidate =
-  | { readonly kind: "disk"; readonly id: string; readonly path: string }
-  | ({
-      readonly kind: "live";
-      readonly id: string;
-      readonly path: string | null;
-      readonly markdown: string;
-    } & LiveSearchRevision);
+export interface WorkspaceSearchCandidate {
+  readonly id: string;
+  readonly path: string | null;
+}
+
+export interface WorkspaceSearchLiveDocument extends LiveSearchRevision {
+  readonly filePath: string | null;
+  readonly markdown: string;
+}
 
 export interface WorkspaceSearchScope {
   readonly rootPath: string;
+  readonly session: number;
+  readonly tree: object;
   readonly candidates: Iterable<WorkspaceSearchCandidate>;
   readonly getCandidate: (id: string) => WorkspaceSearchCandidate | undefined;
+  readonly getMemberByPath: (path: string) => WorkspaceSearchCandidate | undefined;
 }
 
 export interface WorkspaceSearchPorts {
   readonly getScope: () => WorkspaceSearchScope | null;
-  readonly subscribeToRootChange: (callback: () => void) => () => void;
+  readonly getDocument: () => WorkspaceSearchLiveDocument;
+  readonly expectedVersionFor: (filePath: string) => string | undefined;
+  readonly subscribeToScopeChange: (callback: () => void) => () => void;
   readonly read: (
     rootPath: string,
     path: string,
     metadataOnly: boolean,
+    livePath: string | null,
   ) => Promise<WorkspaceSearchRead>;
-  readonly isSamePath: (left: string, right: string) => boolean;
+  readonly pathIdentity: (path: string) => string;
 }
 
 export interface WorkspaceSearchRequest {
@@ -126,8 +138,21 @@ export interface WorkspaceSearchRun {
 
 export type WorkspaceSearchResolution =
   | { readonly kind: "live"; readonly path: string | null; readonly revision: LiveSearchRevision }
-  | { readonly kind: "disk"; readonly document: MarkdownDocumentFile }
+  | { readonly kind: "disk"; readonly document: WorkspaceSearchDiskDocument }
   | { readonly kind: "stale" };
+
+declare const originBrand: unique symbol;
+
+/** A window-local reference issued by the search service for the current editing origin. */
+export type WorkspaceSearchOrigin = { readonly [originBrand]: true };
+
+export type WorkspaceSearchOriginResolution =
+  | { readonly kind: "disk"; readonly document: WorkspaceSearchDiskDocument }
+  | {
+      readonly kind: "stale";
+      readonly reason:
+        WorkspaceSearchIssueReason | "invalid-origin" | "workspace-changed" | "live" | "cancelled";
+    };
 
 export interface WorkspaceTextSearch {
   start(
@@ -137,6 +162,22 @@ export interface WorkspaceTextSearch {
   isCurrent(generation: number): boolean;
   cancel(): void;
   /** A fresh scoped check for an explicit navigation, using the same bounded reader. */
-  resolve(generation: number, group: WorkspaceSearchGroup): Promise<WorkspaceSearchResolution>;
+  resolve(
+    generation: number,
+    group: WorkspaceSearchGroup,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceSearchResolution>;
+  captureOrigin(): WorkspaceSearchOrigin | null;
+  captureOriginFromSource(input: {
+    readonly sourcePath: string;
+    readonly signal?: AbortSignal;
+  }): Promise<WorkspaceSearchOrigin | null>;
+  resolveOrigin(input: {
+    readonly origin: WorkspaceSearchOrigin;
+    readonly signal?: AbortSignal;
+  }): Promise<WorkspaceSearchOriginResolution>;
+  releaseOrigin(origin: WorkspaceSearchOrigin): void;
+  /** Subscribe to a workspace session, displayed tree, or live revision change. */
+  subscribeToScopeChange(callback: () => void): () => void;
   dispose(): void;
 }

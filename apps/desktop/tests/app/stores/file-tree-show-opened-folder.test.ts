@@ -7,8 +7,8 @@
  * 没有 `cancelReveal`、没有 `markToggled`，于是从折叠态打开文件夹时侧栏会**瞬间跳开**，
  * 而不是走 260ms 的展开编排（`data-panel-motion` 永远停在 idle）。
  */
-import type { MarkdownFolder } from "@md-editor/file-system";
-import { describe, expect, it, beforeEach } from "vitest";
+import type { MarkdownFolder, RuntimeFileService } from "@md-editor/file-system";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 import { useSidebarChromeStore } from "../../../src/app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../../src/app/stores/sidebar-motion-store";
@@ -68,5 +68,50 @@ describe("showOpenedFolder 走侧栏显隐的唯一入口", () => {
     expect(useFileTreeStore.getState().folder).toBe(folder);
     expect(useSidebarStore.getState().sidebarMode).toBe("files");
     expect(useSidebarMotionStore.getState().request).toBeNull();
+  });
+});
+
+describe("file tree workspace sessions", () => {
+  it("keeps a same-root refresh in the session and rotates on re-open or close", async () => {
+    useFileTreeStore.getState().showOpenedFolder(folder);
+    const session = useFileTreeStore.getState().workspaceSession;
+    const refreshed = { ...folder, tree: { ...folder.tree, children: [] } };
+    const refreshFolder = vi.fn().mockResolvedValue(refreshed);
+    const service = { refreshFolder } as unknown as RuntimeFileService;
+    await useFileTreeStore.getState().refreshOpenedFolder(service);
+    expect(useFileTreeStore.getState()).toMatchObject({
+      folder: refreshed,
+      workspaceSession: session,
+    });
+    useFileTreeStore.getState().showOpenedFolder(folder);
+    expect(useFileTreeStore.getState().workspaceSession).toBe(session + 1);
+    useFileTreeStore.getState().clearFolder();
+    expect(useFileTreeStore.getState()).toMatchObject({
+      folder: null,
+      workspaceSession: session + 2,
+    });
+  });
+
+  it("drops an outstanding refresh after leaving and reopening the same root", async () => {
+    useFileTreeStore.getState().showOpenedFolder(folder);
+    let finish!: (value: MarkdownFolder) => void;
+    const service = {
+      refreshFolder: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    } as unknown as RuntimeFileService;
+    const refresh = useFileTreeStore.getState().refreshOpenedFolder(service);
+    const other = {
+      rootPath: "/other",
+      rootName: "other",
+      tree: { ...folder.tree, path: "/other" },
+    };
+    useFileTreeStore.getState().showOpenedFolder(other);
+    const reopened = { ...folder };
+    useFileTreeStore.getState().showOpenedFolder(reopened);
+    finish({ ...folder, tree: { ...folder.tree, children: [] } });
+    await refresh;
+    expect(useFileTreeStore.getState().folder).toBe(reopened);
   });
 });

@@ -6,7 +6,11 @@ import type {
   RuntimeFileService,
 } from "@md-editor/file-system";
 import type { TreeItemKind } from "../../types";
-import { dirname, isSameOrChildPath } from "@md-editor/file-system";
+import {
+  desktopPathStyle,
+  workspacePathContains,
+  workspacePathParent,
+} from "../files/workspace-path";
 import {
   resolveOpenAssetMutation,
   resolveOpenDocumentMutation,
@@ -38,6 +42,8 @@ function syncStyleLearningRenameForTree(
 
 export interface FileTreeStore {
   folder: MarkdownFolder | null;
+  /** Changes for explicit opens (including the same root), closes and implicit root switches. */
+  workspaceSession: number;
   refreshFolderForDocumentPath: (
     fileService: RuntimeFileService,
     documentPath: string,
@@ -137,30 +143,59 @@ function assertDocumentMutationApplied(status: string, operation: string): void 
   }
 }
 
+let latestRefresh = 0;
+
 export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   folder: null,
+  workspaceSession: 0,
   refreshFolderForDocumentPath: async (fileService, documentPath) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
+    const request = ++latestRefresh;
+    const pathStyle = desktopPathStyle();
     const nextRootPath =
-      folder && isSameOrChildPath(documentPath, folder.rootPath)
+      folder && workspacePathContains(documentPath, folder.rootPath, pathStyle)
         ? folder.rootPath
-        : dirname(documentPath);
+        : workspacePathParent(documentPath, pathStyle);
 
     const nextFolder = await fileService.refreshFolder(nextRootPath);
-    set({ folder: nextFolder });
+    if (
+      get().workspaceSession !== workspaceSession ||
+      get().folder !== folder ||
+      request !== latestRefresh
+    )
+      return;
+    set({
+      folder: nextFolder,
+      workspaceSession:
+        folder?.rootPath === nextFolder.rootPath ? workspaceSession : workspaceSession + 1,
+    });
     useSidebarStore.getState().setSidebarMode("files");
     void watchFolder(nextFolder.rootPath);
   },
   refreshOpenedFolder: async (fileService, documentPath) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
     const targetPath = documentPath ?? folder?.rootPath ?? runtime.document.getSnapshot().filePath;
     if (!targetPath) {
       return;
     }
 
-    if (folder?.rootPath && (!documentPath || isSameOrChildPath(documentPath, folder.rootPath))) {
+    if (
+      folder?.rootPath &&
+      (!documentPath || workspacePathContains(documentPath, folder.rootPath, desktopPathStyle()))
+    ) {
+      const request = ++latestRefresh;
       const refreshed = await fileService.refreshFolder(folder.rootPath);
-      set({ folder: refreshed });
+      if (
+        get().workspaceSession !== workspaceSession ||
+        get().folder !== folder ||
+        request !== latestRefresh
+      )
+        return;
+      set({
+        folder: refreshed,
+        workspaceSession:
+          folder.rootPath === refreshed.rootPath ? workspaceSession : workspaceSession + 1,
+      });
       void watchFolder(refreshed.rootPath);
       return;
     }
@@ -168,7 +203,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     await get().refreshFolderForDocumentPath(fileService, targetPath);
   },
   showOpenedFolder: (folder) => {
-    set({ folder });
+    set((state) => ({ folder, workspaceSession: state.workspaceSession + 1 }));
     useSidebarStore.getState().setSidebarMode("files");
     // 必须走唯一入口：直接写 `setIsSidebarVisible` 会绕过 t0 几何快照与运动编排，
     // 从折叠态打开文件夹时侧栏会瞬间跳开，没有 260ms 展开。
@@ -176,13 +211,13 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     void watchFolder(folder.rootPath);
   },
   clearFolder: () => {
-    set({ folder: null });
+    set((state) => ({ folder: null, workspaceSession: state.workspaceSession + 1 }));
     // 工作区根目录已消失：预览里的文件也随之不存在，与删除走同一处理，
     // 不留一个指向空文件的预览面板。
     useDocumentUiStore.getState().closeAssetPreview();
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
     if (!folder) {
       return;
     }
@@ -196,12 +231,13 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           name,
           kind,
         });
+        if (get().workspaceSession !== workspaceSession) return;
         set({ folder: result.folder });
         applyFileTreeMutation(result);
       });
   },
   renameTreeItem: async (fileService, node, name) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
     if (!folder || name === node.name) {
       return;
     }
@@ -216,6 +252,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         path: node.path,
         name,
       });
+      if (get().workspaceSession !== workspaceSession) return;
       set({ folder: result.folder });
       applyFileTreeMutation(result, node.path);
       if (result.affectedPath) {
@@ -245,7 +282,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     });
   },
   moveTreeItem: async (fileService, node, parentPath) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
     if (!folder) {
       return;
     }
@@ -259,6 +296,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         path: node.path,
         parentPath,
       });
+      if (get().workspaceSession !== workspaceSession) return;
       set({ folder: result.folder });
       // previousPath 必须传：打开文档的路径与保存基线靠它跟随到新位置。
       applyFileTreeMutation(result, node.path);
@@ -289,7 +327,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     }
   },
   deleteTreeItem: async (fileService, node) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
     if (!folder) {
       return;
     }
@@ -301,7 +339,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       confirmLabel: "删除",
       destructive: true,
     });
-    if (choice !== "confirm") {
+    if (choice !== "confirm" || get().workspaceSession !== workspaceSession) {
       return;
     }
 
@@ -310,6 +348,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         rootPath: folder.rootPath,
         path: node.path,
       });
+      if (get().workspaceSession !== workspaceSession) return;
       set({ folder: result.folder });
       applyFileTreeMutation(result, node.path);
     });

@@ -39,9 +39,17 @@ pub(crate) enum SearchSkipReason {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum SearchFileRead {
-    Read { document: MarkdownDocumentFile },
-    Eligible { file_path: String },
-    Skipped { reason: SearchSkipReason },
+    Read {
+        document: MarkdownDocumentFile,
+    },
+    Eligible {
+        file_path: String,
+    },
+    Skipped {
+        reason: SearchSkipReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        file_path: Option<String>,
+    },
 }
 
 #[tauri::command]
@@ -49,18 +57,25 @@ pub(crate) async fn read_workspace_search_file(
     root_path: String,
     path: String,
     metadata_only: bool,
+    live_path: Option<String>,
 ) -> Result<SearchFileRead, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        read_search_file(Path::new(&root_path), Path::new(&path), metadata_only)
+        read_search_file_for_live(
+            Path::new(&root_path),
+            Path::new(&path),
+            metadata_only,
+            live_path.as_deref().map(Path::new),
+        )
     })
     .await
     .map_err(|error| format!("Search read join failed: {error}"))?
 }
 
-fn read_search_file(
+fn read_search_file_for_live(
     root: &Path,
     path: &Path,
     metadata_only: bool,
+    live_path: Option<&Path>,
 ) -> Result<SearchFileRead, String> {
     let root = normalize_path_without_fs(root);
     let path = normalize_path_without_fs(path);
@@ -101,22 +116,27 @@ fn read_search_file(
     if !metadata.is_file() || !is_markdown_path(&target) {
         return skipped(SearchSkipReason::Unsupported);
     }
-    let file_path = path_to_string(&strip_verbatim_prefix(&target));
+    let canonical = strip_verbatim_prefix(&target);
+    let file_path = path_to_string(&canonical);
 
-    if metadata_only {
+    // The editor uses a canonical open path. Case folding cannot establish
+    // identity on Windows directories that distinguish case.
+    let overrides_disk = live_path
+        .is_some_and(|path| normalize_path_without_fs(&strip_verbatim_prefix(path)) == canonical);
+    if metadata_only || overrides_disk {
         if !snapshot_still_current(&workspace, &path, &file, &target, &metadata, metadata.len())? {
             return skipped(SearchSkipReason::Changed);
         }
         return Ok(SearchFileRead::Eligible { file_path });
     }
     if metadata.len() > MAX_SEARCH_FILE_BYTES {
-        return skipped(SearchSkipReason::TooLarge);
+        return skipped_target(SearchSkipReason::TooLarge, file_path);
     }
 
     let bytes = read_search_bytes(&mut file, metadata.len(), MAX_SEARCH_FILE_BYTES)
         .map_err(|error| format!("Failed to read search file {}: {error}", path.display()))?;
     let Some(bytes) = bytes else {
-        return skipped(SearchSkipReason::TooLarge);
+        return skipped_target(SearchSkipReason::TooLarge, file_path);
     };
     if !snapshot_still_current(
         &workspace,
@@ -129,7 +149,7 @@ fn read_search_file(
         return skipped(SearchSkipReason::Changed);
     }
     let Ok(markdown) = String::from_utf8(bytes) else {
-        return skipped(SearchSkipReason::InvalidUtf8);
+        return skipped_target(SearchSkipReason::InvalidUtf8, file_path);
     };
     Ok(SearchFileRead::Read {
         document: MarkdownDocumentFile {
@@ -141,7 +161,17 @@ fn read_search_file(
 }
 
 fn skipped(reason: SearchSkipReason) -> Result<SearchFileRead, String> {
-    Ok(SearchFileRead::Skipped { reason })
+    Ok(SearchFileRead::Skipped {
+        reason,
+        file_path: None,
+    })
+}
+
+fn skipped_target(reason: SearchSkipReason, file_path: String) -> Result<SearchFileRead, String> {
+    Ok(SearchFileRead::Skipped {
+        reason,
+        file_path: Some(file_path),
+    })
 }
 
 fn read_search_bytes(reader: impl Read, size_hint: u64, limit: u64) -> io::Result<Option<Vec<u8>>> {
@@ -222,6 +252,14 @@ mod tests {
         }
     }
 
+    fn read_search_file(
+        root: &Path,
+        path: &Path,
+        metadata_only: bool,
+    ) -> Result<SearchFileRead, String> {
+        read_search_file_for_live(root, path, metadata_only, None)
+    }
+
     #[test]
     fn workspace_search_serializes_the_desktop_reader_contract() {
         let path = "/fixture/post.md".to_string();
@@ -234,7 +272,8 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(SearchFileRead::Skipped {
-                reason: SearchSkipReason::InvalidUtf8
+                reason: SearchSkipReason::InvalidUtf8,
+                file_path: None,
             })
             .unwrap(),
             serde_json::json!({ "kind": "skipped", "reason": "invalid-utf8" })
@@ -269,7 +308,8 @@ mod tests {
         assert!(matches!(
             read_search_file(&root.0, &path, false).unwrap(),
             SearchFileRead::Skipped {
-                reason: SearchSkipReason::TooLarge
+                reason: SearchSkipReason::TooLarge,
+                ..
             }
         ));
         assert!(matches!(
@@ -280,7 +320,8 @@ mod tests {
         assert!(matches!(
             read_search_file(&root.0, &path, false).unwrap(),
             SearchFileRead::Skipped {
-                reason: SearchSkipReason::InvalidUtf8
+                reason: SearchSkipReason::InvalidUtf8,
+                ..
             }
         ));
     }
@@ -336,19 +377,22 @@ mod tests {
         assert!(matches!(
             read_search_file(&root.0, &path, true).unwrap(),
             SearchFileRead::Skipped {
-                reason: SearchSkipReason::Unsupported
+                reason: SearchSkipReason::Unsupported,
+                ..
             }
         ));
         assert!(matches!(
             read_search_file(&root.0, &external, false).unwrap(),
             SearchFileRead::Skipped {
-                reason: SearchSkipReason::OutsideWorkspace
+                reason: SearchSkipReason::OutsideWorkspace,
+                ..
             }
         ));
         assert!(matches!(
             read_search_file(&root.0, &root.0.join("gone.md"), false).unwrap(),
             SearchFileRead::Skipped {
-                reason: SearchSkipReason::Missing
+                reason: SearchSkipReason::Missing,
+                ..
             }
         ));
         #[cfg(unix)]
@@ -358,9 +402,52 @@ mod tests {
             assert!(matches!(
                 read_search_file(&root.0, &link, false).unwrap(),
                 SearchFileRead::Skipped {
-                    reason: SearchSkipReason::OutsideWorkspace
+                    reason: SearchSkipReason::OutsideWorkspace,
+                    ..
                 }
             ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_search_alias_matches_live_handle_before_size_and_decoding() {
+        let root = Fixture::new("live-alias");
+        let hidden = root.0.join(".backing");
+        fs::create_dir(&hidden).unwrap();
+        let canonical = hidden.join("note.md");
+        let alias = root.0.join("alias.md");
+        std::os::unix::fs::symlink(&canonical, &alias).unwrap();
+        for invalid_disk in [vec![0xff], vec![0xff; MAX_SEARCH_FILE_BYTES as usize + 1]] {
+            fs::write(&canonical, invalid_disk).unwrap();
+            let data = read_search_file_for_live(&root.0, &alias, false, Some(&canonical)).unwrap();
+            let SearchFileRead::Eligible { file_path } = data else {
+                panic!("live alias must not load the disk snapshot");
+            };
+            assert_eq!(Path::new(&file_path), canonical);
+        }
+        assert_ne!(
+            serde_json::to_value(read_search_file(&root.0, &alias, false).unwrap()).unwrap()
+                ["kind"],
+            "eligible"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_search_reads_literal_backslashes_and_dot_components_in_posix_names() {
+        let root = Fixture::new("backslash");
+        let directory = root.0.join(r"folder\..\..");
+        fs::create_dir(&directory).unwrap();
+        for path in [root.0.join(r"a\..\..\name.md"), directory.join("name.mdx")] {
+            fs::write(&path, "needle\r\n").unwrap();
+            let SearchFileRead::Read { document } =
+                read_search_file(&root.0, &path, false).unwrap()
+            else {
+                panic!("the literal name belongs to the workspace");
+            };
+            assert_eq!(Path::new(&document.file_path), path);
+            assert_eq!(document.markdown, "needle\r\n");
         }
     }
 
@@ -403,6 +490,7 @@ mod tests {
                                     }
                                     SearchFileRead::Skipped {
                                         reason: SearchSkipReason::TooLarge,
+                                        ..
                                     } => too_large += 1,
                                     _ => panic!("unexpected benchmark fixture result"),
                                 }
