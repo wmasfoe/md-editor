@@ -1512,34 +1512,41 @@ for (const theme of ["light", "dark"] as const) {
   }) => {
     await page.setViewportSize({ width: 760, height: 520 });
     await openTreeWorkspace(page, { active: ALPHA, theme });
-    // Supply just the visual branch's scrollport contract, without moving the menu.
+    // Provide a bounded scrollport while the visual branch owns placement and clipping.
     await page.addStyleTag({
       content:
-        'aside { --app-sidebar-width: 220px !important; } [role="menu"] { max-height: 112px; overflow-y: auto; animation: none; }',
+        'aside { --app-sidebar-width: 220px !important; } [role="menu"] { width: 188px; max-height: 112px; overflow-y: auto; animation: none; }',
     });
     const tree = page.locator("[data-file-tree-root]");
     const menu = page.getByRole("menu");
     const backgroundScroll = () => tree.evaluate((el) => el.scrollTop);
-    await treeRow(page, ALPHA).click({ button: "right" });
+    await treeRow(page, ALPHA).click({ button: "right", position: { x: 12, y: 16 } });
     const scrollBefore = await backgroundScroll();
     const expectVisibleFocus = async (name: string) => {
       const item = menu.getByRole("menuitem", { name, exact: true });
       await expect(item).toBeFocused();
+      const geometry = await item.evaluate((element) => {
+        const scroller = element.closest('[role="menu"]')!;
+        const viewport = scroller.getBoundingClientRect();
+        const row = element.getBoundingClientRect();
+        const top = viewport.top + scroller.clientTop;
+        const y = (row.top + row.bottom) / 2;
+        return {
+          clippedTop: top - row.top,
+          clippedBottom: row.bottom - (top + scroller.clientHeight),
+          // Probe inside each edge and clear of WebKit's transient overlay scrollbar.
+          hits: [row.left + 12, row.right - 16].map((x) => {
+            const hit = document.elementFromPoint(x, y);
+            return { inside: element.contains(hit), x, y, target: hit?.textContent?.slice(0, 50) };
+          }),
+        };
+      });
+      expect(geometry.clippedTop, JSON.stringify(geometry)).toBeLessThanOrEqual(0.5);
+      expect(geometry.clippedBottom, JSON.stringify(geometry)).toBeLessThanOrEqual(0.5);
       expect(
-        await item.evaluate((element) => {
-          const scroller = element.closest('[role="menu"]')!;
-          const viewport = scroller.getBoundingClientRect();
-          const row = element.getBoundingClientRect();
-          const top = viewport.top + scroller.clientTop;
-          return (
-            row.top >= top &&
-            row.bottom <= top + scroller.clientHeight &&
-            element.contains(
-              document.elementFromPoint((row.left + row.right) / 2, (row.top + row.bottom) / 2),
-            )
-          );
-        }),
-      ).toBe(true);
+        geometry.hits.map(({ inside }) => inside),
+        JSON.stringify(geometry),
+      ).toEqual([true, true]);
       expect(await backgroundScroll()).toBe(scrollBefore);
     };
     await expectVisibleFocus("新建文件");
@@ -1565,7 +1572,7 @@ for (const theme of ["light", "dark"] as const) {
     // Reopen directly while the preceding menu was scrolled.
     await treeRow(page, LONG_FILE).dispatchEvent("contextmenu", {
       bubbles: true,
-      clientX: 200,
+      clientX: 18,
       clientY: 120,
     });
     await expectVisibleFocus("新建文件");
