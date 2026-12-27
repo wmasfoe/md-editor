@@ -16,7 +16,7 @@ import { extractReferenceSourceInWorker } from "../references/reference-worker";
 export interface DocumentSourceNavigationDeps {
   readonly ensureDiscardAllowed: () => Promise<boolean>;
   readonly fileService: Pick<RuntimeFileService, "openDocumentAtPath">;
-  readonly replaceDocument: (document: MarkdownDocumentFile) => void;
+  readonly replaceDocument: (document: MarkdownDocumentFile, sourcePath?: string) => void;
   readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
   readonly getSnapshot: () => DocumentSnapshot;
@@ -100,7 +100,7 @@ export function useDocumentSourceNavigation(
           if (!isSameDocumentRevision(before, authorized)) return;
           const document = await fileService.openDocumentAtPath(sourcePath);
           if (!isCurrent(authorized)) return;
-          replaceDocument(document);
+          replaceDocument(document, sourcePath);
           target = getSnapshot();
           if (
             !target.filePath ||

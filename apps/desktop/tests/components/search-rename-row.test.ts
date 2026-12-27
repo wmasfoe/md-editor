@@ -12,7 +12,7 @@ it("keeps a failed rename editable and submits only once while pending", async (
   const element = document.createElement("div");
   document.body.append(element);
   const root = createRoot(element);
-  let finish: (result: SearchRenameResult) => void = () => {};
+  let finish!: (result: SearchRenameResult) => void;
   const rename = vi.fn(
     () =>
       new Promise<SearchRenameResult>((resolve) => {
@@ -59,7 +59,7 @@ it("uses the actual affected path and never restores focus after the user leaves
   const outside = document.createElement("button");
   document.body.append(element, outside);
   const root = createRoot(element);
-  let finish: (result: SearchRenameResult) => void = () => {};
+  let finish!: (result: SearchRenameResult) => void;
   const rename = vi.fn(
     () =>
       new Promise<SearchRenameResult>((resolve) => {

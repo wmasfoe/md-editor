@@ -70,6 +70,7 @@ const formattingCommands = [
 
 /** 由 core `createEditorSearchFeature` 注册并转发到编辑器查找端口的搜索命令。 */
 const searchCommands = ["editor.find", "editor.replace"] as const;
+const workspaceSearchCommands = ["workspace.search"] as const;
 
 /** 历史基线中只有日志、现已被移除的旧命令 id（仍保留审计记录）。 */
 const silentNoopCommands = ["format.code", "format.link"] as const;
@@ -116,6 +117,7 @@ export const S1_REGISTERED_COMMAND_IDS = [
   ...previouslyDeferredCommands,
   ...formattingCommands,
   ...searchCommands,
+  ...workspaceSearchCommands,
   ...d3BlockCommands,
   ...d2ViewModeCommands,
   ...diagramCreationCommands,
@@ -175,6 +177,13 @@ export const S1_CAPABILITY_INVENTORY: readonly S1CapabilityInventoryEntry[] = Ob
     baseline: "implemented" as const,
     s1Disposition: "new-capability" as const,
     note: "Core Markdown formatting feature command; forwards to editor executeFormatting port via command registry.",
+  })),
+  ...workspaceSearchCommands.map((id) => ({
+    id,
+    kind: "command" as const,
+    baseline: "implemented" as const,
+    s1Disposition: "new-capability" as const,
+    note: "Open the desktop workspace search panel.",
   })),
   ...searchCommands.map((id) => ({
     id,

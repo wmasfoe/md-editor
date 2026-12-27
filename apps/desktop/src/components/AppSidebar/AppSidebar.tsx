@@ -107,13 +107,6 @@ export function AppSidebar({
   const folder = useFileTreeStore((state) => state.folder);
   const rootPath = folder?.rootPath ?? null;
   const hasFolder = folder !== null;
-  const previousRoot = useRef(rootPath);
-  useEffect(() => {
-    if (previousRoot.current !== rootPath) {
-      previousRoot.current = rootPath;
-      setSearchQuery("");
-    }
-  }, [rootPath, setSearchQuery]);
   useEffect(() => {
     if (handledSearchRequest.current === searchRequest) return;
     handledSearchRequest.current = searchRequest;
@@ -132,6 +125,7 @@ export function AppSidebar({
     return () => cancelAnimationFrame(frame);
   }, [rootPath, hasFolder, isPanelAnimating, isSidebarVisible, showFileSearch, searchRequest]);
   const closeSearch = () => {
+    useWorkspaceSearchUiStore.getState().invalidateInput();
     search.setQuery("");
     setIsFileSearchOpen(false);
     requestAnimationFrame(() => searchButtonRef.current?.focus());

@@ -83,7 +83,7 @@ export function bindRuntimeKeyboardShortcuts(
     // Composition owns its keystrokes, including the workspace search chord.
     if (shortcut.commandId === "workspace.search") {
       const target = event.target as HTMLElement | null;
-      const editor = target?.closest?.("[data-desktop-editor-root] .cm-editor");
+      const editor = target?.closest?.<HTMLElement>("[data-desktop-editor-root] .cm-editor");
       if (isComposingKeyboardEvent(event) || (editor && EditorView.findFromDOM(editor)?.composing))
         return;
     }

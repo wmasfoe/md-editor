@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
 
 describe("desktop command runtime registry", () => {
-  it("keeps the 52 exact built-in and host command ids without the orphan link id", () => {
+  it("keeps the 53 exact built-in and host command ids without the orphan link id", () => {
     const ids = runtime.commands.list().map((command) => command.id);
-    expect(ids).toHaveLength(52);
-    expect(new Set(ids).size).toBe(52);
+    expect(ids).toHaveLength(53);
+    expect(new Set(ids).size).toBe(53);
     expect(ids).not.toContain("format.link");
   });
 

@@ -22,10 +22,10 @@ describe("desktop host command wiring", () => {
     }
   });
 
-  it("runtime 覆盖 52 个唯一命令并包含格式化/搜索与宿主插入 UI", () => {
+  it("runtime 覆盖 53 个唯一命令并包含格式化/搜索与宿主插入 UI", () => {
     const ids = runtime.commands.list().map((command) => command.id);
-    expect(ids).toHaveLength(52);
-    expect(new Set(ids).size).toBe(52);
+    expect(ids).toHaveLength(53);
+    expect(new Set(ids).size).toBe(53);
     for (const id of [
       "format.bold",
       "format.paragraph",

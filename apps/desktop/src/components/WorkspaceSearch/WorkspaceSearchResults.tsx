@@ -240,6 +240,15 @@ export function WorkspaceSearchResults(props: Props) {
         </section>
       )}
       <div aria-live="polite" className="px-2 py-1 text-[12px] text-[var(--theme-control-subtle)]">
+        {progress && (
+          <span className="sr-only">
+            {t("sidebar.workspaceFileNames")} {names.length}; {t("sidebar.workspaceContents")}{" "}
+            {t("sidebar.workspaceCounts", {
+              files: progress.matchedFiles,
+              matches: progress.totalMatches,
+            })}
+          </span>
+        )}
         {status === "loading" && t("sidebar.workspaceSearching")}
         {status === "failed" && t("sidebar.workspaceFailed")}
         {status === "query-too-long" && t("sidebar.workspaceQueryTooLong")}

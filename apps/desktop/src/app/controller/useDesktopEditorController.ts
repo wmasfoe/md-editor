@@ -36,6 +36,7 @@ import {
 } from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
+import { useExternalConflictResolution } from "./use-external-conflict-resolution";
 import {
   cjkTypographyNoticeKey,
   confirmCjkTypographyPreview,
@@ -55,14 +56,9 @@ import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { useFileTreeStore } from "../stores/file-tree-store";
 import { createFolderWatchReactions } from "./folder-watch-reactions";
-import {
-  closeInvalidatedConflictReview,
-  conflictReviewTargetsDocument,
-  loadDiskVersion,
-} from "./document-disk-sync";
+import { closeInvalidatedConflictReview } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useDocumentWatcher } from "./use-document-watcher";
-import { useExternalConflictStore } from "../stores/external-conflict-store";
 import { setSidebarVisible, toggleSidebarVisible } from "./sidebar-visibility";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
 import { listenUpdateCommands } from "../updates/update-bridge";
@@ -123,11 +119,14 @@ export function useDesktopEditorController({
     (documentPath: string) => refreshFolderForDocumentPathWithService(fileService, documentPath),
     [fileService, refreshFolderForDocumentPathWithService],
   );
+  const { workspaceSearch, openWorkspaceSearch, recordOpenedSource, getOpenedSource } =
+    useWorkspaceSearchWindow();
   const docActions = useDocumentActionsController({
     enableMarkdownLint: settings.editor?.enableMarkdownLint,
     fileService,
     getRendererPorts,
     refreshFolderForDocumentPath,
+    onOpenedSource: recordOpenedSource,
     requestConfirmation,
     runFileAction,
     setHasActiveDocument,
@@ -165,8 +164,6 @@ export function useDesktopEditorController({
     },
     [getRendererPorts, switchDocumentMode],
   );
-
-  const { workspaceSearch, openWorkspaceSearch } = useWorkspaceSearchWindow();
 
   const manualAiRequestController = useMemo(() => createAiSuggestionRequestController(), []);
 
@@ -1136,35 +1133,7 @@ export function useDesktopEditorController({
     closeInvalidatedConflictReview(desktopDiskSyncPorts);
   }, [snapshot.filePath, snapshot.documentGeneration]);
 
-  // 差异审阅窗口的三个动作。全部作用于文档状态机与原生落盘，UI 不直接改文档。
-  const resolveExternalConflict = useCallback(
-    async (choice: "load-disk" | "keep-draft" | "save-as") => {
-      const review = useExternalConflictStore.getState().review;
-      useExternalConflictStore.getState().closeReview();
-      if (!review) return;
-      // 派发时独立复核：旧弹窗（换文件、或同一路径的新会话）的回调绝不能作用于当前文档。
-      if (!conflictReviewTargetsDocument(review, runtime.document.getSnapshot())) {
-        showToast(t("toasts.externalChangeReviewExpired"));
-        return;
-      }
-
-      if (choice === "load-disk") {
-        // 载入目标就是这份审阅绑定的文档；`loadDiskVersion` 会再校验一次身份。
-        const result = await loadDiskVersion(desktopDiskSyncPorts, review);
-        if (result.kind !== "refreshed") {
-          showToast(t("toasts.externalChangeLoadFailed"));
-        }
-        return;
-      }
-      if (choice === "save-as") {
-        await saveDocument(true);
-        return;
-      }
-      // 保留草稿：审阅窗口已经在上面关掉了，这里不写盘、不改文档。基线也没有前进，
-      // 所以下一次保存仍会被原生守卫拦住并重新弹出审阅，继不静默覆盖磁盘上的新内容。
-    },
-    [saveDocument, showToast, t],
-  );
+  const resolveExternalConflict = useExternalConflictResolution(saveDocument, showToast);
 
   // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
@@ -1179,6 +1148,7 @@ export function useDesktopEditorController({
 
   return {
     workspaceSearch,
+    getOpenedSource,
     decideDiscard,
     replaceDocument,
     dispatchCommand,

@@ -26,6 +26,7 @@ import {
 import { useSidebarChromeStore } from "../stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../stores/sidebar-motion-store";
 import { useSidebarStore } from "../stores/sidebar-store";
+import { useWorkspaceSearchUiStore } from "../stores/workspace-search-ui-store";
 
 /**
  * 收起来源。
@@ -50,7 +51,8 @@ export type SidebarVisibilityIntent =
   | "viewport"
   | "drawer"
   | "reveal"
-  | "file-tree";
+  | "file-tree"
+  | "search-navigation";
 
 /**
  * 这次切换会不会让当前持焦元素消失（→ 必须先安排焦点去向，§9）。
@@ -89,6 +91,10 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
   const sidebar = useSidebarStore.getState();
   if (sidebar.isSidebarVisible === next) {
     return;
+  }
+  // User-driven hiding cancels pending positioning; navigation's own drawer close does not.
+  if (!next && intent !== "search-navigation") {
+    useWorkspaceSearchUiStore.getState().cancelNavigation();
   }
 
   const chrome = useSidebarChromeStore.getState();

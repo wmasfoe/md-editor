@@ -7,8 +7,8 @@ import type {
   WorkspaceSearchResult,
   WorkspaceTextSearch,
 } from "../../app/search/workspace-search-types";
-import { useDocumentSnapshot } from "../../app/document-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
+import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
 
 interface SearchView {
   readonly generation: number | null;
@@ -29,18 +29,34 @@ export function useWorkspaceSearch(active: boolean) {
   const [query, setQueryState] = useState("");
   const [caseSensitive, setCaseSensitiveState] = useState(false);
   const [view, setView] = useState<SearchView>(emptyView);
-  const folder = useFileTreeStore((state) => state.folder);
-  const snapshot = useDocumentSnapshot();
+  const [scopeRevision, setScopeRevision] = useState(0);
+  const lastSession = useRef(useFileTreeStore.getState().workspaceSession);
 
   const invalidateRequest = useCallback(() => {
     requestVersion.current++;
   }, []);
   useEffect(() => {
+    if (!workspaceSearch) return;
+    lastSession.current = useFileTreeStore.getState().workspaceSession;
+    return workspaceSearch.subscribeToScopeChange(() => {
+      invalidateRequest();
+      setView(emptyView);
+      const session = useFileTreeStore.getState().workspaceSession;
+      if (session !== lastSession.current) {
+        lastSession.current = session;
+        useWorkspaceSearchUiStore.getState().invalidateInput();
+        setQueryState("");
+      }
+      setScopeRevision((revision) => revision + 1);
+    });
+  }, [workspaceSearch, invalidateRequest]);
+
+  useEffect(() => {
     const instance = service.current;
     if (!instance) return;
     instance.cancel();
     const version = ++requestVersion.current;
-    if (!active || !folder || !query) {
+    if (!active || !useFileTreeStore.getState().folder || !query) {
       setView(emptyView);
       return;
     }
@@ -48,6 +64,8 @@ export function useWorkspaceSearch(active: boolean) {
     if (renderer.status === "available" && !renderer.ports.isComposing()) {
       renderer.ports.flushPendingEdits?.();
     }
+    // Flushing may itself publish a newer scope; let that notification run the query once.
+    if (requestVersion.current !== version) return;
     setView({ ...emptyView, status: "loading" });
     const run = instance.start({ query, caseSensitive }, (batch) => {
       if (!instance.isCurrent(batch.generation)) return;
@@ -81,19 +99,18 @@ export function useWorkspaceSearch(active: boolean) {
     };
   }, [
     active,
-    folder,
     query,
     caseSensitive,
-    snapshot.documentGeneration,
-    snapshot.contentRevision,
     getRendererPorts,
     workspaceSearch,
     invalidateRequest,
+    scopeRevision,
   ]);
 
   const setQuery = useCallback(
     (value: string) => {
       if (value === query) return;
+      useWorkspaceSearchUiStore.getState().invalidateInput();
       requestVersion.current++;
       service.current?.cancel();
       setView(emptyView);
@@ -104,6 +121,7 @@ export function useWorkspaceSearch(active: boolean) {
   const setCaseSensitive = useCallback(
     (value: boolean) => {
       if (value === caseSensitive) return;
+      useWorkspaceSearchUiStore.getState().invalidateInput();
       requestVersion.current++;
       service.current?.cancel();
       setView(emptyView);

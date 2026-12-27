@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { createDesktopWorkspaceSearch } from "../search/desktop-workspace-search";
 import type { WorkspaceTextSearch } from "../search/workspace-search-types";
@@ -7,6 +7,14 @@ import { useFileTreeStore } from "../stores/file-tree-store";
 import { useSidebarStore } from "../stores/sidebar-store";
 import { useWorkspaceSearchUiStore } from "../stores/workspace-search-ui-store";
 import { setSidebarVisible } from "./sidebar-visibility";
+import { runtime } from "../runtime/editor-runtime";
+
+interface OpenedSearchSource {
+  readonly session: number;
+  readonly generation: number;
+  readonly sourcePath: string;
+  readonly canonicalPath: string;
+}
 
 /** Own the search service for the window, including time spent outside the sidebar. */
 export function useWorkspaceSearchWindow() {
@@ -15,6 +23,28 @@ export function useWorkspaceSearchWindow() {
     const service = createDesktopWorkspaceSearch();
     setWorkspaceSearch(service);
     return () => service.dispose();
+  }, []);
+  const openedSource = useRef<OpenedSearchSource | null>(null);
+  const recordOpenedSource = useCallback(
+    (sourcePath: string, canonicalPath: string, generation: number) => {
+      openedSource.current = {
+        sourcePath,
+        canonicalPath,
+        generation,
+        session: useFileTreeStore.getState().workspaceSession,
+      };
+    },
+    [],
+  );
+  const getOpenedSource = useCallback(() => {
+    const record = openedSource.current;
+    const snapshot = runtime.document.getSnapshot();
+    return record &&
+      record.session === useFileTreeStore.getState().workspaceSession &&
+      record.generation === snapshot.documentGeneration &&
+      record.canonicalPath === snapshot.filePath
+      ? record.sourcePath
+      : null;
   }, []);
   const openWorkspaceSearch = useCallback(() => {
     let seed: string | null = null;
@@ -36,5 +66,5 @@ export function useWorkspaceSearchWindow() {
     setSidebarVisible(true, "shortcut");
     useWorkspaceSearchUiStore.getState().requestSearch(seed);
   }, []);
-  return { workspaceSearch, openWorkspaceSearch };
+  return { workspaceSearch, openWorkspaceSearch, recordOpenedSource, getOpenedSource };
 }

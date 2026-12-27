@@ -7,6 +7,7 @@ import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
   readonly workspaceSearch: WorkspaceTextSearch | null;
+  readonly getOpenedSource: () => string | null;
   readonly decideDiscard: DocumentActionsController["decideDiscard"];
   readonly replaceDocument: DocumentActionsController["replaceDocument"];
   readonly dispatchCommand: (id: string) => Promise<void>;

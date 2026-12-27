@@ -71,6 +71,7 @@ interface UseDocumentActionsControllerOptions {
   readonly enableMarkdownLint?: boolean;
   /** 文档保存后触发工作区目录树定向刷新 */
   readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
+  readonly onOpenedSource?: (sourcePath: string, canonicalPath: string, generation: number) => void;
   /** 弹出未保存防丢二次确认弹窗 */
   readonly requestConfirmation: (confirmation: ConfirmationState) => Promise<ConfirmationChoice>;
   /** 包装长耗时文件操作（显示顶部加载状态等） */
@@ -104,6 +105,7 @@ export function useDocumentActionsController({
   getRendererPorts,
   enableMarkdownLint = true,
   refreshFolderForDocumentPath,
+  onOpenedSource,
   requestConfirmation,
   runFileAction,
   setHasActiveDocument,
@@ -208,7 +210,7 @@ export function useDocumentActionsController({
    * 全量替换当前文档模型（打开新文档时调用）。
    */
   const replaceDocument = useCallback(
-    (document: MarkdownDocumentFile | null) => {
+    (document: MarkdownDocumentFile | null, sourcePath?: string) => {
       if (!document) {
         return;
       }
@@ -235,6 +237,7 @@ export function useDocumentActionsController({
         ...(document.version === undefined ? {} : { version: document.version }),
       });
       const openedGeneration = runtime.document.getSnapshot().documentGeneration;
+      if (sourcePath) onOpenedSource?.(sourcePath, document.filePath, openedGeneration);
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
@@ -252,7 +255,7 @@ export function useDocumentActionsController({
       });
       return replaced;
     },
-    [rememberRecentDocument, setHasActiveDocument, setOpenedAsset, showToast],
+    [onOpenedSource, rememberRecentDocument, setHasActiveDocument, setOpenedAsset, showToast],
   );
 
   /**
@@ -579,7 +582,7 @@ export function useDocumentActionsController({
       await runFileAction("正在打开", async () => {
         try {
           const document = await fileService.openDocumentAtPath(filePath);
-          replaceDocument(document);
+          replaceDocument(document, filePath);
           await refreshFolderForDocumentPath(document.filePath);
         } catch (error) {
           await recentFilesStore.remove(filePath);
@@ -629,7 +632,7 @@ export function useDocumentActionsController({
         : null;
       showOpenedFolder(openedFolder);
       if (firstDocument) {
-        replaceDocument(firstDocument);
+        replaceDocument(firstDocument, firstMarkdownPath ?? undefined);
       } else {
         startBlankDocument();
       }
@@ -655,7 +658,7 @@ export function useDocumentActionsController({
 
       await runFileAction("正在打开", async () => {
         const document = await fileService.openDocumentAtPath(filePath);
-        replaceDocument(document);
+        replaceDocument(document, filePath);
         await refreshFolderForDocumentPath(document.filePath);
       });
     },
