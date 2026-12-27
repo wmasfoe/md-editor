@@ -97,7 +97,11 @@ export function FileTreeNodeView({
   const handleTreeItemKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       // 只有树行自身聚焦时才走树键盘约定；输入框、子行或其它控件各自优先。
-      if (event.target !== event.currentTarget) return;
+      if (
+        event.target !== event.currentTarget ||
+        event.currentTarget.ownerDocument.activeElement !== event.currentTarget
+      )
+        return;
       onRowKeyDown(event, node);
     },
     [node, onRowKeyDown],

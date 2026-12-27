@@ -539,6 +539,67 @@ test("macOS 真机键位：Return 改名 / 不可改名行默认激活；Cmd+↓
   expect(await editorMarkdown(page)).toBe(markdownBefore);
 });
 
+test("树行与新建按钮不接管正文选区或写入历史", async ({ page, browserName }) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  await treeItem(page, LONG_FILE).focus();
+  await page.keyboard.press("Enter");
+  await inlineInput(page).fill("selection-probe.md");
+  const editor = page.locator(".cm-content");
+  await editor.click();
+  await expect(treeItem(page, `${ROOT}/selection-probe.md`)).toBeVisible();
+
+  const readDocument = () =>
+    page.evaluate(() => {
+      const { snapshot, renderer } = window.__MD_EDITOR_E2E__!.getDiagnostics();
+      return {
+        markdown: renderer?.markdown,
+        path: snapshot.filePath,
+        revision: snapshot.contentRevision,
+        dirty: snapshot.isDirty,
+        undo: renderer?.undoDepth,
+      };
+    });
+  const before = await readDocument();
+  // Retain a real, non-empty DOM selection, as opposed to setting a synthetic Range.
+  await page.keyboard.press("Shift+ArrowLeft");
+  await treeItem(page, ALPHA).focus();
+  expect(
+    await editor.evaluate((el) => {
+      const selection = el.ownerDocument.getSelection();
+      return !!selection && !selection.isCollapsed && el.contains(selection.anchorNode);
+    }),
+  ).toBe(true);
+  await page.keyboard.press("Meta+c");
+  await page.keyboard.press("x");
+  await expect(treeItem(page, ALPHA)).toBeFocused();
+  expect(await readDocument()).toEqual(before);
+
+  await editor.click();
+  await page.keyboard.press("ArrowLeft");
+  await newFileButton(page).focus();
+  for (const key of ["x", "Backspace", "Delete"]) await page.keyboard.press(key);
+  await expect(newFileButton(page)).toBeFocused();
+  expect(await readDocument()).toEqual(before);
+
+  await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
+  const tabStop = page.locator('[data-file-tree-item][tabindex="0"]');
+  await expect(tabStop).toBeFocused();
+  await page.keyboard.press("Home");
+  for (const key of ["x", "Backspace", "Delete"]) await page.keyboard.press(key);
+  await expect(treeItem(page, ROOT)).toBeFocused();
+  expect(await readDocument()).toEqual(before);
+
+  await editor.click();
+  await page.keyboard.press("q");
+  const edited = await readDocument();
+  expect(edited.markdown).toContain("q");
+  expect(edited.revision).toBe(before.revision + 1);
+  expect(edited.dirty).toBe(true);
+  expect(edited.undo).toBe((before.undo ?? 0) + 1);
+  expect(await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo())).toBe(true);
+  expect(await editorMarkdown(page)).toBe(before.markdown);
+});
+
 test("＋ 焦点往返、IME 候选不创建、Esc 只取消并回＋（220px 长根名 / 深层末行 / 折叠根）", async ({
   page,
 }) => {

@@ -33,6 +33,7 @@ import type { FileTreeDropRejection } from "./file-tree-drag";
 import {
   collectVisibleFileTreeRows,
   findFileTreeNode,
+  isUnmodifiedEditingDefault,
   resolveFileTreeNavigation,
   resolveFileTreeRowKey,
   resolveFocusCandidatesAfterRemoval,
@@ -392,7 +393,10 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
         platform: getOperatingSystem(),
         isRenamable: node.path !== folder.rootPath,
       });
-      if (!resolution) return;
+      if (!resolution) {
+        if (isUnmodifiedEditingDefault(event.nativeEvent)) event.preventDefault();
+        return;
+      }
 
       if (resolution.preventDefault) {
         event.preventDefault();
@@ -456,8 +460,20 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
 
   const handleNewFileKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (event.key !== "Escape" || isComposingKeyboardEvent(event.nativeEvent)) return;
-      if (editingRef.current || contextMenuOpenRef.current) return;
+      if (
+        event.defaultPrevented ||
+        event.target !== event.currentTarget ||
+        event.currentTarget.ownerDocument.activeElement !== event.currentTarget ||
+        isComposingKeyboardEvent(event.nativeEvent) ||
+        editingRef.current ||
+        contextMenuOpenRef.current
+      )
+        return;
+      // Space retains the button's native activation; other editing defaults have no button action.
+      if (event.key !== " " && isUnmodifiedEditingDefault(event.nativeEvent)) {
+        event.preventDefault();
+      }
+      if (event.key !== "Escape") return;
       if (isNarrowDrawer()) return;
       event.preventDefault();
       event.stopPropagation();

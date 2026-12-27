@@ -6,7 +6,24 @@
  * 焦点失效后的回退候选。DOM 焦点与滚动由 `useFileTreeFocus` 负责。
  */
 import { dirname, isSameOrChildPath, type MarkdownFileTreeNode } from "@md-editor/file-system";
-import type { OperatingSystem } from "../../lib/keyboard";
+import { isComposingKeyboardEvent, type OperatingSystem } from "../../lib/keyboard";
+
+/** WebKit can apply editing defaults to a retained editor selection behind a focused control. */
+export function isUnmodifiedEditingDefault(event: KeyboardEvent): boolean {
+  if (
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.getModifierState("AltGraph") ||
+    isComposingKeyboardEvent(event)
+  ) {
+    return false;
+  }
+  return (
+    /^.$/u.test(event.key) ||
+    (!event.shiftKey && (event.key === "Backspace" || event.key === "Delete"))
+  );
+}
 
 export interface VisibleFileTreeRow {
   readonly node: MarkdownFileTreeNode;
