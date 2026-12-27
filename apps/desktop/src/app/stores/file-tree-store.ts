@@ -17,6 +17,7 @@ import {
   advanceWorkspaceSession,
   getWorkspaceSession,
   windowOperations,
+  type WorkspaceFolderRefreshProof,
 } from "../runtime/workspace-operations";
 import { recentFilesStore } from "../controller/recent-files-store";
 import { useConfirmationStore } from "./confirmation-store";
@@ -51,6 +52,7 @@ export interface FileTreeStore {
   refreshFolderForDocumentPath: (
     fileService: RuntimeFileService,
     documentPath: string,
+    proof?: WorkspaceFolderRefreshProof,
   ) => Promise<void>;
   refreshOpenedFolder: (fileService: RuntimeFileService, documentPath?: string) => Promise<void>;
   showOpenedFolder: (
@@ -153,8 +155,9 @@ function assertDocumentMutationApplied(status: string, operation: string): void 
 
 export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   folder: null,
-  refreshFolderForDocumentPath: async (fileService, documentPath) => {
+  refreshFolderForDocumentPath: async (fileService, documentPath, proof) => {
     const session = getWorkspaceSession();
+    if (proof && proof.expectedSession !== session) return;
     const folder = get().folder;
     const nextRootPath =
       folder && isSameOrChildPath(documentPath, folder.rootPath)
@@ -162,19 +165,29 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         : dirname(documentPath);
 
     const nextFolder = await fileService.refreshFolder(nextRootPath);
-    if (getWorkspaceSession() !== session) return;
+    if (
+      getWorkspaceSession() !== session ||
+      (proof && !isSamePath(nextFolder.rootPath, nextRootPath))
+    )
+      return;
+    let publishedSession = session;
     if (folder && isSamePath(nextFolder.rootPath, folder.rootPath)) set({ folder: nextFolder });
     else {
       const release = windowOperations.tryAcquireNavigationCommit(session);
       if (!release) return;
       try {
-        advanceWorkspaceSession();
+        publishedSession = advanceWorkspaceSession();
         publishLinkWorkspaceSession(false);
         set({ folder: nextFolder });
       } finally {
         release();
       }
     }
+    proof?.onPublished({
+      previousSession: session,
+      session: publishedSession,
+      rootPath: nextFolder.rootPath,
+    });
     useSidebarStore.getState().setSidebarMode("files");
     void watchFolder(nextFolder.rootPath);
   },

@@ -34,8 +34,13 @@ import type {
 import { t } from "@md-editor/i18n";
 import type { OpenedAsset } from "../../types";
 import { findFirstMarkdownPath } from "../files/file-tree-mutations";
-import { runtime } from "../runtime/editor-runtime";
-import { getWorkspaceSession, windowOperations } from "../runtime/workspace-operations";
+import { documentEditLock, runtime } from "../runtime/editor-runtime";
+import {
+  getWorkspaceSession,
+  windowOperations,
+  type WorkspaceFolderPublication,
+  type WorkspaceFolderRefreshProof,
+} from "../runtime/workspace-operations";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
 import {
@@ -60,6 +65,13 @@ import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { checkPendingDraft, recordDocumentHistory, sessionStore } from "./session-controller";
 import { checkDocumentLinksAndLint } from "./export-controller";
 import { useDocumentUiStore } from "../stores/document-ui-store";
+import {
+  isImageFirstSaveCurrent,
+  ownImageFirstSavePath,
+  type ImageFirstSaveRequest,
+  type ImageFirstSaveResult,
+  type SaveForImageInsertion,
+} from "./image-first-save";
 
 /**
  * 文档动作控制器入参配置。
@@ -71,7 +83,10 @@ interface UseDocumentActionsControllerOptions {
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
   readonly enableMarkdownLint?: boolean;
   /** 文档保存后触发工作区目录树定向刷新 */
-  readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
+  readonly refreshFolderForDocumentPath: (
+    documentPath: string,
+    proof?: WorkspaceFolderRefreshProof,
+  ) => Promise<void>;
   /** 弹出未保存防丢二次确认弹窗 */
   readonly requestConfirmation: (confirmation: ConfirmationState) => Promise<ConfirmationChoice>;
   /** 包装长耗时文件操作（显示顶部加载状态等） */
@@ -340,14 +355,40 @@ export function useDocumentActionsController({
    * @param forceDialog 是否强制弹出“另存为”对话框（默认为 false）
    * @returns 是否成功完成保存且文档处于干净状态（clean/verified）
    */
-  const saveDocument = useCallback(
-    async (forceDialog = false): Promise<boolean> => {
+  const runSave = useCallback(
+    async (
+      forceDialog: boolean,
+      imageSave?: {
+        readonly request: ImageFirstSaveRequest;
+        result: ImageFirstSaveResult;
+      },
+    ): Promise<boolean> => {
       let savedCurrentDocument = false;
       await runFileAction(
         forceDialog ? "正在另存为" : "正在保存",
         async () => {
+          const imageRequest = imageSave?.request;
+          const initial = runtime.document.getSnapshot();
+          const initialRenderer = imageRequest ? getRendererPorts() : null;
+          if (
+            imageSave &&
+            imageRequest &&
+            (initial.filePath !== null ||
+              initial.documentGeneration !== imageRequest.documentGeneration ||
+              initial.contentRevision !== imageRequest.contentRevision ||
+              initial.stateRevision !== imageRequest.stateRevision ||
+              initialRenderer?.status !== "available" ||
+              initialRenderer.ports.clientId !== imageRequest.clientId ||
+              documentEditLock.getVersion() !== imageRequest.lockVersion ||
+              runtime.document.getEditSignal?.() !== imageRequest.editSignal ||
+              imageRequest.editSignal?.aborted ||
+              getWorkspaceSession() !== imageRequest.workspaceSession)
+          ) {
+            imageSave.result = { status: "stale" };
+            return;
+          }
           const destination = desktopSaveDestination(
-            runtime.document.getSnapshot().filePath,
+            initial.filePath,
             forceDialog,
             expectedVersionFor,
           );
@@ -433,8 +474,54 @@ export function useDocumentActionsController({
                 savedPath: authoritativePath,
               })
             ) {
-              await refreshFolderForDocumentPath(authoritativePath);
+              if (!imageSave || !imageRequest) {
+                await refreshFolderForDocumentPath(authoritativePath);
+                return;
+              }
+
+              const path = ownImageFirstSavePath(imageRequest, execution, latest);
+              const editSignal = path ? runtime.document.getEditSignal?.() : undefined;
+              let publication: WorkspaceFolderPublication | undefined;
+              // Only the refresh invoked here can hand off its published session.
+              await refreshFolderForDocumentPath(authoritativePath, {
+                expectedSession: imageRequest.workspaceSession,
+                onPublished: (receipt) => {
+                  publication = receipt;
+                },
+              });
+              const renderer = getRendererPorts();
+              if (
+                path &&
+                publication &&
+                getWorkspaceSession() === publication.session &&
+                initialRenderer?.status === "available" &&
+                renderer.status === "available" &&
+                renderer.ports === initialRenderer.ports &&
+                documentEditLock.getVersion() === imageRequest.lockVersion &&
+                editSignal &&
+                !editSignal.aborted &&
+                runtime.document.getEditSignal?.() === editSignal &&
+                isImageFirstSaveCurrent(
+                  imageRequest,
+                  runtime.document.getSnapshot(),
+                  checkpoint.id,
+                  checkpoint.sequence,
+                  path,
+                )
+              ) {
+                imageSave.result = {
+                  status: "saved",
+                  checkpointId: checkpoint.id,
+                  sequence: checkpoint.sequence,
+                  path,
+                  editSignal,
+                  publication,
+                };
+              }
             }
+          }
+          if (imageSave && imageSave.result.status !== "saved" && outcome.status === "succeeded") {
+            imageSave.result = { status: "stale" };
           }
         },
         { feedback: "quiet" },
@@ -452,6 +539,15 @@ export function useDocumentActionsController({
       runFileAction,
       showToast,
     ],
+  );
+  const saveDocument = useCallback((forceDialog = false) => runSave(forceDialog), [runSave]);
+  const saveForImageInsertion = useCallback<SaveForImageInsertion>(
+    async (request) => {
+      const proof = { request, result: { status: "did-not-save" } as ImageFirstSaveResult };
+      await runSave(false, proof);
+      return proof.result;
+    },
+    [runSave],
   );
 
   /**
@@ -662,6 +758,7 @@ export function useDocumentActionsController({
     switchMode,
     replaceDocument,
     saveDocument,
+    saveForImageInsertion,
     ensureDiscardAllowed,
     createNewDocument,
     openDocument,

@@ -71,6 +71,7 @@ import { dispatchDiagramCommand } from "./diagram-commands";
 import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 import { LOCK_DOCUMENT, UNLOCK_DOCUMENT } from "../runtime/document-lock-commands";
 import { useDocumentEditLock, withDocumentLockCommands } from "./use-document-edit-lock";
+import type { WorkspaceFolderRefreshProof } from "../runtime/workspace-operations";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
@@ -122,7 +123,8 @@ export function useDesktopEditorController({
   );
   const showOpenedFolder = useFileTreeStore((state) => state.showOpenedFolder);
   const refreshFolderForDocumentPath = useCallback(
-    (documentPath: string) => refreshFolderForDocumentPathWithService(fileService, documentPath),
+    (documentPath: string, proof?: WorkspaceFolderRefreshProof) =>
+      refreshFolderForDocumentPathWithService(fileService, documentPath, proof),
     [fileService, refreshFolderForDocumentPathWithService],
   );
   const docActions = useDocumentActionsController({
@@ -148,6 +150,7 @@ export function useDesktopEditorController({
     openRecentFile,
     replaceDocument,
     saveDocument,
+    saveForImageInsertion,
     switchMode: switchDocumentMode,
   } = docActions;
 
@@ -1165,7 +1168,7 @@ export function useDesktopEditorController({
 
   return {
     dispatchCommand,
-    saveForImageInsertion: saveDocument,
+    saveForImageInsertion,
     getCommandContext,
     openDocumentFromTree,
     openDocumentAtSourceLine,

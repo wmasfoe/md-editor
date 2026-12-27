@@ -224,7 +224,7 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
         {
           editor,
           isEditorCurrent: () => ports === editor,
-          ensureDocumentSaved: async () => false,
+          ensureDocumentSaved: async () => ({ status: "did-not-save" }),
           checkDirectoryExists: async () => true,
           prepareImageInsertion: editor.prepareImageInsertion,
           runFileAction: async (_label, action) => {

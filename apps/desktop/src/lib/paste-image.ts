@@ -8,12 +8,16 @@ import type { ConfirmationChoice, ConfirmationState } from "@md-editor/app-ui";
 import { t } from "@md-editor/i18n";
 import { documentEditLock, runtime } from "../app/runtime/editor-runtime";
 import { getWorkspaceSession } from "../app/runtime/workspace-operations";
+import {
+  isImageFirstSaveCurrent,
+  type SaveForImageInsertion,
+} from "../app/controller/image-first-save";
 import type { PastedImageInput } from "../types";
 
 const imageStorageProvider = createLocalAssetsImageStorageProvider();
 
 export interface PasteImageRuntime {
-  readonly ensureDocumentSaved: () => Promise<boolean>;
+  readonly ensureDocumentSaved: SaveForImageInsertion;
   readonly runFileAction: (label: string, action: () => Promise<void> | void) => Promise<void>;
   readonly prepareImageInsertion: CodeMirrorEditorPorts["prepareImageInsertion"];
   readonly editor?: Pick<CodeMirrorEditorPorts, "clientId" | "isComposing" | "settlePendingEdits">;
@@ -71,7 +75,7 @@ export async function pasteImageInput(
   let editSignal = runtime.document.getEditSignal?.();
   let filePath = original.filePath;
   let contentRevision = original.contentRevision;
-  const workspaceSession = getWorkspaceSession();
+  let workspaceSession = getWorkspaceSession();
   const lockVersion = documentEditLock.getVersion();
   function sameDocument() {
     const snapshot = runtime.document.getSnapshot();
@@ -129,18 +133,40 @@ export async function pasteImageInput(
     assertCurrent();
 
     if (!filePath) {
-      // Permit only the requested first save to assign a path to the original draft.
-      if (!(await runtimeActions.ensureDocumentSaved())) return;
-      const saved = runtime.document.getSnapshot();
+      const request = {
+        documentGeneration: original.documentGeneration,
+        contentRevision,
+        stateRevision: runtime.document.getSnapshot().stateRevision,
+        clientId: editor?.clientId,
+        editSignal,
+        lockVersion,
+        workspaceSession,
+      };
+      const saved = await runtimeActions.ensureDocumentSaved(request);
+      if (saved.status === "did-not-save") return;
       if (
+        saved.status !== "saved" ||
         documentEditLock.getVersion() !== lockVersion ||
-        saved.documentGeneration !== original.documentGeneration ||
-        saved.contentRevision !== contentRevision
+        runtimeActions.isEditorCurrent?.() === false ||
+        saved.publication.previousSession !== workspaceSession ||
+        saved.publication.session !== getWorkspaceSession() ||
+        saved.editSignal.aborted ||
+        saved.editSignal !== runtime.document.getEditSignal?.() ||
+        !isImageFirstSaveCurrent(
+          request,
+          runtime.document.getSnapshot(),
+          saved.checkpointId,
+          saved.sequence,
+          saved.path,
+        )
       )
         throw new Error("文档已变化或编辑器暂不可用，请重新插入图片。");
-      filePath = saved.filePath;
-      editSignal = runtime.document.getEditSignal?.();
-      assertCurrent();
+      // The old unnamed signal is retired when the proven first save assigns its path.
+      ({
+        path: filePath,
+        editSignal,
+        publication: { session: workspaceSession },
+      } = saved);
     }
 
     if (!filePath) {

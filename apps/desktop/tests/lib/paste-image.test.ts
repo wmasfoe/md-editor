@@ -31,7 +31,7 @@ function setupActions() {
     settled: inserted.promise,
   }));
   const actions: PasteImageRuntime = {
-    ensureDocumentSaved: async () => true,
+    ensureDocumentSaved: async () => ({ status: "did-not-save" }),
     runFileAction: async (_label, action) => {
       await action();
     },
