@@ -18,7 +18,7 @@
  * 绝对路径既长又会把重点挤掉。行号缺失时显示 `—`，不伪造一个位置。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
   DialogBackdrop,
@@ -66,6 +66,12 @@ export function LinkUpdateDialog() {
   const firstRowRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLInputElement>());
   const removeEntry = useRef<HTMLButtonElement>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const removalFocus = useRef<{
+    index: number;
+    rejected: readonly string[];
+    previous: Element | null;
+  } | null>(null);
   const removalCommit = useRef<ReturnType<typeof captureRetryRemoval> | null>(null);
   const [removing, setRemoving] = useState(false);
   const [removeSelected, setRemoveSelected] = useState(new Map<string, LinkUpdateEdit>());
@@ -83,6 +89,21 @@ export function LinkUpdateDialog() {
 
   const edits = plan?.edits ?? [];
   const groups = useMemo(() => (plan ? groupEditsByDocument(plan) : []), [plan]);
+
+  useLayoutEffect(() => {
+    const handoff = removalFocus.current;
+    removalFocus.current = null;
+    removeInProgress.current = false;
+    if (!handoff || !dialogOpen || !removing) return;
+    const active = document.activeElement;
+    if (active !== document.body && active !== handoff.previous && active !== removeButton.current)
+      return;
+    const rows = plan?.edits ?? [];
+    const adjacent = rows[Math.min(Math.max(0, handoff.index), rows.length - 1)];
+    const problem = handoff.rejected.find((key) => rowRefs.current.has(key));
+    const key = problem ?? (adjacent && linkUpdateEditKey(adjacent));
+    if (key) rowRefs.current.get(key)?.focus();
+  }, [plan, removeSelected, dialogOpen, removing]);
 
   // 关窗（或队列被清空）后重置：下一次打开清单是一次全新的确认，默认全勾。
   useEffect(() => {
@@ -152,6 +173,7 @@ export function LinkUpdateDialog() {
   function remove() {
     if (!removeSelected.size || removeInProgress.current || !removalCommit.current) return;
     removeInProgress.current = true;
+    const previous = document.activeElement;
     try {
       const firstIndex = edits.findIndex((edit) => removeSelected.has(linkUpdateEditKey(edit)));
       const result = removalCommit.current(removeSelected);
@@ -170,24 +192,18 @@ export function LinkUpdateDialog() {
         useToastStore.getState().showToast(removed);
         dismissDialog();
         requestAnimationFrame(() => {
-          if (document.activeElement !== document.body) return;
+          if (document.activeElement !== document.body || useLinkUpdateStore.getState().dialogOpen)
+            return;
           (
             document.querySelector<HTMLElement>("[data-link-retry-trigger]") ??
             document.querySelector<HTMLElement>(".cm-content")
           )?.focus();
         });
       } else {
-        requestAnimationFrame(() => {
-          const adjacent = remaining[Math.min(Math.max(0, firstIndex), remaining.length - 1)];
-          const problem = result.rejected.find((key) => rowRefs.current.has(key));
-          const key = problem ?? (adjacent && linkUpdateEditKey(adjacent));
-          if (key) rowRefs.current.get(key)?.focus();
-        });
+        removalFocus.current = { index: firstIndex, rejected: result.rejected, previous };
       }
     } finally {
-      requestAnimationFrame(() => {
-        removeInProgress.current = false;
-      });
+      if (!removalFocus.current) removeInProgress.current = false;
     }
   }
 
@@ -314,7 +330,14 @@ export function LinkUpdateDialog() {
               {feedback}
             </p>
           ) : null}
-          <footer className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <footer
+            className="mt-4 flex flex-wrap items-center justify-between gap-3"
+            onPointerDownCapture={(event) => {
+              // WebKit can clear the row focus on the second press, even after
+              // React has disabled this button. Click and keyboard activation still work.
+              if (removing && event.target === removeButton.current) event.preventDefault();
+            }}
+          >
             {reviewing && !removing ? (
               <button
                 type="button"
@@ -345,9 +368,13 @@ export function LinkUpdateDialog() {
               </button>
               <button
                 type="button"
+                ref={removeButton}
                 data-link-update-apply={removing ? undefined : ""}
                 className={primaryDialogButtonClassName}
-                onClick={removing ? remove : () => void apply()}
+                onClick={(event) => {
+                  if (!removing) void apply();
+                  else if (event.detail < 2) remove();
+                }}
                 disabled={applying || (removing ? removeSelected.size === 0 : selected.size === 0)}
               >
                 {removing

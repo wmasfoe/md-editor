@@ -223,6 +223,38 @@ async function settle(): Promise<void> {
   });
 }
 
+it("keeps the control the user focuses during the removal commit, with no writes", async () => {
+  await act(async () => {
+    useLinkUpdateStore.setState({ lockedPlan: plan(), reviewingLocked: true, dialogOpen: true });
+    root.render(<LinkUpdateDialog />);
+  });
+  const entry = [...panel().querySelectorAll("button")].find(
+    (element) => element.textContent === t("linksRepair.removalEntry"),
+  )!;
+  act(() => entry.click());
+  const [first] = checkboxes();
+  const initialRows = checkboxes().length;
+  act(() => first!.click());
+  const cancel = button("data-link-update-cancel");
+  const remove = [...panel().querySelectorAll("button")].find(
+    (element) => element.textContent === t("linksRepair.removeSelected", { count: 1 }),
+  )!;
+  const unsubscribe = useLinkUpdateStore.subscribe((next, previous) => {
+    if (next.lockedPlan !== previous.lockedPlan) cancel.focus();
+  });
+  try {
+    act(() => {
+      remove.focus();
+      remove.click();
+    });
+    expect(document.activeElement).toBe(cancel);
+    expect(checkboxes()).toHaveLength(initialRows - 1);
+    expect(workspace.writes).toHaveLength(0);
+  } finally {
+    unsubscribe();
+  }
+});
+
 describe("LinkUpdateDialog 清单", () => {
   it("C1 按文档分组展示工作区相对路径、行号与 原地址 → 新地址，且默认全勾", async () => {
     const built = plan();

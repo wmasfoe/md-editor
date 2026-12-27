@@ -554,6 +554,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       "data-panel-motion",
       "idle",
     );
+    if (testInfo.repeatEachIndex > 0) await page.setViewportSize({ width: 1280, height: 720 });
     const more = page.getByRole("button", { name: "更多操作" });
     await more.click();
     await page.getByRole("menuitem", { name: "查看待重试的链接修复" }).click();
@@ -566,6 +567,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(checks).toHaveCount(2);
     await checks.first().click();
     await expect(checks.first()).not.toBeChecked();
+    expect(await dialog.evaluate((panel) => panel.scrollWidth - panel.clientWidth)).toBe(0);
     await entry.click();
     await expect(checks.first()).toBeFocused();
     await expect(dialog.locator("input:checked")).toHaveCount(0);
@@ -585,7 +587,9 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(checks).toHaveCount(1);
     await expect(checks.first()).toBeFocused();
     await expect(checks.first()).not.toBeChecked();
+    await page.screenshot({ path: testInfo.outputPath(`retry-removal-focus-${colorScheme}.png`) });
     await page.keyboard.press("Space");
+    await expect(checks.first()).toBeChecked();
     await remove.click();
     await expect(dialog).toHaveCount(0);
     await expect(more).toBeFocused();
