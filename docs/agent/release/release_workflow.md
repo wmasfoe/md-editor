@@ -7,7 +7,7 @@
 - **PR**：由 `.github/workflows/build-desktop.yml`、`build-site.yml`、`release-utools.yml` 与按路径触发的 `release-local-ai-runtime.yml` 执行各自范围的 lint、typecheck、test、构建或版本一致性校验；uTools workflow 会保留短期发布目录产物；runtime workflow 仅在涉及 runtime 构建/发布脚本或签名配置时运行 Linux x64/arm64 + Windows x64 build-only 验证（macOS runtime 构建不进 PR 触发，避免挤占 macOS 槽位）。
 - **Desktop 发版（`v*` tag）**：
   - 由 `.github/workflows/release-desktop.yml` 先校验版本、tag 和 updater signing secret，再执行校验与 release-only 构建；
-  - macOS 构建 DMG 及 signed updater artifact，Linux 构建 AppImage 与 DEB，Windows 构建 NSIS EXE；
+  - macOS 构建 DMG 及签名更新包，Linux x86_64 与 aarch64 构建 AppImage 与 DEB，Windows x64 与 ARM64 各构建 NSIS EXE；
   - 校验通过后创建或更新 GitHub Release；
   - stable 版本继续把产物同步到公开 `wmasfoe/homebrew-tap` Release，并同步 tap cask、安装脚本和应用内更新 manifest；
   - desktop 发布成功后，workflow 会通过 `pnpm release:site` 自动触发官网 changelog 发布。
@@ -115,11 +115,14 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
   tap 清单使用 tap 的 GitHub Release 资产链接。SDK 模式的下载域清单生成见 [桌面下载中心 SDK](./desktop_downloads_sdk.md)。
 - 平台键遵循 tauri-plugin-updater 的查找顺序（先 `{os}-{arch}-{installer}`，再 `{os}-{arch}`）：
   - macOS：`darwin-aarch64`（+`-app`），产物 `*.app.tar.gz`；Intel 产物名需带 `x64`/`x86_64` 才会进 `darwin-x86_64`；
-  - Windows：`windows-x86_64`（+`-nsis`），产物按 `.nsis.zip` → `*.zip` → `*-x64-setup.exe` 优先级解析；
+  - Windows x64 的 `windows-x86_64` 与 `windows-x86_64-nsis` 指向同一份 x64 更新包，保留同版本历史 x64 ZIP 优先级（`.nsis.zip`、`.zip`、NSIS EXE）；
+  - Windows ARM64 的 `windows-aarch64` 与 `windows-aarch64-nsis` 只使用 `Inkpoint_<version>_arm64-setup.exe` 及其同名 `.sig`。下载平台为 `windows-arm64`，Windows x64 与 ARM64 确切文件名分别进入对应的版本清单和安装脚本；
   - Linux：`linux-{x86_64,aarch64}`（+`-appimage`）指向 AppImage，`linux-{x86_64,aarch64}-deb` 指向 deb。
     **deb 键必须存在**：否则 deb 安装的应用会落到裸键拿到 AppImage 字节，`dpkg -i` 失败。
 - 只有「产物 + 同名 `.sig`」齐全的平台才写入清单。Linux job 的 artifact 上传必须包含 `*.AppImage.sig` / `*.deb.sig`，
   发布时同时保留内联签名和版本化的签名文件。直写和 SDK 的切换与预检见 [桌面下载中心 SDK](./desktop_downloads_sdk.md)。
+- 新发版的 SDK、legacy 与 tap 清单生成步骤通过 `REQUIRED_UPDATER_PLATFORMS` 加入两条 Windows ARM64 键。legacy 在首次远端发布写入前，从仓库根目录运行 `write-r2-updater-manifest.mjs` 完成检查。生成器用当前 checkout 的 Tauri updater 公钥分别验证两个 Windows 更新包的同名签名。legacy R2 上传版本化安装包及其签名，tap 备用 manifest 引用 tap Release 的同名安装包。历史仅 x64 的发版依照原版资产和原 tag 的脚本恢复。
+- PowerShell 安装脚本通过 Windows 的 `IsWow64Process2` 识别系统的原生架构，即使脚本运行在 x64 或 x86 模拟进程中。系统未提供该 API、架构不受支持，或旧版本没有 ARM64 安装包时，脚本会在下载前报告原因。
 - 每次稳定版发布后，分别读取两个下载域的 `/inkpoint/desktop/updater.json`，确认都指向本次稳定版，且平台键、签名和对应的版本化包一致。
   包 URL 可以使用各自的域名，需核对实际指向的产物，并单独验证 tap 备用清单及其 GitHub Release 资产可用。
 - 事故记录（2026-10-17）：旧查找只匹配 `*x64*.nsis.zip|*.zip` → Windows 自 0.12.x 起收不到应用内更新；

@@ -90,8 +90,10 @@ describe("translations dictionary completeness", () => {
 });
 
 describe("buildDownloadCatalog with i18n", () => {
+  const windows = { arm64: { version: "0.1.0", fileName: "Inkpoint_0.1.0_arm64-setup.exe" } };
+
   it("provides localized labels for Chinese", () => {
-    const catalogZh = buildDownloadCatalog("0.1.0", "zh");
+    const catalogZh = buildDownloadCatalog("0.1.0", "zh", undefined, windows);
     expect(catalogZh.macos.primary.label).toBe("下载 macOS");
     expect(catalogZh.linux.primary.label).toBe("下载 Linux");
     expect(catalogZh.windows.primary.label).toBe("下载 Windows");
@@ -99,7 +101,7 @@ describe("buildDownloadCatalog with i18n", () => {
   });
 
   it("provides localized labels for Traditional Chinese", () => {
-    const catalogZhHant = buildDownloadCatalog("0.1.0", "zh-Hant");
+    const catalogZhHant = buildDownloadCatalog("0.1.0", "zh-Hant", undefined, windows);
     expect(catalogZhHant.macos.primary.label).toBe("下載 macOS");
     expect(catalogZhHant.linux.primary.label).toBe("下載 Linux");
     expect(catalogZhHant.windows.primary.label).toBe("下載 Windows");
@@ -107,7 +109,7 @@ describe("buildDownloadCatalog with i18n", () => {
   });
 
   it("provides localized labels for Japanese", () => {
-    const catalogJa = buildDownloadCatalog("0.1.0", "ja");
+    const catalogJa = buildDownloadCatalog("0.1.0", "ja", undefined, windows);
     expect(catalogJa.macos.primary.label).toBe("macOS 版をダウンロード");
     expect(catalogJa.linux.primary.label).toBe("Linux 版をダウンロード");
     expect(catalogJa.windows.primary.label).toBe("Windows 版をダウンロード");
@@ -115,7 +117,7 @@ describe("buildDownloadCatalog with i18n", () => {
   });
 
   it("provides localized labels for English", () => {
-    const catalogEn = buildDownloadCatalog("0.1.0", "en");
+    const catalogEn = buildDownloadCatalog("0.1.0", "en", undefined, windows);
     expect(catalogEn.macos.primary.label).toBe("Download for macOS");
     expect(catalogEn.linux.primary.label).toBe("Download for Linux");
     expect(catalogEn.windows.primary.label).toBe("Download for Windows");

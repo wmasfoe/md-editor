@@ -12,7 +12,7 @@ import type {
   ReleasesManifest,
 } from "../types.ts";
 import { fetchAllGitHubReleases } from "../distribution/github-releases.ts";
-import { isArm64AssetName } from "../distribution/platform-assets.ts";
+import { isArm64AssetName, selectWindowsSetup } from "../distribution/platform-assets.ts";
 import { compareSemver } from "./semver.ts";
 import { formatBytes } from "../shared/format-bytes.ts";
 import { PUBLISHED_ANDROID_VERSION } from "../router/config.ts";
@@ -81,7 +81,7 @@ export async function buildReleasesManifest(
             platformLabel = "macOS (Apple Silicon) · DMG";
           }
         } else if (lower.endsWith(".exe")) {
-          if (lower.includes("arm64")) {
+          if (isArm64AssetName(lower)) {
             platform = "windows-arm64";
             platformLabel = "Windows (ARM64) · Setup";
           } else {
@@ -225,6 +225,23 @@ export async function buildReleasesManifest(
                 isR2Cached: true,
               });
             }
+            const winArm64 = selectWindowsSetup(vData.desktop, "arm64");
+            if (
+              winArm64 &&
+              (await env.RELEASE_BUCKET.head(
+                `${app}/desktop/${winArm64.version}/${winArm64.fileName}`,
+              ).catch(() => null))
+            ) {
+              list.push({
+                platform: "windows-arm64",
+                platformLabel: "Windows (ARM64) · Setup",
+                fileName: winArm64.fileName,
+                downloadUrl: `${baseUrl}/${app}/desktop/${encodeURIComponent(winArm64.version)}/${encodeURIComponent(winArm64.fileName)}`,
+                sizeBytes: winArm64.sizeBytes || 0,
+                formattedSize: formatBytes(winArm64.sizeBytes || 0),
+                isR2Cached: true,
+              });
+            }
             if (dAssets.linux_appimage) {
               list.push({
                 platform: "linux-appimage",
@@ -311,6 +328,15 @@ export async function buildReleasesManifest(
       r.tagName === `v${desktopVersion}` ||
       r.tagName === `desktop-v${desktopVersion}`,
   );
+
+  const windowsArm64 = desktopAssets.find((asset) => asset.platform === "windows-arm64");
+  if (
+    existingDesktop?.category === "desktop" &&
+    windowsArm64 &&
+    !existingDesktop.assets.some((asset) => asset.fileName === windowsArm64.fileName)
+  ) {
+    existingDesktop.assets.push(windowsArm64);
+  }
 
   if (!existingDesktop) {
     releases.unshift({

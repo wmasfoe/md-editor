@@ -12,6 +12,7 @@ import {
   readJson,
   tauriConfigPath,
 } from "./version-files.mjs";
+import { readRequiredUpdaterPlatforms } from "./write-r2-updater-manifest.mjs";
 
 const targets = {
   production: {
@@ -178,6 +179,7 @@ export async function publishDesktopDownloads({
     notes,
     publicKey,
     target,
+    requiredUpdaterPlatforms: readRequiredUpdaterPlatforms(env.REQUIRED_UPDATER_PLATFORMS),
   });
   await preflightDesktopDownloads({
     target,

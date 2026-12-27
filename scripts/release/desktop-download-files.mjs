@@ -5,11 +5,12 @@ import { sha256File } from "@jiaqili/downloads";
 import { createTauriManifest } from "@jiaqili/downloads/tauri";
 import { readZsyncFilename } from "./appimage-catalog.mjs";
 import { parseMinisignPublicKey, verifyMinisignFile } from "./local-ai-runtime-contract.mjs";
+import { windowsInstallerArch, windowsInstallerName } from "./windows-desktop-artifacts.mjs";
 import { generateInstallScript } from "./write-install-script.mjs";
 import { generateWindowsInstallScript } from "./write-install-script-windows.mjs";
 import { findMissingPlatforms, resolveUpdaterArtifacts } from "./write-r2-updater-manifest.mjs";
 
-const requiredPlatforms = [
+const baseRequiredPlatforms = [
   "darwin-aarch64",
   "darwin-aarch64-app",
   "windows-x86_64",
@@ -54,6 +55,9 @@ async function collectBundles(artifactsDir, version) {
       if (/^\d/u.test(versionOrArch ?? "") && versionOrArch !== version) {
         throw new Error(`Artifact version does not match ${version}: ${name}`);
       }
+    }
+    if (payloadName.endsWith(".exe") && !windowsInstallerArch(payloadName)) {
+      throw new Error(`Unexpected Windows installer filename: ${payloadName}`);
     }
     if (bundles.has(name)) throw new Error(`Duplicate artifact filename: ${name}`);
     const file = path.join(entry.parentPath, name);
@@ -123,17 +127,22 @@ export async function prepareDesktopFiles({
   notes,
   publicKey,
   target,
+  requiredUpdaterPlatforms = [],
 }) {
   if (!notes.trim()) throw new Error("Release notes are required");
   const bundles = await collectBundles(artifactsDir, version);
-  const resolved = resolveUpdaterArtifacts(artifactsDir);
-  const missing = findMissingPlatforms(resolved, requiredPlatforms);
+  const resolved = resolveUpdaterArtifacts(artifactsDir, version);
+  const winArm64Name = windowsInstallerName(version, "arm64");
+  const winArm64 = bundles.has(winArm64Name) ? winArm64Name : undefined;
+  const required = new Set([...baseRequiredPlatforms, ...requiredUpdaterPlatforms]);
+  if (winArm64) required.add("windows-aarch64");
+  const missing = findMissingPlatforms(resolved, [...required]);
   if (missing.length)
     throw new Error(`Missing updater artifacts or signatures: ${missing.join(", ")}`);
 
   const dmg = requireBundle(bundles, /_(?:aarch64|arm64|universal)\.dmg$/u, "Apple Silicon DMG");
-  const winX64 = requireBundle(bundles, /_x64-setup\.exe$/u, "Windows x64 installer");
-  const winArm64 = [...bundles.keys()].find((name) => /_(?:arm64|aarch64)-setup\.exe$/u.test(name));
+  const winX64 = windowsInstallerName(version, "x64");
+  if (!bundles.has(winX64)) throw new Error("Missing Windows x64 installer desktop artifact");
   const appImageFor = (key) => resolved.find((artifact) => artifact.keys.includes(key)).name;
 
   await validateCompanions(bundles, version, publicKey);
@@ -191,11 +200,17 @@ export async function prepareDesktopFiles({
   };
 
   await fs.mkdir(outputDir, { recursive: true });
-  const files = [...bundles].map(([fileName, file]) => ({
-    fileName,
-    path: file,
-    sha256: installerHashes.get(fileName),
-  }));
+  const files = [...bundles].map(([fileName, file]) => {
+    // SDK inference scans the whole filename. The installer suffix identifies its architecture
+    // even when a SemVer prerelease or build identifier contains an architecture marker.
+    const arch = windowsInstallerArch(fileName);
+    return {
+      fileName,
+      path: file,
+      sha256: installerHashes.get(fileName),
+      ...(arch && { arch, platform: `windows-${arch}` }),
+    };
+  });
   for (const [fileName, content] of Object.entries(rendered)) {
     const file = path.join(outputDir, INSTALLER_ALIASES[fileName] ?? fileName);
     await fs.writeFile(file, content, { mode: fileName === "install.sh" ? 0o755 : 0o644 });

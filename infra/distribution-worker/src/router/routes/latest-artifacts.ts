@@ -9,6 +9,8 @@ import type { RouterContext } from "../context.ts";
 import type { AppVersionManifest } from "../../types.ts";
 import { fetchLatestRelease } from "../../distribution/github-releases.ts";
 import {
+  DESKTOP_LATEST_PATH,
+  getWindowsDownloadArch,
   matchDesktopAsset,
   selectDesktopManifestAsset,
 } from "../../distribution/platform-assets.ts";
@@ -17,6 +19,7 @@ import {
   serveFirstR2BucketObject,
   serveR2BucketObject,
 } from "../../distribution/object-responses.ts";
+import { serveLatestWindowsInstaller } from "./windows-latest.ts";
 
 export async function handleLatestArtifactsRoutes(
   context: RouterContext,
@@ -207,10 +210,20 @@ export async function handleLatestArtifactsRoutes(
   }
 
   // 5. 桌面端最新版直链: /:app/desktop/:platform/latest 或 /desktop/:platform/latest
-  const desktopMatch = path.match(/^(?:\/([^/]+))?\/desktop\/([^/]+)\/latest$/);
+  const desktopMatch = path.match(DESKTOP_LATEST_PATH);
   if (desktopMatch) {
     const app = desktopMatch[1] || defaultApp;
     const platform = desktopMatch[2].toLowerCase();
+    const windowsArch = getWindowsDownloadArch(platform);
+    // Match the old ARM64 object URL before it reaches generic versioned file serving.
+    if (desktopMatch[3] && windowsArch !== "arm64") return undefined;
+    if (windowsArch) return serveLatestWindowsInstaller(context, app, windowsArch);
+    if (/^(?:win(?:dows)?-|exe-)/.test(platform)) {
+      return Response.json(
+        { error: "Unsupported Windows download platform", platform },
+        { status: 404 },
+      );
+    }
 
     // A. 优先从 R2 存储桶获取桌面端产物
     if (env.RELEASE_BUCKET) {
@@ -236,9 +249,6 @@ export async function handleLatestArtifactsRoutes(
         macos: [`${app}/desktop/macos/latest.dmg`, `${app}/desktop/latest.dmg`],
         "macos-arm64": [`${app}/desktop/macos/latest.dmg`],
         "macos-x64": [`${app}/desktop/macos-x64/latest.dmg`],
-        windows: [`${app}/desktop/windows/latest.exe`, `${app}/desktop/latest.exe`],
-        "windows-x64": [`${app}/desktop/windows/latest.exe`],
-        "windows-arm64": [`${app}/desktop/windows-arm64/latest.exe`],
         linux: [`${app}/desktop/linux/latest.AppImage`, `${app}/desktop/latest.AppImage`],
         "linux-x64": [`${app}/desktop/linux/latest.AppImage`],
         "linux-amd64": [`${app}/desktop/linux/latest.AppImage`],
@@ -323,10 +333,6 @@ export async function handleLatestArtifactsRoutes(
       const p = platform.toLowerCase();
       if (p.includes("mac") || p.includes("dmg")) {
         fallbackFileName = p.includes("x64") ? "Inkpoint_x64.dmg" : "Inkpoint_aarch64.dmg";
-      } else if (p.includes("win") || p.includes("exe")) {
-        fallbackFileName = p.includes("arm64")
-          ? "Inkpoint_arm64-setup.exe"
-          : "Inkpoint_x64-setup.exe";
       } else if (p.includes("deb")) {
         // deb 点名 arm 才回退 ARM 包，与 latest 路由的默认 x64 保持一致。
         // 注意：必须放在 linux 分支之前，因为 linux-deb-* 同时包含 linux 子串。

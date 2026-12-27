@@ -2,11 +2,16 @@ import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { windowsInstallerArch } from "./windows-desktop-artifacts.mjs";
 
 export const DEFAULT_APP = process.env.APP_NAME || "inkpoint";
 export const GITHUB_REPO = process.env.GITHUB_REPO || "wmasfoe/md-editor";
 export const DISTRIBUTION_URL = process.env.DISTRIBUTION_URL || "https://download.jiaqi.im";
 export const BUCKET = process.env.R2_BUCKET_NAME || "inkpoint-releases";
+
+// Releases before the Inkpoint rename also have an explicit x64 NSIS suffix.
+const historicalWindowsX64 =
+  /^Markdown\.Editor_\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?_x64-setup\.exe$/u;
 
 function formatBytes(bytes) {
   if (bytes === 0) return "0 B";
@@ -24,10 +29,11 @@ export function matchPlatform(fileName) {
     }
     return { platform: "macos-arm64", platformLabel: "macOS (Apple Silicon) · DMG" };
   }
-  if (lower.endsWith(".exe")) {
-    if (lower.includes("arm64")) {
-      return { platform: "windows-arm64", platformLabel: "Windows (ARM64) · Setup" };
-    }
+  const windowsArch = windowsInstallerArch(fileName);
+  if (windowsArch === "arm64") {
+    return { platform: "windows-arm64", platformLabel: "Windows (ARM64) · Setup" };
+  }
+  if (windowsArch === "x64" || historicalWindowsX64.test(fileName)) {
     return { platform: "windows-x64", platformLabel: "Windows (x64) · Setup" };
   }
   if (lower.endsWith(".appimage")) {

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { assertDownloadUrl, assertSha256 } from "./validate-download-url.mjs";
+import { windowsInstallerName } from "./windows-desktop-artifacts.mjs";
 
 function psQuote(value) {
   return `'${String(value ?? "").replace(/'/gu, "''")}'`;
@@ -20,6 +22,21 @@ export function generateWindowsInstallScript({
   const validatedWinX64Url = assertDownloadUrl("WIN_X64_DOWNLOAD_URL", winX64Url);
   const validatedWinX64Sha256 = assertSha256("WIN_X64_SHA256", validatedWinX64Url, winX64Sha256);
   const validatedWinArm64Url = assertDownloadUrl("WIN_ARM64_DOWNLOAD_URL", winArm64Url);
+  if (
+    validatedWinArm64Url &&
+    decodeURIComponent(new URL(validatedWinArm64Url).pathname.split("/").at(-1)) !==
+      windowsInstallerName(version, "arm64")
+  ) {
+    throw new Error("WIN_ARM64_DOWNLOAD_URL must point to the versioned Windows ARM64 installer");
+  }
+  if (
+    validatedWinArm64Url &&
+    validatedWinX64Url &&
+    decodeURIComponent(new URL(validatedWinX64Url).pathname.split("/").at(-1)) !==
+      windowsInstallerName(version, "x64")
+  ) {
+    throw new Error("WIN_X64_DOWNLOAD_URL must point to the versioned Windows x64 installer");
+  }
   const validatedWinArm64Sha256 = assertSha256(
     "WIN_ARM64_SHA256",
     validatedWinArm64Url,
@@ -47,7 +64,47 @@ function Fail-Install($msg) {
     exit 1
 }
 
-$arch = $env:PROCESSOR_ARCHITECTURE
+function Get-NativeArchitecture {
+    # IsWow64Process2 returns the host machine even under x64 or x86 emulation.
+    if (-not ('Inkpoint.NativeArchitecture' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace Inkpoint {
+    public static class NativeArchitecture {
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool IsWow64Process2(
+            IntPtr process, out ushort processMachine, out ushort nativeMachine);
+
+        public static ushort GetMachine() {
+            ushort processMachine, nativeMachine;
+            if (!IsWow64Process2(GetCurrentProcess(), out processMachine, out nativeMachine)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return nativeMachine;
+        }
+    }
+}
+'@
+    }
+    switch ([Inkpoint.NativeArchitecture]::GetMachine()) {
+        0x8664 { return 'AMD64' }
+        0xAA64 { return 'ARM64' }
+        default { throw 'Unsupported native Windows architecture. Inkpoint supports x64 and ARM64.' }
+    }
+}
+
+try {
+    $arch = Get-NativeArchitecture
+} catch {
+    Fail-Install "Cannot select a native Windows installer: $($_.Exception.Message)"
+}
+
 $downloadUrl = ''
 $expectedSha = ''
 
@@ -57,17 +114,11 @@ switch ($arch) {
         $expectedSha = $WinX64Sha256
     }
     'ARM64' {
-        if ($WinArm64Url) {
-            $downloadUrl = $WinArm64Url
-            $expectedSha = $WinArm64Sha256
-        } else {
-            # Fallback to x64 on Windows 11 ARM via emulation if ARM64 native package is not provided
-            $downloadUrl = $WinX64Url
-            $expectedSha = $WinX64Sha256
+        if (-not $WinArm64Url) {
+            Fail-Install "Inkpoint $Version has no native Windows ARM64 installer. Choose a release that provides one."
         }
-    }
-    default {
-        Fail-Install "Unsupported processor architecture: $arch"
+        $downloadUrl = $WinArm64Url
+        $expectedSha = $WinArm64Sha256
     }
 }
 
@@ -107,10 +158,7 @@ finally {
 `;
 }
 
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)
-) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const version = process.env.RELEASE_VERSION?.trim();
   const distributionBase = process.env.DISTRIBUTION_URL?.trim() || "https://download.jiaqi.im";
   const winX64Url =

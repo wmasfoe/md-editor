@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FaAndroid, FaApple, FaLinux, FaWindows } from "react-icons/fa6";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   buildDownloadCatalog,
   getPlatformInstall,
@@ -13,6 +13,10 @@ import { useDistribution } from "../lib/distribution/context";
 import { useI18n } from "../lib/i18n/context";
 import { ANDROID_SOURCE_GUIDE_URL, IOS_SOURCE_GUIDE_URL } from "../lib/site-links";
 import { isMobilePlatform, SITE_PLATFORM_LABELS, type SitePlatform } from "../lib/platform";
+import {
+  fetchWindowsReleaseDownloads,
+  type WindowsReleaseDownloads,
+} from "../lib/windows-downloads";
 import { InstallCommand } from "./install-command";
 import { LiquidGlassSegmentedControl } from "./liquid-glass-segmented-control";
 
@@ -54,7 +58,22 @@ export function DownloadPanel({ initialPlatform, version }: DownloadPanelProps) 
   const { locale, t } = useI18n();
   const { domain } = useDistribution();
   const [platform, setPlatform] = useState<SitePlatform>(initialPlatform);
-  const catalog = buildDownloadCatalog(version, locale, domain);
+  const [windowsRelease, setWindowsRelease] = useState<{
+    domain: string;
+    assets: WindowsReleaseDownloads | null;
+  }>();
+
+  useEffect(() => {
+    if (platform !== "windows") return;
+    const controller = new AbortController();
+    void fetchWindowsReleaseDownloads(domain, controller.signal).then((assets) => {
+      if (!controller.signal.aborted) setWindowsRelease({ domain, assets });
+    });
+    return () => controller.abort();
+  }, [domain, platform]);
+
+  const windowsAssets = windowsRelease?.domain === domain ? windowsRelease.assets : null;
+  const catalog = buildDownloadCatalog(version, locale, domain, windowsAssets);
   const current = catalog[platform];
   const install = getPlatformInstall(platform, locale);
   const platforms = listSitePlatforms();
@@ -106,7 +125,7 @@ export function DownloadPanel({ initialPlatform, version }: DownloadPanelProps) 
           </span>
         ) : null}
         {current.isBeta ? <span className="text-line-strong">·</span> : null}
-        {current.version || version ? (
+        {current.version ? (
           isMobile ? (
             <span>v{current.version}</span>
           ) : (
@@ -115,11 +134,11 @@ export function DownloadPanel({ initialPlatform, version }: DownloadPanelProps) 
               className="transition-colors hover:text-ink hover:underline"
               title={t.header.changelog}
             >
-              {t.hero.latestPrefix} v{current.version ?? version}
+              {t.hero.latestPrefix} v{current.version}
             </Link>
           )
         ) : null}
-        {current.version || version ? <span className="text-line-strong">·</span> : null}
+        {current.version ? <span className="text-line-strong">·</span> : null}
         <span>{current.format}</span>
         {current.secondary.map((asset) => (
           <span key={asset.href} className="inline-flex items-center gap-x-2 sm:gap-x-2.5">

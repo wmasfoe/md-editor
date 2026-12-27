@@ -264,7 +264,11 @@ export async function handleCatalogRoutes(context: RouterContext): Promise<Respo
 
   // 9.4 四段路径：规范层级下载 /:app/:device/:version/:filename (如 /inkpoint/desktop/0.10.1/Inkpoint_0.10.1_aarch64.dmg)
   if (segments.length === 4) {
-    const [app, device, version, filename] = segments;
+    const [app, device, versionSegment, filenameSegment] = segments;
+    // Windows release links encode SemVer build metadata, but R2 stores the literal plus.
+    const isWindowsSetup = device === "desktop" && /-setup\.exe(?:\.sig)?$/i.test(filenameSegment);
+    const version = isWindowsSetup ? versionSegment.replace(/%2B/gi, "+") : versionSegment;
+    const filename = isWindowsSetup ? filenameSegment.replace(/%2B/gi, "+") : filenameSegment;
     const knownDevices = ["desktop", "android", "ios", "macos", "windows", "linux", "mobile"];
 
     if (knownDevices.includes(device) && filename.includes(".")) {

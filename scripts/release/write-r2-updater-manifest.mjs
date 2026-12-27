@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyMinisignFile } from "./local-ai-runtime-contract.mjs";
+import { windowsInstallerName } from "./windows-desktop-artifacts.mjs";
 
 /**
  * 生成 legacy R2 清单和 Homebrew tap 备用清单（Tauri updater 静态 JSON 格式）。
@@ -17,8 +19,7 @@ import { fileURLToPath } from "node:url";
  */
 
 /**
- * 每个平台条目的产物匹配规则。`match` 只看文件名；同一平台按顺序取第一个命中的产物。
- * 新增平台只需在这里加一行，CI 与测试自动覆盖。
+ * 每个平台条目的产物匹配规则。Windows 使用发布版本和架构的完整文件名。
  */
 export const UPDATER_PLATFORMS = [
   // macOS：`.app.tar.gz`。Apple Silicon 的产物历史上没有架构后缀，按「非 x64」识别。
@@ -33,10 +34,16 @@ export const UPDATER_PLATFORMS = [
   // Windows：Tauri v2 的 NSIS 更新产物就是安装器本体；`.nsis.zip` 是旧形态，仍优先识别。
   {
     keys: ["windows-x86_64", "windows-x86_64-nsis"],
+    unique: true,
     matchers: [
-      (n) => n.includes("x64") && n.endsWith(".nsis.zip"),
-      (n) => n.includes("x64") && n.endsWith(".zip"),
-      (n) => n.includes("x64") && n.endsWith("-setup.exe"),
+      (n, v) => [`Inkpoint_${v}_x64.nsis.zip`, `Inkpoint_${v}_x64-setup.nsis.zip`].includes(n),
+      (n, v) =>
+        [
+          `Inkpoint_${v}_x64.zip`,
+          `Inkpoint_${v}_x64-setup.zip`,
+          `${windowsInstallerName(v, "x64")}.zip`,
+        ].includes(n),
+      (n, v) => n === windowsInstallerName(v, "x64"),
     ],
   },
   // Linux AppImage：裸键也指向 AppImage（无法识别安装类型时的默认），但仅在 deb 条目齐全时写入。
@@ -52,6 +59,11 @@ export const UPDATER_PLATFORMS = [
   },
   { keys: ["linux-x86_64-deb"], matchers: [(n) => n.endsWith("_amd64.deb")] },
   { keys: ["linux-aarch64-deb"], matchers: [(n) => n.endsWith("_arm64.deb")] },
+  {
+    keys: ["windows-aarch64", "windows-aarch64-nsis"],
+    unique: true,
+    matchers: [(n, v) => n === windowsInstallerName(v, "arm64")],
+  },
 ];
 
 function isX64Name(name) {
@@ -62,7 +74,8 @@ function listFiles(dir) {
   if (!dir || !fs.existsSync(dir)) return [];
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const fullPath = path.join(dir, entry.name);
-    return entry.isDirectory() ? listFiles(fullPath) : [fullPath];
+    if (entry.isDirectory()) return listFiles(fullPath);
+    return entry.isFile() ? [fullPath] : [];
   });
 }
 
@@ -73,20 +86,31 @@ function listFiles(dir) {
  *
  * @returns {Array<{ keys: string[], file: string, name: string, signature: string }>}
  */
-export function resolveUpdaterArtifacts(artifactsDir) {
+export function resolveUpdaterArtifacts(artifactsDir, version) {
   const files = listFiles(artifactsDir);
+  const normalizedVersion = version.replace(/^v/u, "");
   const resolved = [];
   for (const platform of UPDATER_PLATFORMS) {
-    const file = platform.matchers
-      .map((match) => files.find((candidate) => match(path.basename(candidate))))
-      .find(Boolean);
-    if (!file || !fs.existsSync(`${file}.sig`)) continue;
+    const candidates = platform.matchers
+      .map((match) =>
+        files.filter((candidate) => match(path.basename(candidate), normalizedVersion)),
+      )
+      .find((matches) => matches.length);
+    if (platform.unique && candidates?.length > 1) {
+      throw new Error(
+        `Ambiguous updater artifacts for ${platform.keys[0]}: ${candidates.join(", ")}`,
+      );
+    }
+    const file = candidates?.[0];
+    if (!file || !files.includes(`${file}.sig`)) continue;
+    const signature = fs.readFileSync(`${file}.sig`, "utf8").trim();
+    if (!signature) continue;
     resolved.push({
       platform,
       keys: [...platform.keys],
       file,
       name: path.basename(file),
-      signature: fs.readFileSync(`${file}.sig`, "utf8").trim(),
+      signature,
     });
   }
 
@@ -108,6 +132,13 @@ export function resolveUpdaterArtifacts(artifactsDir) {
 export function findMissingPlatforms(artifacts, requiredKeys) {
   const resolvedKeys = new Set(artifacts.flatMap((artifact) => artifact.keys));
   return requiredKeys.filter((key) => !resolvedKeys.has(key));
+}
+
+export function readRequiredUpdaterPlatforms(value = "") {
+  return value
+    .split(",")
+    .map((key) => key.trim())
+    .filter(Boolean);
 }
 
 /**
@@ -171,7 +202,7 @@ function readNotes() {
  * - 默认写 R2 清单（`OUTPUT_PATH`，默认 `dist-desktop/updater.json`）；
  * - 设置 `TAP_REPOSITORY` + `TAP_RELEASE_TAG` + `TAP_OUTPUT_PATH` 时额外写 tap 清单。
  */
-export function runCli() {
+export async function runCli() {
   const version = process.env.RELEASE_VERSION;
   if (!version) {
     console.error("RELEASE_VERSION is required");
@@ -185,7 +216,7 @@ export function runCli() {
   const distributionUrl = process.env.DISTRIBUTION_URL || "https://download.jiaqi.im";
   const appName = process.env.APP_NAME || "inkpoint";
   const notes = readNotes();
-  const artifacts = resolveUpdaterArtifacts(artifactsDir);
+  const artifacts = resolveUpdaterArtifacts(artifactsDir, version);
 
   const missing = findMissingPlatforms(
     artifacts,
@@ -195,14 +226,28 @@ export function runCli() {
     console.warn(`⚠️ 未找到 ${key} 的更新产物或签名：该平台用户收不到应用内更新`);
   }
   // 必备平台缺失时让发版失败：静默缺失是 Windows（2026-10）与 Linux（2026-11）两次事故的共同根因。
-  const required = (process.env.REQUIRED_UPDATER_PLATFORMS ?? "")
-    .split(",")
-    .map((key) => key.trim())
-    .filter(Boolean);
+  const required = readRequiredUpdaterPlatforms(process.env.REQUIRED_UPDATER_PLATFORMS);
   const missingRequired = findMissingPlatforms(artifacts, required);
   if (missingRequired.length > 0) {
     console.error(`❌ 缺少必备平台的更新产物或签名：${missingRequired.join(", ")}`);
     process.exit(1);
+  }
+
+  const windowsArm64 = artifacts.find(({ keys }) => keys.includes("windows-aarch64"));
+  if (windowsArm64) {
+    // Validate both Windows payloads before generating either manifest for a dual release.
+    const windowsX64 = artifacts.find(({ keys }) => keys.includes("windows-x86_64"));
+    if (!windowsX64) throw new Error("Missing updater artifacts or signatures: windows-x86_64");
+    const config = JSON.parse(fs.readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8"));
+    for (const { file, name, signature } of [windowsX64, windowsArm64]) {
+      try {
+        await verifyMinisignFile(file, signature, config.plugins.updater.pubkey);
+      } catch (error) {
+        throw new Error(`Signature verification failed for ${name}: ${error.message}`, {
+          cause: error,
+        });
+      }
+    }
   }
 
   const outputs = [{ path: outputPath, urlFor: r2UrlFor(distributionUrl, appName) }];
@@ -229,5 +274,5 @@ const isDirectRun =
     fileURLToPath(import.meta.url) === path.resolve(process.argv[1]));
 
 if (isDirectRun) {
-  runCli();
+  await runCli();
 }

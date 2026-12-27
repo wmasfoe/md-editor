@@ -59,7 +59,7 @@ function manifestFor(dir, urlFor = r2UrlFor("https://download.jiaqi.im", "inkpoi
   return generateUpdaterManifest({
     version: "v0.21.0",
     notes: "## 0.21.0\n\n- item",
-    artifacts: resolveUpdaterArtifacts(dir),
+    artifacts: resolveUpdaterArtifacts(dir, "v0.21.0"),
     urlFor,
   });
 }
@@ -152,7 +152,7 @@ describe("findMissingPlatforms", () => {
       },
       (dir) => {
         assert.deepEqual(
-          findMissingPlatforms(resolveUpdaterArtifacts(dir), [
+          findMissingPlatforms(resolveUpdaterArtifacts(dir, "0.21.0"), [
             "darwin-aarch64",
             "linux-x86_64-deb",
           ]),
@@ -172,7 +172,7 @@ describe("resolveUpdaterArtifacts", () => {
         "Inkpoint_0.13.2_x64-setup.exe.sig": "win-signature",
       },
       (dir) => {
-        const [windows] = resolveUpdaterArtifacts(dir);
+        const [windows] = resolveUpdaterArtifacts(dir, "0.13.2");
         assert.equal(windows.name, "Inkpoint_0.13.2_x64-setup.exe");
         assert.equal(windows.signature, "win-signature");
       },
@@ -188,21 +188,61 @@ describe("resolveUpdaterArtifacts", () => {
         "Inkpoint_0.13.2_x64-setup.nsis.zip.sig": "zip-signature",
       },
       (dir) => {
-        const [windows] = resolveUpdaterArtifacts(dir);
+        const [windows] = resolveUpdaterArtifacts(dir, "0.13.2");
         assert.ok(windows.name.endsWith(".nsis.zip"));
         assert.equal(windows.signature, "zip-signature");
       },
     );
   });
 
-  it("完全不误匹配 Windows ARM64 安装包", () => {
+  it("adds only the ARM64 targets for a signed ARM64 installer", () => {
     withArtifacts(
       {
         "Inkpoint_0.13.2_arm64-setup.exe": "arm-bytes",
         "Inkpoint_0.13.2_arm64-setup.exe.sig": "arm-signature",
       },
       (dir) => {
-        assert.deepEqual(resolveUpdaterArtifacts(dir), []);
+        const [windows] = resolveUpdaterArtifacts(dir, "0.13.2");
+        assert.deepEqual(windows.keys, ["windows-aarch64", "windows-aarch64-nsis"]);
+        assert.equal(windows.signature, "arm-signature");
+      },
+    );
+  });
+
+  it("does not use a different version, an ambiguous suffix, or the other architecture", () => {
+    withArtifacts(
+      {
+        "Inkpoint_0.13.1_arm64-setup.exe": "previous-arm",
+        "Inkpoint_0.13.1_arm64-setup.exe.sig": "previous-arm-sig",
+        "Inkpoint_0.13.2_x64_arm64-setup.exe": "ambiguous",
+        "Inkpoint_0.13.2_x64_arm64-setup.exe.sig": "ambiguous-sig",
+        "Inkpoint_0.13.2_arm64-setup.exe": "unsigned-arm",
+        "Inkpoint_0.13.2_arm64-setup.exe.sig": " \n",
+        "Inkpoint_0.13.2_x64-setup.exe": "x64",
+        "Inkpoint_0.13.2_x64-setup.exe.sig": "x64-sig",
+      },
+      (dir) => {
+        const resolved = resolveUpdaterArtifacts(dir, "0.13.2");
+        assert.deepEqual(
+          resolved.flatMap(({ keys }) => keys),
+          ["windows-x86_64", "windows-x86_64-nsis"],
+        );
+      },
+    );
+  });
+
+  it("rejects duplicate Windows ARM64 payloads before choosing a signature", () => {
+    withArtifacts(
+      {
+        "first/Inkpoint_0.13.2_arm64-setup.exe": "arm",
+        "second/Inkpoint_0.13.2_arm64-setup.exe": "other-arm",
+        "second/Inkpoint_0.13.2_arm64-setup.exe.sig": "other-arm-sig",
+      },
+      (dir) => {
+        assert.throws(
+          () => resolveUpdaterArtifacts(dir, "0.13.2"),
+          /Ambiguous updater artifacts for windows-aarch64/u,
+        );
       },
     );
   });
@@ -216,7 +256,7 @@ describe("resolveUpdaterArtifacts", () => {
         "Inkpoint_0.21.0_amd64.deb.sig": "deb-sig",
       },
       (dir) => {
-        const keys = resolveUpdaterArtifacts(dir).flatMap((artifact) => artifact.keys);
+        const keys = resolveUpdaterArtifacts(dir, "0.21.0").flatMap((artifact) => artifact.keys);
         assert.deepEqual(keys, ["linux-x86_64-deb"]);
       },
     );
@@ -231,7 +271,7 @@ describe("resolveUpdaterArtifacts", () => {
         "Inkpoint_0.21.0_amd64.deb": "deb",
       },
       (dir) => {
-        const keys = resolveUpdaterArtifacts(dir).flatMap((artifact) => artifact.keys);
+        const keys = resolveUpdaterArtifacts(dir, "0.21.0").flatMap((artifact) => artifact.keys);
         assert.deepEqual(keys, ["linux-x86_64-appimage"]);
       },
     );
@@ -247,7 +287,10 @@ describe("resolveUpdaterArtifacts", () => {
       },
       (dir) => {
         const byKey = Object.fromEntries(
-          resolveUpdaterArtifacts(dir).map((artifact) => [artifact.keys[0], artifact.signature]),
+          resolveUpdaterArtifacts(dir, "0.21.0").map((artifact) => [
+            artifact.keys[0],
+            artifact.signature,
+          ]),
         );
         assert.equal(byKey["darwin-aarch64"], "arm-sig");
         assert.equal(byKey["darwin-x86_64"], "intel-sig");

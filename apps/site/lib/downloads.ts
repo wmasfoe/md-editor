@@ -3,6 +3,7 @@ import { SITE_PLATFORMS, type DesktopPlatform, type SitePlatform } from "./platf
 import {
   ANDROID_PORTAL_URL,
   ARTIFACT_NAME_PREFIX,
+  buildAcceleratedDesktopUrl,
   buildAndroidApkUrl,
   buildIosIpaUrl,
   buildLinuxAppImageUrl,
@@ -16,6 +17,7 @@ import {
   resolveDevicePortalUrl,
   resolveReleasesPortalUrl,
 } from "./site-links";
+import type { WindowsReleaseDownloads } from "./windows-downloads";
 
 export const UNIX_INSTALL_COMMAND =
   "curl -fsSL https://download.jiaqi.im/inkpoint/desktop/install.sh | sh";
@@ -222,14 +224,38 @@ export function buildDownloadCatalog(
   version?: string,
   locale: Locale = "zh",
   domain?: string,
+  windowsRelease?: WindowsReleaseDownloads | null,
 ): DownloadCatalog {
   const normalized = version ? normalizeVersion(version) : null;
   const labels = DOWNLOAD_LABELS[locale] ?? DOWNLOAD_LABELS.en;
   const mobile = getMobileDownloadCatalog(locale, domain);
 
-  if (!normalized) {
+  if (!normalized && !windowsRelease) {
     return fallbackCatalog(locale, domain);
   }
+  const x64 = windowsRelease?.x64;
+  const arm64 = windowsRelease?.arm64;
+  const windows: PlatformDownload = {
+    primary: {
+      href: x64
+        ? buildWindowsSetupUrl(x64.version, "x64", domain)
+        : buildAcceleratedDesktopUrl("windows", domain),
+      fileName: x64?.fileName,
+      label: labels.windows,
+    },
+    format: "x64 · Setup",
+    secondary: arm64
+      ? [
+          {
+            href: buildWindowsSetupUrl(arm64.version, "arm64", domain),
+            fileName: arm64.fileName,
+            label: labels.windowsArm64,
+          },
+        ]
+      : [],
+    version: x64?.version,
+  };
+  if (!normalized) return { ...fallbackCatalog(locale, domain), windows };
 
   const allPackagesUrl = domain ? resolveReleasesPortalUrl(domain) : RELEASES_PORTAL_URL;
   const desktopPackagesUrl = domain
@@ -269,23 +295,7 @@ export function buildDownloadCatalog(
       version: normalized,
       isBeta: false,
     },
-    windows: {
-      primary: {
-        href: buildWindowsSetupUrl(normalized, "x64", domain),
-        fileName: `${ARTIFACT_NAME_PREFIX}_${normalized}_x64-setup.exe`,
-        label: labels.windows,
-      },
-      format: "x64 · Setup",
-      secondary: [
-        {
-          href: buildWindowsSetupUrl(normalized, "arm64", domain),
-          fileName: `${ARTIFACT_NAME_PREFIX}_${normalized}_arm64-setup.exe`,
-          label: labels.windowsArm64,
-        },
-      ],
-      version: normalized,
-      isBeta: false,
-    },
+    windows,
     android: {
       primary: mobile.android.primary,
       format: mobile.android.format,

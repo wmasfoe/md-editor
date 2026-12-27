@@ -1,0 +1,156 @@
+name: Package Windows Desktop
+
+on:
+  workflow_call:
+    inputs:
+      arch:
+        type: string
+        required: true
+      artifact-name:
+        type: string
+        required: true
+      channel:
+        description: Use unsigned for validation, stable for tags, or beta to derive a beta version
+        type: string
+        default: unsigned
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+      SENTRY_AUTH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package Windows (${{ inputs.arch }})
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve Windows Rust target
+        id: target
+        env:
+          ARCH: ${{ inputs.arch }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          if ($env:CHANNEL -notin @('unsigned', 'stable', 'beta')) {
+            throw "Unsupported build channel: $env:CHANNEL"
+          }
+          $target = switch -CaseSensitive ($env:ARCH) {
+            'x64' { 'x86_64-pc-windows-msvc' }
+            'arm64' { 'aarch64-pc-windows-msvc' }
+            default { throw "Unsupported Windows architecture: $env:ARCH" }
+          }
+          "triple=$target" >> $env:GITHUB_OUTPUT
+
+      - name: Check MSVC ARM64 tools
+        if: inputs.arch == 'arm64'
+        run: |
+          # Cargo and cc discover the target toolset themselves. Keep the shell usable for x64 host tools.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or !$vs) {
+            throw 'Install the Visual Studio C++ ARM64 build tools (Microsoft.VisualStudio.Component.VC.Tools.ARM64).'
+          }
+          $version = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
+          $tools = "$vs\VC\Tools\MSVC\$version"
+          foreach ($file in @('bin\Hostx64\arm64\cl.exe', 'bin\Hostx64\arm64\link.exe', 'lib\arm64\libcmt.lib')) {
+            if (!(Test-Path -LiteralPath "$tools\$file" -PathType Leaf)) {
+              throw "Missing MSVC ARM64 tool or library: $tools\$file"
+            }
+          }
+          Write-Host "Found MSVC $version x64-hosted ARM64 compiler, linker, and runtime libraries."
+
+          # The locked ring crate uses Clang for Windows AArch64 C and assembly.
+          $clang = (Get-Command clang.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (!$clang) {
+            $clang = "$vs\VC\Tools\Llvm\x64\bin\clang.exe"
+            if (!(Test-Path -LiteralPath $clang -PathType Leaf)) {
+              throw 'Clang is required by ring for Windows ARM64. Install LLVM or the Visual Studio C++ Clang tools.'
+            }
+            (Split-Path -Parent $clang) >> $env:GITHUB_PATH
+          }
+          & $clang --version
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.6.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Derive beta version
+        if: inputs.channel == 'beta'
+        run: node scripts/release/derive-beta-version.mjs
+
+      - name: Setup Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ steps.target.outputs.triple }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: windows-nsis-${{ steps.target.outputs.triple }}-${{ inputs.channel }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build unsigned NSIS package
+        if: inputs.channel == 'unsigned'
+        shell: bash
+        env:
+          RUST_TARGET: ${{ steps.target.outputs.triple }}
+        run: pnpm build:windows --target "$RUST_TARGET" -- --locked
+
+      - name: Build signed NSIS package
+        if: inputs.channel != 'unsigned'
+        shell: bash
+        env:
+          RUST_TARGET: ${{ steps.target.outputs.triple }}
+          REQUIRE_SENTRY: ${{ inputs.channel == 'stable' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+        run: |
+          sentry_flags=()
+          if [[ "$REQUIRE_SENTRY" == 'true' ]]; then
+            sentry_flags+=(--require)
+          fi
+          node scripts/release/note-sentry-auth.mjs "${sentry_flags[@]}"
+          pnpm build:windows:release --target "$RUST_TARGET" -- --locked
+
+      - name: Verify Windows app, installer, and release signature
+        id: bundle
+        env:
+          ARCH: ${{ inputs.arch }}
+          SIGNING: ${{ inputs.channel == 'unsigned' && 'unsigned' || 'signed' }}
+        run: node scripts/release/validate-windows-bundle.mjs build $env:ARCH $env:SIGNING
+
+      - name: Assert no shipped sourcemaps
+        env:
+          BUNDLE_DIR: ${{ steps.bundle.outputs.bundle }}
+        run: node scripts/release/assert-no-sourcemaps.mjs apps/desktop/dist $env:BUNDLE_DIR
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: |
+            ${{ steps.bundle.outputs.installer }}
+            ${{ steps.bundle.outputs.signature }}
+          if-no-files-found: error

@@ -7,8 +7,11 @@
 
 import type { RouterContext } from "../context.ts";
 import type { AppVersionManifest, ReleasesManifest } from "../../types.ts";
-import { fetchLatestRelease } from "../../distribution/github-releases.ts";
-import { matchDesktopAsset } from "../../distribution/platform-assets.ts";
+import {
+  fetchLatestRelease,
+  findWindowsArm64ReleaseAsset,
+} from "../../distribution/github-releases.ts";
+import { matchDesktopAsset, selectWindowsSetup } from "../../distribution/platform-assets.ts";
 import { proxyGitHubAsset } from "../../distribution/object-responses.ts";
 import { buildReleasesManifest } from "../../releases/manifest.ts";
 import { KNOWN_PLATFORM_CATEGORIES, PUBLISHED_ANDROID_VERSION } from "../config.ts";
@@ -116,8 +119,27 @@ export async function handleManifestApiRoutes(
     if (env.RELEASE_BUCKET) {
       const r2Manifest = await env.RELEASE_BUCKET.get(`${app}/version.json`);
       if (r2Manifest) {
+        const raw = await new Response(r2Manifest.body).text();
+        let manifest: AppVersionManifest | null;
+        try {
+          manifest = JSON.parse(raw) as AppVersionManifest | null;
+        } catch {
+          manifest = null;
+        }
+        const assets = manifest?.desktop?.assets;
+        // Only advertise a current-version ARM64 setup confirmed in versioned storage.
+        if (assets && Object.hasOwn(assets, "windows_arm64")) {
+          const arm64 = selectWindowsSetup(manifest?.desktop, "arm64");
+          const object =
+            arm64 &&
+            (await env.RELEASE_BUCKET.head(
+              `${app}/desktop/${arm64.version}/${arm64.fileName}`,
+            ).catch(() => null));
+          if (!object) delete assets.windows_arm64;
+          return respond(Response.json(manifest));
+        }
         return respond(
-          new Response(r2Manifest.body, {
+          new Response(raw, {
             headers: {
               "Content-Type": "application/json",
             },
@@ -128,10 +150,11 @@ export async function handleManifestApiRoutes(
 
     // B. 回退方案：动态从 GitHub Releases 提取最新桌面版并结合已知移动版返回基础清单
     const release = await fetchLatestRelease(githubRepo, env);
-    if (release) {
+    if (release && Array.isArray(release.assets)) {
       const version = release.tag_name.replace(/^(?:desktop-)?v/, "");
       const macArm = matchDesktopAsset(release.assets, "macos");
       const winX64 = matchDesktopAsset(release.assets, "windows");
+      const winArm64 = findWindowsArm64ReleaseAsset(release);
       const linuxApp = matchDesktopAsset(release.assets, "linux");
 
       const dynamicManifest: AppVersionManifest = {
@@ -155,6 +178,14 @@ export async function handleManifestApiRoutes(
                   fileName: winX64.name,
                   downloadUrl: `${url.origin}/${app}/desktop/windows/latest`,
                   sizeBytes: winX64.size,
+                }
+              : undefined,
+            windows_arm64: winArm64
+              ? {
+                  version,
+                  fileName: winArm64.name,
+                  downloadUrl: `${url.origin}/${app}/desktop/${encodeURIComponent(version)}/${encodeURIComponent(winArm64.name)}`,
+                  sizeBytes: winArm64.size,
                 }
               : undefined,
             linux_appimage: linuxApp
