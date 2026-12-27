@@ -332,8 +332,9 @@ export function createWorkspaceTextSearch(
       const queue = scope.candidates[Symbol.iterator]();
       const yieldWhenBusy = createYieldBudget();
       const counters = createProgress();
-      const seen = new Set<string>();
-      const skippedTargets = new Set<string>();
+      // A failed snapshot cannot settle a known target while another visible alias
+      // can still read it. Retain only identity and issue metadata until the scan ends.
+      const targets = new Map<string, WorkspaceSearchIssue | null>();
       let issueSamples = 0;
       let groups: WorkspaceSearchGroup[] = [];
       let issues: WorkspaceSearchIssue[] = [];
@@ -356,32 +357,41 @@ export function createWorkspaceTextSearch(
         onBatch?.(batch);
       }
 
-      function recordIssue(
-        candidate: WorkspaceSearchCandidate,
-        reason: WorkspaceSearchIssueReason,
-        message?: string,
-      ): void {
+      function recordIssue(issue: WorkspaceSearchIssue): void {
         counters.skippedFiles += 1;
-        counters.issueCounts[reason] += 1;
+        counters.issueCounts[issue.reason] += 1;
         if (issueSamples >= ISSUE_SAMPLE_LIMIT) return;
         issueSamples += 1;
-        issues.push({ id: candidate.id, path: candidate.path, reason, message });
+        issues.push(issue);
+      }
+
+      function acceptIssue(
+        candidate: WorkspaceSearchCandidate,
+        reason: WorkspaceSearchIssueReason,
+        target?: string,
+        message?: string,
+      ): void {
+        const issue = { id: candidate.id, path: candidate.path, reason, message };
+        if (target === undefined) {
+          recordIssue(issue);
+        } else if (!targets.has(target)) {
+          targets.set(target, issue);
+        }
       }
 
       async function accept(candidate: WorkspaceSearchCandidate, loaded: Loaded): Promise<void> {
         if (loaded.kind === "skipped") {
-          if (loaded.filePath) {
-            const target = ports.pathIdentity(loaded.filePath);
-            if (seen.has(target) || skippedTargets.has(target)) return;
-            skippedTargets.add(target);
-          }
-          recordIssue(candidate, loaded.reason, loaded.message);
+          acceptIssue(
+            candidate,
+            loaded.reason,
+            loaded.filePath ? ports.pathIdentity(loaded.filePath) : undefined,
+            loaded.message,
+          );
           return;
         }
         const canonical = loaded.kind === "live" ? loaded.filePath : loaded.document.filePath;
         const target = canonical === null ? candidate.id : ports.pathIdentity(canonical);
-        if (seen.has(target)) return;
-        seen.add(target);
+        if (targets.get(target) === null) return;
         if (loaded.kind === "live") {
           if (canonical !== null) {
             liveMember = {
@@ -391,10 +401,11 @@ export function createWorkspaceTextSearch(
             };
           }
           if (exceedsByteLimit(loaded.document.markdown)) {
-            recordIssue(candidate, "too-large");
+            acceptIssue(candidate, "too-large", target);
             return;
           }
         }
+        targets.set(target, null);
         const previewLimit = Math.min(
           limits.previewsPerFile,
           limits.totalPreviews - counters.returnedMatches,
@@ -457,6 +468,9 @@ export function createWorkspaceTextSearch(
         if (pause) await pause;
       }
       if (!validate()) return finish("cancelled");
+      for (const issue of targets.values()) {
+        if (issue) recordIssue(issue);
+      }
       publish(true);
       return validate() ? finish("complete", snapshotProgress(counters)) : finish("cancelled");
     }
