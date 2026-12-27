@@ -55,6 +55,51 @@ pub(crate) fn refresh_markdown_folder(
     build_markdown_folder(&root)
 }
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkspaceRootPresence {
+    Present,
+    Missing,
+    Unknown,
+}
+
+pub(super) fn classify_workspace_root(
+    result: std::io::Result<fs::Metadata>,
+) -> WorkspaceRootPresence {
+    match result {
+        Ok(_) => WorkspaceRootPresence::Present,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            WorkspaceRootPresence::Missing
+        }
+        Err(_) => WorkspaceRootPresence::Unknown,
+    }
+}
+
+/// Check only the root granted to the main workspace. A failed probe cannot
+/// be mistaken for a missing directory.
+#[tauri::command]
+pub(crate) async fn inspect_workspace_root_presence(
+    window: tauri::WebviewWindow,
+    style_scope: tauri::State<'_, StyleLearningScope>,
+    expected_root: String,
+) -> Result<WorkspaceRootPresence, &'static str> {
+    if window.label() != "main" {
+        return Ok(WorkspaceRootPresence::Unknown);
+    }
+    let Ok(root) = style_scope.expect_root(&expected_root) else {
+        return Ok(WorkspaceRootPresence::Unknown);
+    };
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        classify_workspace_root(fs::symlink_metadata(root))
+    })
+    .await
+    .unwrap_or(WorkspaceRootPresence::Unknown);
+    if style_scope.expect_root(&expected_root).is_err() {
+        return Ok(WorkspaceRootPresence::Unknown);
+    }
+    Ok(status)
+}
+
 /// 授予 Tauri asset 协议对指定目录的访问权限（供 webview 加载图片预览）。
 pub(crate) fn allow_asset_directory(app: &tauri::AppHandle, path: &Path) -> Result<(), String> {
     let clean_path = strip_verbatim_prefix(path);
