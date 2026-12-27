@@ -73,9 +73,10 @@ export function useWorkspaceFolderWatch(
       rearm: folderWatchLifecycle.rearm,
       stopWatching: folderWatchLifecycle.stop,
       notify: (notice) => {
-        const { showToast, t } = latest.current;
-        showToast(
-          t(notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed"),
+        latest.current.showToast(
+          latest.current.t(
+            notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed",
+          ),
         );
       },
     });

@@ -117,8 +117,10 @@ async function mount(
   if (input.trigger !== false) {
     native.onMissing?.(owner);
     native.onMissing?.(owner);
-    await vi.waitFor(() => expect(operations.whenIdle).toHaveBeenCalledOnce());
   }
+  await vi.waitFor(() =>
+    expect(operations.whenIdle).toHaveBeenCalledTimes(input.trigger === false ? 0 : 1),
+  );
   return {
     notify,
     owner,
@@ -261,10 +263,10 @@ describe("workspace watcher window guard", () => {
             }),
         );
         native.onMissing?.(native.owner!);
-        await vi.waitFor(() => expect(finishInstall).toBeTypeOf("function"));
       } else {
         useFileTreeStore.getState().showOpenedFolder(latest);
       }
+      await vi.waitFor(() => expect(Boolean(finishInstall)).toBe(mode === "new watch pending"));
       if (mode === "switch") fail(new Error("stale recovery failure"));
       else finish(folder("/a", "stale.md"));
       await Promise.resolve();
@@ -287,7 +289,7 @@ describe("workspace watcher window guard", () => {
       await mkdir(directory);
       await writeFile(oldPath, "needle before recovery");
       const refreshFolder = vi.fn(async (path: string) =>
-        folder(path, ...(await readdir(path)).sort()),
+        folder(path, ...(await readdir(path)).toSorted()),
       );
       const search = createWorkspaceTextSearch(
         createWorkspaceSearchPorts({
@@ -333,10 +335,8 @@ describe("workspace watcher window guard", () => {
             }),
         );
         await rm(directory, { recursive: true });
-        if (busy) {
-          native.onMissing?.(owner);
-          await vi.waitFor(() => expect(whenIdle).toHaveBeenCalledOnce());
-        }
+        if (busy) native.onMissing?.(owner);
+        await vi.waitFor(() => expect(whenIdle).toHaveBeenCalledTimes(busy ? 1 : 0));
         await mkdir(directory);
         await writeFile(newPath, "needle after recovery");
         native.inspect.mockResolvedValue("present");
