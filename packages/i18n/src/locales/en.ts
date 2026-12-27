@@ -494,6 +494,11 @@ export const en: TranslationSchema = {
     openFolder: "Open Folder",
     searchPlaceholder: "Search files...",
     noResults: "No matching files.",
+    newFileInRoot: "New file in {{name}}",
+    keyboardHintMac:
+      "Arrow keys to browse; Return to rename; ⌘↓ to open; Esc to return to the editor",
+    keyboardHintOther:
+      "Arrow keys to browse; Enter to open; F2 to rename; Esc to return to the editor",
     contextMenu: {
       newFile: "New File",
       newMdxFile: "New MDX File",

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderIcon } from "@heroicons/react/24/outline";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FolderIcon, PlusIcon } from "@heroicons/react/24/outline";
 import { useTranslation } from "@md-editor/i18n";
-import { formatKeymapParts, OPEN_FOLDER_SHORTCUT } from "@md-editor/app-ui";
+import { formatKeymapParts, OPEN_FOLDER_SHORTCUT, useEditorUiActions } from "@md-editor/app-ui";
 import {
   createDefaultCollapsedDirectoryPaths,
+  dirname,
+  joinPath,
   readCollapsedPaths,
   writeCollapsedPaths,
   isSameOrChildPath,
@@ -11,29 +13,32 @@ import {
   type RuntimeFileService,
 } from "@md-editor/file-system";
 import { findFirstMarkdownPath } from "../../app/files/file-tree-mutations";
-import {
-  FILE_TREE_CONTEXT_MENU_ACTION,
-  copyNativeFileTreePath,
-  isDesktopNativeFileTreeContextMenuAvailable,
-  listenToNativeFileTreeContextMenuActions,
-  revealNativeFileTreeItemInFinder,
-  showNativeFileTreeContextMenu,
-  type FileTreeContextMenuAction,
-} from "../../desktop/file-tree-context-menu";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { cx } from "../../lib/cx";
+import { getOperatingSystem, isComposingKeyboardEvent } from "../../lib/keyboard";
+import { NARROW_SIDEBAR_MEDIA_QUERY } from "../AppSidebar/use-narrow-sidebar-drawer";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useFileActionStore } from "../../app/stores/file-action-store";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
-import type { FileTreeContextMenuState, TreeItemKind } from "../../types";
+import type { TreeItemKind } from "../../types";
 import { FileTreeNodeView } from "./FileTreeNodeView";
 import { SearchResultRow } from "./SearchResultRow";
 import { FileTreeContextMenu } from "./FileTreeContextMenu";
 import { useFileTreeStyleLearning } from "../../app/ai/style-learning/use-file-tree-style-learning";
+import type { InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
 import { normalizeSearchQuery, collectSearchResults } from "./utils";
 import type { FileTreeDropRejection } from "./file-tree-drag";
+import {
+  collectVisibleFileTreeRows,
+  findFileTreeNode,
+  resolveFileTreeNavigation,
+  resolveFileTreeRowKey,
+  resolveFocusCandidatesAfterRemoval,
+} from "./file-tree-keyboard";
+import { ensureFileTreeElementVisible, useFileTreeFocus } from "./use-file-tree-focus";
+import { useFileTreeContextMenu } from "./use-file-tree-context-menu";
 import { useFileTreeDrag } from "./useFileTreeDrag";
 import "./FileTreePanel.css";
 
@@ -44,6 +49,7 @@ export interface FileTreePanelProps {
 
 export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelProps) {
   const { t } = useTranslation();
+  const { getRendererPorts } = useEditorUiActions();
   const { folder, createTreeItem, renameTreeItem, moveTreeItem, deleteTreeItem } =
     useFileTreeStore();
   const { openAssetFromTree } = useDocumentUiStore();
@@ -51,6 +57,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
   const { showFileActionError } = useFileActionStore();
   const { filePath: activeFilePath } = useDocumentSnapshot();
   const styleLearning = useFileTreeStyleLearning();
+  const treeHintId = useId();
 
   const onOpenFolder = useCallback(
     () => void dispatchCommand("file.openFolder"),
@@ -64,30 +71,17 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     (node: MarkdownFileTreeNode) => openAssetFromTree(node),
     [openAssetFromTree],
   );
-  const onCreateTreeItem = useCallback(
-    (parentPath: string, kind: TreeItemKind, name: string) =>
-      void createTreeItem(fileService, parentPath, kind, name),
-    [createTreeItem, fileService],
-  );
-  const onRenameTreeItem = useCallback(
-    (node: MarkdownFileTreeNode, name: string) => void renameTreeItem(fileService, node, name),
-    [fileService, renameTreeItem],
-  );
-  const onDeleteTreeItem = useCallback(
-    (node: MarkdownFileTreeNode) => void deleteTreeItem(fileService, node),
-    [deleteTreeItem, fileService],
-  );
   const onMoveTreeItem = useCallback(
     (node: MarkdownFileTreeNode, parentPath: string) =>
       void moveTreeItem(fileService, node, parentPath),
     [fileService, moveTreeItem],
   );
-  const onContextMenuError = showFileActionError;
+
   const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(() => new Set());
-  const [contextMenu, setContextMenu] = useState<FileTreeContextMenuState | null>(null);
   const [editing, setEditing] = useState<EditingState | null>(null);
+  const editingRef = useRef<EditingState | null>(null);
   const collapsedPathsRootRef = useRef<string | null>(null);
-  const contextMenuTargetRef = useRef<FileTreeContextMenuState | null>(null);
+  const contextMenuOpenRef = useRef(false);
   const normalizedSearchQuery = normalizeSearchQuery(searchQuery);
   const searchResults = useMemo(
     () =>
@@ -97,6 +91,32 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     [folder, normalizedSearchQuery],
   );
 
+  const visibleRows = useMemo(
+    () => (folder ? collectVisibleFileTreeRows(folder.tree, collapsedPaths, folder.rootPath) : []),
+    [collapsedPaths, folder],
+  );
+
+  const updateEditingState = useCallback((next: EditingState | null) => {
+    editingRef.current = next;
+    setEditing(next);
+  }, []);
+
+  const {
+    containerRef,
+    newFileButtonRef,
+    tabbablePath,
+    registerRow,
+    registerFocus,
+    moveFocusTo,
+    requestFocus,
+    handleContainerFocus,
+    handleContainerBlur,
+  } = useFileTreeFocus({
+    visibleRows,
+    activeFilePath,
+    editingActive: editing !== null,
+  });
+
   // 拖拽控制器把「拖到哪个目录」交给 store：打开文档路径跟随、最近文件与风格学习同步
   // 全在 store 里完成，面板不硬算移动影响面。
   const expandFolder = useCallback((path: string) => {
@@ -104,6 +124,19 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       if (!current.has(path)) return current;
       const next = new Set(current);
       next.delete(path);
+      return next;
+    });
+  }, []);
+  const setFolderCollapsed = useCallback((path: string, collapsed: boolean) => {
+    setCollapsedPaths((current) => {
+      const alreadyCollapsed = current.has(path);
+      if (alreadyCollapsed === collapsed) return current;
+      const next = new Set(current);
+      if (collapsed) {
+        next.add(path);
+      } else {
+        next.delete(path);
+      }
       return next;
     });
   }, []);
@@ -164,186 +197,305 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     writeCollapsedPaths(folder.rootPath, collapsedPaths);
   }, [collapsedPaths, folder?.rootPath]);
 
+  // 刷新删除了正在编辑的节点时取消编辑，避免残留无主输入框状态。
   useEffect(() => {
-    if (!contextMenu) {
-      return;
+    const current = editingRef.current;
+    if (!current || !folder) return;
+    if (current.mode === "rename" && findFileTreeNode(folder.tree, current.node.path) === null) {
+      updateEditingState(null);
+      requestFocus({ kind: "rows", candidates: [] });
     }
+  }, [folder, requestFocus, updateEditingState]);
 
-    const closeMenu = () => setContextMenu(null);
-    window.addEventListener("click", closeMenu);
-    window.addEventListener("keydown", closeMenu);
-    return () => {
-      window.removeEventListener("click", closeMenu);
-      window.removeEventListener("keydown", closeMenu);
+  // 行内编辑框挂载后滚入可见区（避开底部渐隐层）；重命名/新建都在末尾或深层行发生。
+  useLayoutEffect(() => {
+    if (!editing) return;
+    const revealInput = () => {
+      const container = containerRef.current;
+      const input = container?.querySelector<HTMLElement>("[data-file-tree-inline-input]");
+      if (container && input) {
+        ensureFileTreeElementVisible(container, input);
+      }
     };
-  }, [contextMenu]);
+    revealInput();
+    const frame = window.requestAnimationFrame(revealInput);
+    return () => window.cancelAnimationFrame(frame);
+  }, [containerRef, editing]);
+
+  const toggleFolderCollapsed = useCallback((path: string) => {
+    setCollapsedPaths((current) => {
+      const next = new Set(current);
+      if (next.has(path)) {
+        next.delete(path);
+      } else {
+        next.add(path);
+      }
+      return next;
+    });
+  }, []);
 
   const toggleCollapsed = useCallback(
     (path: string) => {
       if (consumeDragClick()) return;
-      setCollapsedPaths((current) => {
-        const next = new Set(current);
-        if (next.has(path)) {
-          next.delete(path);
-        } else {
-          next.add(path);
-        }
-        return next;
-      });
+      toggleFolderCollapsed(path);
     },
-    [consumeDragClick],
+    [consumeDragClick, toggleFolderCollapsed],
   );
 
   const startCreate = useCallback(
-    (parentPath: string, kind: TreeItemKind, defaultName?: string) => {
+    (parentPath: string, kind: TreeItemKind, defaultName?: string, origin?: "root-new-file") => {
       const nextDefaultName = defaultName ?? (kind === "markdown" ? "untitled.md" : "untitled");
-      // 展开目标目录
-      setCollapsedPaths((current) => {
-        const next = new Set(current);
-        next.delete(parentPath);
-        return next;
+      // 展开目标目录（含根已折叠时从＋新建）
+      expandFolder(parentPath);
+      updateEditingState({
+        mode: "create",
+        parentPath,
+        kind,
+        defaultName: nextDefaultName,
+        origin,
       });
-      setEditing({ mode: "create", parentPath, kind, defaultName: nextDefaultName });
     },
-    [],
+    [expandFolder, updateEditingState],
   );
 
-  const startRename = useCallback((node: MarkdownFileTreeNode) => {
-    setEditing({ mode: "rename", node });
+  const startRename = useCallback(
+    (node: MarkdownFileTreeNode) => {
+      updateEditingState({ mode: "rename", node });
+    },
+    [updateEditingState],
+  );
+
+  const returnFocusToEditor = useCallback((): boolean => {
+    const access = getRendererPorts();
+    if (access.status !== "available") {
+      return false;
+    }
+    access.ports.focus();
+    return true;
+  }, [getRendererPorts]);
+
+  const isNarrowDrawer = useCallback((): boolean => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    return window.matchMedia(NARROW_SIDEBAR_MEDIA_QUERY).matches;
   }, []);
 
-  const runContextMenuAction = useCallback(
-    async (menu: FileTreeContextMenuState, action: FileTreeContextMenuAction) => {
-      if (!folder) {
+  const requestFocusAfterEditCancel = useCallback(
+    (current: EditingState) => {
+      if (current.mode === "rename") {
+        requestFocus({ kind: "rows", candidates: [current.node.path] });
         return;
       }
-
-      const parentPath = menu.node?.kind === "directory" ? menu.node.path : folder.rootPath;
-
-      switch (action) {
-        case FILE_TREE_CONTEXT_MENU_ACTION.newMarkdown:
-          startCreate(parentPath, "markdown");
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.newMdx:
-          startCreate(parentPath, "markdown", "untitled.mdx");
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.newFolder:
-          startCreate(parentPath, "directory");
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.copyRelativePath:
-          if (menu.node) {
-            await copyNativeFileTreePath({
-              rootPath: folder.rootPath,
-              path: menu.node.path,
-              relative: true,
-            });
-          }
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.copyAbsolutePath:
-          if (menu.node) {
-            await copyNativeFileTreePath({
-              rootPath: folder.rootPath,
-              path: menu.node.path,
-              relative: false,
-            });
-          }
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.revealInFinder:
-          if (menu.node) {
-            await revealNativeFileTreeItemInFinder({
-              rootPath: folder.rootPath,
-              path: menu.node.path,
-            });
-          }
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.rename:
-          if (menu.node) {
-            startRename(menu.node);
-          }
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.delete:
-          if (menu.node) {
-            onDeleteTreeItem(menu.node);
-          }
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.styleExclude:
-          if (menu.node) await styleLearning.exclude(menu.node);
-          break;
-        case FILE_TREE_CONTEXT_MENU_ACTION.styleRestore:
-          if (menu.node) await styleLearning.restore(menu.node);
-          break;
-      }
-    },
-    [folder, onDeleteTreeItem, startCreate, startRename, styleLearning],
-  );
-
-  const runContextMenuActionWithErrorHandling = useCallback(
-    (menu: FileTreeContextMenuState, action: FileTreeContextMenuAction) => {
-      void runContextMenuAction(menu, action).catch((error: unknown) => {
-        onContextMenuError?.(error);
-      });
-    },
-    [onContextMenuError, runContextMenuAction],
-  );
-
-  useEffect(() => {
-    return listenToNativeFileTreeContextMenuActions((action) => {
-      const menu = contextMenuTargetRef.current;
-      if (!menu) {
+      if (current.origin === "root-new-file") {
+        requestFocus({ kind: "new-file-button" });
         return;
       }
-
-      runContextMenuActionWithErrorHandling(menu, action);
-    });
-  }, [runContextMenuActionWithErrorHandling]);
-
-  const openContextMenu = useCallback(
-    (event: React.MouseEvent, node: MarkdownFileTreeNode | null) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      const menu = {
-        x: event.clientX,
-        y: event.clientY,
-        node,
-      };
-      contextMenuTargetRef.current = menu;
-
-      if (isDesktopNativeFileTreeContextMenuAvailable()) {
-        setContextMenu(null);
-        void showNativeFileTreeContextMenu({
-          x: menu.x,
-          y: menu.y,
-          hasNode: Boolean(node),
-          styleLearning: styleLearning.itemFor(node),
-        }).catch((error: unknown) => {
-          onContextMenuError?.(error);
-        });
-        return;
-      }
-
-      setContextMenu(menu);
+      requestFocus({ kind: "rows", candidates: [current.parentPath] });
     },
-    [onContextMenuError, styleLearning],
+    [requestFocus],
   );
 
   const commitEdit = useCallback(
-    (name: string) => {
-      if (!editing) return;
-      const trimmed = name.trim();
-      if (trimmed) {
-        if (editing.mode === "create") {
-          onCreateTreeItem(editing.parentPath, editing.kind, trimmed);
-        } else {
-          onRenameTreeItem(editing.node, trimmed);
+    (rawName: string, source: InlineInputCommitSource) => {
+      const current = editingRef.current;
+      if (!current) return;
+      updateEditingState(null);
+      const trimmed = rawName.trim();
+      if (!trimmed) {
+        // 空名不改名/不新建：按取消处理并恢复焦点，避免任何失焦副作用。
+        if (source.kind === "keyboard") {
+          requestFocusAfterEditCancel(current);
         }
+        return;
       }
-      setEditing(null);
+      if (current.mode === "create") {
+        const targetPath = joinPath(current.parentPath, trimmed);
+        void createTreeItem(fileService, current.parentPath, current.kind, trimmed).then(() => {
+          if (source.kind !== "keyboard") return;
+          const latestFolder = useFileTreeStore.getState().folder;
+          const createdExists = latestFolder
+            ? findFileTreeNode(latestFolder.tree, targetPath) !== null
+            : false;
+          requestFocus({
+            kind: "rows",
+            candidates: createdExists ? [targetPath, current.parentPath] : [current.parentPath],
+          });
+        });
+        return;
+      }
+      const node = current.node;
+      const nextPath = joinPath(dirname(node.path), trimmed);
+      void renameTreeItem(fileService, node, trimmed).then(() => {
+        // 失焦提交（例如点到编辑器/其它控件）不抢走用户刚移到的焦点；
+        // 键盘 Enter 确认后把焦点交还到新行并滚入视口。
+        if (source.kind !== "keyboard") return;
+        const latestFolder = useFileTreeStore.getState().folder;
+        const renamedExists = latestFolder
+          ? findFileTreeNode(latestFolder.tree, nextPath) !== null
+          : false;
+        requestFocus({
+          kind: "rows",
+          candidates: renamedExists ? [nextPath, node.path] : [node.path],
+        });
+      });
     },
-    [editing, onCreateTreeItem, onRenameTreeItem],
+    [
+      createTreeItem,
+      fileService,
+      renameTreeItem,
+      requestFocus,
+      requestFocusAfterEditCancel,
+      updateEditingState,
+    ],
   );
 
-  const cancelEdit = useCallback(() => setEditing(null), []);
+  const cancelEdit = useCallback(() => {
+    const current = editingRef.current;
+    updateEditingState(null);
+    if (current) {
+      requestFocusAfterEditCancel(current);
+    }
+  }, [requestFocusAfterEditCancel, updateEditingState]);
+
+  const activateTreeNode = useCallback(
+    (node: MarkdownFileTreeNode) => {
+      if (node.kind === "markdown") {
+        onOpenFile(node.path);
+        return;
+      }
+      if (node.kind === "asset") {
+        onOpenAsset(node);
+        return;
+      }
+      toggleFolderCollapsed(node.path);
+      // 展开/折叠后让当前行保持完整可见（滚动容器位置可能被子树高度改变）。
+      requestFocus({ kind: "rows", candidates: [node.path] });
+    },
+    [onOpenAsset, onOpenFile, requestFocus, toggleFolderCollapsed],
+  );
+
+  const handleRowKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>, node: MarkdownFileTreeNode) => {
+      if (!folder || event.defaultPrevented) return;
+      // 编辑框/菜单优先；树行自身聚焦由 FileTreeNodeView 的 target 守卫保证。
+      if (editingRef.current || contextMenuOpenRef.current) return;
+
+      const resolution = resolveFileTreeRowKey({
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        isComposing: isComposingKeyboardEvent(event.nativeEvent),
+        platform: getOperatingSystem(),
+        isRenamable: node.path !== folder.rootPath,
+      });
+      if (!resolution) return;
+
+      if (resolution.preventDefault) {
+        event.preventDefault();
+      }
+      if (resolution.ignoreRepeat && event.repeat) {
+        return;
+      }
+
+      if (resolution.action === "escape") {
+        // 窄窗抽屉沿用既有契约：树行上的 Escape 让抽屉关闭并由统一入口把焦点交还编辑器；
+        // 宽窗/分栏下逐层退出先回正文，不触发其他 Escape 监听。
+        if (isNarrowDrawer()) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        returnFocusToEditor();
+        return;
+      }
+
+      event.stopPropagation();
+
+      if (resolution.action === "move" && resolution.direction) {
+        const navigation = resolveFileTreeNavigation(visibleRows, node.path, resolution.direction);
+        if (!navigation) return;
+        if (navigation.kind === "focus") {
+          moveFocusTo(navigation.path);
+        } else if (navigation.kind === "expand") {
+          setFolderCollapsed(navigation.path, false);
+          requestFocus({ kind: "rows", candidates: [navigation.path] });
+        } else {
+          setFolderCollapsed(navigation.path, true);
+          requestFocus({ kind: "rows", candidates: [navigation.path] });
+        }
+        return;
+      }
+
+      if (resolution.action === "rename") {
+        if (node.path !== folder.rootPath) {
+          startRename(node);
+        }
+        return;
+      }
+
+      if (resolution.action === "activate") {
+        activateTreeNode(node);
+      }
+    },
+    [
+      activateTreeNode,
+      folder,
+      isNarrowDrawer,
+      moveFocusTo,
+      requestFocus,
+      returnFocusToEditor,
+      setFolderCollapsed,
+      startRename,
+      visibleRows,
+    ],
+  );
+
+  const handleNewFileKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== "Escape" || isComposingKeyboardEvent(event.nativeEvent)) return;
+      if (editingRef.current || contextMenuOpenRef.current) return;
+      if (isNarrowDrawer()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      returnFocusToEditor();
+    },
+    [isNarrowDrawer, returnFocusToEditor],
+  );
+
+  const handleDeleteTreeItem = useCallback(
+    (node: MarkdownFileTreeNode) => {
+      const candidatesAfter = resolveFocusCandidatesAfterRemoval(visibleRows, node.path);
+      return deleteTreeItem(fileService, node).then(() => {
+        const latestFolder = useFileTreeStore.getState().folder;
+        const stillExists = latestFolder
+          ? findFileTreeNode(latestFolder.tree, node.path) !== null
+          : false;
+        requestFocus({
+          kind: "rows",
+          candidates: stillExists ? [node.path] : [...candidatesAfter],
+        });
+      });
+    },
+    [deleteTreeItem, fileService, requestFocus, visibleRows],
+  );
+
+  const { contextMenu, openContextMenu, closeContextMenu, runContextMenuActionWithErrorHandling } =
+    useFileTreeContextMenu({
+      folder,
+      styleLearning,
+      tabbablePath,
+      registerFocus,
+      requestFocus,
+      startCreate,
+      startRename,
+      onDeleteTreeItem: handleDeleteTreeItem,
+      showFileActionError,
+      contextMenuOpenRef,
+    });
 
   if (!folder) {
     return (
@@ -408,7 +560,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
         {contextMenu ? (
           <FileTreeContextMenu
             menu={contextMenu}
-            onClose={() => setContextMenu(null)}
+            onClose={closeContextMenu}
             onRunAction={runContextMenuActionWithErrorHandling}
             styleLearning={styleLearning.itemFor(contextMenu.node)}
           />
@@ -417,12 +569,19 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
     );
   }
 
+  const platform = getOperatingSystem();
+  const keyboardHint = t(
+    platform === "mac" ? "fileTree.keyboardHintMac" : "fileTree.keyboardHintOther",
+  );
+  const newFileLabel = t("fileTree.newFileInRoot", { name: folder.rootName });
+
   return (
     <div
+      ref={containerRef}
       data-file-tree-root={folder.rootPath}
       data-drop-target={isRootDropTarget ? "active" : undefined}
       className={cx(
-        "file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-1",
+        "file-tree-scrollbar relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-1",
         dragRejection ? "cursor-not-allowed" : undefined,
       )}
       onContextMenu={(event) => openContextMenu(event, null)}
@@ -430,21 +589,57 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       onPointerMove={moveDrag}
       onPointerUp={endDrag}
       onPointerCancel={cancelDrag}
+      onFocus={handleContainerFocus}
+      onBlur={handleContainerBlur}
     >
-      <FileTreeNodeView
-        node={folder.tree}
-        activeFilePath={activeFilePath}
-        collapsedPaths={collapsedPaths}
-        editing={editing}
-        dragState={dragState}
-        onToggleCollapsed={toggleCollapsed}
-        onOpenFile={guardedOpenFile}
-        onOpenAsset={guardedOpenAsset}
-        onOpenContextMenu={openContextMenu}
-        onCommitEdit={commitEdit}
-        onCancelEdit={cancelEdit}
-        onCreateRootFile={() => startCreate(folder.rootPath, "markdown")}
-      />
+      <div className="relative">
+        {/* ＋ 是独立原生按钮：DOM 顺序位于整个树行集合之前（Tab: 前一控件 → ＋ → 当前树行），
+            视觉通过绝对定位留在根行右端，随根行一起滚动。 */}
+        <button
+          ref={newFileButtonRef}
+          type="button"
+          data-testid="file-tree-new-file"
+          data-file-tree-new-file=""
+          aria-label={newFileLabel}
+          title={newFileLabel}
+          className="absolute right-1.5 top-[2px] z-[2] grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-subtle)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
+          onClick={(event) => {
+            event.stopPropagation();
+            startCreate(folder.rootPath, "markdown", undefined, "root-new-file");
+          }}
+          onKeyDown={handleNewFileKeyDown}
+        >
+          <PlusIcon className="size-[13px] stroke-[1.7]" aria-hidden="true" />
+        </button>
+        <p id={treeHintId} data-file-tree-keyboard-hint="" className="sr-only">
+          {keyboardHint}
+        </p>
+        <div
+          role="tree"
+          aria-label={t("sidebar.fileTreeAria")}
+          aria-describedby={treeHintId}
+          data-file-tree-keyboard-root=""
+        >
+          <FileTreeNodeView
+            node={folder.tree}
+            activeFilePath={activeFilePath}
+            collapsedPaths={collapsedPaths}
+            editing={editing}
+            dragState={dragState}
+            tabbablePath={tabbablePath}
+            reserveRootActionSpace
+            onToggleCollapsed={toggleCollapsed}
+            onOpenFile={guardedOpenFile}
+            onOpenAsset={guardedOpenAsset}
+            onOpenContextMenu={openContextMenu}
+            onCommitEdit={commitEdit}
+            onCancelEdit={cancelEdit}
+            registerRow={registerRow}
+            onRowFocus={registerFocus}
+            onRowKeyDown={handleRowKeyDown}
+          />
+        </div>
+      </div>
       {dragRejection ? (
         // 非法目标就地说明原因：不弹确认框、不动文件。
         <div
@@ -458,7 +653,7 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
       {contextMenu ? (
         <FileTreeContextMenu
           menu={contextMenu}
-          onClose={() => setContextMenu(null)}
+          onClose={closeContextMenu}
           onRunAction={runContextMenuActionWithErrorHandling}
           styleLearning={styleLearning.itemFor(contextMenu.node)}
         />

@@ -68,14 +68,20 @@ function treeRow(page: Page, path: string): Locator {
   return page.locator(`[data-file-tree-node="${path}"]`);
 }
 
+/** 无障碍展开态在 treeitem 外层（行命中区只放视觉与 data-file-tree-node）。 */
+function treeItem(page: Page, path: string): Locator {
+  return page.locator(`[data-file-tree-item="${path}"]`);
+}
+
 /** 展开文件夹（默认只展开根与当前文档的祖先目录）。 */
 async function expandFolder(page: Page, path: string): Promise<void> {
+  const item = treeItem(page, path);
   const row = treeRow(page, path);
   await expect(row).toBeVisible();
-  if ((await row.getAttribute("aria-expanded")) === "false") {
+  if ((await item.getAttribute("aria-expanded")) === "false") {
     await row.click();
   }
-  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(item).toHaveAttribute("aria-expanded", "true");
 }
 
 /** 资源预览面板（标题栏 + 图片）：整块作为断言范围，避免与文件树里的同名文本混淆。 */

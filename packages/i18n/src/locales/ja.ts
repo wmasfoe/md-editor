@@ -498,6 +498,9 @@ export const ja: TranslationSchema = {
     openFolder: "フォルダーを開く",
     searchPlaceholder: "ファイルを検索...",
     noResults: "一致するファイルがありません。",
+    newFileInRoot: "{{name}} に新しいファイルを作成",
+    keyboardHintMac: "矢印キーで移動、Return で名前を変更、⌘↓ で開く、Esc で本文へ戻る",
+    keyboardHintOther: "矢印キーで移動、Enter で開く、F2 で名前を変更、Esc で本文へ戻る",
     contextMenu: {
       newFile: "新規ファイル",
       newMdxFile: "新規 MDX ファイル",

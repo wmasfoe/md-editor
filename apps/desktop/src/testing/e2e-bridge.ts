@@ -20,6 +20,7 @@ import { runtime } from "../app/runtime/editor-runtime";
 import { useAiActivityStore } from "../app/ai/ai-activity";
 import { getModeMenuChecks } from "../app/stores/mode-menu-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
+import { useFileTreeStore } from "../app/stores/file-tree-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { getS1CapabilityInventory } from "../app/s1-capability-inventory";
 import {
@@ -27,7 +28,9 @@ import {
   getE2ePlatformDiagnostics,
   readE2eMarkdown,
   setE2eFolderEmpty,
+  setE2eWorkspaceEmptyDirectories,
   setE2eWorkspaceFiles,
+  setE2eWorkspaceRoot,
   type E2eSaveBehavior,
 } from "./e2e-platform";
 
@@ -50,6 +53,10 @@ export interface EditorE2eBridge {
   /** 模拟 AI 后台工作开始/结束（仅 e2e）：驱动标题栏活动指示灯。 */
   setAiActivity(active: boolean): void;
   setWorkspaceFiles(documents: Readonly<Record<string, string>>): void;
+  setWorkspaceRoot(rootPath: string): void;
+  setWorkspaceEmptyDirectories(paths: readonly string[]): void;
+  /** 仅 e2e：手动触发一次当前工作区刷新（等价于目录监听/保存后的重新扫描）。 */
+  refreshFolder(): Promise<void>;
   replaceDocument(
     markdown: string,
     filePath?: string | null,
@@ -151,6 +158,11 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
       setE2eFolderEmpty(empty);
     },
     setWorkspaceFiles: setE2eWorkspaceFiles,
+    setWorkspaceRoot: setE2eWorkspaceRoot,
+    setWorkspaceEmptyDirectories: setE2eWorkspaceEmptyDirectories,
+    async refreshFolder() {
+      await useFileTreeStore.getState().refreshOpenedFolder(_fileService);
+    },
     setAiActivity(active: boolean) {
       if (active && !endAiActivity) {
         endAiActivity = useAiActivityStore.getState().begin();

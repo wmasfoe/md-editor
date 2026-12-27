@@ -1,9 +1,10 @@
-import { ChevronRightIcon, PlusIcon } from "@heroicons/react/24/outline";
-import { useTranslation } from "@md-editor/i18n";
+import { useCallback } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import { ChevronRightIcon } from "@heroicons/react/24/outline";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { cx } from "../../lib/cx";
 import { FileKindIcon } from "./FileKindIcon";
-import { InlineInput } from "./InlineInput";
+import { InlineInput, type InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
 import type { FileTreeDragState } from "./useFileTreeDrag";
 
@@ -35,22 +36,30 @@ export interface FileTreeNodeViewProps {
   readonly editing: EditingState | null;
   /** 当前拖拽会话；只用于渲染拖拽态与放置高亮，指针事件由面板容器统一接管。 */
   readonly dragState: FileTreeDragState | null;
+  /** roving tabindex：整个树只有一个可见行拥有 Tab 停靠点。 */
+  readonly tabbablePath: string | null;
+  /** 根行右侧为「新建文件」＋按钮让出空间（＋本身在 DOM 中位于树集合之前）。 */
+  readonly reserveRootActionSpace?: boolean;
   readonly onToggleCollapsed: (path: string) => void;
   readonly onOpenFile: (filePath: string) => void;
   readonly onOpenAsset: (node: MarkdownFileTreeNode) => void;
-  readonly onOpenContextMenu: (event: React.MouseEvent, node: MarkdownFileTreeNode) => void;
-  readonly onCommitEdit: (name: string) => void;
+  readonly onOpenContextMenu: (event: ReactMouseEvent, node: MarkdownFileTreeNode) => void;
+  readonly onCommitEdit: (name: string, source: InlineInputCommitSource) => void;
   readonly onCancelEdit: () => void;
-  /** 仅工作区根目录行传入：在根目录右侧展示「新建文档」微按钮。 */
-  readonly onCreateRootFile?: () => void;
+  readonly registerRow: (path: string, element: HTMLElement | null) => void;
+  readonly onRowFocus: (path: string) => void;
+  readonly onRowKeyDown: (
+    event: ReactKeyboardEvent<HTMLDivElement>,
+    node: MarkdownFileTreeNode,
+  ) => void;
 }
 
 /**
- * 现代 Apple HIG 风格文件树节点视图：
- * 1. 浮动胶囊排版 (Floating Pill Row)：内凹 6px 圆角，避免直贴侧栏边缘；
- * 2. 文件夹旋转折叠动效：单 Chevron 三角平滑 90° 旋转与开合文件夹图标切换；
- * 3. 悬停与选中状态：120ms 阻尼微高光过渡与深浅主题自适应；
- * 4. 树状层级引导线：在嵌套目录提供微弱半透引导线。
+ * 现代 Apple HIG 风格文件树节点视图（单选 ARIA tree / roving tabindex）：
+ * 1. `role="treeitem"` 外层包含本行与子 `role="group"`，`aria-label` 只读本行名称；
+ * 2. `data-file-tree-node` 落在实际行命中区，子行事件不会误触父级；
+ * 3. 文件夹旋转折叠动效、当前文件柔底与键盘 2px 内环可同时存在；
+ * 4. 树状层级引导线在嵌套目录提供微弱半透引导线。
  */
 export function FileTreeNodeView({
   node,
@@ -59,20 +68,47 @@ export function FileTreeNodeView({
   depth = 0,
   editing,
   dragState,
+  tabbablePath,
+  reserveRootActionSpace = false,
   onToggleCollapsed,
   onOpenFile,
   onOpenAsset,
   onOpenContextMenu,
   onCommitEdit,
   onCancelEdit,
-  onCreateRootFile,
+  registerRow,
+  onRowFocus,
+  onRowKeyDown,
 }: FileTreeNodeViewProps) {
-  const { t } = useTranslation();
-  // 文件夹行：行缩进直接作为按钮的 paddingLeft，箭头从这一列开始。
-  const rowPaddingLeft = BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX;
-  // 文件行：没有箭头槽，用偏移补齐，使图标与同级文件夹图标严格同列。
-  const filePaddingLeft = rowPaddingLeft + CHEVRON_SLOT_OFFSET_PX;
+  const treeItemRef = useCallback(
+    (element: HTMLElement | null) => registerRow(node.path, element),
+    [node.path, registerRow],
+  );
+
+  const handleTreeItemFocus = useCallback(
+    (event: React.FocusEvent<HTMLDivElement>) => {
+      // 子行/输入框的焦点冒泡不改变父级的 roving 游标。
+      if (event.target !== event.currentTarget) return;
+      onRowFocus(node.path);
+    },
+    [node.path, onRowFocus],
+  );
+
+  const handleTreeItemKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      // 只有树行自身聚焦时才走树键盘约定；输入框、子行或其它控件各自优先。
+      if (event.target !== event.currentTarget) return;
+      onRowKeyDown(event, node);
+    },
+    [node, onRowKeyDown],
+  );
+
+  const isCurrent = node.path === activeFilePath;
+  const isDirectory = node.kind === "directory";
   const isRenaming = editing?.mode === "rename" && editing.node.path === node.path;
+  // 树行外层是唯一焦点/无障碍语义承载者；重命名编辑框期间不再作为 Tab 停靠点。
+  const treeItemTabIndex = isRenaming ? -1 : node.path === tabbablePath ? 0 : -1;
+
   // 拖拽源与放置目标用同一份属性渲染，e2e 靠 data-* 断言，不依赖 class 名。
   const isDragSource = dragState?.path === node.path;
   const dragPhase = isDragSource ? (dragState.active ? "dragging" : "pending") : undefined;
@@ -84,134 +120,157 @@ export function FileTreeNodeView({
     "data-drop-target": dropTargetState,
   };
 
-  if (node.kind === "markdown" || node.kind === "asset") {
-    const isMarkdown = node.kind === "markdown";
-    const isActive = node.path === activeFilePath;
+  const handleRowClick = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const currentTarget = event.currentTarget;
+      const target = event.target instanceof Element ? event.target : null;
+      // 子行点击冒泡到父 treeitem 时不响应；辅助技术直接触发的 click（target 为 treeitem 本身）需要激活。
+      const ownRowPath = target
+        ?.closest("[data-file-tree-node]")
+        ?.getAttribute("data-file-tree-node");
+      if (target !== currentTarget && ownRowPath !== node.path) return;
+      // 鼠标点击把焦点落到对应树行（行本身是 div，不依赖浏览器默认聚焦），
+      // 这样「鼠标换行后 Tab」的 roving 记忆就是刚点的行。
+      currentTarget.focus({ preventScroll: true });
+      if (node.kind === "markdown") {
+        onOpenFile(node.path);
+      } else if (node.kind === "asset") {
+        onOpenAsset(node);
+      } else {
+        onToggleCollapsed(node.path);
+      }
+    },
+    [node, onOpenAsset, onOpenFile, onToggleCollapsed],
+  );
 
-    if (isRenaming) {
-      // 与文件行图标起始列一致：外层补上同样的 6px 内凹。
-      return (
+  const handleRowContextMenu = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      const currentTarget = event.currentTarget;
+      const target = event.target instanceof Element ? event.target : null;
+      const ownRowPath = target
+        ?.closest("[data-file-tree-node]")
+        ?.getAttribute("data-file-tree-node");
+      if (target !== currentTarget && ownRowPath !== node.path) return;
+      currentTarget.focus({ preventScroll: true });
+      onOpenContextMenu(event, node);
+    },
+    [node, onOpenContextMenu],
+  );
+
+  const treeItemCommonProps = {
+    role: "treeitem" as const,
+    "aria-level": depth + 1,
+    "aria-label": node.name,
+    "aria-selected": isCurrent,
+    "data-file-tree-item": node.path,
+    tabIndex: treeItemTabIndex,
+    className: "file-tree-treeitem",
+    onFocus: handleTreeItemFocus,
+    onKeyDown: handleTreeItemKeyDown,
+    onClick: handleRowClick,
+    onContextMenu: handleRowContextMenu,
+  };
+
+  if (isRenaming) {
+    // 文件/文件夹/深层的改名输入框都与该层图标起始列对齐（外层补 6px 内凹）。
+    return (
+      <div {...treeItemCommonProps} ref={treeItemRef}>
         <div className="px-1.5 pb-0.5">
           <InlineInput
             defaultValue={node.name}
-            paddingLeft={filePaddingLeft}
+            paddingLeft={BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX + CHEVRON_SLOT_OFFSET_PX}
             onCommit={onCommitEdit}
             onCancel={onCancelEdit}
           />
         </div>
-      );
-    }
+      </div>
+    );
+  }
 
+  if (node.kind === "markdown" || node.kind === "asset") {
     return (
-      <div className="relative px-1.5 pb-0.5">
-        <button
-          type="button"
+      <div {...treeItemCommonProps} ref={treeItemRef}>
+        <div
           {...dragAttributes}
           className={cx(
             // `gap-1.5`（而非 gap-2）与文件夹行保持完全一致的图标↔文字间距。
-            // 背景**只允许**由互斥的状态分支给出（base 里不带任何 `bg-*`）：无条件的
-            // `bg-transparent` 会压过无伪类的条件背景，导致当前行没有 `--theme-primary-soft`
-            // 底胶囊（只读体检 #2）。
-            "group relative flex h-8 min-h-8 w-full min-w-0 select-none items-center gap-1.5 rounded-lg border-0 pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out focus-visible:outline-none",
-            isActive
-              ? // 当前行默认用朱砂柔底；键盘聚焦时改用与本列表其它行同级的悬停底色，
-                // 否则「当前行」恰恰是唯一一个聚焦零指示的行（WCAG 2.4.7，只读体检 #3）。
-                "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]"
-              : "bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
+            // 背景只由互斥状态分支给出：当前文件保留 `--theme-primary-soft` 柔底与
+            // `--theme-primary` 文本；键盘焦点用 2px 内环叠加（见 FileTreePanel.css），
+            // 不再用 focus-visible 背景替换当前文件语义。
+            "group relative mx-1.5 mb-0.5 flex h-8 min-h-8 min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border-0 pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out",
+            isCurrent
+              ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
+              : "bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
             isDragSource && "opacity-45",
             isDropTarget &&
               (dropTargetState === "invalid"
                 ? "ring-1 ring-[var(--theme-danger-text)]"
                 : "ring-1 ring-[var(--theme-primary)]"),
           )}
-          style={{ paddingLeft: filePaddingLeft }}
+          style={{
+            paddingLeft: BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX + CHEVRON_SLOT_OFFSET_PX,
+          }}
           title={node.path}
-          onClick={() => (isMarkdown ? onOpenFile(node.path) : onOpenAsset(node))}
-          onContextMenu={(event) => onOpenContextMenu(event, node)}
         >
-          <FileKindIcon kind={node.kind} name={node.name} isActive={isActive} />
+          <FileKindIcon kind={node.kind} name={node.name} isActive={isCurrent} />
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
-        </button>
+        </div>
       </div>
     );
   }
 
   const isCollapsed = collapsedPaths.has(node.path);
+  const hasChildren = (node.children?.length ?? 0) > 0;
+  // 展开态只给真正可展开的项（有子节点的目录）；叶子/空目录不声明 aria-expanded。
+  const isExpandable = isDirectory && hasChildren;
   const isCreatingInside = editing?.mode === "create" && editing.parentPath === node.path;
 
-  if (isRenaming) {
-    // 文件夹改名输入框与文件行图标起始列对齐（比箭头列右移一个箭头槽）。
-    return (
-      <div className="px-1.5 pb-0.5">
-        <InlineInput
-          defaultValue={node.name}
-          paddingLeft={filePaddingLeft}
-          onCommit={onCommitEdit}
-          onCancel={onCancelEdit}
-        />
-      </div>
-    );
-  }
+  const rowPaddingLeft = BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX;
+
+  const resolvedTreeItemProps = {
+    ...treeItemCommonProps,
+    "aria-expanded": isExpandable ? !isCollapsed : undefined,
+  };
 
   return (
-    <div>
-      <div className="flex items-center gap-1 px-1.5 pb-0.5">
-        <button
-          type="button"
-          {...dragAttributes}
+    <div {...resolvedTreeItemProps} ref={treeItemRef}>
+      <div
+        {...dragAttributes}
+        className={cx(
+          "group flex h-8 min-h-8 min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border-0 pr-2 text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
+          depth === 0 && reserveRootActionSpace ? "mb-0.5 ml-1.5 mr-[38px]" : "mx-1.5 mb-0.5",
+          isDragSource && "opacity-45",
+          // 拖放目标同样不能无条件 `bg-transparent`（同一根因），否则高亮底色永不生效。
+          isDropTarget
+            ? dropTargetState === "invalid"
+              ? "bg-transparent ring-1 ring-[var(--theme-danger-text)]"
+              : "bg-[var(--theme-primary-soft)] ring-1 ring-[var(--theme-primary)]"
+            : "bg-transparent",
+        )}
+        style={{ paddingLeft: rowPaddingLeft }}
+        title={node.path}
+      >
+        <span
           className={cx(
-            "group flex h-8 min-h-8 min-w-0 flex-1 select-none items-center gap-1.5 rounded-lg border-0 pr-2 text-left text-[13px] leading-[1.35] text-[var(--theme-control-subtle)] transition-colors duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)] focus-visible:outline-none",
-            isDragSource && "opacity-45",
-            // 拖放目标同样不能无条件 `bg-transparent`（同一根因），否则高亮底色永不生效。
-            isDropTarget
-              ? dropTargetState === "invalid"
-                ? "bg-transparent ring-1 ring-[var(--theme-danger-text)]"
-                : "bg-[var(--theme-primary-soft)] ring-1 ring-[var(--theme-primary)]"
-              : "bg-transparent",
+            "file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center text-[var(--theme-control-subtle)] transition-transform duration-150 ease-out",
+            !isCollapsed && "rotate-90 text-[var(--theme-control-text)]",
           )}
-          style={{ paddingLeft: rowPaddingLeft }}
-          title={node.path}
-          aria-expanded={!isCollapsed}
-          onClick={() => onToggleCollapsed(node.path)}
-          onContextMenu={(event) => onOpenContextMenu(event, node)}
         >
-          <span
-            className={cx(
-              "file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center text-[var(--theme-control-subtle)] transition-transform duration-150 ease-out",
-              !isCollapsed && "rotate-90 text-[var(--theme-control-text)]",
-            )}
-          >
-            <ChevronRightIcon className="size-2.5 stroke-[2.5]" aria-hidden="true" />
-          </span>
+          <ChevronRightIcon className="size-2.5 stroke-[2.5]" aria-hidden="true" />
+        </span>
 
-          <span className="file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center text-[var(--theme-control-subtle)] group-hover:text-[var(--theme-control-text)]">
-            <FolderNodeIcon isCollapsed={isCollapsed} />
-          </span>
+        <span className="file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center text-[var(--theme-control-subtle)] group-hover:text-[var(--theme-control-text)]">
+          <FolderNodeIcon isCollapsed={isCollapsed} />
+        </span>
 
-          <span className="min-w-0 flex-1 truncate font-medium text-[var(--theme-control-text)] group-hover:text-[var(--theme-title)]">
-            {node.name}
-          </span>
-        </button>
-        {depth === 0 && onCreateRootFile ? (
-          <button
-            type="button"
-            data-testid="file-tree-new-file"
-            className="grid size-[22px] shrink-0 place-items-center rounded-md border-0 bg-transparent text-[var(--theme-control-subtle)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
-            aria-label={t("sidebar.newFile")}
-            title={t("sidebar.newFile")}
-            onClick={(event) => {
-              event.stopPropagation();
-              onCreateRootFile();
-            }}
-          >
-            <PlusIcon className="size-[13px] stroke-[1.7]" aria-hidden="true" />
-          </button>
-        ) : null}
+        <span className="min-w-0 flex-1 truncate font-medium text-[var(--theme-control-text)] group-hover:text-[var(--theme-title)]">
+          {node.name}
+        </span>
       </div>
 
       {!isCollapsed && (
-        <div className="relative">
-          {(node.children?.length ?? 0) > 0 || isCreatingInside ? (
+        <div role="group" className="relative">
+          {hasChildren || isCreatingInside ? (
             // 层级引导线：居中落在本文件夹的折叠箭头列（箭头中心），向下贯穿子节点区。
             <span
               aria-hidden="true"
@@ -229,12 +288,17 @@ export function FileTreeNodeView({
               depth={depth + 1}
               editing={editing}
               dragState={dragState}
+              tabbablePath={tabbablePath}
+              reserveRootActionSpace={reserveRootActionSpace}
               onToggleCollapsed={onToggleCollapsed}
               onOpenFile={onOpenFile}
               onOpenAsset={onOpenAsset}
               onOpenContextMenu={onOpenContextMenu}
               onCommitEdit={onCommitEdit}
               onCancelEdit={onCancelEdit}
+              registerRow={registerRow}
+              onRowFocus={onRowFocus}
+              onRowKeyDown={onRowKeyDown}
             />
           ))}
           {isCreatingInside && (

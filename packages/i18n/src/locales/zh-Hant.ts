@@ -488,6 +488,9 @@ export const zhHant: TranslationSchema = {
     openFolder: "開啟資料夾",
     searchPlaceholder: "搜尋檔案...",
     noResults: "沒有相符的檔案。",
+    newFileInRoot: "在{{name}}中新增檔案",
+    keyboardHintMac: "方向鍵瀏覽；Return 重新命名；⌘↓ 開啟；Esc 返回內文",
+    keyboardHintOther: "方向鍵瀏覽；Enter 開啟；F2 重新命名；Esc 返回內文",
     contextMenu: {
       newFile: "新增檔案",
       newMdxFile: "新增 MDX 檔案",

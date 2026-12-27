@@ -168,9 +168,21 @@ export function setE2eFolderEmpty(empty: boolean): void {
   folderEmpty = empty;
 }
 
+/** 可选的合成工作区根路径/空目录（仅 e2e 夹具；默认 `/fixtures`）。 */
+let workspaceRoot = "/fixtures";
+let workspaceEmptyDirectories: readonly string[] = [];
+
 export function setE2eWorkspaceFiles(documents: Readonly<Record<string, string>>): void {
   files.clear();
   for (const [path, markdown] of Object.entries(documents)) files.set(path, markdown);
+}
+
+export function setE2eWorkspaceRoot(rootPath: string): void {
+  workspaceRoot = normalizePath(rootPath);
+}
+
+export function setE2eWorkspaceEmptyDirectories(paths: readonly string[]): void {
+  workspaceEmptyDirectories = paths.map(normalizePath);
 }
 
 export function readE2eMarkdown(path: string): string | null {
@@ -463,40 +475,23 @@ interface MutableFixtureNode {
 }
 
 function fixtureFolder(): MarkdownFolder {
+  const rootPath = normalizePath(workspaceRoot);
+  const rootName = rootPath.slice(rootPath.lastIndexOf("/") + 1) || rootPath;
   const tree: MutableFixtureNode = {
     kind: "directory",
-    name: "fixtures",
-    path: "/fixtures",
+    name: rootName,
+    path: rootPath,
     children: [],
   };
-  if (folderEmpty) return { rootPath: "/fixtures", rootName: "fixtures", tree };
+  const directories = new Map<string, MutableFixtureNode>([[rootPath, tree]]);
+  const rootSegments = rootPath.split("/").filter((segment) => segment.length > 0);
 
-  // 目录节点由文件路径推导：拖拽需要真实的文件夹行做放置目标，分组展示也需要真实的层级。
-  // 之前把每个文件都平铺在根下，拖拽类用例根本没有可放的目录。
-  const directories = new Map<string, MutableFixtureNode>([["/fixtures", tree]]);
-  // ES2022 target: sorting this fresh array is local and cannot mutate fixture state.
-  // oxlint-disable-next-line unicorn/no-array-sort
-  const sortedPaths = [...files.keys()].sort();
-
-  for (const path of sortedPaths) {
+  const ensureDirectoryChain = (path: string): MutableFixtureNode => {
     const segments = path.split("/").filter((segment) => segment.length > 0);
-    if (segments[0] !== "fixtures") continue;
     let parent = tree;
-    for (let index = 1; index < segments.length; index += 1) {
+    for (let index = rootSegments.length; index < segments.length; index += 1) {
       const nodePath = `/${segments.slice(0, index + 1).join("/")}`;
       const name = segments[index]!;
-      if (index === segments.length - 1) {
-        const markdown = files.get(path) ?? "";
-        const isMarkdown = MARKDOWN_FILE_PATTERN.test(name);
-        parent.children!.push({
-          kind: isMarkdown ? "markdown" : "asset",
-          name,
-          path: nodePath,
-          mtimeMs: 1_000,
-          size: markdown.length,
-        });
-        break;
-      }
       const existing = directories.get(nodePath);
       if (existing) {
         parent = existing;
@@ -512,7 +507,50 @@ function fixtureFolder(): MarkdownFolder {
       parent.children!.push(directory);
       parent = directory;
     }
+    return parent;
+  };
+
+  if (folderEmpty) return { rootPath, rootName, tree };
+
+  // 目录节点由文件路径推导：拖拽需要真实的文件夹行做放置目标，分组展示也需要真实的层级。
+  // ES2022 target: sorting this fresh array is local and cannot mutate fixture state.
+  // oxlint-disable-next-line unicorn/no-array-sort
+  const sortedPaths = [...files.keys()].sort();
+
+  for (const path of sortedPaths) {
+    if (!isSameOrChildPath(path, rootPath) || path === rootPath) continue;
+    const segments = path.split("/").filter((segment) => segment.length > 0);
+    const name = segments.at(-1);
+    if (!name) continue;
+    const parentBasePath = `/${segments.slice(0, -1).join("/")}`;
+    const parent = ensureDirectoryChain(parentBasePath);
+    const markdown = files.get(path) ?? "";
+    const isMarkdown = MARKDOWN_FILE_PATTERN.test(name);
+    parent.children!.push({
+      kind: isMarkdown ? "markdown" : "asset",
+      name,
+      path,
+      mtimeMs: 1_000,
+      size: markdown.length,
+    });
   }
 
-  return { rootPath: "/fixtures", rootName: "fixtures", tree };
+  for (const dirPath of workspaceEmptyDirectories) {
+    if (dirPath !== rootPath && !isSameOrChildPath(dirPath, rootPath)) continue;
+    ensureDirectoryChain(dirPath);
+  }
+
+  sortFixtureChildren(tree);
+
+  return { rootPath, rootName, tree };
+}
+
+function sortFixtureChildren(node: MutableFixtureNode): void {
+  if (!node.children) return;
+  // ES2022 target: local fixture array only.
+  // oxlint-disable-next-line unicorn/no-array-sort
+  node.children.sort((left, right) =>
+    left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+  );
+  for (const child of node.children) sortFixtureChildren(child);
 }

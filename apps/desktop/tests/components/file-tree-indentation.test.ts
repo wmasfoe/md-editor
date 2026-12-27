@@ -103,12 +103,16 @@ function render(
         collapsedPaths: options.collapsedPaths ?? new Set<string>(),
         editing: options.editing ?? null,
         dragState: null,
+        tabbablePath: null,
         onToggleCollapsed: vi.fn(),
         onOpenFile: vi.fn(),
         onOpenAsset: vi.fn(),
         onOpenContextMenu: vi.fn(),
         onCommitEdit: vi.fn(),
         onCancelEdit: vi.fn(),
+        registerRow: vi.fn(),
+        onRowFocus: vi.fn(),
+        onRowKeyDown: vi.fn(),
       }),
     ),
   );
@@ -120,17 +124,24 @@ function row(path: string): HTMLElement {
   return element;
 }
 
-/** 节点的外层 div：`<div>[行包装][子节点容器]</div>`。 */
+function treeItem(path: string): HTMLElement {
+  const element = container.querySelector<HTMLElement>(`[data-file-tree-item="${path}"]`);
+  if (!element) throw new Error(`missing treeitem: ${path}`);
+  return element;
+}
+
+/** 节点的 treeitem 外层：`<div role="treeitem">[实际行][子 group]</div>`。 */
 function nodeRoot(element: HTMLElement): HTMLElement {
-  const wrapper = element.parentElement;
-  const rootElement = wrapper?.parentElement;
-  if (!rootElement) throw new Error("node root is missing");
+  const rootElement = element.parentElement;
+  if (!rootElement || rootElement.getAttribute("role") !== "treeitem") {
+    throw new Error("node root is missing");
+  }
   return rootElement;
 }
 
 function childrenContainer(element: HTMLElement): HTMLElement | null {
-  const candidate = Array.from(nodeRoot(element).children).find((child) =>
-    child.classList.contains("relative"),
+  const candidate = Array.from(nodeRoot(element).children).find(
+    (child) => child.getAttribute("role") === "group",
   );
   return candidate instanceof HTMLElement ? candidate : null;
 }
@@ -249,7 +260,7 @@ describe("file tree indent guides", () => {
   it("does not render a guide inside a collapsed folder", () => {
     render({ collapsedPaths: new Set([IMG_PATH]) });
 
-    expect(row(IMG_PATH).getAttribute("aria-expanded")).toBe("false");
+    expect(treeItem(IMG_PATH).getAttribute("aria-expanded")).toBe("false");
     expect(childrenContainer(row(IMG_PATH))).toBeNull();
     expect(guideOf(row(IMG_PATH))).toBeNull();
     expect(container.querySelector(`[data-file-tree-node="${IMAGE_PATH}"]`)).toBeNull();

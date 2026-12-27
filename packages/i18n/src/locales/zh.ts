@@ -487,6 +487,9 @@ export const zh = {
     openFolder: "打开文件夹",
     searchPlaceholder: "搜索文件...",
     noResults: "没有匹配的文件。",
+    newFileInRoot: "在{{name}}中新建文件",
+    keyboardHintMac: "方向键浏览；Return 重命名；⌘↓ 打开；Esc 返回正文",
+    keyboardHintOther: "方向键浏览；Enter 打开；F2 重命名；Esc 返回正文",
     contextMenu: {
       newFile: "新建文件",
       newMdxFile: "新建 MDX 文件",

@@ -1,0 +1,242 @@
+// @vitest-environment jsdom
+/**
+ * @file file-tree-aria-tree.test.ts
+ * @description
+ * A3 单选 ARIA tree 结构与事件边界：
+ * - treeitem 只读本行名称、aria-level 层级、可展开项才带 aria-expanded；
+ * - roving tabindex 全树仅一个可见行停靠；
+ * - data-file-tree-node 落在实际行命中区，子行点击/右键/焦点不误触父项；
+ * - 鼠标点击把焦点落到 treeitem（供“鼠标换行后 Tab”沿用）。
+ */
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MarkdownFileTreeNode } from "@md-editor/file-system";
+import {
+  FileTreeNodeView,
+  type FileTreeNodeViewProps,
+} from "../../src/components/FileTreePanel/FileTreeNodeView";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ROOT = "/docs";
+const NOTES = "/docs/notes";
+const NESTED = "/docs/notes/nested.md";
+const EMPTY = "/docs/empty";
+const README = "/docs/readme.md";
+
+const tree: MarkdownFileTreeNode = {
+  kind: "directory",
+  name: "docs-root-long-名称",
+  path: ROOT,
+  children: [
+    { kind: "markdown", name: "readme.md", path: README },
+    {
+      kind: "directory",
+      name: "notes",
+      path: NOTES,
+      children: [{ kind: "markdown", name: "nested.md", path: NESTED }],
+    },
+    { kind: "directory", name: "empty", path: EMPTY, children: [] },
+  ],
+};
+
+let container: HTMLDivElement;
+let root: Root;
+
+interface HarnessProps {
+  readonly activeFilePath?: string | null;
+  readonly tabbablePath?: string | null;
+  readonly editing?: FileTreeNodeViewProps["editing"];
+  readonly onOpenFile?: (path: string) => void;
+  readonly onToggleCollapsed?: (path: string) => void;
+  readonly onOpenContextMenu?: FileTreeNodeViewProps["onOpenContextMenu"];
+  readonly onRowFocus?: (path: string) => void;
+  readonly onRowKeyDown?: FileTreeNodeViewProps["onRowKeyDown"];
+}
+
+function renderHarness(props: HarnessProps = {}): void {
+  act(() =>
+    root.render(
+      createElement(
+        "div",
+        { role: "tree" },
+        createElement(FileTreeNodeView, {
+          node: tree,
+          activeFilePath: props.activeFilePath ?? README,
+          collapsedPaths: new Set<string>(),
+          depth: 0,
+          editing: props.editing ?? null,
+          dragState: null,
+          tabbablePath: props.tabbablePath ?? README,
+          reserveRootActionSpace: true,
+          onToggleCollapsed: props.onToggleCollapsed ?? vi.fn(),
+          onOpenFile: props.onOpenFile ?? vi.fn(),
+          onOpenAsset: vi.fn(),
+          onOpenContextMenu: props.onOpenContextMenu ?? vi.fn(),
+          onCommitEdit: vi.fn(),
+          onCancelEdit: vi.fn(),
+          registerRow: vi.fn(),
+          onRowFocus: props.onRowFocus ?? vi.fn(),
+          onRowKeyDown: props.onRowKeyDown ?? vi.fn(),
+        }) as React.ReactElement,
+      ),
+    ),
+  );
+}
+
+function treeItem(path: string): HTMLElement {
+  const element = container.querySelector<HTMLElement>(`[data-file-tree-item="${path}"]`);
+  if (!element) throw new Error(`missing treeitem ${path}`);
+  return element;
+}
+
+function row(path: string): HTMLElement {
+  const element = container.querySelector<HTMLElement>(`[data-file-tree-node="${path}"]`);
+  if (!element) throw new Error(`missing row ${path}`);
+  return element;
+}
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+describe("single-select ARIA tree semantics", () => {
+  it("renders nested treeitems with groups, levels, own-name labels and expandable-only aria-expanded", () => {
+    renderHarness();
+
+    const rootItem = treeItem(ROOT);
+    const notesItem = treeItem(NOTES);
+    const nestedItem = treeItem(NESTED);
+    const emptyItem = treeItem(EMPTY);
+    const readmeItem = treeItem(README);
+
+    expect(rootItem.getAttribute("role")).toBe("treeitem");
+    expect(rootItem.getAttribute("aria-level")).toBe("1");
+    expect(notesItem.getAttribute("aria-level")).toBe("2");
+    expect(nestedItem.getAttribute("aria-level")).toBe("3");
+    expect(emptyItem.getAttribute("aria-level")).toBe("2");
+
+    // 名称只读本行名称，不把子节点文字拼进父项。
+    expect(rootItem.getAttribute("aria-label")).toBe("docs-root-long-名称");
+    expect(notesItem.getAttribute("aria-label")).toBe("notes");
+    expect(nestedItem.getAttribute("aria-label")).toBe("nested.md");
+    expect(nestedItem.textContent).not.toContain("nested.mdnotes");
+
+    // 父 treeitem 包含子 group；叶子没有展开态；空目录不是可展开项。
+    expect(rootItem.querySelector(':scope > [role="group"]')).not.toBeNull();
+    expect(notesItem.querySelector(':scope > [role="group"]')).not.toBeNull();
+    expect(rootItem.getAttribute("aria-expanded")).toBe("true");
+    expect(notesItem.getAttribute("aria-expanded")).toBe("true");
+    expect(nestedItem.getAttribute("aria-expanded")).toBeNull();
+    expect(readmeItem.getAttribute("aria-expanded")).toBeNull();
+    expect(emptyItem.getAttribute("aria-expanded")).toBeNull();
+
+    // 单选树：当前文件 aria-selected=true，其余 false。
+    expect(readmeItem.getAttribute("aria-selected")).toBe("true");
+    expect(rootItem.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("uses a single roving tab stop, and removes the row from Tab order while renaming", () => {
+    renderHarness({ activeFilePath: NESTED, tabbablePath: NESTED });
+
+    expect(treeItem(NESTED).getAttribute("tabindex")).toBe("0");
+    for (const path of [ROOT, README, NOTES, EMPTY]) {
+      expect(treeItem(path).getAttribute("tabindex")).toBe("-1");
+    }
+
+    renderHarness({
+      activeFilePath: NESTED,
+      tabbablePath: NESTED,
+      editing: { mode: "rename", node: { kind: "markdown", name: "nested.md", path: NESTED } },
+    });
+    const input = container.querySelector<HTMLInputElement>('input[type="text"]');
+    expect(input).not.toBeNull();
+    // 重命名输入框接管 Tab，外层 treeitem 不再是停靠点。
+    expect(treeItem(NESTED).getAttribute("tabindex")).toBe("-1");
+    expect(treeItem(README).getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("keeps data-file-tree-node on the row hit area and does not nest interactive buttons", () => {
+    renderHarness();
+    expect(row(README).parentElement).toBe(treeItem(README));
+    expect(container.querySelector('[role="treeitem"] button')).toBeNull();
+  });
+});
+
+describe("event isolation between parent and child rows", () => {
+  it("clicking a child row opens only the child and focuses its treeitem", () => {
+    const onOpenFile = vi.fn();
+    const onToggleCollapsed = vi.fn();
+    renderHarness({ onOpenFile, onToggleCollapsed });
+
+    act(() => {
+      row(NESTED).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+
+    expect(onOpenFile).toHaveBeenCalledTimes(1);
+    expect(onOpenFile).toHaveBeenCalledWith(NESTED);
+    expect(onToggleCollapsed).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(treeItem(NESTED));
+  });
+
+  it("assistive-technology click on the treeitem itself activates exactly once", () => {
+    const onToggleCollapsed = vi.fn();
+    const onOpenFile = vi.fn();
+    renderHarness({ onOpenFile, onToggleCollapsed });
+
+    act(() => {
+      treeItem(NOTES).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+    expect(onToggleCollapsed).toHaveBeenCalledWith(NOTES);
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("context menu on a child row targets only the child", () => {
+    const onOpenContextMenu = vi.fn();
+    renderHarness({ onOpenContextMenu });
+
+    act(() => {
+      row(NESTED).dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 10,
+          clientY: 10,
+        }),
+      );
+    });
+
+    expect(onOpenContextMenu).toHaveBeenCalledTimes(1);
+    expect(onOpenContextMenu.mock.calls[0]?.[1]).toMatchObject({ path: NESTED });
+  });
+
+  it("focus and keydown bubbling from a child row do not notify parent rows", () => {
+    const onRowFocus = vi.fn();
+    const onRowKeyDown = vi.fn();
+    renderHarness({ onRowFocus, onRowKeyDown });
+
+    act(() => {
+      treeItem(NESTED).focus();
+    });
+    expect(onRowFocus).toHaveBeenCalledTimes(1);
+    expect(onRowFocus).toHaveBeenCalledWith(NESTED);
+
+    act(() => {
+      treeItem(NESTED).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(onRowKeyDown).toHaveBeenCalledTimes(1);
+    expect(onRowKeyDown.mock.calls[0]?.[1]).toMatchObject({ path: NESTED });
+  });
+});
