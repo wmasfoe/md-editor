@@ -108,11 +108,11 @@ const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
 let heldRenameReceipt: { promise: Promise<void>; resolve: () => void } | null = null;
 
 export function holdE2eTreeRenameReceipt(): void {
-  let resolve = () => {};
+  let resolve: (() => void) | undefined;
   const promise = new Promise<void>((resume) => {
     resolve = resume;
   });
-  heldRenameReceipt = { promise, resolve };
+  heldRenameReceipt = { promise, resolve: () => resolve?.() };
 }
 
 export function releaseE2eTreeRenameReceipt(): void {
@@ -381,8 +381,8 @@ function createE2eFileAdapter(): FileServiceAdapter {
       if (nextPath !== input.path && findFileTreeNode(tree, nextPath)) {
         throw new Error(`${nextPath} already exists.`);
       }
-      for (const [path, markdown] of [...files]) {
-        if (!isSameOrChildPath(path, input.path)) continue;
+      const members = Array.from(files).filter(([path]) => isSameOrChildPath(path, input.path));
+      for (const [path, markdown] of members) {
         files.delete(path);
         files.set(`${nextPath}${path.slice(input.path.length)}`, markdown);
       }

@@ -30,7 +30,6 @@ export function useSidebarTreeReveal(showTree: () => () => void) {
       if (!getCurrentFileTreeMember(workspace, path)) return Promise.resolve("missing");
 
       return new Promise<RevealTreeMemberResult>((resolve) => {
-        let restoreSearch: (() => void) | undefined;
         const cancel = () => finish("cancelled");
         const lease = captureSidebarFocusOwner(
           document.activeElement,
@@ -53,7 +52,7 @@ export function useSidebarTreeReveal(showTree: () => () => void) {
           lease.release();
           signal?.removeEventListener("abort", cancel);
           setPendingTreeReveal(null);
-          if (mayRestore) restoreSearch?.();
+          if (mayRestore) restoreSearch();
           resolve(result);
         }
 
@@ -68,7 +67,7 @@ export function useSidebarTreeReveal(showTree: () => () => void) {
         };
         pending.current = reveal;
         signal?.addEventListener("abort", cancel, { once: true });
-        restoreSearch = showTree();
+        const restoreSearch = showTree();
         setPendingTreeReveal(reveal);
       });
     },

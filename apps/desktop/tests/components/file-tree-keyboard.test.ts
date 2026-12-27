@@ -110,15 +110,15 @@ describe("collectVisibleFileTreeRows", () => {
   });
 });
 
-describe("resolveFileTreeNavigation", () => {
-  function navigate(
-    rows: ReturnType<typeof collectVisibleFileTreeRows>,
-    path: string,
-    direction: Parameters<typeof resolveFileTreeNavigation>[3],
-  ) {
-    return resolveFileTreeNavigation(rows, indexVisibleFileTreeRows(rows), path, direction);
-  }
+function navigate(
+  rows: ReturnType<typeof collectVisibleFileTreeRows>,
+  path: string,
+  direction: Parameters<typeof resolveFileTreeNavigation>[3],
+) {
+  return resolveFileTreeNavigation(rows, indexVisibleFileTreeRows(rows), path, direction);
+}
 
+describe("resolveFileTreeNavigation", () => {
   it("moves up/down only across visible rows and clamps at both ends", () => {
     expect(navigate(ALL_ROWS, `${ROOT}/readme.md`, "up")).toEqual({
       kind: "focus",

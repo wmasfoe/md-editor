@@ -177,7 +177,7 @@ async function runTreeWrite<Path extends string | null>({
         if (!isCurrentFileTreeWorkspace(workspace)) return;
         const message = t(failureKey, { error: formatActionError(error, t("common.error")) });
         receipt = { kind: "failed", workspaceSession, message };
-        if (failureFeedback === "toast") throw new Error(message);
+        if (failureFeedback === "toast") throw new Error(message, { cause: error });
         return;
       }
 
