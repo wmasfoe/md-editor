@@ -31,10 +31,29 @@ export function FileTreeContextMenu({ menu, onClose, onRunAction }: FileTreeCont
       ),
     [],
   );
+  const focusItem = useCallback((item: HTMLButtonElement | undefined) => {
+    const menuElement = menuRef.current;
+    if (!item || !menuElement) return;
+    item.focus({ preventScroll: true });
+    if (menuElement.scrollHeight <= menuElement.clientHeight) return;
+
+    // The scrollport and items share the pop-in transform, so measure in layout pixels.
+    const menuRect = menuElement.getBoundingClientRect();
+    const scale = menuRect.height / menuElement.offsetHeight;
+    if (!scale) return;
+    const top = menuRect.top + menuElement.clientTop * scale;
+    const bottom = top + menuElement.clientHeight * scale;
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < top) {
+      menuElement.scrollTop -= Math.ceil((top - itemRect.top) / scale);
+    } else if (itemRect.bottom > bottom) {
+      menuElement.scrollTop += Math.ceil((itemRect.bottom - bottom) / scale);
+    }
+  }, []);
 
   useLayoutEffect(() => {
-    enabledItems()[0]?.focus({ preventScroll: true });
-  }, [enabledItems, menu]);
+    focusItem(enabledItems()[0]);
+  }, [enabledItems, focusItem, menu]);
 
   useEffect(() => {
     const dismissOutside = (event: PointerEvent | FocusEvent) => {
@@ -99,7 +118,7 @@ export function FileTreeContextMenu({ menu, onClose, onRunAction }: FileTreeCont
                 : event.key === "End"
                   ? items.length - 1
                   : (index + items.length + (event.key === "ArrowDown" ? 1 : -1)) % items.length;
-            items[next]?.focus({ preventScroll: true });
+            focusItem(items[next]);
             return;
           }
           case "Enter":

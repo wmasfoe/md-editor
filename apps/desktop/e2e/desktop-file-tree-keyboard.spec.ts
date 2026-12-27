@@ -1421,3 +1421,70 @@ for (const control of ["row", "plus", "menu"] as const) {
     expect((await documentState()).markdown).toContain("ghi.z");
   });
 }
+
+for (const theme of ["light", "dark"] as const) {
+  test(`受限高度的菜单仅在内部滚动，完整显示每次键盘聚焦项（${theme}）`, async ({
+    page,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width: 760, height: 520 });
+    await openTreeWorkspace(page, { active: ALPHA, theme });
+    // Supply just the visual branch's scrollport contract, without moving the menu.
+    await page.addStyleTag({
+      content:
+        'aside { --app-sidebar-width: 220px !important; } [role="menu"] { max-height: 112px; overflow-y: auto; animation: none; }',
+    });
+    const tree = page.locator("[data-file-tree-root]");
+    const menu = page.getByRole("menu");
+    const backgroundScroll = () => tree.evaluate((el) => el.scrollTop);
+    await treeRow(page, ALPHA).click({ button: "right" });
+    const scrollBefore = await backgroundScroll();
+    const expectVisibleFocus = async (name: string) => {
+      const item = menu.getByRole("menuitem", { name, exact: true });
+      await expect(item).toBeFocused();
+      expect(
+        await item.evaluate((element) => {
+          const scroller = element.closest('[role="menu"]')!;
+          const viewport = scroller.getBoundingClientRect();
+          const row = element.getBoundingClientRect();
+          const top = viewport.top + scroller.clientTop;
+          return (
+            row.top >= top &&
+            row.bottom <= top + scroller.clientHeight &&
+            element.contains(
+              document.elementFromPoint((row.left + row.right) / 2, (row.top + row.bottom) / 2),
+            )
+          );
+        }),
+      ).toBe(true);
+      expect(await backgroundScroll()).toBe(scrollBefore);
+    };
+    await expectVisibleFocus("新建文件");
+    for (const [key, label] of [
+      ["End", "删除"],
+      ["ArrowDown", "新建文件"],
+      ["ArrowUp", "删除"],
+      ["ArrowUp", "重命名"],
+      ["Home", "新建文件"],
+      ["ArrowDown", "新建 MDX 文件"],
+      ["ArrowDown", "新建文件夹"],
+      ["ArrowDown", "复制相对路径"],
+    ] as const) {
+      await page.keyboard.press(key);
+      await expectVisibleFocus(label);
+    }
+    expect(await menu.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await mkdir(SCREENSHOT_DIR, { recursive: true });
+    await page.screenshot({
+      path: resolve(SCREENSHOT_DIR, `menu-scroll-${browserName}-${theme}.png`),
+    });
+
+    // Reopen directly while the preceding menu was scrolled.
+    await treeRow(page, LONG_FILE).dispatchEvent("contextmenu", {
+      bubbles: true,
+      clientX: 200,
+      clientY: 120,
+    });
+    await expectVisibleFocus("新建文件");
+  });
+}
