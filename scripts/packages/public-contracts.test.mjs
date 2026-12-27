@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import ts from "typescript";
+import { collectModuleExports } from "./module-exports.mjs";
 import { CONTRACT_PATH, contractDifference, describeContracts } from "./public-contracts.mjs";
-import { REPO_ROOT, collectModuleExports, collectPublicSurface } from "./public-surface.mjs";
+import { REPO_ROOT, collectPublicSurface } from "./public-surface.mjs";
 
 const model = `
   export type Block = { kind: "table"; headers?: readonly string[] } | { kind: "markdown" };
