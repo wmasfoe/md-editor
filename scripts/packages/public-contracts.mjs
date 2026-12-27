@@ -1,5 +1,6 @@
 import { relative } from "node:path";
 import ts from "typescript";
+import { collectModuleExports } from "./module-exports.mjs";
 import { createContractReferences } from "./public-contract-references.mjs";
 
 export const CONTRACT_PATH = "scripts/packages/public-contracts.snap";
@@ -144,7 +145,7 @@ function importType(ref, typeArguments, isTypeOf) {
 }
 
 /** 只追踪正式导出及其传递引用。按符号身份去重，递归类型和同名但不同源的类型均可表示。 */
-export function describeContracts(program, entries, collectModuleExports) {
+export function describeContracts(program, entries, collectExports = collectModuleExports) {
   const declarations = bindDeclarations(program, entries);
   const checker = declarations.getTypeChecker();
   const names = new Map();
@@ -168,7 +169,7 @@ export function describeContracts(program, entries, collectModuleExports) {
 
   function exportKinds(module) {
     return new Map(
-      collectModuleExports(checker, module, exportCache).map(({ name, kind }) => [name, kind]),
+      collectExports(checker, module, exportCache).map(({ name, kind }) => [name, kind]),
     );
   }
 

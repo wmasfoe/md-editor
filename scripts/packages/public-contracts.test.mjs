@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import ts from "typescript";
-import { CONTRACT_PATH, contractDifference } from "./public-contracts.mjs";
-import { REPO_ROOT, collectPublicSurface } from "./public-surface.mjs";
+import { CONTRACT_PATH, contractDifference, describeContracts } from "./public-contracts.mjs";
+import { REPO_ROOT, collectModuleExports, collectPublicSurface } from "./public-surface.mjs";
 
 const model = `
   export type Block = { kind: "table"; headers?: readonly string[] } | { kind: "markdown" };
@@ -23,7 +23,7 @@ const api = `
 function fixture(
   types = model,
   source = api,
-  { second, subpaths = {}, entry, files = {}, consumer } = {},
+  { second, subpaths = {}, entry, files = {}, consumer, collect = collectPublicSurface } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "public-contract-"));
   try {
@@ -60,7 +60,7 @@ function fixture(
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, text);
     }
-    const { surface, contracts, contractOrigins, problems, program } = collectPublicSurface({
+    const { surface, contracts, contractOrigins, problems, program } = collect({
       root,
       entries,
       includeContracts: true,
@@ -463,16 +463,63 @@ test("不让解析失败的快照以文本相同绕过门禁", () => {
   );
 });
 
-test("发射失败给出入口、引用文件行列、诊断码与消息", () => {
-  assert.throws(
-    () =>
-      signatureFixture('export const value = {} as ReturnType<typeof import("./private").make>;', {
-        files: {
-          "src/private.ts": "export function make() { return class { private value = 1 }; }",
-        },
-      }),
-    /fixture · .*src\/private\.ts:1:\d+ TS4094: Property 'value'/u,
-  );
+function collectDirectly(...collectExports) {
+  return ({ root, entries }) => {
+    const result = collectPublicSurface({ root, entries });
+    const program = ts.createProgram(result.program.getRootFileNames(), {
+      ...result.program.getCompilerOptions(),
+      noEmit: false,
+      declaration: true,
+      emitDeclarationOnly: true,
+    });
+    return { ...result, ...describeContracts(program, entries, ...collectExports) };
+  };
+}
+
+test("省略或显式传 undefined 的声明分类与正式入口输出一致", () => {
+  const entry = 'export type * from "./external"; export interface Port { read(): string }';
+  const files = {
+    "src/external.ts": 'export { Renamed } from "ext-a";',
+    ...externalModules,
+  };
+  const expected = fixture(model, api, { entry, files });
+  assert.match(expected.contracts, /export type \{ Renamed \} from "ext-a";/u);
+  for (const collect of [collectDirectly(), collectDirectly(undefined)]) {
+    const actual = fixture(model, api, { entry, files, collect });
+    assert.deepEqual(actual, expected);
+    const changed = fixture(model, api, {
+      entry: entry.replace("string", "number"),
+      files,
+      collect,
+    });
+    assert.match(
+      contractDifference(actual.contracts, changed.contracts, changed.contractOrigins),
+      /fixture · Port[\s\S]+- .*read\(\): string;[\s\S]+\+ .*read\(\): number;/u,
+    );
+  }
+  let explicitCalls = 0;
+  const collect = collectDirectly((...args) => {
+    explicitCalls++;
+    return collectModuleExports(...args);
+  });
+  assert.deepEqual(fixture(model, api, { entry, files, collect }), expected);
+  assert.ok(explicitCalls > 0);
+});
+
+test("正式调用及两种默认参数写法都保留发射失败的入口、文件行列和原诊断", () => {
+  for (const collect of [collectPublicSurface, collectDirectly(), collectDirectly(undefined)]) {
+    assert.throws(
+      () =>
+        fixture(model, api, {
+          entry: 'export const value = {} as ReturnType<typeof import("./private").make>;',
+          files: {
+            "src/private.ts": "export function make() { return class { private value = 1 }; }",
+          },
+          collect,
+        }),
+      /fixture · .*src\/private\.ts:1:\d+ TS4094: Property 'value'/u,
+    );
+  }
 });
 
 test("正式入口快照保留声明，排除 /testing、/internals 和机器路径", () => {
