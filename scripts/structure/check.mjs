@@ -10,7 +10,7 @@
  * 2. **豁免清单（structure-exceptions.json）** 采用稳定 `id`：现行 `id` 必须是
  *    `scripts/structure/exceptions.baseline.json` 的子集，且同 id 的 `maxLines` 不得高于基线
  *    （搬迁 PR 允许 ≤ +5 行 headroom）。允许删除条目（PR3 拆分后必须能缩减清单）。
- * 3. 所有规则都必须能在当前 main 上自检为绿（基线自检铁律），命令与反例见 check.test.mjs。
+ * 3. 所有规则都必须能在当前 main 上自检为绿（基线自检铁律），复验运行 pnpm test:structure，反例见 scripts/structure/*.test.mjs。
  *
  * 用法：
  *   node scripts/structure/check.mjs [--phase pr1|pr2|pr3] [--root <dir>] [--json]

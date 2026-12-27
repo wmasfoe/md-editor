@@ -252,7 +252,9 @@ export function collectPublicSurface({
   }
 
   const declarations =
-    includeContracts && !problems.length ? describeContracts(program, entries) : undefined;
+    includeContracts && !problems.length
+      ? describeContracts(program, entries, collectModuleExports)
+      : undefined;
   return { surface, problems, program, checker, ...declarations };
 }
 

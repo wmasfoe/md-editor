@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import ts from "typescript";
 import { CONTRACT_PATH, contractDifference } from "./public-contracts.mjs";
 import { REPO_ROOT, collectPublicSurface } from "./public-surface.mjs";
 
@@ -19,7 +20,11 @@ const api = `
 `;
 
 // 每次都在不同临时目录构造同名入口，确保路径、私有实现和未引用的声明不会污染快照。
-function fixture(types = model, source = api, { second, subpaths = {} } = {}) {
+function fixture(
+  types = model,
+  source = api,
+  { second, subpaths = {}, entry, files = {}, consumer } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), "public-contract-"));
   try {
     mkdirSync(join(root, "src"));
@@ -36,7 +41,7 @@ function fixture(types = model, source = api, { second, subpaths = {} } = {}) {
       }),
     );
     const file = join(root, "src", "index.ts");
-    writeFileSync(file, 'export * from "./barrel";');
+    writeFileSync(file, entry ?? 'export * from "./barrel";');
     writeFileSync(
       join(root, "src", "barrel.ts"),
       'export { type Ports as PublicPorts, apply, Tool } from "./api";',
@@ -50,12 +55,35 @@ function fixture(types = model, source = api, { second, subpaths = {} } = {}) {
       writeFileSync(subpathFile, content);
       entries.push({ id: `fixture/${subpath}`, file: subpathFile });
     }
-    const { surface, contracts, contractOrigins, problems } = collectPublicSurface({
+    for (const [path, text] of Object.entries(files)) {
+      const target = join(root, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, text);
+    }
+    const { surface, contracts, contractOrigins, problems, program } = collectPublicSurface({
       root,
       entries,
       includeContracts: true,
     });
     assert.deepEqual(problems, []);
+    if (consumer !== undefined) {
+      const snapshot = join(root, "snapshot.d.ts");
+      const usage = join(root, "consumer.ts");
+      writeFileSync(snapshot, contracts);
+      writeFileSync(usage, consumer);
+      const rebound = ts.createProgram([snapshot, usage], {
+        ...program.getCompilerOptions(),
+        noEmit: true,
+        skipLibCheck: false,
+      });
+      assert.deepEqual(
+        ts
+          .getPreEmitDiagnostics(rebound)
+          .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")),
+        [],
+        contracts,
+      );
+    }
     return { surface, contracts, contractOrigins };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -265,7 +293,185 @@ test("可达声明被同名标准库类型替换时仍定位到公开导出", ()
   );
   assert.match(
     contractDifference(expected, changed.contracts, changed.contractOrigins),
-    /public-contracts\.snap:\d+ fixture · PublicPorts \(Date\)/u,
+    /public-contracts\.snap:\d+ fixture · PublicPorts \(Ports\)[\s\S]+- .*Date_2[\s\S]+\+ .*Date;/u,
+  );
+});
+
+const externalModules = {
+  "node_modules/ext-a/index.d.ts": `
+    export interface Thing<T = string> { a: T }
+    export { AClass as Renamed };
+    declare class AClass { readonly a: true }
+    export namespace Nested { export interface Deep { a: true } }
+  `,
+  "node_modules/ext-b/index.d.ts": `
+    export interface Thing<T = string> { b: T }
+    export { BClass as Renamed };
+    declare class BClass { readonly b: true }
+    export namespace Nested { export interface Deep { b: true } }
+  `,
+};
+
+function signatureFixture(entry, { files = {}, consumer = "" } = {}) {
+  return fixture(model, api, { entry, files: { ...externalModules, ...files }, consumer });
+}
+
+test("接口、类型字面量和类可重排独立方法及属性，静态与实例的同名成员独立", () => {
+  for (const [left, right] of [
+    [
+      "export interface Shape { z(): void; a: string; b(): void }",
+      "export interface Shape { b(): void; a: string; z(): void }",
+    ],
+    [
+      "export type Shape = { z(): void; a: string; b(): void }",
+      "export type Shape = { b(): void; a: string; z(): void }",
+    ],
+    [
+      "export declare class Shape { static z(): void; a: string; z(): void; static a: number }",
+      "export declare class Shape { z(): void; static a: number; static z(): void; a: string }",
+    ],
+  ]) {
+    assert.equal(signatureFixture(left).contracts, signatureFixture(right).contracts);
+  }
+});
+
+test("具名重载组之间可以重排，组内重载和构造签名换序仍被拒绝", () => {
+  const left = signatureFixture(`export declare class Shape {
+    constructor(arg: string);
+    constructor(arg: number);
+    z(arg: string): string;
+    z(arg: number): number;
+    a(): void;
+  }`);
+  const reordered = signatureFixture(`export declare class Shape {
+    a(): void;
+    constructor(arg: string);
+    z(arg: string): string;
+    z(arg: number): number;
+    constructor(arg: number);
+  }`);
+  assert.equal(reordered.contracts, left.contracts);
+  for (const overloads of [
+    "constructor(arg: number); constructor(arg: string); z(arg: string): string; z(arg: number): number;",
+    "constructor(arg: string); constructor(arg: number); z(arg: number): number; z(arg: string): string;",
+  ]) {
+    const changed = signatureFixture(`export declare class Shape { ${overloads} a(): void }`);
+    assert.match(
+      contractDifference(left.contracts, changed.contracts, changed.contractOrigins),
+      /fixture · Shape/u,
+    );
+  }
+});
+
+test("外部限定类型跨本地 barrel 保留包、导出路径及 typeof", () => {
+  const entry = `import { Kit } from "./external";
+    export interface Shape { direct: Kit.Thing<number>; deep: Kit.Nested.Deep; value: typeof Kit.Renamed }`;
+  const get = (pkg) =>
+    signatureFixture(entry, {
+      files: { "src/external.ts": `export * as Kit from "${pkg}";` },
+    });
+  const left = get("ext-a");
+  const right = get("ext-b");
+  assert.match(left.contracts, /import\("ext-a"\)\.Nested\.Deep/u);
+  assert.match(left.contracts, /typeof import\("ext-a"\)\.Renamed/u);
+  assert.match(left.contracts, /import\("ext-a"\)\.Thing<number>/u);
+  assert.doesNotMatch(left.contracts, /AClass|node_modules|\.\/external/u);
+  assert.match(
+    contractDifference(left.contracts, right.contracts, right.contractOrigins),
+    /fixture · Shape/u,
+  );
+});
+
+test("同一份声明内同时引用本地和标准库 Date，交换其中之一仍会被识别", () => {
+  const entry = `import type { Date as LocalDate } from "./external";
+    export interface Shape { a: Date; z: LocalDate }`;
+  const files = { "src/external.ts": "export interface Date { local: true }" };
+  const left = signatureFixture(entry, { files });
+  const right = signatureFixture(entry.replace("a: Date", "a: LocalDate"), { files });
+  assert.match(left.contracts, /a: Date;[\s\S]+z: Date_2;/u);
+  assert.match(
+    contractDifference(left.contracts, right.contracts, right.contractOrigins),
+    /fixture · Shape[\s\S]+- .*a: Date;[\s\S]+\+ .*a: Date_2;/u,
+  );
+});
+
+test("外部直接与经本地 barrel 的转导出按真实导出名生成合法声明", () => {
+  const direct = signatureFixture('export type { Renamed as Public } from "ext-a";');
+  const barrel = (pkg) =>
+    signatureFixture('export type { Exposed as Public } from "./external";', {
+      files: {
+        "src/external.ts": `import type { Renamed as Exposed } from "${pkg}"; export type { Exposed };`,
+      },
+      consumer: `import type { Public } from "./snapshot"; import * as entry from "./snapshot";
+      declare const value: Public;
+      // @ts-expect-error Public is a type-only export.
+      new entry.Public();`,
+    });
+  assert.equal(barrel("ext-a").contracts, direct.contracts);
+  const changed = barrel("ext-b");
+  assert.match(
+    contractDifference(direct.contracts, changed.contracts, changed.contractOrigins),
+    /fixture · Public/u,
+  );
+  const all = (keyword) =>
+    signatureFixture(`export ${keyword}* from "./external";`, {
+      files: { "src/external.ts": 'export * from "ext-a";' },
+    });
+  assert.match(all("type ").contracts, /export type \{ Renamed \} from "ext-a"/u);
+  assert.match(all("").contracts, /export \{ Renamed \} from "ext-a"/u);
+});
+
+test("内外 namespace 转导出可供 TypeScript 消费，并保留泛型、递归与 type-only", () => {
+  const entry = `export * as Local from "./namespace"; export * as External from "ext-a";`;
+  const files = {
+    "src/namespace.ts": `export class Box<T> { declare data: T; }
+      export function run(): string { return ""; }
+      export type { Renamed as Phantom } from "ext-a";
+      export * as Nested from "./nested";
+      export default class { readonly flag: true = true; }`,
+    "src/nested.ts": `export interface Item { next?: Item }`,
+  };
+  const consumer = `import { Local, External } from "./snapshot";
+    const box: Local.Box<number> = new Local.Box<number>();
+    const data: number = box.data;
+    const result: string = Local.run();
+    const thing: External.Thing = { a: "" };
+    const nested: Local.Nested.Item = { next: {} };
+    const flag: true = new Local.default().flag;
+    let phantom: Local.Phantom;
+    // @ts-expect-error Phantom has no runtime export.
+    new Local.Phantom();`;
+  const before = signatureFixture(entry, { files, consumer });
+  assert.match(before.contracts, /export \* as External from "ext-a";/u);
+  assert.match(before.contracts, /export type \{ Phantom \};/u);
+  const changed = signatureFixture(entry, {
+    files: { ...files, "src/nested.ts": "export interface Item { next?: Item; size?: number }" },
+  });
+  assert.match(
+    contractDifference(before.contracts, changed.contracts, changed.contractOrigins),
+    /fixture · Local/u,
+  );
+  const typeOnly = signatureFixture('export type * as External from "ext-a";');
+  assert.match(typeOnly.contracts, /export type \* as External from "ext-a";/u);
+});
+
+test("不让解析失败的快照以文本相同绕过门禁", () => {
+  const invalid = '// fixture\n\nexport { import("ext-a").Thing };\n';
+  assert.throws(
+    () => contractDifference(invalid, invalid, new Map()),
+    /public-contracts\.snap:3:\d+ fixture TS1005/u,
+  );
+});
+
+test("发射失败给出入口、引用文件行列、诊断码与消息", () => {
+  assert.throws(
+    () =>
+      signatureFixture('export const value = {} as ReturnType<typeof import("./private").make>;', {
+        files: {
+          "src/private.ts": "export function make() { return class { private value = 1 }; }",
+        },
+      }),
+    /fixture · .*src\/private\.ts:1:\d+ TS4094: Property 'value'/u,
   );
 });
 
