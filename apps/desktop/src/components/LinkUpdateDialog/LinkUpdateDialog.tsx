@@ -271,11 +271,13 @@ export function LinkUpdateDialog() {
                   </header>
                   {group.edits.map((edit, index) => {
                     const key = linkUpdateEditKey(edit);
+                    // Keep the selection identity when a retry moves the range.
+                    const rowId = JSON.stringify(key);
                     const isFirstRow = groups[0] === group && index === 0;
                     return (
                       <label
                         key={key}
-                        data-link-update-row={rowDomId(edit)}
+                        data-link-update-row={rowId}
                         className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-[13px] leading-[1.5] hover:bg-[var(--theme-control-hover)]"
                       >
                         <input
@@ -407,14 +409,4 @@ function documentLabel(path: string, workspaceRoot: string | null): string {
     if (relative.length > 0) return relative;
   }
   return basename(path);
-}
-
-/**
- * 行的 DOM 标识（仅用于定位/断言）。
- *
- * 勾选身份是 `linkUpdateEditKey`，但它的分隔符是 NUL，放进 HTML 属性没有意义；
- * 这里换成等价的 `路径@起:止` 可读形式。
- */
-function rowDomId(edit: LinkUpdateEdit): string {
-  return `${edit.sourcePath}@${edit.targetRange.from}:${edit.targetRange.to}`;
 }

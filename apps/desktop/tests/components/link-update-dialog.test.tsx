@@ -396,6 +396,7 @@ describe("LinkUpdateDialog 勾选", () => {
 
   it("C6d 源文档被编辑后重算计划，已取消的勾选保持（身份按 occurrence 而不是 range）", async () => {
     await openDialog();
+    const identities = rows().map((row) => row.dataset.linkUpdateRow);
     // 取消 d.md 的第一条（[B](../notes/b.md)，行序最前）。
     await act(async () => {
       checkboxes()[0]!.click();
@@ -427,6 +428,7 @@ describe("LinkUpdateDialog 勾选", () => {
 
     // 行数不变，被取消的那一行没有被当成「新增行」重新勾上。
     expect(rows()).toHaveLength(3);
+    expect(rows().map((row) => row.dataset.linkUpdateRow)).toEqual(identities);
     expect(checkboxes().map((input) => input.checked)).toEqual([false, true, true]);
   });
 });
