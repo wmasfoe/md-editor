@@ -1052,7 +1052,9 @@ test("新建和改名按实际路径交接，冲突可在同一输入框纠正",
   await expect(inlineInput(page)).not.toHaveAttribute("readonly");
   await expect(treeItem(page, ALPHA)).not.toBeFocused();
   await expect(
-    page.getByText("同一文件夹已有 00-alpha.md，请换个名称", { exact: true }),
+    page
+      .locator('[data-toast-tone="error"]')
+      .getByText("同一文件夹已有 00-alpha.md，请换个名称", { exact: true }),
   ).toHaveCount(1);
 
   await inlineInput(page).fill("wrong-extension.txt");

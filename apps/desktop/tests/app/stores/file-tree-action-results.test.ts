@@ -79,6 +79,7 @@ describe("desktop tree action receipts", () => {
       const message = "同一文件夹已有 other.md，请换个名称";
       expect(result).toEqual({ kind: "failed", workspaceSession, message });
       expect(notices).toEqual([message]);
+      expect(useToastStore.getState().toast?.tone).toBe("error");
       expect(useFileTreeStore.getState().folder).toBe(folder);
       expect(renameTreeItem).toHaveBeenCalledTimes(1);
     } finally {
