@@ -53,6 +53,7 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
   const cancelled = useRef(false);
   const [value, setValue] = useState(originalName);
   const latestValue = useRef(originalName);
+  const editRevision = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -87,7 +88,7 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
     setSaving(true);
     setError(null);
     const epoch = focusEpoch.current;
-    const submittedValue = value;
+    const submittedRevision = editRevision.current;
     let result: SearchRenameResult;
     try {
       result = await renameResultItem({ workspaceSession, sourcePath, newName: value });
@@ -113,7 +114,7 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
       return;
     }
     if (result.kind === "failed" || result.kind === "busy" || result.kind === "stale") {
-      if (latestValue.current !== submittedValue) return;
+      if (editRevision.current !== submittedRevision) return;
       setError(
         result.kind === "failed"
           ? result.message
@@ -149,7 +150,10 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
         value={value}
         onChange={(event) => {
           const next = event.target.value;
-          if (latestValue.current !== next) setError(null);
+          if (latestValue.current !== next) {
+            editRevision.current++;
+            setError(null);
+          }
           latestValue.current = next;
           setValue(next);
         }}

@@ -223,3 +223,73 @@ it("does not attach a late failure to a newer input value", async () => {
   act(() => root.unmount());
   element.remove();
 });
+
+it.each(["failed", "busy"] as const)(
+  "ignores %s after an edit changes back to its submitted value",
+  async (kind) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const element = document.createElement("div");
+    document.body.append(element);
+    const root = createRoot(element);
+    const replies: Array<(result: SearchRenameResult) => void> = [];
+    const rename = vi.fn(
+      () =>
+        new Promise<SearchRenameResult>((resolve) => {
+          replies.push(resolve);
+        }),
+    );
+    await act(async () =>
+      root.render(
+        createElement(SearchRenameRow, {
+          workspaceSession: 3,
+          sourcePath: "/a.md",
+          originalName: "a.md",
+          label: "Rename a.md",
+          busyMessage: "busy",
+          staleMessage: "stale",
+          renameResultItem: rename,
+          sourceIsCurrent: () => true,
+          interactionIsCurrent: () => true,
+          sessionIsCurrent: () => true,
+          onFailureAfterExit: vi.fn(),
+          onComplete: vi.fn(),
+          onCancel: vi.fn(),
+        }),
+      ),
+    );
+    const input = element.querySelector("input")!;
+    const edit = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await edit("b.md");
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    await edit("c.md");
+    await edit("b.md");
+    const result: SearchRenameResult =
+      kind === "failed"
+        ? { kind, workspaceSession: 3, message: "conflict" }
+        : { kind, workspaceSession: 3 };
+    await act(async () => replies[0]!(result));
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(document.activeElement).toBe(input);
+    await act(async () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    expect(rename).toHaveBeenCalledTimes(2);
+    await act(async () => replies[1]!(result));
+    expect(element.querySelector('[role="alert"]')?.textContent).toBe(
+      kind === "failed" ? "conflict" : "busy",
+    );
+    expect(document.activeElement).toBe(input);
+    act(() => root.unmount());
+    element.remove();
+  },
+);
