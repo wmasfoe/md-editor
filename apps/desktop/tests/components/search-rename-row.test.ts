@@ -53,6 +53,19 @@ it("keeps a failed rename editable and submits only once while pending", async (
   expect(error?.textContent).toBe("cannot rename");
   expect(input.getAttribute("aria-invalid")).toBe("true");
   expect(input.getAttribute("aria-describedby")).toBe(error?.id);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "fixed.md",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(input.value).toBe("fixed.md");
+  expect(input.getAttribute("aria-invalid")).toBe("false");
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+  expect(element.querySelector('[role="alert"]')).toBeNull();
+  expect(document.activeElement).toBe(input);
+  expect(rename).toHaveBeenCalledOnce();
   expect(complete).not.toHaveBeenCalled();
   act(() => root.unmount());
   element.remove();
@@ -159,3 +172,54 @@ it.each([true, false])(
     outside.remove();
   },
 );
+
+it("does not attach a late failure to a newer input value", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root = createRoot(element);
+  let finish!: (result: SearchRenameResult) => void;
+  const rename = vi.fn(
+    () =>
+      new Promise<SearchRenameResult>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await act(async () =>
+    root.render(
+      createElement(SearchRenameRow, {
+        workspaceSession: 3,
+        sourcePath: "/a.md",
+        originalName: "a.md",
+        label: "Rename a.md",
+        busyMessage: "busy",
+        staleMessage: "stale",
+        renameResultItem: rename,
+        sourceIsCurrent: () => true,
+        interactionIsCurrent: () => true,
+        sessionIsCurrent: () => true,
+        onFailureAfterExit: vi.fn(),
+        onComplete: vi.fn(),
+        onCancel: vi.fn(),
+      }),
+    ),
+  );
+  const input = element.querySelector("input")!;
+  await act(async () =>
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "new.md",
+    );
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => finish({ kind: "failed", workspaceSession: 3, message: "old conflict" }));
+  expect(input.value).toBe("new.md");
+  expect(input.getAttribute("aria-invalid")).toBe("false");
+  expect(element.querySelector('[role="alert"]')).toBeNull();
+  expect(document.activeElement).toBe(input);
+  act(() => root.unmount());
+  element.remove();
+});
