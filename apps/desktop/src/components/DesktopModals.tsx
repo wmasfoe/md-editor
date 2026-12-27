@@ -1,14 +1,16 @@
-import { Suspense, lazy, useEffect, useState } from "react";
-import { ConfirmActionDialog } from "@md-editor/app-ui";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { ConfirmActionDialog, useEditorUiActions } from "@md-editor/app-ui";
 import { CommandPalette } from "./CommandPalette";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
 import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
+import { COMMAND_PALETTE_SHORTCUT } from "../app/settings/shortcuts/defaults";
 import { matchesRuntimeKeymap } from "../lib/keyboard";
+import { createTableMarkdown } from "../app/controller/table-markdown";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { mdxComponents, runtime } from "../app/runtime/editor-runtime";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
-import { useDocumentUiStore } from "../app/stores/document-ui-store";
+import { useDocumentUiStore, type PendingBlockInsertion } from "../app/stores/document-ui-store";
 import { useCjkTypographyStore } from "../app/stores/cjk-typography-store";
 import { useExternalConflictStore } from "../app/stores/external-conflict-store";
 import { useLinkUpdateStore } from "../app/stores/link-update-store";
@@ -85,9 +87,17 @@ export function findCommandShortcut(
  */
 export function DesktopModals() {
   const { confirmation, resolveConfirmation } = useConfirmationStore();
-  const { pendingBlockInsertion, closeBlockInsertion, isHistoryDrawerOpen, closeHistoryDrawer } =
-    useDocumentUiStore();
+  const {
+    pendingBlockInsertion,
+    blockInsertionSequence,
+    closeBlockInsertion,
+    isHistoryDrawerOpen,
+    closeHistoryDrawer,
+  } = useDocumentUiStore();
+  const mdxRequest = pendingBlockInsertion?.source === "mdx" ? pendingBlockInsertion : null;
+  const tableRequest = pendingBlockInsertion?.source === "table" ? pendingBlockInsertion : null;
   const { showToast } = useToastStore();
+  const { getRendererPorts } = useEditorUiActions();
   const {
     dispatchCommand,
     getCommandContext,
@@ -102,6 +112,44 @@ export function DesktopModals() {
   const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
+  const closingBlock = useRef<{ request: PendingBlockInsertion; sequence: number } | null>(null);
+  const closeInsertion = (request: PendingBlockInsertion) => {
+    if (useDocumentUiStore.getState().pendingBlockInsertion !== request) return;
+    closingBlock.current = { request, sequence: blockInsertionSequence };
+    closeBlockInsertion(request);
+  };
+
+  useEffect(() => {
+    const onReturnFocus = (event: FocusEvent) => {
+      const closing = closingBlock.current;
+      if (!closing) return;
+      closingBlock.current = null;
+      const current = useDocumentUiStore.getState();
+      if (
+        current.pendingBlockInsertion !== null ||
+        current.blockInsertionSequence !== closing.sequence ||
+        !(event.target instanceof HTMLElement) ||
+        !event.target.matches(".cm-content")
+      )
+        return;
+      const access = getRendererPorts();
+      if (access.status !== "available") return;
+      const selection = access.ports.getSelectionSnapshot();
+      const { target } = closing.request;
+      if (
+        selection.clientId === target.clientId &&
+        selection.documentGeneration === target.documentGeneration
+      ) {
+        // The modal returns DOM focus. Restore the editor's own DOM selection
+        // before the browser's fallback caret can overwrite it. The live selection
+        // may already have been mapped through a transaction.
+        access.ports.focus();
+      }
+    };
+    window.addEventListener("focusin", onReturnFocus, true);
+    return () => window.removeEventListener("focusin", onReturnFocus, true);
+  }, [getRendererPorts]);
+
   // 全局快捷键 Cmd/Ctrl+K 开关命令面板。
   // 必须走 `matchesRuntimeKeymap`（与 command-bindings.ts 的全部全局快捷键同一入口）：
   // 它按 Mod 同时接受 metaKey/ctrlKey 并过滤 IME 组字、Shift/Alt 误触，
@@ -109,7 +157,7 @@ export function DesktopModals() {
   // 会把 chord 错锁成 metaKey，导致 Linux/Windows 上 Ctrl+K 打不开面板。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (matchesRuntimeKeymap(event, "Mod-k")) {
+      if (!event.defaultPrevented && matchesRuntimeKeymap(event, COMMAND_PALETTE_SHORTCUT)) {
         event.preventDefault();
         setIsCommandPaletteOpen((open) => !open);
       }
@@ -132,21 +180,30 @@ export function DesktopModals() {
         getCommandContext={getCommandContext}
       />
 
-      {/* MDX 组件插入面板 */}
+      {/* 每次请求都从新草稿开始，即使关闭与同来源重开合并到一次渲染。 */}
       <MdxComponentMenu
-        open={pendingBlockInsertion?.kind === "markdown"}
+        key={`mdx-${blockInsertionSequence}`}
+        open={mdxRequest !== null}
         plugins={mdxComponents.listInsertable()}
-        onClose={closeBlockInsertion}
+        onClose={() => {
+          if (mdxRequest) closeInsertion(mdxRequest);
+        }}
         onInsert={(plugin) =>
-          insertBlock({ kind: "markdown", markdown: plugin.insert?.createSnippet() ?? "" })
+          mdxRequest !== null && insertBlock(mdxRequest, plugin.insert?.createSnippet() ?? "")
         }
       />
 
       {/* 插入表格对话框 */}
       <InsertTableDialog
-        open={pendingBlockInsertion?.kind === "table"}
-        onClose={closeBlockInsertion}
-        onConfirm={(columns, rows) => insertBlock({ kind: "table", columns, rows })}
+        key={`table-${blockInsertionSequence}`}
+        open={tableRequest !== null}
+        onClose={() => {
+          if (tableRequest) closeInsertion(tableRequest);
+        }}
+        onConfirm={(columns, rows) => {
+          const markdown = createTableMarkdown(columns, rows);
+          return tableRequest !== null && markdown !== null && insertBlock(tableRequest, markdown);
+        }}
       />
 
       {/* 本地 MCP 桥：读取审批与替换评审（评审前绝不改文档） */}

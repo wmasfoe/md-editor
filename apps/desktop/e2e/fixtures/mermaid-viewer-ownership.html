@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Mermaid viewer ownership</title>
+  <main id="editors"></main>
+  <input aria-label="Outside input" />
+  <aside id="prelocked" inert><button>Preserved lock</button></aside>
+  <dialog id="cover" aria-label="Host dialog"><button autofocus>Host action</button></dialog>
+  <script type="module">
+    import { EditorState, StateEffect } from "@codemirror/state";
+    import { EditorView } from "@codemirror/view";
+    import { createDocumentState } from "@md-editor/core";
+    import { createDefaultSyntaxPluginHostPorts } from "@md-editor/editor";
+    import { CodeMirrorEditor } from "@md-editor/editor/react";
+    import { mermaidPlugin } from "@md-editor/syntax-plugins/mermaid";
+    import { createElement } from "react";
+    import { flushSync } from "react-dom";
+    import { createRoot } from "react-dom/client";
+
+    const calls = [];
+    const defaultPorts = createDefaultSyntaxPluginHostPorts();
+    class OtherPorts {
+      #name = "Other viewer";
+
+      openMediaViewer(options) {
+        calls.push(["open", this.#name]);
+        const handle = defaultPorts.openMediaViewer({
+          ...options,
+          content: { ...options.content, label: this.#name },
+        });
+        return {
+          close: (settings) => {
+            calls.push(["close", this.#name, settings?.restoreFocus]);
+            handle.close(settings);
+          },
+        };
+      }
+
+      closeMediaViewerFor(host) {
+        calls.push(["close by host", this.#name]);
+        defaultPorts.closeMediaViewerFor(host);
+      }
+    }
+
+    function createNotificationPorts(policy) {
+      const notifications = [];
+      let handle;
+      let dismiss;
+      return Object.freeze({
+        notify() {
+          for (const notify of notifications) notify();
+        },
+        openMediaViewer(options) {
+          notifications.push(options.restoreFocus);
+          if (handle) {
+            calls.push(["reuse", "Notification viewer"]);
+            const reused = handle;
+            if (policy === "during open") dismiss();
+            return reused;
+          }
+          calls.push(["open", "Notification viewer"]);
+          const actual = defaultPorts.openMediaViewer({
+            ...options,
+            content: { ...options.content, label: "Notification viewer" },
+            restoreFocus: () => {
+              handle = undefined;
+              if (policy === "first") notifications[0]();
+              if (policy === "latest" || policy === "during open") notifications.at(-1)();
+              if (policy === "repeat") this.notify();
+            },
+          });
+          dismiss = () => actual.close();
+          handle = {
+            close(settings) {
+              calls.push(["close", "Notification viewer", settings?.restoreFocus]);
+              handle = undefined;
+              actual.close(settings);
+            },
+          };
+          return handle;
+        },
+      });
+    }
+
+    const hosts = {
+      default: undefined,
+      empty: Object.freeze({}),
+      other: Object.freeze(new OtherPorts()),
+    };
+    const editors = new Map();
+    const plugins = [mermaidPlugin];
+
+    function render(entry, host) {
+      flushSync(() =>
+        entry.root.render(
+          createElement(CodeMirrorEditor, {
+            document: entry.doc,
+            syntaxPluginHostPorts: host === "notification" ? entry.notificationPorts : hosts[host],
+            plugins,
+          }),
+        ),
+      );
+    }
+
+    window.viewerOwnership = {
+      calls,
+      mount(id, host = "default", readOnly = false, policy = "first") {
+        const parent = document.createElement("section");
+        parent.id = id;
+        document.getElementById("editors").appendChild(parent);
+        const doc = createDocumentState({
+          markdown: "Intro\n\n```mermaid\ngraph LR\nA --> B\n```",
+          mode: "wysiwyg",
+        });
+        const entry = {
+          parent,
+          root: createRoot(parent),
+          doc,
+          notificationPorts: createNotificationPorts(policy),
+          focusCalls: 0,
+        };
+        editors.set(id, entry);
+        render(entry, host);
+        const view = EditorView.findFromDOM(parent.querySelector(".cm-content"));
+        if (host === "notification") {
+          const focus = view.focus.bind(view);
+          view.focus = () => {
+            entry.focusCalls++;
+            focus();
+          };
+        }
+        if (readOnly) {
+          view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+        }
+      },
+      change(id, host) {
+        render(editors.get(id), host);
+      },
+      notify(id) {
+        editors.get(id).notificationPorts.notify();
+      },
+      focusCalls(id) {
+        return editors.get(id).focusCalls;
+      },
+      remove(id) {
+        const entry = editors.get(id);
+        flushSync(() => entry.root.unmount());
+        entry.parent.remove();
+        editors.delete(id);
+      },
+      markdown(id) {
+        return editors.get(id).doc.getSnapshot().markdown;
+      },
+    };
+  </script>
+</html>

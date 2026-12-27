@@ -59,6 +59,8 @@ export function commitTableCell(
   if (current === change.insert) {
     return true;
   }
+  // Tab can move focus after the document locks, triggering a second commit on blur.
+  if (view.state.readOnly) return false;
   view.dispatch({
     changes: { from: change.from, to: change.to, insert: change.insert },
     annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
@@ -76,6 +78,7 @@ export function commitTableCell(
  * 故 insertAt 处的 rest 由“行尾换行 + 终止空行/正文”组成。
  */
 export function exitTableWithParagraph(view: EditorView, recordId: string): boolean {
+  if (view.state.readOnly) return false;
   const record = view.state.field(markdownRangeIndexField).get(recordId);
   if (!record) {
     return false;
@@ -109,6 +112,7 @@ export function insertTableBodyRow(
   recordId: string,
   afterBodyIndex: number,
 ): boolean {
+  if (view.state.readOnly) return false;
   const record = view.state.field(markdownRangeIndexField).get(recordId);
   const table = record?.tableBlock;
   if (!record || !table) {

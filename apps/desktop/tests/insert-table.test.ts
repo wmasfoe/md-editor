@@ -14,14 +14,17 @@ describe("table dialog target", () => {
       head: 0,
       anchor: 0,
     };
-    store.openBlockInsertion({ kind: "table", target });
-    expect(useDocumentUiStore.getState().pendingBlockInsertion).toEqual({ kind: "table", target });
-    store.closeBlockInsertion();
+    store.openBlockInsertion({ source: "table", target });
+    expect(useDocumentUiStore.getState().pendingBlockInsertion).toEqual({
+      source: "table",
+      target,
+    });
+    store.closeBlockInsertion(useDocumentUiStore.getState().pendingBlockInsertion!);
     expect(useDocumentUiStore.getState().pendingBlockInsertion).toBeNull();
 
     const current = { ...target, clientId: "second", contentRevision: 1 };
-    store.openBlockInsertion({ kind: "table", target: current });
+    store.openBlockInsertion({ source: "table", target: current });
     expect(useDocumentUiStore.getState().pendingBlockInsertion?.target).toBe(current);
-    store.closeBlockInsertion();
+    store.closeBlockInsertion(useDocumentUiStore.getState().pendingBlockInsertion!);
   });
 });

@@ -33,12 +33,16 @@ import type {
 } from "@md-editor/core";
 import { WysiwygDiagnostics } from "../diagnostics.ts";
 import type { RendererTransactionOrigin } from "../origin.ts";
-import type {
-  GraphicalCodeBlockEditorRequest,
-  MarkdownSyntaxPlugin,
+import {
+  syntaxPluginHostPortsFacet,
+  syntaxPluginTranslatorFacet,
+  SyntaxPluginRegistry,
+  type GraphicalCodeBlockEditorRequest,
+  type MarkdownSyntaxPlugin,
+  type SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
-import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
+import { setViewSyntaxPluginHostPorts } from "../plugins/syntax-plugin-ports.ts";
 import {
   suggestionLabelsFacet,
   type SuggestionInput,
@@ -118,6 +122,7 @@ import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
 import { disposeInsertionHighlight } from "./controller/selection-replacement.ts";
 import { ExternalEditSlot, startComposition, finishComposition } from "./controller/composition.ts";
+import { cancelDocumentLint } from "../lint/pending-document-lint.ts";
 import {
   executeDocumentLint,
   type DocumentLinterOptions,
@@ -205,19 +210,20 @@ export class CodeMirrorRendererController {
     this.#contentRevision = initialSnapshot.contentRevision;
     this.#persistenceStatus = initialSnapshot.persistenceStatus.kind;
     this.#markdownLint = new MarkdownLintController({
+      initialSnapshot,
       enabled: options.enableMarkdownLint ?? false,
       engine: options.markdownlint,
       getView: () => this.#view,
       isDestroyed: () => this.#destroyed,
     });
-    const initialPlugins = options.plugins ?? [];
-    this.#syntaxRegistry = new SyntaxPluginRegistry(initialPlugins);
+    this.#syntaxRegistry = new SyntaxPluginRegistry(options.plugins ?? []);
     this.#graphicalCodeEditors = new GraphicalCodeEditorCoordinator({
       view: () => this.#view,
       registry: this.#syntaxRegistry,
       parent: options.parent,
-      translateEditorMessage:
-        options.syntaxPluginHostPorts?.translateEditorMessage ?? options.translateEditorMessage,
+      defaultTranslateEditorMessage: options.translateEditorMessage,
+      translateEditorMessage: (key, fallback) =>
+        this.#view.state.facet(syntaxPluginTranslatorFacet)?.(key, fallback) ?? fallback,
       getDocumentState: () => ({
         documentGeneration: this.#documentGeneration,
         contentRevision: this.#contentRevision,
@@ -226,27 +232,16 @@ export class CodeMirrorRendererController {
       isBusy: () => this.#isGraphicalEditBusy(),
       isComposing: () => this.isComposing,
       isDestroyed: () => this.#destroyed,
-      isDark: () => {
-        const root = options.parent.ownerDocument.documentElement;
-        return (
-          root.classList.contains("dark") ||
-          root.dataset.theme === "dark" ||
-          root.dataset.themeScheme === "dark"
-        );
-      },
     });
     this.#rootExtensions = createRootExtensions({
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
       finishComposition: () => finishComposition(this.#documentProtocolContext()),
       commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
-      editMermaid: () => this.#graphicalCodeEditors.openShortcut(),
+      editGraphicalCodeBlock: () => this.#graphicalCodeEditors.openShortcut(),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,
       handleViewUpdate: (update) => this.#handleViewUpdate(update),
-      options: {
-        ...options,
-        syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(options.syntaxPluginHostPorts),
-      },
+      options,
       startComposition: () => startComposition(this.#documentProtocolContext()),
       syntaxRegistry: this.#syntaxRegistry,
       syntaxRegistryCompartment: this.#syntaxRegistryCompartment,
@@ -333,6 +328,11 @@ export class CodeMirrorRendererController {
 
   setMdxMode(enabled: MdxModePolicy): MdxModePortResult {
     return applyMdxMode(this.#view, enabled, this.#destroyed);
+  }
+
+  setSyntaxPluginHostPorts(ports: SyntaxPluginHostPorts | undefined): void {
+    if (!this.#destroyed)
+      setViewSyntaxPluginHostPorts(this.#view, this.#graphicalCodeEditors.hostPorts(ports));
   }
 
   setLanguage(language: string | undefined): MarkdownLintPortResult {
@@ -503,6 +503,7 @@ export class CodeMirrorRendererController {
     this.#modeScrollTopsByMode.clear();
     this.#modeCursorPosByMode.clear();
     this.#destroyed = true;
+    cancelDocumentLint(this.#view, "all");
     this.#optionalModules();
     disposeInsertionHighlight(this.#view.state);
     this.#graphicalCodeEditors.destroy();
@@ -541,6 +542,9 @@ export class CodeMirrorRendererController {
       markdownLintEnabled: this.#markdownLint.enabled,
       markdownLanguageCompartment: this.#markdownLanguageCompartment,
       syntaxRegistry: this.#syntaxRegistry,
+      syntaxPluginHostPorts: this.#graphicalCodeEditors.hostPorts(
+        this.#view?.state.facet(syntaxPluginHostPortsFacet) ?? this.#options.syntaxPluginHostPorts,
+      ),
       useNativeCodeLanguages: this.#controllerOptions.useNativeCodeLanguages,
       wysiwygDiagnostics: this.#wysiwygDiagnostics,
       suggestionLabelsCompartment: this.#suggestionLabelsCompartment,
@@ -725,6 +729,7 @@ export class CodeMirrorRendererController {
   }
 
   #acceptSnapshotBookkeeping(snapshot: DocumentSnapshot): void {
+    this.#markdownLint.acceptSnapshot(snapshot);
     this.#documentGeneration = snapshot.documentGeneration;
     this.#stateRevision = snapshot.stateRevision;
     this.#contentRevision = snapshot.contentRevision;

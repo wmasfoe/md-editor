@@ -11,7 +11,7 @@ export type WebShortcutTranslate = (key: string, options?: { defaultValue?: stri
  * 生成 Web 端只读快捷键列表。
  *
  * chord 一律来自「域内表 + 宿主表」合并后的完整表；显式分组保证 4 类唯一归类，
- * 文档与视图 + AI 与听写共 7 条（≤12，共享面板默认全部展开）。
+ * 文档与视图 + AI 与听写共 8 条（≤12，共享面板默认全部展开）。
  */
 export function buildWebShortcutItems(
   t: WebShortcutTranslate,
@@ -23,6 +23,12 @@ export function buildWebShortcutItems(
     return chord ? formatKeymapParts(chord).join("+") : "";
   };
   return [
+    {
+      id: "editor.editGraphicalCodeBlock",
+      label: t("commands.titles.editor.editGraphicalCodeBlock"),
+      key: chordOf("editor.editGraphicalCodeBlock"),
+      group: "documents",
+    },
     {
       id: "view.toggleMode",
       label: t("web.shortcuts.toggleMode"),

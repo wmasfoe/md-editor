@@ -22,6 +22,15 @@ const _: () = assert!(COLD_REVEAL_FALLBACK_MS >= 1_000 && COLD_REVEAL_FALLBACK_M
 const _: () = assert!(COLD_REVEAL_FALLBACK_MS > SETTINGS_WINDOW_REVEAL_FALLBACK_DELAY_MS);
 // 每次「请求前端水合后 reveal」都推进一次；关闭窗口同样推进，用于作废在途的兜底任务。
 static SETTINGS_WINDOW_REVEAL_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SETTINGS_WEBVIEW_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn settings_webview_initialization_script() -> String {
+    // A new document in the same WebView receives the same immutable generation.
+    let generation = SETTINGS_WEBVIEW_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    format!(
+        "Object.defineProperty(window, '__INKPOINT_SETTINGS_WINDOW_GENERATION__', {{ value: {generation} }});"
+    )
+}
 
 /// 单例窗口再次打开时的处置方案。
 ///
@@ -134,6 +143,7 @@ pub(crate) async fn open_settings_window(app: tauri::AppHandle) -> Result<(), St
         )
         // 设置窗口是桌面偏好设置面板，不占用主编辑器布局，也不绑定主窗口文件菜单行为。
         .title("设置")
+        .initialization_script(settings_webview_initialization_script())
         .inner_size(840.0, 620.0)
         .min_inner_size(680.0, 460.0)
         .visible(SETTINGS_WINDOW_STARTS_VISIBLE)
@@ -241,6 +251,18 @@ fn tauri_error_to_string(error: tauri::Error) -> String {
 #[cfg(test)]
 mod reveal_sequencing_tests {
     use super::*;
+
+    #[test]
+    fn webview_bootstrap_uses_a_distinct_increasing_read_only_generation() {
+        let before = SETTINGS_WEBVIEW_GENERATION.load(Ordering::SeqCst);
+        let cold = settings_webview_initialization_script();
+        let rebuilt = settings_webview_initialization_script();
+        assert!(cold.contains(&format!("{{ value: {} }}", before + 1)));
+        assert!(rebuilt.contains(&format!("{{ value: {} }}", before + 2)));
+        assert!(cold.starts_with(
+            "Object.defineProperty(window, '__INKPOINT_SETTINGS_WINDOW_GENERATION__'"
+        ));
+    }
 
     #[test]
     fn hidden_singleton_window_defers_show_to_frontend_reveal() {

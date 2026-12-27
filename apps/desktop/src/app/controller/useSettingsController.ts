@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  updateAiFeature,
-  updateCloudAiEnabled,
-  updateLocalAiEnabled,
-  type AiSettings,
-} from "@md-editor/ai";
+import { updateAiFeature, updateCloudAiEnabled, updateLocalAiEnabled } from "@md-editor/ai";
 import {
   cancelLocalAiModelDownload,
   checkLocalAiModelsRemoteUpdate,
@@ -14,17 +9,18 @@ import {
   readSystemSpecs,
   type SystemSpecs,
 } from "../ai/local-ai-model";
-import { resolveBackgroundDestinationChange } from "../settings/ai-destination-change";
 import { persistLocalAiDataClearedPatch } from "./settings-local-data-persistence";
 import { useSettingsLocalData, type LocalAiDataCleanupProgress } from "./useSettingsLocalData";
 import { useSettingsLocalRuntime } from "./useSettingsLocalRuntime";
 import { useSettingsModelStatuses } from "./useSettingsModelStatuses";
-import { useSettingsConfirmation } from "./useSettingsConfirmation";
-import {
-  createShortcutDrafts,
-  isLocalModelDownloadCancel,
-  validateShortcutDrafts,
-} from "./settings-controller-helpers";
+import { useSettingsSaveSession } from "./useSettingsSaveSession";
+import { useSettingsDrafts } from "./useSettingsDrafts";
+import { createSettingsReopen } from "./settings-reopen";
+import { createSettingsSaveProgress, finishSettingsSave } from "./settings-save-progress";
+import { prepareSettingsSave } from "./prepare-settings-save";
+import { createSettingsPreviewLifecycle } from "./settings-preview-lifecycle";
+import { nextPreviewOwnership } from "../settings/preview-ownership";
+import { isLocalModelDownloadCancel } from "./settings-controller-helpers";
 import { closeSettingsSurfaceAfterSave, type SettingsSurface } from "./settings-save-surface";
 
 export { closeSettingsSurfaceAfterSave };
@@ -42,18 +38,11 @@ import {
   keyboardShortcutLabel,
   loadAppSettings,
   listenToAppSettingsChanged,
-  normalizeAiSettings,
-  normalizeEditorDisplaySettings,
   publishAppLanguagePreview,
   saveAppSettings,
-  validateAssetsDirectory,
-  type AppDictationSettings,
   type AppSettings,
   type EditorDisplaySettings,
   type AppThemeSettings,
-  type AppUpdateSettings,
-  type McpBridgeSettings,
-  type PluginSettings,
 } from "../settings/app-settings";
 import {
   applyCustomThemeCss,
@@ -68,6 +57,19 @@ import { useAppSettings } from "../settings-context";
 interface UseSettingsControllerOptions {
   readonly showToast: (message: string | null) => void;
   readonly surface?: SettingsSurface;
+}
+
+function createDraftPreviewSessions(surface: SettingsSurface) {
+  const ownership = surface === "settings-window" ? nextPreviewOwnership() : undefined;
+  const themePreviewSession = createAppThemePreviewSession({ ownership });
+  const editorPreviewSession = createAppEditorPreviewSession({ ownership });
+  return {
+    theme: { publish: themePreviewSession.publish, clear: () => themePreviewSession.publish(null) },
+    editor: {
+      publish: editorPreviewSession.publish,
+      clear: () => editorPreviewSession.publish(null),
+    },
+  };
 }
 
 export function useSettingsController({
@@ -93,42 +95,25 @@ export function useSettingsController({
   translateWithOptionsRef.current = (key, options) =>
     (t as unknown as (key: string, options?: Record<string, unknown>) => string)(key, options);
 
-  // 草稿状态：用已加载设置初始化，对齐 loadedSettings 变化
-  const [shortcutDrafts, setShortcutDrafts] = useState<Readonly<Record<string, string>>>(() =>
-    createShortcutDrafts(loadedSettings.shortcuts),
-  );
-  const [assetsDirectoryDraft, setAssetsDirectoryDraft] = useState(loadedSettings.assetsDirectory);
-  const [editorSettingsDraft, setEditorSettingsDraft] = useState<EditorDisplaySettings>(
-    loadedSettings.editor,
-  );
-  const [themeDraft, setThemeDraft] = useState<AppThemeSettings>(loadedSettings.theme);
-  const [aiSettingsDraft, setAiSettingsDraftState] = useState<AiSettings>(() => loadedSettings.ai);
-  const aiSettingsDraftRef = useRef(aiSettingsDraft);
-  const setAiSettingsDraft = useCallback(
-    (value: AiSettings | ((current: AiSettings) => AiSettings)) => {
-      const next =
-        typeof value === "function"
-          ? (value as (current: AiSettings) => AiSettings)(aiSettingsDraftRef.current)
-          : value;
-      aiSettingsDraftRef.current = next;
-      setAiSettingsDraftState(next);
-    },
-    [],
-  );
-  const [updateSettingsDraft, setUpdateSettingsDraft] = useState<AppUpdateSettings>(
-    loadedSettings.update,
-  );
-  const [pluginsDraft, setPluginsDraft] = useState<PluginSettings>(loadedSettings.plugins);
-  const [mcpBridgeDraft, setMcpBridgeDraft] = useState<McpBridgeSettings>(loadedSettings.mcpBridge);
-  const [dictationDraft, setDictationDraft] = useState<AppDictationSettings>(
-    loadedSettings.dictation,
-  );
-  const [languageDraft, setLanguageDraft] = useState<AppSettings["language"]>(
-    loadedSettings.language,
-  );
-  const [errorReportingDraft, setErrorReportingDraft] = useState(loadedSettings.errorReporting);
+  const {
+    drafts,
+    draftRef,
+    setters,
+    hydrate,
+    beginReopenEdits,
+    discardReopenEdits,
+    userRevision,
+    mergeAiModelStatus,
+  } = useSettingsDrafts(loadedSettings);
+  const { editorSettingsDraft, themeDraft, aiSettingsDraft } = drafts;
+  const {
+    setShortcutDrafts,
+    setAiSettingsDraft,
+    setThemeDraft,
+    setPluginsDraft,
+    setLanguageDraft,
+  } = setters;
   const [settingsErrorMessage, setSettingsErrorMessage] = useState<string | null>(null);
-  const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isLocalModelActionPending, setIsLocalModelActionPending] = useState(false);
   const [systemSpecs, setSystemSpecs] = useState<SystemSpecs | null>(null);
   const [isCheckingModelUpdates, setIsCheckingModelUpdates] = useState(false);
@@ -136,27 +121,39 @@ export function useSettingsController({
     pendingConfirmation,
     requestConfirmation,
     resolvePendingConfirmation,
-    cancelPendingConfirmation,
-  } = useSettingsConfirmation({ onCancel: () => setIsSavingSettings(false) });
+    isSavingSettings,
+    resetSession,
+    beginSave,
+  } = useSettingsSaveSession();
   const hasInitialized = useRef(false);
   // 热复用：原生侧只负责「通知 + 兜底」，窗口何时可见由前端的 reveal 决定；
   // 每次 settings-window-shown 事件推进一个请求号，layout effect 据此重新承担一次 reveal。
   const [revealRequestId, setRevealRequestId] = useState(0);
   // -1 表示「尚未有 layout effect 承担过 reveal」，首次挂载（冷建）即为待 reveal 状态。
   const settledRevealRequestId = useRef(-1);
+  const revealIntent = useRef<object | null>({});
   const suppressedThemeDraftRef = useRef<AppThemeSettings | null>(null);
   const suppressedEditorDraftRef = useRef<EditorDisplaySettings | null>(null);
   const latestPersistedSettingsRef = useRef(loadedSettings);
   useEffect(() => {
     latestPersistedSettingsRef.current = loadedSettings;
   }, [loadedSettings]);
-  const [themePreviewSession] = useState(() => createAppThemePreviewSession());
-  const [editorPreviewSession] = useState(() => createAppEditorPreviewSession());
+  const [previews] = useState(() =>
+    createSettingsPreviewLifecycle(() => createDraftPreviewSessions(surface)),
+  );
+  const reopening = useRef<ReturnType<typeof createSettingsReopen> | null>(null);
+  const [initialSaveProgress] = useState(createSettingsSaveProgress);
+  const saveProgress = useRef(initialSaveProgress);
+  const cancelReopen = useCallback(() => {
+    reopening.current?.cancel();
+    reopening.current = null;
+  }, []);
+  useLayoutEffect(() => cancelReopen, [cancelReopen]);
 
   const localRuntime = useSettingsLocalRuntime({
     showToast: (message) => showToastRef.current(message),
     translate: (key) => translateRef.current(key),
-    isLocalAiEnabled: () => aiSettingsDraftRef.current.localModel.enabled,
+    isLocalAiEnabled: () => draftRef.current.aiSettingsDraft.localModel.enabled,
   });
   const {
     status: localAiRuntimeStatus,
@@ -182,7 +179,7 @@ export function useSettingsController({
     applyModelStatusList,
     refreshAllModelStatuses,
     applyDiskStatusToDraft,
-  } = useSettingsModelStatuses({ setAiSettingsDraft });
+  } = useSettingsModelStatuses({ setAiSettingsDraft: mergeAiModelStatus });
 
   useEffect(() => {
     let cancelled = false;
@@ -195,43 +192,37 @@ export function useSettingsController({
   }, []);
 
   const syncDrafts = useCallback(
-    (next: AppSettings) => {
+    (next: AppSettings, keepReopenEdits = false) => {
       suppressedThemeDraftRef.current = next.theme;
       suppressedEditorDraftRef.current = next.editor;
-      resetRuntimeDraftSession();
-      setShortcutDrafts(createShortcutDrafts(next.shortcuts));
-      setAssetsDirectoryDraft(next.assetsDirectory);
-      setEditorSettingsDraft(next.editor);
-      setThemeDraft(next.theme);
-      setAiSettingsDraft(applyDiskStatusToDraft(next.ai));
-      setUpdateSettingsDraft(next.update);
-      setPluginsDraft(next.plugins);
-      setMcpBridgeDraft(next.mcpBridge);
-      setDictationDraft(next.dictation);
-      setLanguageDraft(next.language);
-      setErrorReportingDraft(next.errorReporting);
+      if (!keepReopenEdits) resetRuntimeDraftSession();
+      return hydrate({ ...next, ai: applyDiskStatusToDraft(next.ai) }, keepReopenEdits);
     },
-    [applyDiskStatusToDraft, resetRuntimeDraftSession, setAiSettingsDraft],
+    [applyDiskStatusToDraft, hydrate, resetRuntimeDraftSession],
   );
 
-  const togglePluginDraft = useCallback((pluginId: string, enabled: boolean) => {
-    setPluginsDraft((current) => ({
-      ...current,
-      enabled: {
-        ...current.enabled,
-        [pluginId]: enabled,
-      },
-    }));
-  }, []);
+  const togglePluginDraft = useCallback(
+    (pluginId: string, enabled: boolean) => {
+      setPluginsDraft((current) => ({
+        ...current,
+        enabled: {
+          ...current.enabled,
+          [pluginId]: enabled,
+        },
+      }));
+    },
+    [setPluginsDraft],
+  );
 
   // 设置窗口首次挂载时对齐草稿（主窗口内嵌模式每次打开时调用 syncDrafts）
   useEffect(() => {
     if (!hasLoadedSettings) return;
     if (!hasInitialized.current) {
       hasInitialized.current = true;
+      previews.start();
       syncDrafts(loadedSettings);
     }
-  }, [hasLoadedSettings, loadedSettings, syncDrafts]);
+  }, [hasLoadedSettings, loadedSettings, previews, syncDrafts]);
 
   // 跨窗口同步：settings-window 保存后，主窗口收到广播并对齐草稿。
   // 本地数据清理的最小化落盘广播与本窗口最新持久化基线一致时跳过，避免清空未保存草稿。
@@ -244,33 +235,48 @@ export function useSettingsController({
     });
   }, [surface, syncDrafts]);
 
-  // 热复用同步：隐藏的设置窗口再次显示时异步重新读取持久化设置，确保草稿与磁盘状态一致。
+  const reopenSettings = useCallback(() => {
+    if (previews.isEditing) return;
+    let attempt = reopening.current;
+    if (!attempt) {
+      resetRuntimeDraftSession();
+      beginReopenEdits();
+    }
+    if (!attempt || attempt.failed) {
+      attempt = createSettingsReopen(resetSession());
+      reopening.current = attempt;
+    }
+    attempt.refresh(
+      loadAppSettings,
+      () => previews.finishForReopen(() => reopening.current === attempt),
+      (latest) => {
+        latestPersistedSettingsRef.current = latest;
+        saveProgress.current = createSettingsSaveProgress();
+        previews.start();
+        const hydrated = syncDrafts(latest, true);
+        reopening.current = null;
+        setSettingsErrorMessage(null);
+        void changeLanguage(hydrated.languageDraft);
+        // Apply CSS before revealing the window and publishing edits kept from the wait.
+        revealIntent.current = {};
+        setRevealRequestId((current) => current + 1);
+      },
+      (error) => setSettingsErrorMessage(formatActionError(error, "设置读取或预览清理失败。")),
+    );
+    return attempt;
+  }, [beginReopenEdits, previews, resetRuntimeDraftSession, resetSession, syncDrafts]);
+
   useEffect(() => {
     if (surface !== "settings-window") return;
     let disposed = false;
     const stopListening = listenToSettingsWindowShown(() => {
-      void loadAppSettings()
-        .then((latest) => {
-          if (disposed) return;
-          latestPersistedSettingsRef.current = latest;
-          syncDrafts(latest);
-          setSettingsErrorMessage(null);
-          void changeLanguage(latest.language);
-          // 原生侧不再先行 show：读盘并重算草稿后推进 reveal 请求，由下方 layout effect
-          // 在「应用主题 CSS → 两帧合成提交」之后调用 revealCurrentSettingsWindow()。
-          setRevealRequestId((current) => current + 1);
-        })
-        .catch((error: unknown) => {
-          if (!disposed) {
-            setSettingsErrorMessage(formatActionError(error, "设置读取失败。"));
-          }
-        });
+      if (!disposed) reopenSettings();
     });
     return () => {
       disposed = true;
       stopListening?.();
     };
-  }, [surface, syncDrafts]);
+  }, [reopenSettings, surface]);
 
   /** 清理后只把本地模型清理结果补丁到磁盘已保存设置，绝不落盘其他未保存草稿字段。 */
   const persistLocalDataCleared = useCallback(
@@ -300,31 +306,21 @@ export function useSettingsController({
     translate: (key) => translateRef.current(key),
   });
 
-  // 设置窗口主题草稿实时广播给主窗口预览
+  // 热复用期间只更新草稿，旧队列排空后再从新会话发布保留的编辑。
   useEffect(() => {
-    if (surface !== "settings-window" || !hasInitialized.current) return;
-    if (suppressedThemeDraftRef.current === themeDraft) {
-      suppressedThemeDraftRef.current = null;
-      return;
-    }
-    suppressedThemeDraftRef.current = null;
-    void themePreviewSession.publish(themeDraft).catch((error: unknown) => {
+    if (surface !== "settings-window" || suppressedThemeDraftRef.current === themeDraft) return;
+    void previews.publish("theme", themeDraft)?.catch((error: unknown) => {
       console.warn("主题预览广播失败", error);
     });
-  }, [surface, themeDraft, themePreviewSession]);
+  }, [previews, revealRequestId, surface, themeDraft]);
 
-  // 设置窗口编辑器排版与字体草稿实时广播给主窗口预览
   useEffect(() => {
-    if (surface !== "settings-window" || !hasInitialized.current) return;
-    if (suppressedEditorDraftRef.current === editorSettingsDraft) {
-      suppressedEditorDraftRef.current = null;
+    if (surface !== "settings-window" || suppressedEditorDraftRef.current === editorSettingsDraft)
       return;
-    }
-    suppressedEditorDraftRef.current = null;
-    void editorPreviewSession.publish(editorSettingsDraft).catch((error: unknown) => {
+    void previews.publish("editor", editorSettingsDraft)?.catch((error: unknown) => {
       console.warn("编辑器字体预览广播失败", error);
     });
-  }, [editorPreviewSession, editorSettingsDraft, surface]);
+  }, [editorSettingsDraft, previews, revealRequestId, surface]);
 
   // 应用主题 CSS（设置窗口或内嵌设置页打开时应用草稿主题）
   useLayoutEffect(() => {
@@ -338,14 +334,21 @@ export function useSettingsController({
     // 冷建与热复用共用同一条「先水合、后 show」门控：
     // 主题 CSS（含自定义 CSS 预加载）应用完成后才调用 reveal，避免首帧暴露上一轮旧主题/旧草稿。
     settledRevealRequestId.current = revealRequestId;
-    const pendingReveal = applyThemeBeforeWindowReveal(themeDraft, revealCurrentSettingsWindow);
+    const intent = revealIntent.current;
+    const pendingReveal = applyThemeBeforeWindowReveal(themeDraft, () =>
+      intent && revealIntent.current === intent
+        ? revealCurrentSettingsWindow()
+        : Promise.resolve(false),
+    );
     let didReveal = false;
     void pendingReveal.revealed
       .then(() => {
         didReveal = true;
       })
       .catch((error: unknown) => {
-        setSettingsErrorMessage(formatActionError(error, "设置窗口显示失败。"));
+        if (intent && revealIntent.current === intent) {
+          setSettingsErrorMessage(formatActionError(error, "设置窗口显示失败。"));
+        }
       });
     return () => {
       pendingReveal.dispose();
@@ -369,22 +372,22 @@ export function useSettingsController({
 
   const setCloudAiEnabled = useCallback(
     (enabled: boolean) => {
-      const current = aiSettingsDraftRef.current;
+      const current = draftRef.current.aiSettingsDraft;
       if (current.cloudEnabled === enabled) return;
       setAiSettingsDraft(updateCloudAiEnabled(current, enabled));
     },
-    [setAiSettingsDraft],
+    [draftRef, setAiSettingsDraft],
   );
 
   const setLocalAiEnabled = useCallback(
     (enabled: boolean) => {
-      const current = aiSettingsDraftRef.current;
+      const current = draftRef.current.aiSettingsDraft;
       const previousEnabled = current.localModel.enabled;
       if (previousEnabled === enabled) return;
       setAiSettingsDraft(updateLocalAiEnabled(current, enabled));
       noteLocalAiEnabledChanged(previousEnabled, enabled);
     },
-    [noteLocalAiEnabledChanged, setAiSettingsDraft],
+    [draftRef, noteLocalAiEnabledChanged, setAiSettingsDraft],
   );
 
   const changeLanguageDraft = useCallback(
@@ -395,81 +398,83 @@ export function useSettingsController({
         void publishAppLanguagePreview(nextLang);
       }
     },
-    [surface],
+    [setLanguageDraft, surface],
   );
 
-  const restoreSavedThemePreview = useCallback(async () => {
-    await themePreviewSession.publish(null);
-  }, [themePreviewSession]);
-
-  const restoreSavedEditorPreview = useCallback(async () => {
-    await editorPreviewSession.publish(null);
-  }, [editorPreviewSession]);
-
-  const cancelPendingSaveConfirmation = useCallback(() => {
-    cancelPendingConfirmation();
-    setIsSavingSettings(false);
-  }, [cancelPendingConfirmation]);
-
-  // 卸载（内嵌关闭/窗口销毁）时同样以 cancel 结束挂起确认，避免旧 Promise 悬空或用旧闭包保存。
-  useEffect(() => {
-    return () => {
-      cancelPendingSaveConfirmation();
-    };
-  }, [cancelPendingSaveConfirmation]);
-
   const hideSettingsWindowAfterRollback = useCallback(async () => {
-    // 先取消挂起的保存确认并清空保存中状态，再执行预览回滚/隐藏，杜绝重开残留确认框。
-    cancelPendingSaveConfirmation();
-    const persisted = latestPersistedSettingsRef.current;
-    await cancelDraftOwnedRuntimeDownload();
-    await Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]);
-    await changeLanguage(persisted.language);
-    await publishAppLanguagePreview(null);
-    await hideCurrentSettingsWindow();
-    setSettingsErrorMessage(null);
-    syncDrafts(persisted);
+    cancelReopen();
+    discardReopenEdits();
+    revealIntent.current = null;
+    const isCurrent = resetSession();
+    try {
+      const persisted = latestPersistedSettingsRef.current;
+      await cancelDraftOwnedRuntimeDownload();
+      if (!isCurrent()) return;
+      await previews.clear();
+      if (!isCurrent()) return;
+      await changeLanguage(persisted.language);
+      if (!isCurrent()) return;
+      await publishAppLanguagePreview(null);
+      if (!isCurrent()) return;
+      const hidden = await hideCurrentSettingsWindow();
+      if (!isCurrent()) return;
+      if (!hidden) previews.start(false);
+      setSettingsErrorMessage(null);
+      saveProgress.current = createSettingsSaveProgress();
+      syncDrafts(persisted);
+    } catch (error) {
+      if (!isCurrent()) return;
+      previews.start(false);
+      setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
+    }
   }, [
     cancelDraftOwnedRuntimeDownload,
-    cancelPendingSaveConfirmation,
-    restoreSavedEditorPreview,
-    restoreSavedThemePreview,
+    cancelReopen,
+    discardReopenEdits,
+    previews,
+    resetSession,
     syncDrafts,
   ]);
 
   const closeSettings = useCallback(() => {
-    cancelPendingSaveConfirmation();
     if (surface === "settings-window") {
-      void hideSettingsWindowAfterRollback().catch((error: unknown) => {
-        setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
-      });
+      void hideSettingsWindowAfterRollback();
       return;
     }
+    const isCurrent = resetSession();
     const persisted = latestPersistedSettingsRef.current;
-    closeEmbedded();
     void cancelDraftOwnedRuntimeDownload();
-    setSettingsErrorMessage(null);
-    syncDrafts(persisted);
-    void changeLanguage(persisted.language);
-    void Promise.all([restoreSavedThemePreview(), restoreSavedEditorPreview()]).catch(
-      (error: unknown) => {
-        console.warn("主题与字体预览回滚失败", error);
-      },
-    );
+    void previews
+      .clear()
+      .then(() => {
+        if (!isCurrent()) return;
+        saveProgress.current = createSettingsSaveProgress();
+        setSettingsErrorMessage(null);
+        syncDrafts(persisted);
+        void changeLanguage(persisted.language);
+        closeEmbedded();
+      })
+      .catch((error: unknown) => {
+        if (!isCurrent()) return;
+        previews.start(false);
+        setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
+      });
   }, [
     cancelDraftOwnedRuntimeDownload,
-    cancelPendingSaveConfirmation,
+    resetSession,
     closeEmbedded,
     hideSettingsWindowAfterRollback,
-    restoreSavedEditorPreview,
-    restoreSavedThemePreview,
+    previews,
     surface,
     syncDrafts,
   ]);
 
-  const captureShortcutDraft = useCallback((id: string, key: string) => {
-    setShortcutDrafts((current) => ({ ...current, [id]: keyboardShortcutLabel(key) }));
-  }, []);
+  const captureShortcutDraft = useCallback(
+    (id: string, key: string) => {
+      setShortcutDrafts((current) => ({ ...current, [id]: keyboardShortcutLabel(key) }));
+    },
+    [setShortcutDrafts],
+  );
 
   const resetShortcutDraft = useCallback(
     (id: string) => {
@@ -480,145 +485,158 @@ export function useSettingsController({
         [id]: keyboardShortcutLabel(shortcut.defaultKey),
       }));
     },
-    [loadedSettings.shortcuts],
+    [loadedSettings.shortcuts, setShortcutDrafts],
   );
 
-  const saveSettings = useCallback(async () => {
-    const nextAssetsDirectory = validateAssetsDirectory(assetsDirectoryDraft);
-    if (!nextAssetsDirectory) {
-      setSettingsErrorMessage(
-        "图片资源目录必须是当前文档目录内的子目录，例如 assets 或 images/posts。",
-      );
-      return;
-    }
-
-    const shortcutValidation = validateShortcutDrafts({
-      saved: loadedSettings.shortcuts,
-      drafts: shortcutDrafts,
-      translate: t as unknown as (key: string, options?: { defaultValue?: string }) => string,
-      translateWithOptions: (key, options) =>
-        (t as unknown as (key: string, options?: Record<string, unknown>) => string)(key, options),
-    });
-    if (!shortcutValidation.ok) {
-      setSettingsErrorMessage(shortcutValidation.message);
-      return;
-    }
-    const normalizedShortcuts = shortcutValidation.shortcuts;
-
-    setIsSavingSettings(true);
-    setSettingsErrorMessage(null);
+  const saveCurrentDraft = useCallback(async () => {
+    const progress = saveProgress.current;
+    const { isCurrent, finish } = beginSave();
+    let revision = userRevision.current;
+    const resumePreviews = () => {
+      if (previews.isEditing) return;
+      previews.start(false);
+      if (userRevision.current !== revision) setRevealRequestId((current) => current + 1);
+    };
     try {
-      console.info("[Settings] User requested save in surface:", surface, {
-        provider: aiSettingsDraft.provider,
-        openaiModel: aiSettingsDraft.endpoints.openai.model,
-        hasApiKey: Boolean(aiSettingsDraft.endpoints.openai.apiKey),
-      });
-      let nextAi = normalizeAiSettings(aiSettingsDraft);
-      const destinationChange = resolveBackgroundDestinationChange(loadedSettings.ai, nextAi);
-      if (destinationChange) {
-        const choice = await requestConfirmation({
-          title: translateWithOptionsRef.current("settings.ai.destinationChangeTitle"),
-          description: translateWithOptionsRef.current("settings.ai.destinationChangeDesc", {
-            origin: destinationChange.origin,
-          }),
-          confirmLabel: translateWithOptionsRef.current("settings.ai.destinationChangeAllow"),
-          secondaryLabel: translateWithOptionsRef.current("settings.ai.destinationChangePause"),
+      setSettingsErrorMessage(null);
+      const pendingDelivery = progress.pendingDelivery;
+      if (pendingDelivery) await pendingDelivery.catch(() => undefined);
+      if (!isCurrent()) return;
+      progress.assertWriteConfirmed();
+
+      const draft = draftRef.current;
+      revision = userRevision.current;
+      const retry = progress.hasWritten(revision);
+      let initialBroadcastError: string | undefined;
+      if (!retry) {
+        const settings = await prepareSettingsSave({
+          draft,
+          baseline: () => latestPersistedSettingsRef.current,
+          isCurrent,
+          confirmDestination: (origin) =>
+            requestConfirmation({
+              title: translateWithOptionsRef.current("settings.ai.destinationChangeTitle"),
+              description: translateWithOptionsRef.current("settings.ai.destinationChangeDesc", {
+                origin,
+              }),
+              confirmLabel: translateWithOptionsRef.current("settings.ai.destinationChangeAllow"),
+              secondaryLabel: translateWithOptionsRef.current("settings.ai.destinationChangePause"),
+            }),
+          pauseBackgroundProcessing: () => {
+            const unchanged = userRevision.current === revision;
+            setAiSettingsDraft((current) =>
+              updateAiFeature(current, "backgroundProcessing", false),
+            );
+            if (unchanged) revision = userRevision.current;
+          },
+          translate: translateWithOptionsRef.current,
+          checkPluginShortcuts: surface === "settings-window",
+          onValidationError: setSettingsErrorMessage,
         });
-        if (choice === "cancel") return;
-        if (choice === "secondary") {
-          nextAi = updateAiFeature(nextAi, "backgroundProcessing", false);
-          setAiSettingsDraft(updateAiFeature(aiSettingsDraft, "backgroundProcessing", false));
+        if (!settings || !isCurrent()) return;
+        try {
+          await progress.write({ revision, settings }, isCurrent, (persisted) => {
+            latestPersistedSettingsRef.current = persisted;
+            // A successful write transfers ownership of an ongoing runtime download.
+            if (revision === userRevision.current) releaseDraftOwnership();
+          });
+        } catch (error) {
+          if (!progress.hasWritten(revision)) throw error;
+          initialBroadcastError = formatActionError(error, "设置变更广播失败。");
         }
       }
-      const nextSettings: AppSettings = {
-        shortcuts: normalizedShortcuts,
-        assetsDirectory: nextAssetsDirectory,
-        editor: normalizeEditorDisplaySettings(editorSettingsDraft),
-        theme: themeDraft,
-        ai: nextAi,
-        update: updateSettingsDraft,
-        plugins: pluginsDraft,
-        language: languageDraft,
-        errorReporting: errorReportingDraft,
-        mcpBridge: mcpBridgeDraft,
-        // 听写草稿只在授权成功后才翻成 `enabled: true`（见 DictationSettingsSection），
-        // 因此在 `enablePending` 授权中点保存也不会误存未授权的开启状态。
-        dictation: dictationDraft,
-      };
-      await saveAppSettings(nextSettings);
-      latestPersistedSettingsRef.current = nextSettings;
-      // 保存后解除草稿独占：正在进行的运行时下载继续完成。
-      releaseDraftOwnership();
-      await Promise.all([themePreviewSession.publish(null), editorPreviewSession.publish(null)]);
-      if (surface === "settings-window") {
-        void publishAppLanguagePreview(null);
+      if (!isCurrent()) return;
+
+      const closeCurrentRevision = userRevision.current === revision;
+      if (closeCurrentRevision) revealIntent.current = null;
+      await finishSettingsSave({
+        progress,
+        initialBroadcastError,
+        retry,
+        isCurrent,
+        clearPreviews: closeCurrentRevision ? () => previews.clear() : undefined,
+      });
+      if (!isCurrent()) return;
+      if (userRevision.current !== revision) {
+        // A user may edit while either the write or the preview-end delivery is pending.
+        resumePreviews();
+        return;
       }
-      // saveAppSettings 广播 listenToAppSettingsChanged，Context 会自动更新 settings
+      if (surface === "settings-window") void publishAppLanguagePreview(null);
       try {
-        console.info("[Settings] Save successful, closing settings surface:", surface);
         await closeSettingsSurfaceAfterSave({
           surface,
           closeEmbeddedSettings: closeEmbedded,
           closeSettingsWindow: hideCurrentSettingsWindow,
-          showSavedToast: () =>
-            showToast(t("toasts.settingsSaved", { defaultValue: "设置已保存。" })),
+          showSavedToast: () => {
+            if (!isCurrent()) return;
+            previews.start(false);
+            showToast(t("toasts.settingsSaved", { defaultValue: "设置已保存。" }));
+          },
         });
       } catch (error) {
+        if (!isCurrent()) return;
+        previews.start(false);
         setSettingsErrorMessage(formatActionError(error, "设置窗口关闭失败。"));
       }
     } catch (error) {
-      setSettingsErrorMessage(error instanceof Error ? error.message : "设置保存失败。");
+      if (!isCurrent()) return;
+      resumePreviews();
+      setSettingsErrorMessage(formatActionError(error, "设置保存失败。"));
     } finally {
-      setIsSavingSettings(false);
+      finish();
     }
   }, [
-    aiSettingsDraft,
-    assetsDirectoryDraft,
+    beginSave,
     closeEmbedded,
-    editorSettingsDraft,
-    errorReportingDraft,
-    dictationDraft,
-    languageDraft,
-    loadedSettings.ai,
-    loadedSettings.shortcuts,
-    mcpBridgeDraft,
-    pluginsDraft,
+    draftRef,
+    previews,
     releaseDraftOwnership,
     requestConfirmation,
     setAiSettingsDraft,
-    shortcutDrafts,
     showToast,
     surface,
     t,
-    themeDraft,
-    themePreviewSession,
-    editorPreviewSession,
-    updateSettingsDraft,
+    userRevision,
   ]);
 
-  const chooseThemeCss = useCallback(async (scheme: "light" | "dark") => {
-    setSettingsErrorMessage(null);
-    try {
-      const file = await pickThemeCssFile();
-      if (!file) return;
-      rememberThemeCssFile(file);
+  const saveSettings = useCallback(() => {
+    const open = reopening.current?.failed ? reopenSettings() : reopening.current;
+    return open ? open.saveWhenReady(saveCurrentDraft) : saveCurrentDraft();
+  }, [reopenSettings, saveCurrentDraft]);
+
+  const chooseThemeCss = useCallback(
+    async (scheme: "light" | "dark") => {
+      setSettingsErrorMessage(null);
+      try {
+        const file = await pickThemeCssFile();
+        if (!file) return;
+        rememberThemeCssFile(file);
+        setThemeDraft((current) =>
+          scheme === "dark"
+            ? { ...current, dark: { ...current.dark, source: "custom", customCssPath: file.path } }
+            : {
+                ...current,
+                light: { ...current.light, source: "custom", customCssPath: file.path },
+              },
+        );
+      } catch (error) {
+        setSettingsErrorMessage(error instanceof Error ? error.message : "主题 CSS 选择失败。");
+      }
+    },
+    [setThemeDraft],
+  );
+
+  const clearThemeCss = useCallback(
+    (scheme: "light" | "dark") => {
       setThemeDraft((current) =>
         scheme === "dark"
-          ? { ...current, dark: { ...current.dark, source: "custom", customCssPath: file.path } }
-          : { ...current, light: { ...current.light, source: "custom", customCssPath: file.path } },
+          ? { ...current, dark: { ...current.dark, source: "builtin", customCssPath: null } }
+          : { ...current, light: { ...current.light, source: "builtin", customCssPath: null } },
       );
-    } catch (error) {
-      setSettingsErrorMessage(error instanceof Error ? error.message : "主题 CSS 选择失败。");
-    }
-  }, []);
-
-  const clearThemeCss = useCallback((scheme: "light" | "dark") => {
-    setThemeDraft((current) =>
-      scheme === "dark"
-        ? { ...current, dark: { ...current.dark, source: "builtin", customCssPath: null } }
-        : { ...current, light: { ...current.light, source: "builtin", customCssPath: null } },
-    );
-  }, []);
+    },
+    [setThemeDraft],
+  );
 
   const downloadLocalModel = useCallback(
     async (targetModelId?: string) => {
@@ -737,17 +755,7 @@ export function useSettingsController({
   );
 
   return {
-    shortcutDrafts,
-    assetsDirectoryDraft,
-    editorSettingsDraft,
-    themeDraft,
-    aiSettingsDraft,
-    updateSettingsDraft,
-    pluginsDraft,
-    mcpBridgeDraft,
-    dictationDraft,
-    languageDraft,
-    errorReportingDraft,
+    ...drafts,
     isLocalModelActionPending,
     systemSpecs,
     allModelStatuses,
@@ -766,16 +774,16 @@ export function useSettingsController({
     isSavingSettings,
     setCloudAiEnabled,
     setLocalAiEnabled,
-    setAssetsDirectoryDraft,
-    setEditorSettingsDraft,
+    setAssetsDirectoryDraft: setters.setAssetsDirectoryDraft,
+    setEditorSettingsDraft: setters.setEditorSettingsDraft,
     setThemeDraft,
     setAiSettingsDraft,
-    setUpdateSettingsDraft,
+    setUpdateSettingsDraft: setters.setUpdateSettingsDraft,
     setPluginsDraft,
-    setMcpBridgeDraft,
-    setDictationDraft,
+    setMcpBridgeDraft: setters.setMcpBridgeDraft,
+    setDictationDraft: setters.setDictationDraft,
     setLanguageDraft: changeLanguageDraft,
-    setErrorReportingDraft,
+    setErrorReportingDraft: setters.setErrorReportingDraft,
     togglePluginDraft,
     chooseThemeCss,
     clearThemeCss,

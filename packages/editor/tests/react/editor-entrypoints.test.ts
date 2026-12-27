@@ -1,5 +1,10 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import * as reactTesting from "../../src/react/testing.ts";
+import {
+  installCodeBlockLineNumberGeometryFixture,
+  type RendererTestingProbe,
+} from "../../src/testing.ts";
 import { EDITOR_STYLE_CSS } from "../../src/internals.ts";
 
 const packageJson = JSON.parse(
@@ -30,6 +35,15 @@ describe("editor/react public editor entrypoints", () => {
     expect(packageJson.exports?.["./react/testing"]).toBe("./src/react/testing.ts");
     expect(indexSource).toContain("CodeMirrorEditorProps");
     expect(runtimeExportSources(indexSource)).toContain("./CodeMirrorEditor");
+  });
+
+  it("keeps the ports probe in React and the geometry fixture in editor/testing", () => {
+    expect(reactTesting.inspectCodeMirrorEditorForTesting).toBeTypeOf("function");
+    expectTypeOf(
+      reactTesting.inspectCodeMirrorEditorForTesting,
+    ).returns.toEqualTypeOf<RendererTestingProbe>();
+    expect(installCodeBlockLineNumberGeometryFixture).toBeTypeOf("function");
+    expect(reactTesting).not.toHaveProperty("installCodeBlockLineNumberGeometryFixture");
   });
 
   it("forwards the inline-style marker source toggle to renderer ports", () => {

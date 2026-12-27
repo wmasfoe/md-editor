@@ -16,9 +16,9 @@ import type {
 import type {
   GraphicalCodeBlockEditorRequest,
   MarkdownSyntaxPlugin,
+  SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { SuggestionInput, SuggestionLabels } from "../wysiwyg/view/suggestion-model.ts";
-import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 import type {
   EditorSelectionSnapshot,
   SelectionReplacementRequest,
@@ -133,8 +133,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
     getSelectionRangeCount: () => (protocol.destroyed ? 0 : readSelectionRangeCount(protocol.view)),
     getSelectionClientRect: () =>
       protocol.destroyed ? null : readSelectionClientRect(protocol.view),
-    insertBlock: (block: InsertBlockInput, snapshot: EditorSelectionSnapshot) =>
-      insertBlock(protocol, block, snapshot),
+    insertBlock: (markdown: string, snapshot: EditorSelectionSnapshot) =>
+      insertBlock(protocol, markdown, snapshot),
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
       applySelectionReplacement(protocol, request),
     planCjkTypography: () => planCjkTypography(protocol),
@@ -206,6 +206,16 @@ export function configureRendererMdxMode(renderer: CodeMirrorRenderer, policy: M
   const controller = controllerByRenderer.get(renderer);
   if (!controller) throw new Error("Renderer was not created by this package instance.");
   return controller.setMdxMode(policy);
+}
+
+/** @internal React reconfigures host ports without extending the renderer facade. */
+export function configureRendererSyntaxPluginHostPorts(
+  renderer: CodeMirrorRenderer,
+  ports: SyntaxPluginHostPorts | undefined,
+): void {
+  const controller = controllerByRenderer.get(renderer);
+  if (!controller) throw new Error("Renderer was not created by this package instance.");
+  controller.setSyntaxPluginHostPorts(ports);
 }
 
 /** @internal Exported only through `@md-editor/editor/testing`. */

@@ -386,7 +386,9 @@ export const ja: TranslationSchema = {
       ariaShortcut: "{{name}} のショートカット",
       invalidShortcutFormat:
         "「{{name}}」のショートカット形式が無効です。Command+Shift+B や Option+Shift+L などの組み合わせを使用してください。",
-      duplicateShortcut: "ショートカット {{key}} は既に使用されています。",
+      duplicateShortcut: "「{{name}}」のショートカット {{key}} は「{{owner}}」と競合しています。",
+      defaultUnavailable:
+        "「{{name}}」は未設定です。既定の {{key}} は「{{owner}}」が使用しています。",
     },
     ai: { ...settingsAiJa },
     plugins: {
@@ -783,6 +785,7 @@ export const ja: TranslationSchema = {
       unsupportedChange: "この変更はソースで行ってください。",
     },
     suggestion: {
+      originalTextAria: "置き換えが提案された原文",
       accept: "承認",
       dismiss: "破棄",
       kindFix: "修正",
@@ -822,6 +825,10 @@ export const ja: TranslationSchema = {
       "view.showGraph": "ドキュメントの関係を表示",
       "ai.continueWriting": "AI 続きの生成",
       "ai.fixGrammar": "AI 文法・校正",
+      "commandPalette.open": "コマンドパレットを開く",
+      "editor.insertParagraphAbove": "上に段落を挿入",
+      "editor.insertParagraphBelow": "下に段落を挿入",
+      "editor.editGraphicalCodeBlock": "コードブロックを図として編集",
       "editor.find": "ドキュメント内を検索",
       "editor.replace": "ドキュメント内を置換",
       "format.bold": "太字 (Bold)",
@@ -1097,6 +1104,8 @@ export const ja: TranslationSchema = {
       refreshTreeFailed: "ファイルツリーを更新できませんでした",
       openFileFailed: "ファイルを開けませんでした",
       readFileFailed: "ファイルを読み込めませんでした",
+      reopenNewerInput:
+        "現在の編集内容を保持するため、ファイルを開き直しませんでした。もう一度保存するか、現在の文書をエクスポートしてください。",
       kindMdx: "MDX ファイル",
       kindMarkdown: "Markdown ファイル",
       kindImage: "画像ファイル",

@@ -14,6 +14,10 @@ Here the document is always the plain Markdown string. WYSIWYG mode adds decorat
 - **Markers hide away from the cursor.** `##`, `**`, `>` and similar markers are hidden with `Decoration.replace` and shown again when the cursor reaches them.
 - **The text is never rewritten.** What you see is a projection of the source, and what is saved is the source.
 
+When CodeMirror marks a document read-only, the editor rechecks that state on confirmation.
+[Read-only edits](./USAGE.md#handle-read-only-edits) explains which operations return
+`rejected`, how suggestions and graphical drafts are retained, and which navigation keys remain available.
+
 ## What WYSIWYG mode renders
 
 - **Headings** with a fold toggle, **blockquotes and callouts**, **lists** and **task lists**. Clicking a task checkbox toggles `[ ]` and `[x]` in the text.
@@ -64,9 +68,15 @@ modern JavaScript APIs, including `Array.prototype.toSorted`; server rendering
 should mount the editor on the client. Older WebViews require host-provided
 polyfills and separate compatibility testing.
 
-`@md-editor/plugin-sdk` and the other runtime dependencies are installed
-automatically. Syntax plugins such as math and Mermaid are separate integrations;
-they are not required to use the core editor.
+The editor installs its own runtime dependencies. If your code imports media viewer types
+or other contracts from `@md-editor/plugin-sdk/syntax`, explicitly install
+`@md-editor/plugin-sdk` as a direct dependency, even for type-only imports. Match the SDK
+range in the installed editor’s `dependencies` (for this version, `npm install @md-editor/plugin-sdk@^0.10.0`).
+Strict package layouts can hide transitive dependencies from your code.
+
+If you publish declarations for a style port from the unstable `/internals` entry, annotate
+the export with `ReturnType<typeof createDocumentStylePort>`. See the
+[0.x migration examples](./USAGE.md#0x-migration). Math and Mermaid remain optional integrations.
 
 Most hosts use the React component `CodeMirrorEditor` from `@md-editor/editor/react`, which wraps the bridge below. To mount it yourself, create a bridge with a `DocumentState` from `@md-editor/core`:
 
@@ -111,11 +121,13 @@ export function Editor() {
 }
 ```
 
-Keep the `DocumentState` stable across renders. Observe changes through `document.subscribeSnapshot`; the component does not accept a controlled Markdown `value`. It forwards configuration and host callbacks to the browser editor. Optional syntax plugins, MDX metadata, image resolution, link handling, clipboard access and AI labels are injected through props.
+Keep the `DocumentState` stable across renders. Observe changes through `document.subscribeSnapshot`; the component does not accept a controlled Markdown `value`. It forwards configuration and host callbacks to the browser editor. Optional syntax plugins, MDX metadata, image resolution, link handling, clipboard access and suggestion labels are injected through props.
 
 `onRendererPortsChange` reports editor ports on mount and `null` on cleanup. Import port and suggestion types directly from `@md-editor/editor`. Changes to styling, visibility and editor configuration update the current view; React StrictMode cleanup disposes each created bridge.
 
-The optional `language` prop invalidates localized lint diagnostics when the host language changes. The host supplies its document language and AI labels; this entrypoint does not subscribe to application language events. Applications using this repository's outline and settings can use `AppEditor` from `@md-editor/app-ui`.
+Use the `language` prop to refresh lint diagnostics and `translateEditorMessage` for the [accessible name of replaced text](./USAGE.md#show-inline-suggestions). The host supplies the current locale and suggestion labels. Applications using this repository's outline and settings can use `AppEditor` from `@md-editor/app-ui`.
+
+See the integration guide for [remapping graphical editing](./USAGE.md#remap-shortcuts) and [native modal media viewers](./USAGE.md#handle-images-links-and-clipboard).
 
 ### Styles and tests
 

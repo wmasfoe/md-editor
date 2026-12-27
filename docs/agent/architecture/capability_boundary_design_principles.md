@@ -46,7 +46,7 @@ AI 写作能力采用以下分工：
 
 ## 文档保存与图片插入
 
-- `core.executeDocumentSave` 创建保存检查点，同步调用宿主注入的保存端口，再结算结果；端口必须写入 `checkpoint.markdownLf`，不得读取组件缓存的正文。桌面端在端口中同步入 FIFO 队列，原生保序协议仍归文件系统适配器负责。
+- 宿主同步选择 `SaveDestination`（另存用 `prompt`，当前路径可附 `expectedVersion`）。`core.executeDocumentSave(document, save, destination)` 将目标和正文绑定到同一保存检查点，同步调用宿主注入的保存端口，再结算结果；端口必须写入 `checkpoint.markdownLf`，不得读取组件缓存的正文。桌面端在端口中同步入 FIFO 队列，原生保序协议与具体告警码归文件系统适配器负责。`SaveWarning.code` 接受字符串，提交、冲突、取消与结果未知仍由 `SaveOutcome` 严格区分。
 - 保存端口返回明确的成功、失败或取消结果；未分类异常按提交状态未知处理，保留防丢保护。提示文案、对话框和目录刷新留在宿主。
 - `editor` 的 `ports.prepareImageInsertion({ layout })` 在异步存储前捕获文档版本与选区；宿主保存图片后仅注入 `{ src, alt }`。编辑器负责 Markdown 转义、选区替换、行内/块级间距、光标及撤销事务；内容或文档已变化时返回 stale，宿主提示重试，不得回退到 `replaceDocument` 覆盖正文。
 - 光标位置随外部编辑事务一并提交；IME 排队时也一并延后，不提前移动选区。已存储但插入被拒绝的图片保留在资源目录，宿主不得为了完成插入绕过版本校验。

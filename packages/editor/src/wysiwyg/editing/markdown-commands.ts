@@ -527,6 +527,8 @@ export function insertListContinuationFallback(view: EditorView): boolean {
 }
 
 function selectedListTargets(state: EditorState): readonly ListLineTarget[] | null {
+  // Only list indentation needs writable targets. The general guard also covers navigation.
+  if (state.readOnly) return null;
   const targets = new Map<number, ListLineTarget>();
   for (const range of state.selection.ranges) {
     const end =

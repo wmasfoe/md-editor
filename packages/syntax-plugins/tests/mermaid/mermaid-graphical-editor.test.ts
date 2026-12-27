@@ -34,6 +34,7 @@ describe("Mermaid graphical editor capability", () => {
 
     expect(button.disabled).toBe(false);
     expect(button.title).toBe("编辑");
+    expect(button.hasAttribute("aria-keyshortcuts")).toBe(false);
     document.body.append(dom);
     button.click();
     expect(openGraphicalCodeBlockEditor).toHaveBeenCalledWith({

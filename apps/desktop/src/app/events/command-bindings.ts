@@ -1,3 +1,4 @@
+import { resolveDesktopShortcuts } from "../settings/shortcuts/effective";
 import { FILE_TREE_MENU_ACTION_PREFIX } from "../../desktop/file-tree-context-menu";
 import { listenToDesktopMenuActions } from "../../desktop/menu-events";
 import { matchesRuntimeKeymap } from "../../lib/keyboard";
@@ -23,43 +24,33 @@ const MENU_COMMANDS: Record<string, string> = {
   "md-editor:cjk-typography": "edit.cjkTypography",
 };
 
+/** Only these editor actions also have an explicit command outside CodeMirror. */
+function hasWindowFallback(id: string): boolean {
+  return (
+    id.startsWith("format.") ||
+    id === "view.toggleSource" ||
+    id === "editor.find" ||
+    id === "editor.replace"
+  );
+}
+
 export function createRuntimeKeyboardShortcuts(
   dispatchCommand: DesktopCommandDispatcher,
   settings: AppSettings,
 ) {
-  const customKeymaps = new Map(settings.shortcuts.map((shortcut) => [shortcut.id, shortcut.key]));
-
-  const shortcuts = runtime.keymaps.list().map((keymap): KeyboardShortcut => ({
-    commandId: keymap.commandId,
-    matches: (event) => matchesRuntimeKeymap(event, customKeymaps.get(keymap.id) ?? keymap.key),
-    run: () => {
-      void dispatchCommand(keymap.commandId);
-    },
-  }));
-
-  // 绑定设置中配置的自定义快捷键（覆盖 format.*、editor.find、editor.replace 等编辑器能力）
-  const registeredCommandIds = new Set(runtime.keymaps.list().map((k) => k.id));
-  for (const shortcut of settings.shortcuts) {
-    if (!registeredCommandIds.has(shortcut.id) && shortcut.key) {
-      shortcuts.push({
-        commandId: shortcut.commandId,
-        matches: (event) => matchesRuntimeKeymap(event, shortcut.key),
-        run: () => {
-          void dispatchCommand(shortcut.commandId);
-        },
-      });
-    }
+  const { occupied } = resolveDesktopShortcuts(settings.shortcuts, runtime.keymaps.list());
+  const shortcuts: KeyboardShortcut[] = [];
+  for (const { key, commandId, owner, reservedOnly } of occupied) {
+    if (reservedOnly) continue;
+    if (owner === "editor" && !hasWindowFallback(commandId)) continue;
+    shortcuts.push({
+      commandId,
+      matches: (event) => matchesRuntimeKeymap(event, key),
+      run: () => {
+        void dispatchCommand(commandId);
+      },
+    });
   }
-
-  // 兼容 Mod-j 备用续写快捷键（对齐 Web 端与设计规范，支持单手盲操）
-  shortcuts.push({
-    commandId: "ai.continueWriting",
-    matches: (event) => matchesRuntimeKeymap(event, "Mod-j"),
-    run: () => {
-      void dispatchCommand("ai.continueWriting");
-    },
-  });
-
   return shortcuts;
 }
 
@@ -93,10 +84,8 @@ export function bindRuntimeKeyboardShortcuts(
     const target = event.target as HTMLElement | null;
     if (
       target?.closest?.(".cm-content") &&
-      (shortcut.commandId?.startsWith("format.") ||
-        shortcut.commandId === "view.toggleSource" ||
-        shortcut.commandId === "editor.find" ||
-        shortcut.commandId === "editor.replace")
+      shortcut.commandId &&
+      hasWindowFallback(shortcut.commandId)
     ) {
       return;
     }

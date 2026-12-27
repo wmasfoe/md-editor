@@ -62,11 +62,12 @@ export interface GraphicalCodeEditorCoordinatorContext {
   readonly registry: SyntaxPluginRegistry;
   readonly parent: HTMLElement;
   readonly translateEditorMessage?: EditorMessageTranslator | undefined;
+  readonly defaultTranslateEditorMessage?: EditorMessageTranslator | undefined;
   readonly getDocumentState: GraphicalCodeEditorContext["getDocumentState"];
   readonly isBusy: () => boolean;
   readonly isComposing: () => boolean;
   readonly isDestroyed: () => boolean;
-  readonly isDark: () => boolean;
+  readonly isDark?: () => boolean;
 }
 
 const activeDialogs = new WeakSet<HTMLElement>();
@@ -75,18 +76,20 @@ const activeDialogs = new WeakSet<HTMLElement>();
 export class GraphicalCodeEditorCoordinator {
   readonly #context: GraphicalCodeEditorCoordinatorContext;
   readonly #abortController = new AbortController();
+  readonly #defaultHostPorts: SyntaxPluginHostPorts;
 
   constructor(context: GraphicalCodeEditorCoordinatorContext) {
     this.#context = context;
+    this.#defaultHostPorts = this.#createDefaultHostPorts(context.defaultTranslateEditorMessage);
   }
 
   hostPorts(override?: SyntaxPluginHostPorts): SyntaxPluginHostPorts {
-    if (override) {
-      return { translateEditorMessage: this.#context.translateEditorMessage, ...override };
-    }
+    return override ?? this.#defaultHostPorts;
+  }
+
+  #createDefaultHostPorts(translate: EditorMessageTranslator | undefined): SyntaxPluginHostPorts {
     return {
-      ...createDefaultSyntaxPluginHostPorts(),
-      translateEditorMessage: this.#context.translateEditorMessage,
+      ...createDefaultSyntaxPluginHostPorts(translate),
       openGraphicalCodeBlockEditor: (request) => this.open(request),
       canOpenGraphicalCodeBlockEditor: (state, recordId) => {
         const record = findTarget(state, recordId);
@@ -126,28 +129,22 @@ export class GraphicalCodeEditorCoordinator {
     return match;
   }
 
-  /**
-   * Route the editor's existing graphical-edit shortcut (`Mod-Shift-Enter`).
-   *
-   * Exactly **one** plugin may opt in through `graphicalEditorShortcut`. Zero plugins means
-   * the shortcut is unowned and returns `false` so the key falls through to other bindings
-   * (e.g. the paragraph-insert command). Two or more opt-ins are **rejected outright**
-   * (also `false`, and no dialog opens): picking a winner by registration order would
-   * silently route the user's diagram into the wrong editor, which is worse than doing
-   * nothing — the explicit `openGraphicalCodeBlockEditor({ providerId, … })` port stays
-   * available for hosts that know which editor they want.
-   */
+  /** Shortcut opt-in is scoped to the first info word of the current, validated fence. */
   openShortcut(): boolean {
+    if (!this.#available() || activeDialogs.has(this.#context.parent)) return false;
+    const selected = selectedFence(this.#context.view().state);
+    if (!selected?.language) return false;
     const candidates = this.#context.registry.plugins.filter(
-      (plugin) => plugin.graphicalEditorShortcut && plugin.graphicalEditor,
+      (plugin) =>
+        plugin.graphicalEditor &&
+        plugin.graphicalEditorShortcut?.language.toLowerCase() === selected.language,
     );
-    return (
-      candidates.length === 1 &&
-      this.open({
-        providerId: candidates[0]!.graphicalEditor!.id,
-        target: { kind: "selection", language: candidates[0]!.graphicalEditorShortcut!.language },
-      })
-    );
+    if (candidates.length !== 1) return false;
+    // Reuse explicit lookup so even a non-participating duplicate provider id blocks dispatch.
+    return this.open({
+      providerId: candidates[0]!.graphicalEditor!.id,
+      target: { kind: "selection", language: selected.language },
+    });
   }
 
   /** Resolve every request against the currently registered provider set. */
@@ -170,26 +167,20 @@ export class GraphicalCodeEditorCoordinator {
       });
       return true;
     }
-    const record =
-      target.kind === "record"
-        ? findTarget(view.state, target.recordId)
-        : view.state
-            .field(markdownRangeIndexField)
-            .records.find(
-              (candidate) =>
-                candidate.fullRange.from <= view.state.selection.main.head &&
-                view.state.selection.main.head <= candidate.fullRange.to &&
-                isSupportedFence(candidate, view.state),
-            );
-    const fence = record && graphicalFence(record, view.state);
-    if (
-      !record ||
-      !fence ||
-      (target.kind === "selection" &&
-        target.language !== undefined &&
-        fence.infoString.split(/\s+/, 1)[0]?.toLowerCase() !== target.language.toLowerCase())
-    )
-      return false;
+    let record: MarkdownRangeRecord;
+    if (target.kind === "record") {
+      const targetRecord = findTarget(view.state, target.recordId);
+      if (!targetRecord || !isSupportedFence(targetRecord, view.state)) return false;
+      record = targetRecord;
+    } else {
+      const selected = selectedFence(view.state);
+      if (
+        !selected ||
+        (target.language !== undefined && selected.language !== target.language.toLowerCase())
+      )
+        return false;
+      record = selected.record;
+    }
     void this.#launch(provider, token, { recordId: record.id });
     return true;
   }
@@ -231,7 +222,16 @@ export class GraphicalCodeEditorCoordinator {
       isBusy: this.#context.isBusy,
       isComposing: this.#context.isComposing,
       isDestroyed: this.#context.isDestroyed,
-      isDark: this.#context.isDark,
+      isDark:
+        this.#context.isDark ??
+        (() => {
+          const root = this.#context.parent.ownerDocument.documentElement;
+          return (
+            root.classList.contains("dark") ||
+            root.dataset.theme === "dark" ||
+            root.dataset.themeScheme === "dark"
+          );
+        }),
       signal: this.#abortController.signal,
     });
   }
@@ -563,6 +563,16 @@ function button(document: Document, label: string): HTMLButtonElement {
 function findTarget(state: EditorState, recordId: string): MarkdownRangeRecord | null {
   const record = state.field(markdownRangeIndexField).get(recordId);
   return record && (record.codeBlock || record.graphicalCodeBlock) ? record : null;
+}
+
+/** Inspect the live source, including plugin metadata validation, rather than cached language labels. */
+function selectedFence(state: EditorState) {
+  const head = state.selection.main.head;
+  for (const record of state.field(markdownRangeIndexField).at(head)) {
+    const fence = graphicalFence(record, state);
+    if (fence) return { record, language: fence.infoString.split(/\s+/, 1)[0]?.toLowerCase() };
+  }
+  return null;
 }
 
 function isSupportedFence(record: MarkdownRangeRecord, state: EditorState): boolean {

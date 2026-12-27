@@ -28,10 +28,10 @@ flowchart LR
 
 `core` 提供 `CommandRegistry`、`KeymapRegistry`、`FeatureDescriptor`、领域内的
 `EditorActionHandlers` 和**域内**通用命令：格式化、块操作、查找替换、lint、源码/所见即所得与
-专注/打字机两条视图轴、导出与链接检查。
+专注/打字机两条视图轴。
 
 依赖操作系统、应用外壳或产品特定插入 UI 的命令（新建/打开/打开文件夹/保存/另存为、文档历史、
-设置、关于、侧栏、AI 写作、表格/MDX/Mermaid 插入）由应用层注册：
+设置、关于、侧栏、AI 写作、表格/MDX/Mermaid 插入、中文排版预览、链接检查、导出与复制 HTML）由应用层注册：
 
 - `@md-editor/app-ui` 的 `commands/host-commands.ts` 持有本仓库三端共用的宿主命令表
   （id、默认 chord、命令面板文案与检索关键词，以及 `table.insert`/`mdx.openComponentMenu`/
@@ -51,7 +51,7 @@ Inkpoint 的命令 id 和默认 chord 沿用现有值。快捷键覆盖表和 Ru
 
 ## 写入、订阅与跨端职责
 
-- 宿主收集表格尺寸、表头、Markdown 模板与本地化文案。桌面打开弹窗或菜单前捕获 `getSelectionSnapshot()`，确认后将同一快照交给 `insertBlock`。编辑器校验实例、文档代际、版本与语法位置，并处理块边界、光标和一次撤销。
+- 宿主收集表格尺寸、表头、Markdown 模板与本地化文案。桌面打开弹窗或菜单前捕获 `getSelectionSnapshot()`，确认时核对原请求，再将 Markdown 字符串与同一快照交给 `insertBlock`。桌面模板限制 1–100 行列（含表头），保留三空格占位，按连续反斜线的奇偶性转义表头竖线。编辑器校验实例、文档代际、版本与语法位置，并处理块边界、光标和一次撤销。
 - 图形命令由宿主将命令 id 映射为 `providerId` 与 `target`。插件声明支持的图种与初始内容；编辑器解析已注册的 provider，管理会话，校验确认时的文档并提交 Markdown。Web 插入菜单和桌面命令面板共用此编辑器端口；桌面现有图形工具栏的编辑按钮交由同一端口定位已有块。
 - 听写和 MCP 可以共用 `getSelectionSnapshot` 与 `applySelectionReplacement`。移动端复用 `executeFormatting` 和 `undo`。宿主根据实际写入结果决定是否聚焦、提示或触发触感反馈。
 - 建议生产方提供带 `id` 的 `items` 队列、可选 `badge` 与 `labels`。`onSuggestionAccepted` 只随真正改变正文的采纳事务触发一次，宿主自行关联业务反馈。`DocumentState.subscribeSnapshot` 是普通状态订阅，允许看到组合输入的中间文档。
@@ -59,7 +59,34 @@ Inkpoint 的命令 id 和默认 chord 沿用现有值。快捷键覆盖表和 Ru
 
 ## 0.x 迁移
 
-本次在 0.x 直接移除旧入口，无兼容别名。把表格和 MDX 菜单 handler 移到宿主命令注册，
+本轮按路径撤下根入口 18 项、子入口 10 项，无兼容别名。具体名称及可编译示例见
+[core 使用指南](../../../packages/core/USAGE.md#0x-migration) 和 [editor 使用指南](../../../packages/editor/USAGE.md#0x-migration)。
+
+| 旧用法 | 迁移后 |
+| --- | --- |
+| `insertBlock({ kind: "table", ... }, target)` 或 `{ kind: "markdown", markdown }` | 宿主生成表格或取模板正文，调用 `insertBlock(markdown, target)`。有效缩进保留，空白或非字符串返回 `invalid-block`。 |
+| `executeDocumentSave(document, save, true)` | 传 `{ kind: "prompt" }`，可附 `suggestedPath`。 |
+| 保存时省略第三参或传 `false` | 宿主从当前文档同步选定 `{ kind: "current-path", path, expectedVersion }`，无目标时用 `prompt`。端口按同一检查点的目标与正文写入，文件系统定义 `SaveWarning.code` 字符串。 |
+| `DocumentState.subscribe` | `subscribeSnapshot` 读快照，`subscribeTransitions` 读事件。命令表保留 `subscribe`。 |
+| core Markdown 夹具与块类型 | 用真实文档输入和保存检查点的正文核对往返，保留行尾双空格。 |
+| editor 样式、语言、诊断及媒体类型 | 用主题、样式配置、语言查询与真实 lint 结果。媒体请求类型从 `@md-editor/plugin-sdk/syntax` 导入，翻译交给 `createDefaultSyntaxPluginHostPorts(translate)`。 |
+| editor/internals 文档和渲染协议、editor/react/testing 的夹具与探针 | 分别直接从 `@md-editor/core` 和 `@md-editor/editor/testing` 导入。 |
+
+宿主保存端口应返回字段稳定的普通 `SaveOutcome`。调用 `executeDocumentSave` 时由它统一结算，勿在代理、属性访问器或保存端口中抢先结算同一检查点。
+
+包装内置 `DocumentState` 时，将 `beginSave` 返回的原检查点对象透传给 `settleSave`。结算返回值无需保持对象身份，包装层可以返回它的副本，也可另存一份用于日志，均不影响结算。即使执行器与内置状态机来自同版本 core 的两个副本，执行器也能返回状态机实际读取的结果快照。
+
+下列 ID 和回调从 core 的内置命令和 `EditorActionHandlers` 迁至 Inkpoint 的私有宿主表。第三方用 `runtime.commands.register` 按能力注册，执行时从本次分发上下文读取文档。
+
+| 命令 ID | 原回调 | 宿主职责 |
+| --- | --- | --- |
+| `edit.cjkTypography` | `openCjkTypography` | 预览、确认，交 editor 生成与提交排版计划 |
+| `file.checkLinks` | `checkLinks` | 提供路径检查并展示诊断，缺少端口、失败或结果过期均不能提示通过 |
+| `file.exportHtml` | `exportHtml` | 选择样式、编译并写入目标 |
+| `file.exportPdf` | `exportPdf` | 选择纸张、打印及文件目标 |
+| `edit.copyAsHtml` | `copyAsHtml` | 组合编译与剪贴板写入 |
+
+此前的表格和 MDX 菜单 handler 同样由宿主注册，
 MDX 组件注册表由宿主通过 `@md-editor/plugin-host/mdx` 持有，展示时将组件 lookup 传给编辑器。
 把单条或扁平建议改为 `{ items: [...] }`，把 AI 专用标签和回调改为 `suggestionLabels`、
 `setSuggestionLabels` 与 `onSuggestionAccepted`。宿主自行将类型映射成 `badge`，滚动进度由编辑器管理。
@@ -69,7 +96,7 @@ MDX 组件注册表由宿主通过 `@md-editor/plugin-host/mdx` 持有，展示�
 运行时可调整代码行号、行内标记、lint 配置、语言、宿主可见性、语法插件和建议文案。
 React 通过 props 更新 MDX 策略，非 React 宿主在创建 bridge 时提供 MDX 策略。测试入口只返回受控操作或诊断值。
 
-审查公共边界时可按改动上下文参考根目录 [REVIEW.md](../../../REVIEW.md)。
+新增或扩充公开 API 时，按 [公开 API 评审要求](../../../REVIEW.md) 提交现有调用的失败证据、职责归属和迁移方案。修改已有类型的成员与回调同样适用。
 
 ## npm 分发
 

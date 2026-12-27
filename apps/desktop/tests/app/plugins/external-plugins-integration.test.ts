@@ -3,17 +3,33 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StoredPlugin } from "../../../src/app/plugins/storage";
+import type { PluginStatusEvent, StoredPlugin } from "../../../src/app/plugins/storage";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 
 const state = vi.hoisted(() => ({
   records: [] as unknown[],
+  tauri: false,
+  request: undefined as ((event: { payload: { requestId: string } }) => void) | undefined,
+  replies: [] as PluginStatusEvent[],
   listener: undefined as (() => void) | undefined,
   commands: new Map<string, { run(): unknown }>(),
   keymaps: new Map<string, { id: string; key: string }>(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(), listen: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => state.tauri,
+  invoke: vi.fn(async () => false),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: async (_event: string, payload: PluginStatusEvent) => {
+    if (payload.requestId) state.replies.push(payload);
+  },
+  listen: async (_event: string, request: typeof state.request) => {
+    state.request = request;
+    return () => {
+      state.request = undefined;
+    };
+  },
+}));
 vi.mock("../../../src/app/plugins/storage", () => ({
   loadPlugins: async () => structuredClone(state.records),
   savePlugin: async (plugin: StoredPlugin) => {
@@ -58,6 +74,7 @@ vi.mock("../../../src/app/runtime/editor-runtime", () => ({
     },
   },
 }));
+import { normalizeSettings } from "../../../src/app/settings/persistence/storage";
 import { useExternalPlugins } from "../../../src/app/plugins/use-external-plugins";
 
 async function record(
@@ -107,12 +124,22 @@ async function record(
   };
 }
 
+function RebindingHarness({ graph }: { graph: string }) {
+  const { shortcuts } = normalizeSettings({
+    shortcuts: [{ id: "editor.editGraphicalCodeBlock", key: graph }],
+  });
+  useExternalPlugins(null, shortcuts);
+  return null;
+}
+
 describe("desktop external plugin lifecycle", () => {
   let container: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const edits: unknown[] = [];
   beforeEach(() => {
     state.records = [];
+    state.tauri = false;
+    state.replies.length = 0;
     state.commands.clear();
     state.keymaps.clear();
     edits.length = 0;
@@ -165,7 +192,7 @@ describe("desktop external plugin lifecycle", () => {
       },
     } as unknown as CodeMirrorEditorPorts;
     function Harness() {
-      useExternalPlugins(ports);
+      useExternalPlugins(ports, normalizeSettings({}).shortcuts);
       return null;
     }
     await act(async () => {
@@ -251,13 +278,13 @@ describe("desktop external plugin lifecycle", () => {
       applyExternalEdit: () => ({ status: "applied" }),
     } as unknown as CodeMirrorEditorPorts;
     function Harness() {
-      useExternalPlugins(ports);
+      useExternalPlugins(ports, normalizeSettings({}).shortcuts);
       return null;
     }
     await act(async () => root.render(createElement(Harness)));
     await vi.waitFor(() => expect(state.commands.size).toBe(1));
     expect(state.keymaps.size).toBe(0);
-    for (const binding of ["Mod-i", "", "Mod-j"]) {
+    for (const binding of ["Mod-Shift-Y", "", "Mod-Alt-Q"]) {
       state.records = (state.records as StoredPlugin[]).map((item) => ({
         ...item,
         keymapOverrides: binding ? { "author.user.command": binding } : {},
@@ -272,7 +299,57 @@ describe("desktop external plugin lifecycle", () => {
     await vi.waitFor(() => expect(state.keymaps.size).toBe(0));
     state.records = (state.records as StoredPlugin[]).map((item) => ({ ...item, enabled: true }));
     await act(async () => state.listener?.());
-    await vi.waitFor(() => expect(state.keymaps.get("author.user.command")?.key).toBe("Mod-j"));
+    await vi.waitFor(() => expect(state.keymaps.get("author.user.command")?.key).toBe("Mod-Alt-Q"));
+  });
+
+  it("answers a correlated request only after a queued plugin rebind has settled", async () => {
+    state.tauri = true;
+    const plugin = await record("author.refresh");
+    const id = "author.refresh.command";
+    const key = "Mod-Shift-Y";
+    const shortcuts = normalizeSettings({}).shortcuts;
+    function Harness() {
+      useExternalPlugins(null, shortcuts);
+      return null;
+    }
+    state.records = [plugin];
+    await act(async () => root.render(createElement(Harness)));
+    await vi.waitFor(() => expect(state.commands.has(id)).toBe(true));
+    state.records = [{ ...plugin, keymapOverrides: { [id]: key } }];
+    await act(async () => {
+      state.listener!();
+      state.request!({ payload: { requestId: "rebind" } });
+    });
+    await vi.waitFor(() => expect(state.replies).toHaveLength(1));
+    expect(state.replies[0]?.occupiedKeys).toContainEqual({ id, key });
+    expect(state.replies[0]?.keymaps[0]).toMatchObject({ id, effectiveKey: key });
+  });
+
+  it("rechecks live plugin assignments on settings refresh without restarting the commands", async () => {
+    const plugin = await record("author.draw");
+    const id = "author.draw.command";
+    const key = "Shift-Mod-y";
+    state.records = [{ ...plugin, keymapOverrides: { [id]: key } }];
+    const render = async (graph: string) =>
+      act(async () => root.render(createElement(RebindingHarness, { graph })));
+    await render("Mod-Shift-Y");
+    await vi.waitFor(() => expect(state.commands.has(id)).toBe(true));
+    const original = state.commands.get(id);
+    expect(state.keymaps.has(id)).toBe(false);
+    await render("");
+    expect(state.keymaps.get(id)?.key).toBe(key);
+    await render("Mod-Shift-Y");
+    expect(state.keymaps.has(id)).toBe(false);
+    expect(state.commands.get(id)).toBe(original);
+    await render("Mod-Shift-X");
+    expect(state.keymaps.get(id)?.key).toBe(key);
+    state.records = [];
+    await act(async () => state.listener?.());
+    await vi.waitFor(() => expect(state.keymaps.size).toBe(0));
+    state.records = [{ ...plugin, keymapOverrides: { [id]: "Mod-Shift-Enter" } }];
+    await act(async () => state.listener?.());
+    await vi.waitFor(() => expect(state.commands.has(id)).toBe(true));
+    expect(state.keymaps.has(id)).toBe(false);
   });
 
   it("persists consecutive SDK settings updates before storage events arrive", async () => {
@@ -282,7 +359,7 @@ describe("desktop external plugin lifecycle", () => {
       applyExternalEdit: () => ({ status: "applied" }),
     } as unknown as CodeMirrorEditorPorts;
     function Harness() {
-      useExternalPlugins(ports);
+      useExternalPlugins(ports, normalizeSettings({}).shortcuts);
       return null;
     }
     await act(async () => root.render(createElement(Harness)));
@@ -300,7 +377,7 @@ describe("desktop external plugin lifecycle", () => {
       applyExternalEdit: () => ({ status: "applied" }),
     } as unknown as CodeMirrorEditorPorts;
     function Harness() {
-      useExternalPlugins(ports);
+      useExternalPlugins(ports, normalizeSettings({}).shortcuts);
       return null;
     }
     for (const override of ["Mod-s", "Ctrl-x"]) {
@@ -323,7 +400,7 @@ describe("desktop external plugin lifecycle", () => {
       applyExternalEdit: () => ({ status: "applied" }),
     } as unknown as CodeMirrorEditorPorts;
     function Harness() {
-      useExternalPlugins(ports);
+      useExternalPlugins(ports, normalizeSettings({}).shortcuts);
       return null;
     }
     await act(async () => root.render(createElement(Harness)));

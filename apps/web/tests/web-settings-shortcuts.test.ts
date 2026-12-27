@@ -7,6 +7,7 @@ describe("Web settings shortcuts", () => {
     (key) => key,
     () =>
       [
+        { id: "editor.editGraphicalCodeBlock", key: "Mod-Shift-Y" },
         { id: "view.toggleSource", key: "Mod-/" },
         { id: "view.toggleSidebarPrimary", key: "Mod-Shift-B" },
         { id: "ai.continueWriting", key: "Mod-Shift-A" },
@@ -26,6 +27,7 @@ describe("Web settings shortcuts", () => {
   });
 
   it("renders platform key parts including Tab/Escape key names", () => {
+    expect(items.find((item) => item.id === "editor.editGraphicalCodeBlock")?.key).toContain("Y");
     expect(items.find((item) => item.id === "ai.accept")?.key).toBe("Tab");
     expect(items.find((item) => item.id === "view.closeOverlay")?.key).toBe("Escape");
     expect(items.find((item) => item.id === "file.save")?.key).toContain("S");

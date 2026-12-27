@@ -50,31 +50,14 @@ export type {
   PreparedImageInsertion,
 } from "./image-insertion.ts";
 export { createDefaultSyntaxPluginHostPorts } from "./plugins/syntax-plugin-ports.ts";
-export {
-  THEME_VARIABLES,
-  type InjectEditorStylesOptions,
-  type StyleElementPort,
-  type StyleInjectionPort,
-  type ThemeVariableSpec,
-} from "./styles/index.ts";
-export {
-  CODE_BLOCK_LANGUAGES,
-  findCodeBlockLanguage,
-  type CodeBlockLanguageLoadObserver,
-} from "./markdown/code-languages.ts";
-export {
-  type MediaViewerContent,
-  type MediaViewerHandle,
-  type MediaViewerOptions,
-  type MediaViewerZoomPan,
-} from "./media-viewer/index.ts";
+export { THEME_VARIABLES, type ThemeVariableSpec } from "./styles/index.ts";
+export { CODE_BLOCK_LANGUAGES, findCodeBlockLanguage } from "./markdown/code-languages.ts";
 export {
   type MarkdownLintRunResult,
   type MarkdownLintFixAllResult,
   type DocumentLinterOptions,
   type LinkLintOptions,
   type LinkDiagnosticItem,
-  type MarkdownLintDiagnostic,
 } from "./lint/index.ts";
 export {
   compileEditorTheme,
@@ -86,7 +69,6 @@ export {
 } from "./theme/index.ts";
 // 选区替换是宿主（AI / 插件 / 外部桥）落地的唯一入口：只暴露「请求 / 结果」契约类型，
 // 版本与原文校验、单事务与独立历史都留在渲染器内部。
-export type { InsertBlockInput } from "./wysiwyg/editing/block-insertion.ts";
 export type {
   EditorSelectionSnapshot,
   InsertBlockResult,

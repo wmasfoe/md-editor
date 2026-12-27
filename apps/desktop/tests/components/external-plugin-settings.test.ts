@@ -93,6 +93,16 @@ it("rejects occupied keys before saving, migrates legacy bindings, and allows cl
   await act(async () => state.card!.onShortcutCommit(command, "Mod-s"));
   expect(state.save).not.toHaveBeenCalled();
   expect(state.card!.shortcutErrors[command.id]).toContain("builtin.save");
+  state.request.mockResolvedValue({
+    occupiedKeys: [{ id: "editor.editGraphicalCodeBlock", key: "Mod-Shift-Y" }],
+  });
+  await act(async () => state.card!.onShortcutCommit(command, "Shift-Mod-y"));
+  expect(state.save).not.toHaveBeenCalled();
+  expect(state.card!.shortcutErrors[command.id]).toContain("editor.editGraphicalCodeBlock");
+  state.request.mockResolvedValue({ occupiedKeys: [{ id: command.id, key: "Mod-I" }] });
+  await act(async () => state.card!.onShortcutCommit(command, "Mod-I"));
+  expect(state.card!.shortcutErrors[command.id]).toBeUndefined();
+  state.save.mockClear();
   // The broadcast still says Mod-s is taken, but the live host now reports it released.
   state.request.mockResolvedValue({ occupiedKeys: [] });
   await act(async () => state.card!.onShortcutCommit(command, "Mod-s"));

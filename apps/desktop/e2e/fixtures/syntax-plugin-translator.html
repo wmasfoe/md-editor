@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Syntax plugin translation</title>
+  <main id="editors"></main>
+  <script type="module">
+    import { Compartment, EditorState, StateEffect } from "@codemirror/state";
+    import { Decoration, EditorView } from "@codemirror/view";
+    import { createDocumentState } from "@md-editor/core";
+    import { createCodeMirrorEditorBridge } from "@md-editor/editor";
+    import { createCodeMirrorRenderer } from "@md-editor/editor/internals";
+    import { CodeMirrorEditor } from "@md-editor/editor/react";
+    import {
+      syntaxPluginHostPortsFacet,
+      syntaxPluginTranslatorFacet,
+    } from "@md-editor/plugin-sdk/syntax";
+    import { mermaidPlugin } from "@md-editor/syntax-plugins/mermaid";
+    import { createElement } from "react";
+    import { flushSync } from "react-dom";
+    import { createRoot } from "react-dom/client";
+
+    const markdown = "old text\n\n~~~mermaid\nflowchart LR\nA --> B\n~~~\n\n~~plugin~~";
+    const independentPlugin = {
+      id: "test.translation",
+      name: "Independent translation consumer",
+      nodePolicy: { nodeName: "Strikethrough", kind: "strikethrough", isBlock: false },
+      buildDecorations(record, state) {
+        const label = state.facet(syntaxPluginTranslatorFacet)?.("test.label", "Plugin default");
+        return [
+          Decoration.mark({
+            attributes: { "data-plugin-label": label ?? "Plugin default" },
+            wysiwygRecordId: record.id,
+          }).range(record.fullRange.from, record.fullRange.to),
+        ];
+      },
+    };
+    const plugins = [mermaidPlugin, independentPlugin];
+    const calls = [];
+    let languageLabel = "English";
+
+    class HostPorts {
+      #label;
+
+      constructor(label) {
+        this.#label = label;
+      }
+
+      translateEditorMessage() {
+        return this.#label;
+      }
+    }
+
+    class SourcePorts extends HostPorts {
+      revealCodeBlockSource() {
+        calls.push(["source", this.translateEditorMessage()]);
+      }
+
+      openMediaViewer() {
+        calls.push(["viewer", this.translateEditorMessage()]);
+        return { close() {} };
+      }
+    }
+
+    class GraphPorts extends SourcePorts {
+      canOpenGraphicalCodeBlockEditor() {
+        return Boolean(this.translateEditorMessage());
+      }
+
+      openGraphicalCodeBlockEditor() {
+        calls.push(["graph", this.translateEditorMessage()]);
+        return true;
+      }
+    }
+
+    const hosts = {
+      empty: Object.freeze({}),
+      first: Object.freeze(new HostPorts("First host")),
+      second: Object.freeze(new HostPorts("Second host")),
+      live: Object.freeze({ translateEditorMessage: () => languageLabel }),
+      sourceA: Object.freeze(new SourcePorts("Source A")),
+      sourceB: Object.freeze(new SourcePorts("Source B")),
+      graphA: Object.freeze(new GraphPorts("Graph A")),
+      graphB: Object.freeze(new GraphPorts("Graph B")),
+    };
+    const editors = new Map();
+    function options(entry) {
+      const { doc, parent, language, host, top } = entry;
+      return {
+        document: doc,
+        parent,
+        language,
+        plugins,
+        syntaxPluginHostPorts: hosts[host],
+        translateEditorMessage: top === undefined ? undefined : () => top,
+        onRendererPortsChange(ports) {
+          entry.ports = ports;
+        },
+        onSyncError(error) {
+          throw error;
+        },
+        onQueuedExternalEditResult() {},
+      };
+    }
+    function render(entry) {
+      flushSync(() => entry.root.render(createElement(CodeMirrorEditor, options(entry))));
+    }
+    window.syntaxTranslation = {
+      mount(id, kind, host, top) {
+        const parent = document.createElement("section");
+        parent.id = id;
+        document.getElementById("editors").appendChild(parent);
+        const doc = createDocumentState({ markdown, mode: "wysiwyg" });
+        const entry = { doc, parent, host, top, language: "en" };
+        editors.set(id, entry);
+        if (kind === "react") {
+          entry.root = createRoot(parent);
+          render(entry);
+        } else if (kind === "bridge") {
+          entry.ports = createCodeMirrorEditorBridge(options(entry)).ports;
+        } else {
+          entry.ports = createCodeMirrorRenderer({
+            ...options(entry),
+            initialSnapshot: doc.getSnapshot(),
+            onEditorChange() {},
+            onQueuedExternalEditReady() {},
+            onQueuedExternalEditCancelled() {},
+          });
+        }
+        entry.content = parent.querySelector(".cm-content");
+        entry.view = EditorView.findFromDOM(entry.content);
+        entry.readOnly = new Compartment();
+        entry.view.dispatch({ effects: StateEffect.appendConfig.of(entry.readOnly.of([])) });
+        entry.ports.setSelection(8, 8);
+      },
+      suggest(id) {
+        const { ports } = editors.get(id);
+        ports.setSelection(0, 3);
+        ports.showSuggestion({
+          items: [{ id: "word", from: 0, to: 3, originalText: "old", text: "new" }],
+        });
+      },
+      update(id, host, top, language) {
+        const entry = editors.get(id);
+        const { view, doc } = entry;
+        const state = view.state;
+        const snapshot = doc.getSnapshot();
+        Object.assign(entry, { host, top, language: language ?? entry.language });
+        render(entry);
+        return { sameState: state === view.state, sameDocument: snapshot === doc.getSnapshot() };
+      },
+      setLanguage(id, language, label) {
+        languageLabel = label;
+        return editors.get(id).ports.setLanguage(language).status;
+      },
+      transaction(id) {
+        editors.get(id).view.dispatch({});
+      },
+      readOnly(id, locked) {
+        const { view, readOnly } = editors.get(id);
+        view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(locked)) });
+      },
+      calls: () => calls.slice(),
+      snapshot(id) {
+        const { view, ports, doc, parent, content, host } = editors.get(id);
+        const raw = view.state.facet(syntaxPluginHostPortsFacet);
+        return {
+          markdown: doc.getSnapshot().markdown,
+          selection: ports.getSelectionSnapshot(),
+          queue: ports.getSuggestion(),
+          sameView: parent.querySelector(".cm-content") === content,
+          samePorts: raw === hosts[host],
+          hasRawTranslator: Boolean(raw.translateEditorMessage),
+          hasViewer: Boolean(raw.openMediaViewer),
+        };
+      },
+    };
+  </script>
+</html>

@@ -30,7 +30,6 @@ import { isDiscardProtectionRequired } from "@md-editor/core";
 import { checkPendingDraft } from "./session-controller";
 import {
   copyDocumentAsHtml,
-  checkDocumentLinksAndLint,
   exportDocumentAsHtml,
   exportDocumentAsPdf,
   resolveExportStyling,
@@ -48,10 +47,9 @@ import {
   type AiSuggestionRequest,
   type HostCommandActionHandlers,
 } from "@md-editor/app-ui";
-import type { InsertBlockInput } from "@md-editor/editor";
 
 import { useConfirmationStore } from "../stores/confirmation-store";
-import { useDocumentUiStore } from "../stores/document-ui-store";
+import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { useFileTreeStore } from "../stores/file-tree-store";
@@ -70,6 +68,7 @@ import { listenUpdateCommands } from "../updates/update-bridge";
 import type { DesktopEditorActions } from "../context/DesktopEditorActionsContext";
 import type { ToastAction } from "../stores/toast-store";
 import { dispatchDiagramCommand } from "./diagram-commands";
+import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
@@ -89,7 +88,7 @@ export function useDesktopEditorController({
     applyDownloadedUpdate,
   } = useAppSettings();
   const snapshot = useDocumentSnapshot();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
 
   // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
@@ -124,6 +123,7 @@ export function useDesktopEditorController({
     [fileService, refreshFolderForDocumentPathWithService],
   );
   const docActions = useDocumentActionsController({
+    enableMarkdownLint: settings.editor?.enableMarkdownLint,
     fileService,
     getRendererPorts,
     refreshFolderForDocumentPath,
@@ -135,6 +135,7 @@ export function useDesktopEditorController({
     showToast,
   });
   const {
+    checkLinks,
     createNewDocument,
     ensureDiscardAllowed,
     openDocument,
@@ -196,22 +197,27 @@ export function useDesktopEditorController({
   // 命令处理器对象：只在依赖变化时重建 —— 每个处理器都闭包住当前文档快照、设置、
   // 渲染器端口与 AI 取消态。域内动作走 core 的契约，宿主自有动作（文件、设置、关于、
   // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
-  // `Required<...>`：接线的宿主必须实现全部 16 个槽位，命令注册了却没有实现会变成静默 no-op。
+  // `Required<...>`：接线的宿主必须实现全部宿主动作，命令注册了却没有实现会变成静默 no-op。
   const openBlockInsertion = useCallback(
-    (kind: InsertBlockInput["kind"]) => {
+    (source: PendingBlockInsertion["source"]) => {
       const access = getRendererPorts();
       if (access.status !== "available") {
         showToast(t("toasts.editorNotReady"));
         return false;
       }
       const { ports } = access;
+      const readOnlyNotice = getBlockInsertionReadOnlyNotice(i18n, ports);
+      if (readOnlyNotice) {
+        showToast(readOnlyNotice);
+        return false;
+      }
       if (!ports.isComposing() && !runtime.document.isMutationBusy?.()) ports.flushPendingEdits();
       useDocumentUiStore
         .getState()
-        .openBlockInsertion({ kind, target: ports.getSelectionSnapshot() });
+        .openBlockInsertion({ source, target: ports.getSelectionSnapshot() });
       return true;
     },
-    [getRendererPorts, showToast, t],
+    [getRendererPorts, i18n, showToast, t],
   );
 
   const commandActions = useMemo<EditorActionHandlers & Required<HostCommandActionHandlers>>(
@@ -280,26 +286,7 @@ export function useDesktopEditorController({
         }
         return ok;
       },
-      checkLinks: async () => {
-        const activeDocSnapshot = runtime.document.getSnapshot();
-        const res = await checkDocumentLinksAndLint(
-          activeDocSnapshot.filePath,
-          activeDocSnapshot.markdown,
-          getRendererPorts,
-          settings.editor.enableMarkdownLint,
-        );
-        if (res.total === 0) {
-          showToast(t("toasts.checkLinksPassed"));
-        } else {
-          showToast(
-            t("toasts.checkLinksFound", {
-              errors: res.errors,
-              warnings: res.warnings,
-            }),
-          );
-        }
-        return true;
-      },
+      checkLinks,
       runMarkdownLint: async () => {
         const portsAccess = getRendererPorts();
         if (portsAccess.status !== "available") {
@@ -424,7 +411,7 @@ export function useDesktopEditorController({
           showToast("当前暂无可插入的 MDX 组件。");
           return false;
         }
-        return openBlockInsertion("markdown");
+        return openBlockInsertion("mdx");
       },
       insertMermaidFlowchart: () => {
         const access = getRendererPorts();
@@ -705,6 +692,7 @@ export function useDesktopEditorController({
       toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
     }),
     [
+      checkLinks,
       createNewDocument,
       getRendererPorts,
       manualAiRequestController,
@@ -1051,10 +1039,11 @@ export function useDesktopEditorController({
   }, [snapshot.documentGeneration, getRendererPorts]);
 
   const insertBlock = useCallback(
-    (block: InsertBlockInput): boolean => {
-      const pending = useDocumentUiStore.getState().pendingBlockInsertion;
-      if (!pending || pending.kind !== block.kind) return false;
-      if (block.kind === "markdown" && block.markdown.trim().length === 0) {
+    (request: PendingBlockInsertion, markdown: string): boolean => {
+      // A reopened dialog may have the same source and even the same selection.
+      const { pendingBlockInsertion, blockInsertionSequence } = useDocumentUiStore.getState();
+      if (pendingBlockInsertion !== request) return false;
+      if (request.source === "mdx" && (typeof markdown !== "string" || !markdown.trim())) {
         // MDX 组件菜单里没有插入模板的插件仍会传入空片段：保留其专用提示，
         // 不要落到通用的 blockInsertionFailed。
         showToast("该 MDX 组件没有可插入模板。");
@@ -1066,7 +1055,12 @@ export function useDesktopEditorController({
         return false;
       }
       const { ports } = access;
-      const result = ports.insertBlock(block, pending.target);
+      const readOnlyNotice = getBlockInsertionReadOnlyNotice(i18n, ports, request.target);
+      if (readOnlyNotice) {
+        showToast(readOnlyNotice);
+        return false;
+      }
+      const result = ports.insertBlock(markdown, request.target);
       switch (result.status) {
         case "applied":
           setHasActiveDocument(true);
@@ -1074,11 +1068,13 @@ export function useDesktopEditorController({
           showToast(null);
           requestAnimationFrame(() => {
             const current = getRendererPorts();
+            const dialog = useDocumentUiStore.getState();
             if (
               current.status === "available" &&
               current.ports === ports &&
-              useDocumentUiStore.getState().pendingBlockInsertion === null &&
-              ports.getSelectionSnapshot().documentGeneration === pending.target.documentGeneration
+              dialog.pendingBlockInsertion === null &&
+              dialog.blockInsertionSequence === blockInsertionSequence &&
+              ports.getSelectionSnapshot().documentGeneration === request.target.documentGeneration
             ) {
               ports.focus();
             }
@@ -1097,7 +1093,7 @@ export function useDesktopEditorController({
           return false;
       }
     },
-    [getRendererPorts, setHasActiveDocument, setOpenedAsset, showToast, t],
+    [getRendererPorts, i18n, setHasActiveDocument, setOpenedAsset, showToast, t],
   );
 
   // --- applyCjkTypography ---

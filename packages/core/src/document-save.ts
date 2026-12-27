@@ -1,6 +1,13 @@
+import { freezeSaveDestination } from "./save-destination.ts";
+import { settleWithCapture, uncertainSaveOutcome } from "./save-outcome.ts";
 import type { DocumentState } from "./types/document.ts";
 import type { DocumentSnapshot } from "./types/snapshot.ts";
-import type { DocumentSaveCheckpoint, SaveOutcome, SettleSaveResult } from "./types/save.ts";
+import type {
+  DocumentSaveCheckpoint,
+  SaveDestination,
+  SaveOutcome,
+  SettleSaveResult,
+} from "./types/save.ts";
 
 /** The host writes the exact checkpoint and reports what it knows about the commit. */
 export type DocumentSavePort = (
@@ -18,33 +25,33 @@ export interface DocumentSaveExecution {
 export async function executeDocumentSave(
   document: DocumentState,
   save: DocumentSavePort,
-  forceDialog = false,
+  destination: SaveDestination,
 ): Promise<DocumentSaveExecution> {
-  const current = document.getSnapshot();
-  const destination =
-    forceDialog || !current.filePath
-      ? {
-          kind: "prompt" as const,
-          ...(current.filePath ? { suggestedPath: current.filePath } : {}),
-        }
-      : { kind: "current-path" as const, path: current.filePath };
-  const checkpoint = document.beginSave(destination);
+  // Capture all host values before the final identity check. A getter can
+  // synchronously switch documents, even to a new generation at the same path.
+  const { documentGeneration } = document.getSnapshot();
+  const target = freezeSaveDestination(destination);
+  const latest = document.getSnapshot();
+  if (latest.documentGeneration !== documentGeneration) {
+    throw new Error("The document changed while reading the save destination.");
+  }
+  const previousPath = latest.filePath;
+  if (target.kind === "current-path" && target.path !== previousPath) {
+    throw new TypeError("The save destination must match the current document path.");
+  }
+  const checkpoint = document.beginSave(target);
   let outcome: SaveOutcome;
   try {
     // Invoke before the first await: native adapters must synchronously acquire their FIFO slot.
     outcome = await save(checkpoint);
   } catch (error) {
-    // An unclassified transport exception cannot prove that the write did not commit.
-    outcome = {
-      status: "indeterminate",
-      commit: "unknown",
-      verificationRequired: true,
-      ...(destination.kind === "current-path" ? { candidatePath: destination.path } : {}),
-      errorCode: error instanceof Error ? error.message : String(error),
-    };
+    outcome = uncertainSaveOutcome(checkpoint, error);
   }
-  const settlement = document.settleSave(checkpoint, outcome);
-  return Object.freeze({ checkpoint, previousPath: current.filePath, outcome, settlement });
+  const { settlement, captured } = settleWithCapture(checkpoint, () =>
+    document.settleSave(checkpoint, outcome),
+  );
+  // 自建状态机或未进入捕获阶段的请求没有快照，保留端口结果且不再读取其字段。
+  return Object.freeze({ checkpoint, previousPath, settlement, outcome: captured ?? outcome });
 }
 
 export function isDiscardProtectionRequired(snapshot: DocumentSnapshot): boolean {

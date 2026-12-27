@@ -6,6 +6,7 @@ that ties them together. For the reference summary, see [API map](#api-map) at t
 Nothing here touches the DOM, CodeMirror or React. The same code runs in a browser, in a Tauri
 webview, in Node, or in a test.
 
+- [0.x migration](#0x-migration)
 - [Minimal use](#minimal-use)
 - [Recipes](#recipes)
   - [Switch WYSIWYG ↔ source](#switch-wysiwyg--source)
@@ -15,6 +16,30 @@ webview, in Node, or in a test.
   - [Apply an external edit (AI, formatter)](#apply-an-external-edit-ai-formatter)
   - [Inject content into a renderer](#inject-content-into-a-renderer)
 - [API map](#api-map)
+
+## 0.x migration
+
+- Replace `document.subscribe(listener)` with `document.subscribeSnapshot(listener)`. Read
+  `document.getSnapshot()` inside the callback. Use `subscribeTransitions` for events, and keep
+  `commands.subscribe` for command registrations.
+- Replace the optional save flag with a required [save destination](#save-to-disk). A host may
+  report any string as `SaveWarning.code`. Handle unfamiliar codes by displaying the message.
+- Move these actions out of `EditorActionHandlers` and [register host commands](#register-commands-and-shortcuts).
+  Their IDs no longer belong to `BuiltInCommandId`.
+
+| Previous handler | Host command ID |
+| --- | --- |
+| `openCjkTypography` | `edit.cjkTypography` |
+| `checkLinks` | `file.checkLinks` |
+| `exportHtml` | `file.exportHtml` |
+| `exportPdf` | `file.exportPdf` |
+| `copyAsHtml` | `edit.copyAsHtml` |
+
+The fixture functions `parseMarkdownFixture`, `roundTripMarkdownFixture`,
+`serializeMarkdownDocument` and `normalizeMarkdownForComparison` and their types
+`MarkdownBlockType`, `MarkdownBlock`, `MarkdownDocument` and `MarkdownRoundTripResult`
+are gone. In tests, compare the original Markdown with the real snapshot or save checkpoint.
+Normalize line endings to LF and preserve trailing spaces, including two-space hard breaks.
 
 ## Minimal use
 
@@ -76,33 +101,74 @@ runs the same call. This recipe is for hosts that build their own renderer.
 
 ### Save to disk
 
-Core owns the save checkpoint so a slow write cannot lose edits. Your filesystem layer only
-performs the write.
+Replace `true` with `{ kind: "prompt" }` for Save As. Where you omitted the flag or passed
+`false`, use the current path when available and prompt otherwise. Read the path and its
+version immediately before starting the save. The port below accepts a host picker and a
+write operation that checks any supplied version atomically with the write.
 
 <!-- readme-check -->
 ```ts
-import { createDocumentState, executeDocumentSave } from "@md-editor/core";
+import {
+  executeDocumentSave, type DocumentState, type DocumentSavePort,
+  type SaveDestination, type SaveOutcome,
+} from "@md-editor/core";
 
-const document = createDocumentState({ markdown: "# Hello", filePath: null });
-
-// The port receives an immutable checkpoint and reports what it knows about the write.
-const result = await executeDocumentSave(
-  document,
-  async (checkpoint) => {
-    const target = checkpoint.destination.kind === "current-path" ? checkpoint.destination.path : null;
-    if (!target) {
+export function makeSavePort(
+  pick: (suggestion?: string) => Promise<string | null>,
+  write: (path: string, markdown: string, expectedVersion?: string) => Promise<SaveOutcome>,
+): DocumentSavePort {
+  return async ({ destination, markdownLf }) => {
+    if (destination.kind === "current-path") {
+      return write(destination.path, markdownLf, destination.expectedVersion);
+    }
+    const path = await pick(destination.suggestedPath);
+    if (path === null) {
       return { status: "cancelled", commit: "not-committed", phase: "dialog", reason: "dialog-cancelled" };
     }
-    await myPlatformWrite(target, checkpoint.markdownLf);
-    return { status: "succeeded", commit: "committed", filePath: target, warnings: [] };
-  },
-  true, // forceDialog: ask the user even when filePath is known
-);
+    return write(path, markdownLf);
+  };
+}
 
-console.log(result.outcome.status); // "succeeded" | "failed" | "cancelled" | "indeterminate" | ...
+export function saveCurrent(document: DocumentState, save: DocumentSavePort, versionFor: (path: string) => string) {
+  const path = document.getSnapshot().filePath;
+  const destination: SaveDestination = path
+    ? {
+        kind: "current-path",
+        path,
+        // Read the version while core captures the destination and checks document identity.
+        get expectedVersion() { return versionFor(path); },
+      }
+    : { kind: "prompt" };
+  return executeDocumentSave(document, save, destination);
+}
 
-declare function myPlatformWrite(path: string, markdown: string): Promise<void>;
+export function saveAs(document: DocumentState, save: DocumentSavePort) {
+  return executeDocumentSave(document, save, { kind: "prompt", suggestedPath: "notes.md" });
+}
 ```
+
+`executeDocumentSave` reads each field of the selected branch once, including inherited getters
+and non-enumerable properties, then freezes a plain copy. The `current-path` value must exactly
+match the current document's non-empty path. Use `prompt` for untitled documents or Save As.
+If the path mismatches or a getter replaces the document, the promise rejects before core
+allocates a checkpoint or calls the port. Catch the rejection and recheck the active document.
+Low-level `beginSave` also copies the destination, but callers manage path matching themselves.
+
+Omit `expectedVersion` if your platform has no version token. If the target changed or disappeared,
+return a `conflict` before writing. Report a successful write with its actual `filePath`, any new
+`version` and `warnings`. Check both `outcome` and `settlement` before updating host state.
+A thrown write error yields `indeterminate` and requires verification. Core tracks intervening edits
+and out-of-order completions. Use `isDiscardProtectionRequired(document.getSnapshot())` before closing.
+
+Return a plain, stable `SaveOutcome` from the port. Avoid getters and later mutations, including
+changes to the warnings array. When using `executeDocumentSave`, let it handle settlement.
+Never try to settle the same checkpoint early from a proxy trap, a getter or the save port.
+
+When wrapping the built-in `DocumentState`, pass the original checkpoint returned by `beginSave`
+through to `settleSave`. Only the checkpoint must retain its identity. A wrapper may return a
+copy of the settlement or keep a separate copy for logging. When the built-in state machine reads
+the outcome, the returned `outcome` reflects the values it used, even if the executor and state
+machine come from separate copies of the same core version.
 
 ### Register commands and shortcuts
 
@@ -135,40 +201,46 @@ for (const command of runtime.commands.list()) {
 
 `runtime.keymaps.list()` returns every built-in shortcut with its `owner`:
 
-- `owner: "editor"` — the editor installs the binding itself (`format.*`, `editor.find`, `editor.replace`, `view.toggleSource`);
+- `owner: "editor"` — the editor installs the binding itself (`format.*`, `editor.find`, `editor.replace`, `editor.editGraphicalCodeBlock`, `view.toggleSource`);
 - anything else (the default) — the host installs it.
 
 Host keydown listeners should install only keymaps that are not editor-owned; otherwise the same
-chord is handled twice. Menus and calls made outside the editor still go through `dispatch`.
+chord is handled twice. Use `dispatch` for registered menu commands. The editor-only keymap ID
+`editor.editGraphicalCodeBlock` has no core command. Its default is `Mod-Shift-Enter`.
+For explicit calls, use the [editor port](../editor/USAGE.md#build-a-toolbar).
 
-Dispatch a command with the actions your platform provides:
+Register each supported command once. Pass the active document on every dispatch so a tab
+switch cannot leave an export reading the previous document. Dispose registrations on teardown.
 
 <!-- readme-check -->
 ```ts
-import {
-  createBuiltInEditorFeature,
-  createDocumentState,
-  createEditorRuntime,
-  createFeatureRegistry,
-} from "@md-editor/core";
+import { createDocumentState, createEditorRuntime, type DocumentState } from "@md-editor/core";
 
-const features = createFeatureRegistry();
-// Register the domain feature first: an empty registry dispatches nothing and returns false.
-features.register(createBuiltInEditorFeature());
+export function createExportCommand(
+  initial: DocumentState,
+  exportHtml: (markdown: string) => Promise<boolean>,
+) {
+  const runtime = createEditorRuntime({ document: initial });
+  const registration = runtime.commands.register({
+    id: "file.exportHtml",
+    title: "Export as HTML",
+    placement: ["command-palette"],
+    run: ({ document }) => exportHtml(document.getSnapshot().markdown),
+  });
+  return {
+    dispatch: (document: DocumentState) => runtime.commands.dispatch("file.exportHtml", { document }),
+    dispose: () => registration.dispose(),
+  };
+}
 
-const runtime = createEditorRuntime({
-  document: createDocumentState({ markdown: "" }),
-  features,
+const first = createDocumentState({ markdown: "First" });
+const next = createDocumentState({ markdown: "Second" });
+const command = createExportCommand(first, async markdown => {
+  console.log(markdown); // "Second" — provide your own compiler and writer here.
+  return true;
 });
-
-void runtime.commands.dispatch("file.exportHtml", {
-  document: runtime.document,
-  actions: {
-    exportHtml: async () => {
-      /* render and write the export wherever your host wants it */
-    },
-  },
-});
+await command.dispatch(next);
+command.dispose();
 ```
 
 `dispatch` checks the same `when` and handler availability as `listAvailable`: unknown ids,
@@ -323,7 +395,7 @@ Everything below is exported from `@md-editor/core`.
 
 | Export | Purpose |
 | --- | --- |
-| `executeDocumentSave(document, save, forceDialog?)` | Runs the checkpoint → write → settle flow. |
+| `executeDocumentSave(document, save, destination)` | Runs the checkpoint → write → settle flow. |
 | `markSaved(content)` | Mark an `EditorContent` model as saved after an external write. |
 | `computeDirtyState(content)` | Derive dirty state from `rawMarkdown` and `savedRawMarkdown`. |
 | `isDiscardProtectionRequired(snapshot)` | Whether closing would lose unsaved edits or a save still needs verification. |
@@ -350,10 +422,8 @@ Everything below is exported from `@md-editor/core`.
 | Export | Purpose |
 | --- | --- |
 | `createEditorContent(input)`, `serializeEditorContent(content)` | Internal content model ↔ Markdown (`input.rawMarkdown` etc.). |
-| `serializeMarkdownDocument(...)`, `serializeWithRawFragments(...)` | Emit Markdown while preserving protected ranges. |
+| `serializeWithRawFragments(...)` | Emit Markdown while preserving protected ranges. |
 | `collectRawFragments(markdown)`, `getRawFragmentSaveSource(...)`, `updateRawMarkdown(...)` | Front matter / MDX / HTML protection. |
-| `normalizeMarkdownForComparison(markdown)` | Normalize for comparison (line endings, trailing whitespace/blank lines). |
-| `parseMarkdownFixture`, `roundTripMarkdownFixture` | Test helpers for Markdown fixtures. |
 | `clampCursorOffset(cursorOffset, markdown)` | Safe cursor math for external edits. |
 | `RawFragmentRangeError`, `externalEditReservationBrand` | Error type and reservation brand. |
 

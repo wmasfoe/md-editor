@@ -16,6 +16,7 @@ import {
   type PluginValue,
   type DecorationSet,
 } from "@codemirror/view";
+import { readEditorMessageTranslator } from "../../plugins/editor-messages.ts";
 import { normalizeLineEndings } from "@md-editor/shared";
 import {
   isolatedViewEditFacet,
@@ -213,11 +214,15 @@ export const suggestionDecorations = StateField.define<DecorationSet>({
         );
       }
     } else {
-      // Edit/Rewrite: 单焦点删除线原词 + 绿色新增候选词
+      // A named group exposes both the replacement context and the original text.
+      // Generic spans and the ARIA deletion role prohibit accessible names.
+      const translate = readEditorMessageTranslator(transaction.state);
+      const fallback = "Original text suggested for replacement";
+      const label = translate?.("editor.suggestion.originalTextAria", fallback);
       ranges.push(
         Decoration.mark({
           class: "cm-md-ai-diff-deleted",
-          attributes: { "aria-label": "AI 建议替换的原内容" },
+          attributes: { role: "group", "aria-label": label?.trim() ? label : fallback },
         }).range(from, to),
       );
       ranges.push(
@@ -260,7 +265,9 @@ function canAcceptSuggestion(view: EditorView): boolean {
 
 /** @internal */
 export function acceptSuggestion(view: EditorView): boolean {
-  if (!canAcceptSuggestion(view)) {
+  // Reject before revealing an offscreen item or advancing a matching one.
+  // Standalone views also reach this point without a renderer commit facet.
+  if (view.state.readOnly || !canAcceptSuggestion(view)) {
     return false;
   }
   const suggestion = view.state.field(suggestionField);
@@ -409,12 +416,18 @@ export function dismissSuggestion(view: EditorView): boolean {
   return true;
 }
 
+// Consume the shortcut without reporting acceptance. Falling through would
+// indent, insert a paragraph or flush a table cell after the read-only refusal.
+export function shouldBlockSuggestionKey(view: EditorView): boolean {
+  return view.state.readOnly && !!view.state.field(suggestionField, false);
+}
+
 export const suggestionKeymap = keymap.of([
   // D-MB：Tab 已收敛到统一 Tab arbiter（tab-arbiter-command.ts，唯一 Prec.highest Tab
   // 绑定）—— 此处不再单独绑 Tab，次序由纯决策函数单一定义（H3 由构造消失）。
   {
     key: "Mod-Enter",
-    run: acceptSuggestion,
+    run: (view) => shouldBlockSuggestionKey(view) || acceptSuggestion(view),
   },
   {
     key: "Escape",

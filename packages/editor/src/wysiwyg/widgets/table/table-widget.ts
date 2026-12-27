@@ -4,7 +4,11 @@ import { markdownRangeIndexField } from "../../../markdown/range-index.ts";
 import { selectWysiwygAtom } from "../../blocks/atom-selection.ts";
 import { clearWysiwygAtomSelectionEffect } from "../../state/types.ts";
 import { wysiwygProjectionField } from "../../state/projection-field.ts";
-import { acceptSuggestion, suggestionField } from "../../view/suggestion.ts";
+import {
+  acceptSuggestion,
+  shouldBlockSuggestionKey,
+  suggestionField,
+} from "../../view/suggestion.ts";
 import { dispatchTabActions } from "../../input/tab-arbiter.ts";
 import { escapeBracketInCellDom } from "../cell-caret.ts";
 import type { MarkdownTableCellAlignment } from "@md-editor/plugin-sdk/syntax";
@@ -443,26 +447,23 @@ export class TableGridWidget extends WidgetType {
       if (keyEvent.key === "Enter") {
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
-        flushCellCommit(view, wrapper, cell, currentValue().recordId);
+        if (!view.state.readOnly) flushCellCommit(view, wrapper, cell, currentValue().recordId);
         // 最后一行 Enter：退出表格并在下方新增段落续写正文（不再卡在单元格里）。
         const address = addressFromCell(cell, currentValue().recordId);
         if (
           address?.rowKind === "body" &&
           address.rowIndex === currentValue().bodyRows.length - 1
         ) {
-          exitTableWithParagraph(view, wrapper.dataset.recordId ?? currentValue().recordId);
-          // 恢复编辑器焦点：退出后光标已落在新段落，用户可直接续写正文。
-          view.focus();
+          // Enter and Mod-Enter share this handler. Only move focus after a successful exit.
+          if (exitTableWithParagraph(view, wrapper.dataset.recordId ?? currentValue().recordId)) {
+            view.focus();
+          }
           return;
         }
         moveCellFocus(wrapper, cell, "down");
         return;
       }
       if (keyEvent.key === "Tab") {
-        // D2 铁律第 1 步：**IME 组合期放行原生** —— 不仲裁、不 preventDefault。
-        // M6：`acceptSuggestion` 已有 composing 门控（D-1b），但表格单元格的
-        // **DOM 腿**此前没有 —— 而这正是本批最该生效的那条腿，否则组合期按 Tab
-        // 会被括号跳出抢走，违反「瞬时模态态 > 结构语义」。
         // M6 → 三闸（E19 取证）：`keyEvent.isComposing` = 真实浏览器 IME 键事件标志；
         // `view.composing` = CM6 组合态；**compositionGuardRanges** = 渲染层
         // domEventObservers(compositionstart) → startWysiwygCompositionGuardEffect
@@ -471,11 +472,8 @@ export class TableGridWidget extends WidgetType {
         // compositionGuardRanges”）。
         const projection = view.state.field(wysiwygProjectionField, false);
         const compositionGuarded = (projection?.compositionGuardRanges.length ?? 0) > 0;
-        // 三闸合一的**真实值**：既用于早退，也作为 arbiter 的 composing 输入。
-        // 不得只传 `keyEvent.isComposing`：早退之后它恒为 false，会丢掉
-        // `view.composing` / `compositionGuardRanges` 两条闸的信息（信息丢失型 smell）。
         const composing = keyEvent.isComposing || view.composing || compositionGuarded;
-        if (composing) {
+        if (composing || (!keyEvent.shiftKey && shouldBlockSuggestionKey(view))) {
           // 组合期：**阻断我方链**（Tab 不得冒泡进 CM6 keymap，轮1 concern-6 的 dispatch 级契约前置保障），
           // 并**消费该键**（preventDefault）。
           //
@@ -548,8 +546,14 @@ export class TableGridWidget extends WidgetType {
             return;
           }
         }
-        keyEvent.preventDefault();
         keyEvent.stopPropagation();
+        const direction = keyEvent.shiftKey ? "left" : "right";
+        if (view.state.readOnly) {
+          // Navigate existing cells, leaving native focus traversal at either edge.
+          if (moveCellFocus(wrapper, cell, direction, true)) keyEvent.preventDefault();
+          return;
+        }
+        keyEvent.preventDefault();
         flushCellCommit(view, wrapper, cell, currentValue().recordId);
         if (!keyEvent.shiftKey) {
           const address = addressFromCell(cell, currentValue().recordId);
@@ -561,7 +565,7 @@ export class TableGridWidget extends WidgetType {
             const tableStart = view.state.field(markdownRangeIndexField).get(recordId)?.tableBlock
               ?.sourceBlockRange.from;
             const newRowIndex = address.rowIndex + 1;
-            insertTableBodyRow(view, recordId, address.rowIndex);
+            if (!insertTableBodyRow(view, recordId, address.rowIndex)) return;
             lastEditingCellByRecordId.set(recordId, {
               recordId,
               rowKind: "body",
@@ -574,7 +578,7 @@ export class TableGridWidget extends WidgetType {
             return;
           }
         }
-        moveCellFocus(wrapper, cell, keyEvent.shiftKey ? "left" : "right");
+        moveCellFocus(wrapper, cell, direction);
         return;
       }
       if (keyEvent.key === "Escape") {

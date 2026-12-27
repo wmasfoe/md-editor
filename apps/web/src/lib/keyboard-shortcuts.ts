@@ -6,7 +6,7 @@ export interface WebShortcutHandlers {
   readonly onOpenSettings: () => void;
   readonly onSave: () => void;
   /**
-   * 导出 HTML。键位是本应用自有的（core 只注册 `file.exportHtml` 命令、不绑默认键），
+   * 导出 HTML。键位是本应用自有的（app-ui 只注册 `file.exportHtml` 命令、不绑默认键），
    * 因此下面是 web 专用 chord，不在 core 的默认表里。
    */
   readonly onExport?: () => void;
@@ -52,7 +52,7 @@ function chordOf(id: string): string {
 
 /** web 自有（不在 core 默认表里）的键位。 */
 const WEB_ONLY_SHORTCUTS = {
-  /** 导出 HTML：core 的 `file.exportHtml` 只注册命令，没有默认键位。 */
+  /** 导出 HTML：app-ui 的 `file.exportHtml` 只注册命令，没有默认键位。 */
   exportHtml: "Mod-Shift-S",
   /** AI 续写的单手备用键（与 desktop 对齐，见 defaults 里的说明）。 */
   continueWritingAlias: "Mod-j",

@@ -1,4 +1,3 @@
-import type { InsertBlockInput } from "./wysiwyg/editing/block-insertion.ts";
 import type { DocumentMetrics } from "./markdown/document-metrics.ts";
 import {
   switchEditorModeSafely,
@@ -18,6 +17,7 @@ import {
 import {
   createCodeMirrorRenderer,
   configureRendererMdxMode,
+  configureRendererSyntaxPluginHostPorts,
   type CodeMirrorRendererOptions,
   type CodeBlockLineNumberPortResult,
   type InlineStyleMarkerPortResult,
@@ -53,6 +53,7 @@ import type {
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { Disposable } from "@md-editor/plugin-sdk";
+import type { MarkdownLintRunResult, MarkdownLintFixAllResult } from "./lint/commands.ts";
 import type { MarkdownLintEngine } from "./lint/engine.ts";
 import type { Diagnostic } from "@codemirror/lint";
 import type { DocumentLinterOptions } from "./lint/types.ts";
@@ -115,8 +116,8 @@ export interface CodeMirrorEditorPorts {
     snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
   ): DocumentMetrics | null;
   getSelectionSnapshot(): EditorSelectionSnapshot;
-  /** Insert a block at the captured selection, as one undoable edit. */
-  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
+  /** Insert Markdown at the captured selection, as one undoable edit. */
+  insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /**
    * Optional read-only metadata for hosts that guard multi-cursor edits.
    * Existing third-party port objects remain valid without implementing it.
@@ -161,7 +162,7 @@ export interface CodeMirrorEditorPorts {
   openFind(): boolean;
   /** 打开文档内替换面板 */
   openReplace(): boolean;
-  /** 动态更新格式化快捷键映射 */
+  /** 替换编辑器键位整表（含图形编辑）；缺项即解绑，未调用时沿用默认值。 */
   setKeymaps(customKeymaps: ReadonlyMap<string, string>): void;
   /** D-2 视图模式：切换专注模式，返回切换后状态 */
   toggleFocusMode(): boolean;
@@ -195,17 +196,9 @@ export interface CodeMirrorEditorPorts {
   /** 执行文档 MarkdownLint 与链接检查，将诊断结果同步分发至视口 */
   runDocumentLint(options?: DocumentLinterOptions): Promise<readonly Diagnostic[]>;
   /** 运行或切换 Markdown 规范检查，分发诊断并打开问题面板（若已开启则 Toggle Off 关闭） */
-  runMarkdownLint(config?: Record<string, unknown>): {
-    readonly total: number;
-    readonly errors: number;
-    readonly warnings: number;
-    readonly toggledOff?: boolean;
-  };
+  runMarkdownLint(config?: Record<string, unknown>): MarkdownLintRunResult;
   /** 一键自动修复所有支持自动修复的 Markdown 规范问题 */
-  fixAllMarkdownLint(config?: Record<string, unknown>): {
-    readonly appliedCount: number;
-    readonly remainingCount: number;
-  };
+  fixAllMarkdownLint(config?: Record<string, unknown>): MarkdownLintFixAllResult;
   /** 清除 Markdown 规范检查状态（波浪线与底部面板） */
   clearMarkdownLint(): void;
 }
@@ -597,6 +590,14 @@ export function setPortsMdxMode(
   enabled: MdxModePolicy,
 ): { readonly status: "applied" | "noop" | "destroyed" } {
   return configureRendererMdxMode(requireRendererForPorts(ports), enabled);
+}
+
+/** @internal Package-private host port reconfiguration for the React adapter. */
+export function setPortsSyntaxPluginHostPorts(
+  ports: CodeMirrorEditorPorts,
+  hostPorts: SyntaxPluginHostPorts | undefined,
+): void {
+  configureRendererSyntaxPluginHostPorts(requireRendererForPorts(ports), hostPorts);
 }
 
 /** @internal Used only by the package's testing entrypoint. */

@@ -3,17 +3,26 @@ import assert from "node:assert/strict";
 import {
   RawFragmentRangeError,
   collectRawFragments,
+  createDocumentState,
   createEditorContent,
   markSaved,
-  normalizeMarkdownForComparison,
-  roundTripMarkdownFixture,
   serializeEditorContent,
   serializeWithRawFragments,
   updateRawMarkdown,
 } from "../packages/core/src/index.ts";
 
-assert.equal(normalizeMarkdownForComparison("A  \r\n\r\n\r\nB\t\n"), "A\n\nB\n");
-assert.equal(roundTripMarkdownFixture("# Heading\n\nText\n").normalizedEqual, true);
+// A Markdown hard break is a real edit, even when the line endings normalize to LF.
+const document = createDocumentState({ markdown: "# Heading\r\n\r\nFirst\r\nSecond\r\n" });
+const edit = document.applyEditorChange("# Heading\r\n\r\nFirst  \r\nSecond\r\n", {
+  kind: "renderer",
+  clientId: "core-smoke",
+  sequence: 1,
+});
+assert.equal(edit.status, "applied");
+assert.equal(document.getSnapshot().isDirty, true);
+const saved = document.beginSave({ kind: "prompt" }).markdownLf;
+assert.equal(saved, "# Heading\n\nFirst  \nSecond\n");
+assert.equal(createDocumentState({ markdown: saved }).getSnapshot().markdown, saved);
 
 const content = createEditorContent({
   rawMarkdown: "# Current\n",

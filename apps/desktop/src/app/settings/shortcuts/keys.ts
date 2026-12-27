@@ -181,6 +181,12 @@ export function normalizeShortcutKey(input: string): string | null {
     .join("-");
 }
 
+// Runtime matching ignores the case of the main key and the order of modifiers.
+// Plugin keys also allow bare keys and Shift alone, unlike the settings recorder.
+export function shortcutIdentity(key: string): string {
+  return (normalizeShortcutKey(key) ?? key.trim()).toLowerCase();
+}
+
 function normalizeInternalShortcutKey(input: string): string | null {
   const parts = input.trim().split("-").filter(Boolean);
   if (parts.length < 2) {

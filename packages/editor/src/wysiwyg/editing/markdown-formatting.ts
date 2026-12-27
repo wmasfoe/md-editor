@@ -7,13 +7,17 @@ import {
 } from "@codemirror/state";
 import { keymap, type Command, type EditorView, type KeyBinding } from "@codemirror/view";
 import { MARKDOWN_FORMATTING_KEYMAPS } from "@md-editor/core";
-import { authorizeWysiwygProtectedChange } from "../state/change-authorization.ts";
+import {
+  authorizeWysiwygProtectedChange,
+  runEditingShortcut,
+} from "../state/change-authorization.ts";
 import { wysiwygProjectionField } from "../state/projection-field.ts";
 
 /**
  * 校验是否可在当前状态下执行结构化/格式化命令
  */
 function canRunFormattingCommand(state: EditorState): boolean {
+  if (state.readOnly) return false;
   const projection = state.field(wysiwygProjectionField, false);
   return !projection || projection.compositionGuardRanges.length === 0;
 }
@@ -658,15 +662,9 @@ export function createMarkdownFormattingBindings(
 
   const enabled = (gate: string | undefined) => gate === undefined || getKey(gate).length > 0;
 
-  return [
-    ...primaries,
-    ...aliases
-      .filter((alias) => enabled(alias.gate))
-      .map((alias) => ({
-        key: alias.key,
-        run: alias.run,
-      })),
-  ].filter((binding) => Boolean(binding.key));
+  return [...primaries, ...aliases.filter((alias) => enabled(alias.gate))]
+    .filter((binding) => Boolean(binding.key))
+    .map(({ key, run }) => ({ key, run: (view) => runEditingShortcut(view, run) }));
 }
 
 /**

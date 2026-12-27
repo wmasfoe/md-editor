@@ -8,7 +8,7 @@ import {
   type Extension,
 } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import { syntaxPluginHostPortsFacet } from "@md-editor/plugin-sdk/syntax";
+import { readEditorMessageTranslator } from "../../plugins/editor-messages.ts";
 import { CODE_BLOCK_LANGUAGES } from "../../markdown/code-languages.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import type {
@@ -35,8 +35,7 @@ export interface CodeBlockLanguageChoice {
 }
 
 /**
- * 代码块工具条与复制播报的文案：库默认英文，宿主语言经
- * `syntaxPluginHostPortsFacet.translateEditorMessage` 注入。
+ * 代码块工具条与复制播报的文案：库默认英文，宿主语言经编辑器 translator 注入。
  *
  * 与复制命令同处一个模块，是因为工具条 Widget 已依赖本模块（语言表、复制/选择命令），
  * 文案放 Widget 侧会让本模块反向依赖成环；两处共用一份文案也正好堵住只读体检 #4 的
@@ -88,7 +87,7 @@ const CODE_BLOCK_LABEL_KEYS = [
  * `translateEditorMessage(key, fallback)` 不做插值，所以这些文案不使用 `{{...}}` 变量。
  */
 export function resolveCodeBlockLabels(state: EditorState): CodeBlockLabels {
-  const translate = state.facet(syntaxPluginHostPortsFacet).translateEditorMessage;
+  const translate = readEditorMessageTranslator(state);
   if (!translate) return DEFAULT_CODE_BLOCK_LABELS;
   const resolved = { ...DEFAULT_CODE_BLOCK_LABELS };
   for (const [field, key] of CODE_BLOCK_LABEL_KEYS) {
@@ -315,8 +314,14 @@ export function codeBlockEnter(view: EditorView): boolean {
   return true;
 }
 
+// Both directions can modify the body. Keep read-only navigation such as
+// selecting the code block independent of the indentation guard.
+function canIndentCodeBlock(view: EditorView): boolean {
+  return !view.state.readOnly && canRunCodeBlockCommand(view);
+}
+
 export function codeBlockTab(view: EditorView): boolean {
-  if (!canRunCodeBlockCommand(view)) return false;
+  if (!canIndentCodeBlock(view)) return false;
   const unit = view.state.facet(indentUnit);
   const emptyBodies = selectedEmptyFencedCodeBlockBodies(view.state);
   if (emptyBodies) return materializeEmptyFencedBodies(view, emptyBodies, unit);
@@ -365,7 +370,7 @@ export function codeBlockTab(view: EditorView): boolean {
 }
 
 export function codeBlockShiftTab(view: EditorView): boolean {
-  if (!canRunCodeBlockCommand(view)) return false;
+  if (!canIndentCodeBlock(view)) return false;
   const targets = selectedCodeBlockLineTargets(view.state);
   if (!targets) return false;
   const removals = targets

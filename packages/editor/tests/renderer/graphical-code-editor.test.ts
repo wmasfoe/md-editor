@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createDocumentState } from "@md-editor/core";
-import { redo } from "@codemirror/commands";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { redo, undoDepth } from "@codemirror/commands";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
 import type {
   GraphicalCodeBlockEditorProvider,
   MarkdownSyntaxPlugin,
@@ -582,6 +582,56 @@ describe("graphical code editor", () => {
     }
   });
 
+  it.each(["create", "edit"])(
+    "keeps a %s draft when the document becomes read-only",
+    async (kind) => {
+      let change!: (source: string) => void;
+      const graphProvider = provider((onChange) => {
+        change = onChange;
+      });
+      const host = setup([graphicalMetadataPlugin(graphProvider)]);
+      const request =
+        kind === "create"
+          ? graphicalCreateRequest(graphProvider.id)
+          : {
+              providerId: graphProvider.id,
+              target: {
+                kind: "record" as const,
+                recordId: host.view.state.field(markdownRangeIndexField).byKind("deferred-code")[0]!
+                  .id,
+              },
+            };
+      expect(host.renderer.openGraphicalCodeBlockEditor(request)).toBe(true);
+      await vi.waitFor(() => expect(activeDialog()).toBeTruthy());
+      change("flowchart TD\n  A[updated]");
+      const dialog = activeDialog();
+      const apply = dialog.querySelector<HTMLButtonElement>(
+        ".md-editor-graphical-code-editor__apply",
+      )!;
+      const lock = new Compartment();
+      host.view.dispatch({
+        effects: StateEffect.appendConfig.of(lock.of(EditorState.readOnly.of(true))),
+      });
+      const before = host.view.state;
+      const snapshot = host.documentState.getSnapshot();
+      apply.click();
+      expect(activeDialog()).toBe(dialog);
+      expect(dialog.textContent).toContain("read-only");
+      expect(host.view.state).toBe(before);
+      expect(host.documentState.getSnapshot()).toBe(snapshot);
+      expect(undoDepth(host.view.state)).toBe(0);
+
+      host.view.dispatch({ effects: lock.reconfigure([]) });
+      expect(host.documentState.getSnapshot()).toBe(snapshot);
+      apply.click();
+      expect(dialog.isConnected).toBe(false);
+      expect(host.documentState.getSnapshot().markdown).toContain("A[updated]");
+      expect(host.renderer.undo()).toBe(true);
+      expect(host.view.state.doc.toString()).toBe(host.markdown);
+      expect(host.renderer.undo()).toBe(false);
+    },
+  );
+
   it("keeps create cancellation, read-only, stale, and IME paths write-free", async () => {
     const graphProvider = provider(() => {});
     const create = setup([{ id: "mermaid", name: "Mermaid", graphicalEditor: graphProvider }]);
@@ -1054,6 +1104,45 @@ describe("graphical code editor", () => {
       }
     });
 
+    it.each(["read-only", "composing", "wrong language", "explicit only"])(
+      "does not inspect the selected fence when %s",
+      (reason) => {
+        const graphProvider = provider(vi.fn());
+        const plugin = {
+          id: "plugin",
+          name: "Graph",
+          graphicalEditor: graphProvider,
+          ...(reason === "explicit only"
+            ? {}
+            : {
+                graphicalEditorShortcut: {
+                  language: reason === "wrong language" ? "other" : "mermaid",
+                },
+              }),
+        };
+        const host = setup([plugin]);
+        host.view.dispatch({ selection: { anchor: host.markdown.indexOf("flowchart") } });
+        if (reason === "read-only") {
+          host.view.dispatch({
+            effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)),
+          });
+        }
+        if (reason === "composing") {
+          host.view.contentDOM.dispatchEvent(
+            new CompositionEvent("compositionstart", { bubbles: true }),
+          );
+        }
+        const coordinator = shortcutCoordinatorFor(host, [plugin]);
+        try {
+          expect(coordinator.openShortcut()).toBe(false);
+          expect(graphProvider.inspect).not.toHaveBeenCalled();
+          expect(host.documentState.getSnapshot().contentRevision).toBe(0);
+        } finally {
+          coordinator.destroy();
+        }
+      },
+    );
+
     it("opens the sole shortcut plugin with its providerId and language", async () => {
       const mounted = vi.fn();
       const graphProvider = { ...provider(mounted), id: "provider.mermaid" };
@@ -1081,7 +1170,57 @@ describe("graphical code editor", () => {
       }
     });
 
-    it("rejects multiple shortcut plugins and opens neither", () => {
+    it.each([
+      ["alpha", false],
+      ["beta", false],
+      ["alpha", true],
+      ["beta", true],
+    ] as const)("routes %s by live fence language (reverse=%s)", async (language, reverse) => {
+      const mounts = { alpha: vi.fn(), beta: vi.fn() };
+      const plugins = (["alpha", "beta"] as const).map((id) => ({
+        id,
+        name: id,
+        graphicalEditor: { ...provider(mounts[id]), id },
+        graphicalEditorShortcut: { language: id.toUpperCase() },
+      }));
+      if (reverse) plugins.reverse();
+      const host = setup(plugins, "~~~AlPhA beta\nfirst\n~~~\n\n```Beta alpha\nsecond\n```");
+      host.view.dispatch({
+        selection: { anchor: host.markdown.indexOf(language === "alpha" ? "first" : "second") },
+      });
+      const coordinator = shortcutCoordinatorFor(host, plugins);
+      try {
+        expect(coordinator.openShortcut()).toBe(true);
+        await vi.waitFor(() => expect(mounts[language]).toHaveBeenCalledOnce());
+        expect(mounts[language === "alpha" ? "beta" : "alpha"]).not.toHaveBeenCalled();
+      } finally {
+        coordinator.destroy();
+      }
+    });
+
+    it.each(["beta", undefined])(
+      "rejects a duplicate provider id even when its other declaration is %s",
+      (language) => {
+        const plugins = ["mermaid", language].map((name, index) => ({
+          id: String(index),
+          name: String(index),
+          graphicalEditor: provider(vi.fn()),
+          ...(name ? { graphicalEditorShortcut: { language: name } } : {}),
+        }));
+        const host = setup(plugins);
+        host.view.dispatch({ selection: { anchor: host.markdown.indexOf("flowchart") } });
+        const coordinator = shortcutCoordinatorFor(host, plugins);
+        try {
+          expect(coordinator.openShortcut()).toBe(false);
+          for (const plugin of plugins)
+            expect(plugin.graphicalEditor.inspect).not.toHaveBeenCalled();
+        } finally {
+          coordinator.destroy();
+        }
+      },
+    );
+
+    it("rejects multiple shortcut plugins for the same language and opens neither", () => {
       const firstMount = vi.fn();
       const secondMount = vi.fn();
       const firstProvider = { ...provider(firstMount), id: "provider.first" };

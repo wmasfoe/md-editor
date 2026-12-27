@@ -5,10 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as AppUi from "@md-editor/app-ui";
 import type * as Core from "@md-editor/core";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import type { WebShortcutHandlers } from "../src/lib/keyboard-shortcuts";
 import type * as I18n from "@md-editor/i18n";
 
 const mocks = vi.hoisted(() => ({
   showToast: vi.fn(),
+  shortcuts: null as WebShortcutHandlers | null,
+  writeFile: vi.fn(),
+  createWritable: vi.fn(),
   checkReadiness: vi.fn(() => null as string | null),
   continueWriting: vi.fn(),
   headerProps: null as null | { readonly onTriggerAi?: () => void },
@@ -22,17 +26,33 @@ vi.mock("../src/lib/web-ai-service", () => ({
     continueWriting: mocks.continueWriting,
   },
 }));
-vi.mock("../src/lib/web-file-system", () => ({
-  webFileSystem: {
-    getOpenedFolder: () => null,
-    onAssetCacheChange: () => () => undefined,
-    onFolderChange: () => () => undefined,
-    resolveImageSrc: () => "",
-  },
-}));
+vi.hoisted(() => {
+  // Mock only the picker so treeTarget and readHandle use the same handle as the save.
+  vi.stubGlobal("showDirectoryPicker", async () => ({
+    kind: "directory",
+    name: "notes",
+    async *entries() {
+      const name = "doc.md";
+      yield [
+        name,
+        {
+          kind: "file",
+          name,
+          getFile: async () => ({ name, text: async () => "before" }),
+          createWritable: mocks.createWritable,
+        },
+      ];
+    },
+  }));
+});
 vi.mock("../src/lib/theme-manager", () => ({ applyDesktopTheme: () => () => undefined }));
 vi.mock("../src/lib/keyboard-shortcuts", () => ({
-  bindWebKeyboardShortcuts: () => () => undefined,
+  bindWebKeyboardShortcuts: (handlers: WebShortcutHandlers) => {
+    mocks.shortcuts = handlers;
+    return () => {
+      mocks.shortcuts = null;
+    };
+  },
 }));
 vi.mock("../src/lib/use-image-paste", () => ({ useImagePaste: () => undefined }));
 vi.mock("../src/lib/export-helper", () => ({
@@ -159,6 +179,45 @@ beforeEach(async () => {
 
 afterEach(async () => {
   if (mounted) await act(async () => root.unmount());
+});
+
+describe("web workspace save", () => {
+  it("writes the flushed checkpoint and refuses a stale file shortcut after replacement", async () => {
+    // Mock the bound writable handle, never resolve a new handle by path on save.
+    mocks.createWritable.mockResolvedValue({
+      write: mocks.writeFile,
+      close: vi.fn(),
+    });
+    await act(async () => {
+      mocks.shortcuts!.onOpenFolder!();
+    });
+    const state = mocks.documentState!;
+    const flushPendingEdits = vi.fn(() => {
+      state.applyEditorChange("after\r\n", { kind: "renderer", clientId: "web", sequence: 1 });
+      return true;
+    });
+    await act(async () => mocks.onRendererPortsChange!({ ...createPorts(), flushPendingEdits }));
+    const shortcut = mocks.shortcuts!.onSave;
+    await act(async () => {
+      shortcut();
+    });
+    expect(mocks.createWritable).toHaveBeenCalledOnce();
+    expect(mocks.writeFile).toHaveBeenCalledWith("after\n");
+    expect(state.getSnapshot().filePath).toBe("/notes/doc.md");
+    expect(state.getSnapshot().savedMarkdown).toBe("after\n");
+
+    await act(async () => {
+      state.replaceDocument(
+        { markdown: "other", filePath: "/notes/other.md" },
+        { kind: "command", commandId: "file.open" },
+      );
+      flushPendingEdits.mockReturnValue(false);
+      shortcut();
+    });
+    expect(mocks.createWritable).toHaveBeenCalledOnce();
+    expect(mocks.writeFile).toHaveBeenCalledOnce();
+    expect(state.getSnapshot().filePath).toBe("/notes/other.md");
+  });
 });
 
 describe("web AI suggestion request freshness", () => {

@@ -12,6 +12,7 @@
  *
  * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §0.1/§4.4.4 与 test-spec 的 AC5/AC6/AC16/AC18。
  */
+import type { MediaViewerZoomPan } from "@md-editor/plugin-sdk/syntax";
 import {
   DEFAULT_ZOOM_PAN_LIMITS,
   clampTransform,
@@ -23,26 +24,6 @@ import {
   type ViewportSize,
   type ZoomPanLimits,
 } from "./zoom-pan.ts";
-
-export type MediaViewerContent =
-  | { readonly kind: "image"; readonly src: string; readonly alt: string }
-  /**
-   * `svg` 必须是**生产者已消毒过的**标记（本项目为 mermaid 在 `securityLevel: "strict"` 下的产
-   * 出，且已经过 `rewriteSvgIds`）。本模块会把它当 DOM 节点注入（而非 `<img>`，以保证
-   * `foreignObject` 继承页面 CSS 变量与字体），因此**不接受**来自不可信输入的原始 SVG 字符串。
-   */
-  | { readonly kind: "svg"; readonly svg: string; readonly label: string };
-
-export interface MediaViewerZoomPan {
-  /** 上限（以内容 1:1 为 100%）；下限恒为 contain 比例。 */
-  readonly maxScale?: number;
-  /**
-   * 每轴视口与缩放后内容较小尺寸的无量纲重叠比例，默认 0.1。
-   * 例如较小尺寸为 500px 时，0.1 表示 50px；0 有效，非有限值回退默认值。
-   * 有限值不截断，平移区间不可满足时该轴居中。
-   */
-  readonly panMargin?: number;
-}
 
 export interface MediaViewerKeyEvent {
   readonly key: string;
@@ -136,7 +117,7 @@ function resolveLimits(zoomPan: MediaViewerZoomPan): ZoomPanLimits {
  * - `Escape`：**只关浮层**（`preventDefault`，与图片路径迁移前的捕获相实现同构）——HeadlessUI 的
  *   Escape 门是 `!defaultPrevented` 且注册在 window 冒泡相，因此“栈式”在机制上不成立；
  * - `Mod+K`：**互斥**——先关闭自身且**不** `preventDefault`，让桌面命令面板（window 冒泡相、
- *   不检查 `defaultPrevented`）照常打开。命令面板 `z-[70]` 低于浮层 `1000`，因此“面板盖在浮层上”
+ *   忽略已被 preventDefault 的事件）照常打开。命令面板 `z-[70]` 低于浮层 `1000`，因此“面板盖在浮层上”
  *   不可能成立；互斥是唯一自洽语义。
  */
 export function createMediaViewerSession(

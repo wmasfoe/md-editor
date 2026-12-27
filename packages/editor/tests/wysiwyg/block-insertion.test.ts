@@ -1,19 +1,14 @@
 // @vitest-environment jsdom
-import { redo } from "@codemirror/commands";
+import { redo, redoDepth, undoDepth } from "@codemirror/commands";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createDocumentState, type EditorMode } from "@md-editor/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createCodeMirrorEditorBridge } from "../../src/bridge.ts";
-import type { InsertBlockInput } from "../../src/index.ts";
 import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 
-const table = {
-  kind: "table",
-  columns: 2,
-  rows: 2,
-  headers: ["标题 | A", "備考"],
-} satisfies InsertBlockInput;
-const block = { kind: "markdown", markdown: "## Inserted\r\n\r\nBody" } satisfies InsertBlockInput;
+const table = "| 标题 \\| A | 備考 |\n| --- | --- |\n|     |     |";
+const block = "## Inserted\r\n\r\nBody";
 const inserted = "## Inserted\n\nBody";
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -39,7 +34,7 @@ function open(markdown = "", mode: EditorMode = "wysiwyg") {
 
 function expectRejectedWithoutSideEffects(
   context: ReturnType<typeof open>,
-  candidate: InsertBlockInput,
+  candidate: string,
   from: number,
   to = from,
 ) {
@@ -62,6 +57,49 @@ function expectRejectedWithoutSideEffects(
 }
 
 describe.each(["source", "wysiwyg"] as const)("insertBlock in %s", (mode) => {
+  it("rejects a captured range if the document becomes read-only before confirmation", () => {
+    const { ports, doc, view } = open("sample", mode);
+    // Keep a redo entry: a rejected edit must not clear existing history.
+    view.dispatch({ changes: { from: 6, insert: "!" } });
+    expect(ports.undo()).toBe(true);
+    ports.setSelection(2, 4);
+    const target = ports.getSelectionSnapshot();
+    expect(target.text).toBe("mp");
+    ports.setSelection(5, 1);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+    const before = doc.getSnapshot();
+    const selection = ports.getSelectionSnapshot();
+    expect(redoDepth(view.state)).toBe(1);
+    expect(ports.insertBlock(block, target)).toEqual({ status: "rejected" });
+    expect(doc.getSnapshot()).toEqual(before);
+    expect(view.state.doc.toString()).toBe("sample");
+    expect(ports.getSelectionSnapshot()).toEqual(selection);
+    expect(undoDepth(view.state)).toBe(0);
+    expect(redoDepth(view.state)).toBe(1);
+  });
+
+  it("permits programmatic insertion when only DOM editing is disabled", () => {
+    const { ports, doc, view } = open("sample", mode);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorView.editable.of(false)) });
+    expect(view.state.facet(EditorView.editable)).toBe(false);
+    expect(view.state.readOnly).toBe(false);
+    ports.setSelection(2, 4);
+    expect(ports.insertBlock(block, ports.getSelectionSnapshot()).status).toBe("applied");
+    expect(doc.getSnapshot().markdown).toBe("sa\n\n" + inserted + "\n\nle");
+    expect(ports.undo()).toBe(true);
+    expect(doc.getSnapshot().markdown).toBe("sample");
+  });
+
+  it.each([
+    ["deferred-code", "```md\ninside\n```"],
+    ["table", "| Header |\n| --- |\n| inside |"],
+  ] as const)("refuses partial replacement inside %s", (kind, raw) => {
+    const context = open(raw, mode);
+    expect(context.view.state.field(markdownRangeIndexField).byKind(kind)).toHaveLength(1);
+    const from = raw.indexOf("inside");
+    expectRejectedWithoutSideEffects(context, block, from, from + 3);
+  });
+
   it.each([
     ["", 0, 0, inserted],
     ["tail", 0, 0, inserted + "\n\ntail"],
@@ -104,9 +142,7 @@ describe.each(["source", "wysiwyg"] as const)("insertBlock in %s", (mode) => {
       ports.setSelection(0, 0);
       const target = ports.getSelectionSnapshot();
       ports.setSelection(raw.length, raw.length);
-      expect(ports.insertBlock({ kind: "markdown", markdown: "BLOCK" }, target).status).toBe(
-        "applied",
-      );
+      expect(ports.insertBlock("BLOCK", target).status).toBe("applied");
       expect(doc.getSnapshot().markdown).toBe("BLOCK\n\n" + raw);
       expect(view.state.selection.main.head).toBe(5);
       expect(ports.undo()).toBe(true);
@@ -118,7 +154,7 @@ describe.each(["source", "wysiwyg"] as const)("insertBlock in %s", (mode) => {
 
   it("rejects insertion strictly inside an ordered-list marker", () => {
     const context = open("1. item", mode);
-    expectRejectedWithoutSideEffects(context, { kind: "markdown", markdown: "BLOCK" }, 1);
+    expectRejectedWithoutSideEffects(context, "BLOCK", 1);
     expect(context.doc.getSnapshot().markdown).toBe("1. item");
   });
 
@@ -195,8 +231,8 @@ describe.each(["source", "wysiwyg"] as const)("insertBlock in %s", (mode) => {
   it("allows replacing a whole fenced block with markdown or a table", () => {
     const replacements = [
       [block, inserted],
-      [{ kind: "table", rows: 1, columns: 2, headers: ["A", "B"] }, "| A | B |\n| --- | --- |"],
-    ] as const satisfies ReadonlyArray<readonly [InsertBlockInput, string]>;
+      [table, table],
+    ] as const;
     for (const [raw, suffix] of [
       ["```md\ninside\n```", "\n\nafter"],
       ["```md\ninside", ""],
@@ -221,25 +257,45 @@ describe.each(["source", "wysiwyg"] as const)("insertBlock in %s", (mode) => {
   });
 });
 
-it("serializes GFM with localized headers and validates dimensions before writing", () => {
-  const { ports, doc, view } = open();
+it("rejects non-string JavaScript payloads and blank fragments without a transaction", () => {
+  const { ports, doc, view } = open("keep");
+  ports.setSelection(1, 3);
   const target = ports.getSelectionSnapshot();
-  for (const rows of [0, -1, 1.5, Infinity, NaN, 101]) {
-    expect(ports.insertBlock({ ...table, rows }, target)).toEqual({ status: "invalid-block" });
-  }
   for (const malformed of [
-    { kind: "unknown" },
-    { kind: "markdown" },
-    { ...table, headers: "title" },
+    { kind: "markdown", markdown: "old" },
+    { kind: "table", rows: 2, columns: 3 },
     null,
+    undefined,
+    42,
+    false,
+    ["text"],
+    "",
+    " \t\r\n  ",
   ]) {
-    expect(ports.insertBlock(malformed as InsertBlockInput, target)).toEqual({
-      status: "invalid-block",
-    });
+    expect(ports.insertBlock(malformed as string, target)).toEqual({ status: "invalid-block" });
   }
-  expect(ports.insertBlock(table, target).status).toBe("applied");
-  expect(doc.getSnapshot().markdown).toBe("| 标题 \\| A | 備考 |\n| --- | --- |\n|     |     |");
-  expect(view.state.field(markdownRangeIndexField).byKind("table")).toHaveLength(1);
+  expect(doc.getSnapshot().markdown).toBe("keep");
+  expect(view.state.selection.main.from).toBe(1);
+  expect(view.state.selection.main.to).toBe(3);
+  expect(ports.undo()).toBe(false);
+});
+
+it.each(["source", "wysiwyg"] as const)("preserves indentation and hard breaks in %s", (mode) => {
+  const { ports, doc, view } = open("", mode);
+  const body = "    first  \n\tsecond  ";
+  expect(
+    ports.insertBlock("\r\n    first  \r\tsecond  \n\n", ports.getSelectionSnapshot()),
+  ).toEqual({
+    status: "applied",
+    from: 0,
+    to: 0,
+    insertedLength: body.length,
+  });
+  expect(doc.getSnapshot().markdown).toBe(body);
+  expect(view.state.selection.main.head).toBe(body.length);
+  expect(ports.undo()).toBe(true);
+  expect(doc.getSnapshot().markdown).toBe("");
+  expect(ports.undo()).toBe(false);
 });
 
 it("refuses foreign, stale, composing, and busy targets without committing", () => {

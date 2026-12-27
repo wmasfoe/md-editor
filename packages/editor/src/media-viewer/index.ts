@@ -9,15 +9,9 @@
  * 设计约束见 `.omx/plans/prd-mermaid-diagram-viewer.md` §4.4：样式的载体、生命周期所有权、
  * 键盘归属（Escape 只关浮层 / `Mod+K` 互斥）都在此模块内闭环，调用方只注入内容与回调。
  */
-export {
-  closeMediaViewerFor,
-  openMediaViewer,
-  type MediaViewerHandle,
-  type MediaViewerOptions,
-} from "./browser.ts";
+export { closeMediaViewerFor, openMediaViewer } from "./browser.ts";
 export {
   createMediaViewerSession,
-  type MediaViewerContent,
   type MediaViewerKeyEvent,
   type MediaViewerKeyboardPort,
   type MediaViewerOverlayPort,
@@ -26,7 +20,6 @@ export {
   type MediaViewerSessionHandle,
   type MediaViewerSessionOptions,
   type MediaViewerWheelEvent,
-  type MediaViewerZoomPan,
 } from "./session.ts";
 export {
   createMediaViewerRegistry,

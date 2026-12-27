@@ -98,11 +98,17 @@ if (element?.type !== CodeMirrorEditor) throw new Error("createElement did not r
     {
       id: "editor-react-testing-types",
       phase: "react",
-      requires: ["@md-editor/editor/react/testing"],
-      source: `import type { CodeMirrorEditorTestingProbe } from "@md-editor/editor/react/testing";
-type Probe = CodeMirrorEditorTestingProbe;
-declare const probe: Probe;
-void probe;
+      requires: ["@md-editor/editor"],
+      source: `import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
+import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import type { RendererTestingProbe } from "@md-editor/editor/testing";
+declare const ports: CodeMirrorEditorPorts;
+const probe: RendererTestingProbe = inspectCodeMirrorEditorForTesting(ports);
+void probe.viewId;
+`,
+      runtimeSource: `import assert from "node:assert/strict";
+import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
+assert.equal(typeof inspectCodeMirrorEditorForTesting, "function");
 `,
     },
   ],

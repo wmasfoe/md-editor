@@ -2,7 +2,9 @@ import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import {
   syntaxPluginHostPortsFacet,
+  syntaxPluginTranslatorFacet,
   type MarkdownRangeRecord,
+  type MediaViewerHandle,
   type SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import { renderMermaidSvg } from "./mermaid-loader.ts";
@@ -35,8 +37,14 @@ const renderedSvgByDom = new WeakMap<HTMLElement, string>();
 
 interface MermaidDomRenderState {
   generation: number;
+  readonly dispose: () => void;
   readonly render: (isDark: boolean) => void;
-  readonly updateLabels: () => void;
+  readonly refresh: () => void;
+}
+
+interface MermaidViewerOwner {
+  handle: MediaViewerHandle | undefined;
+  closed: boolean;
 }
 
 interface MermaidThemeObserverState {
@@ -74,7 +82,7 @@ function observeDocumentTheme(doc: Document, wrapper: HTMLElement): void {
         for (const widget of state.widgets) {
           const widgetState = renderStateByWrapper.get(widget);
           if (themeChanged) widgetState?.render(isDark);
-          if (languageChanged) widgetState?.updateLabels();
+          if (languageChanged) widgetState?.refresh();
         }
       }),
       widgets: new Set(),
@@ -113,18 +121,6 @@ function scheduleHeightMeasure(view: EditorView, key: string): void {
   });
 }
 
-/** 把光标送进 mermaid 块的源码正文（第一行 fence 之后），进入就地编辑态。 */
-function enterSourceEdit(view: EditorView, anchorPos: number): void {
-  const doc = view.state.doc;
-  const firstLine = doc.lineAt(Math.min(anchorPos, doc.length));
-  const targetPos = Math.min(firstLine.to + 1, doc.length);
-  view.dispatch({
-    selection: { anchor: targetPos },
-    scrollIntoView: true,
-  });
-  view.focus();
-}
-
 /**
  * Mermaid 块级图表渲染 Widget（Typora 式所见即所得原位切换）。
  *
@@ -134,8 +130,7 @@ function enterSourceEdit(view: EditorView, anchorPos: number): void {
  * - **双入口**：块内工具栏「查看」「编辑」；源码可在源码模式中修改；
  * - **键盘仍按 Typora 习惯**：光标/方向键进入块（含块边界）即原位暴露源码（由渲染核心的激活判定
  *   对空选区做闭区间包含实现，本文件不再自己 dispatch 选区）；
- * - **加载/失败态**：SVG 未就绪时「放大查看」禁用且单击不打开；失败卡片单击 = 进入源码编辑
- *   （无图可看时编辑是唯一有意义动作，卡片文案保持自洽）。
+ * - **加载/失败态**：SVG 未就绪时「放大查看」禁用。失败卡片在宿主提供源码操作时允许点击进入编辑。
  */
 export class MermaidBlockWidget extends WidgetType {
   constructor(
@@ -146,18 +141,29 @@ export class MermaidBlockWidget extends WidgetType {
     super();
   }
 
-  eq(other: MermaidBlockWidget): boolean {
-    return this.recordId === other.recordId && this.code === other.code;
+  // A new projection may change labels or capabilities without changing the source.
+  // Reuse the SVG and button DOM, but refresh their presentation from the current view.
+  override updateDOM(dom: HTMLElement, _view: EditorView, previous: this): boolean {
+    if (this.recordId !== previous.recordId || this.code !== previous.code) return false;
+    const current = renderStateByWrapper.get(dom);
+    if (!current) return false;
+    current.refresh();
+    return true;
   }
 
   toDOM(view: EditorView): HTMLElement {
     const doc = view.dom.ownerDocument;
     // 宿主端口：由渲染器经 facet 注入（见 @md-editor/plugin-sdk/syntax 的 SyntaxPluginHostPorts）。
     // 插件不 import 任何宿主实现；宿主未提供时优雅降级（不显示「放大」入口）。
-    const hostPorts: SyntaxPluginHostPorts = view.state.facet(syntaxPluginHostPortsFacet);
+    const readHostPorts = (): SyntaxPluginHostPorts => view.state.facet(syntaxPluginHostPortsFacet);
+    const readTranslator = () => {
+      const ports = readHostPorts();
+      return (
+        view.state.facet(syntaxPluginTranslatorFacet) ?? ports.translateEditorMessage?.bind(ports)
+      );
+    };
     const text = (key: string, fallback: string): string =>
-      hostPorts.translateEditorMessage?.(`editor.mermaid.${key}`, fallback) ?? fallback;
-    const openMediaViewer = hostPorts.openMediaViewer;
+      readTranslator()?.(`editor.mermaid.${key}`, fallback) ?? fallback;
     // 外层包装承载悬浮工具栏：滚动层有 overflow-x:auto，绝对定位的工具栏若放在层内会被裁剪
     const wrapper = doc.createElement("div");
     wrapper.className = "cm-md-mermaid-block";
@@ -181,20 +187,13 @@ export class MermaidBlockWidget extends WidgetType {
     const graphicalEditButton = doc.createElement("button");
     graphicalEditButton.type = "button";
     graphicalEditButton.className = "cm-md-mermaid-toolbar__graphical-edit";
-    graphicalEditButton.setAttribute("aria-keyshortcuts", "Control+Shift+Enter Meta+Shift+Enter");
+    // The configurable editor shortcut acts on the selection, not this record-specific button.
     graphicalEditButton.tabIndex = -1;
     graphicalEditButton.disabled = true;
-    const canEditFence =
-      !view.state.readOnly &&
-      Boolean(hostPorts.openGraphicalCodeBlockEditor) &&
-      (hostPorts.canOpenGraphicalCodeBlockEditor?.(view.state, this.recordId) ?? true);
-    graphicalEditButton.hidden = !canEditFence;
 
     const sourceEditButton = doc.createElement("button");
     sourceEditButton.type = "button";
     sourceEditButton.className = "cm-md-mermaid-toolbar__source-edit";
-    const canRevealSource = !view.state.readOnly && Boolean(hostPorts.revealCodeBlockSource);
-    sourceEditButton.hidden = !canRevealSource || canEditFence;
     sourceEditButton.tabIndex = -1;
 
     toolbar.append(viewerButton, graphicalEditButton, sourceEditButton);
@@ -205,26 +204,100 @@ export class MermaidBlockWidget extends WidgetType {
     // 渲染加载中骨架屏占位
     container.innerHTML =
       '<div class="cm-md-mermaid-loading"><div class="cm-md-mermaid-loading__spinner"></div><span></span></div>';
-    const updateLabels = (): void => {
+    const canOpenGraphical = (ports: SyntaxPluginHostPorts): boolean =>
+      !view.state.readOnly &&
+      Boolean(ports.openGraphicalCodeBlockEditor) &&
+      (ports.canOpenGraphicalCodeBlockEditor?.(view.state, this.recordId) ?? true);
+    let inspecting = false;
+    let graphicalSupported: boolean | undefined;
+    let inspectionReason: (() => string) | undefined;
+    let renderErrorMessage: (() => string) | undefined;
+    let disposed = false;
+    // This closure belongs to the DOM, so reprojecting the widget keeps its viewer owner.
+    let activeViewer: MermaidViewerOwner | undefined;
+    let openingViewer = false;
+
+    const forgetViewer = (owner: MermaidViewerOwner): MediaViewerHandle | undefined => {
+      const handle = owner.handle;
+      owner.handle = undefined;
+      owner.closed = true;
+      if (activeViewer === owner) activeViewer = undefined;
+      return handle;
+    };
+
+    const refresh = (): void => {
+      const ports = readHostPorts();
+      const canRevealSource = !view.state.readOnly && Boolean(ports.revealCodeBlockSource);
+      const canEditFence = canOpenGraphical(ports);
+      const unsupported = graphicalSupported === false;
+      const focused = doc.activeElement;
+
+      viewerButton.hidden = !ports.openMediaViewer;
+      viewerButton.disabled = viewerButton.hidden || !renderedSvgByDom.get(container)?.trim();
+      graphicalEditButton.hidden = !canEditFence || (unsupported && canRevealSource);
+      graphicalEditButton.disabled = !canEditFence || graphicalSupported !== true;
+      sourceEditButton.hidden = !canRevealSource || (canEditFence && !unsupported);
+      sourceEditButton.disabled = sourceEditButton.hidden;
+
       container.setAttribute("aria-label", text("diagramLabel", "Mermaid 图表"));
       viewerButton.setAttribute("aria-label", text("viewAria", "放大查看图表"));
       viewerButton.title = viewerButton.textContent = text("view", "查看");
       graphicalEditButton.setAttribute("aria-label", text("editAria", "图形编辑图表"));
       graphicalEditButton.title = graphicalEditButton.textContent = text("edit", "编辑");
       sourceEditButton.textContent = text("editSource", "编辑源码");
+      sourceEditButton.title = canEditFence ? (inspectionReason?.() ?? "") : "";
       const loading = container.querySelector(".cm-md-mermaid-loading span");
       if (loading) loading.textContent = text("loading", "正在渲染图表...");
       const errorTitle = container.querySelector(".cm-md-mermaid-error__title");
       if (errorTitle) errorTitle.textContent = text("parseError", "Mermaid 图表解析错误");
+      const errorMessage = container.querySelector(".cm-md-mermaid-error__message");
+      if (errorMessage) errorMessage.textContent = renderErrorMessage?.() ?? "";
       const errorHint = container.querySelector(".cm-md-mermaid-error__hint");
-      if (errorHint) errorHint.textContent = text("editErrorSource", "点击卡片进入源码编辑");
-    };
-    updateLabels();
+      if (errorHint) {
+        errorHint.textContent = canRevealSource
+          ? text("editErrorSource", "点击卡片进入源码编辑")
+          : "";
+      }
 
-    const renderError = (errorMsg: string): void => {
+      if (
+        [viewerButton, graphicalEditButton, sourceEditButton].some(
+          (button) => button === focused && (button.hidden || button.disabled),
+        )
+      ) {
+        // Restore editor focus after CodeMirror completes the DOM update, without stealing focus.
+        queueMicrotask(() => {
+          if (!disposed && (doc.activeElement === focused || doc.activeElement === doc.body))
+            view.focus();
+        });
+      }
+
+      if (canEditFence && !inspecting) {
+        inspecting = true;
+        // Inspection is source-specific. Store its message lookup so later locales need no reparse.
+        void mermaidGraphicalEditor
+          .inspect(this.code, (key, fallback) => {
+            inspectionReason = () => readTranslator()?.(key, fallback) ?? fallback;
+            return fallback;
+          })
+          .then((result) => {
+            if (disposed) return;
+            graphicalSupported = result.supported;
+            refresh();
+          })
+          .catch((error: unknown) => {
+            if (disposed) return;
+            graphicalSupported = false;
+            inspectionReason = () =>
+              error instanceof Error ? error.message : text("unsupported", "此图表不支持图形编辑");
+            refresh();
+          });
+      }
+    };
+
+    const renderError = (message: () => string): void => {
+      renderErrorMessage = message;
       container.innerHTML = "";
       container.classList.add("cm-md-mermaid--has-error");
-      viewerButton.disabled = true;
       renderedSvgByDom.delete(container);
 
       const errorCard = doc.createElement("div");
@@ -235,48 +308,52 @@ export class MermaidBlockWidget extends WidgetType {
 
       const msg = doc.createElement("pre");
       msg.className = "cm-md-mermaid-error__message";
-      msg.textContent = errorMsg;
 
       const hint = doc.createElement("div");
       hint.className = "cm-md-mermaid-error__hint";
 
       errorCard.append(title, msg, hint);
       container.append(errorCard);
-      updateLabels();
+      refresh();
     };
 
     // Each theme render gets a generation token so an older queued light render
     // cannot overwrite the latest dark SVG (or vice versa).
     const renderState: MermaidDomRenderState = {
       generation: 0,
-      updateLabels,
+      refresh,
+      dispose: () => {
+        disposed = true;
+        if (activeViewer) forgetViewer(activeViewer)?.close({ restoreFocus: false });
+      },
       render: (nextIsDark) => {
         const generation = ++renderState.generation;
         void renderMermaidSvg(this.code, nextIsDark)
           .then(({ svg, error }) => {
             if (generation !== renderState.generation) return;
             if (error) {
-              renderError(error);
+              renderError(() => error);
             } else {
+              renderErrorMessage = undefined;
               container.innerHTML = "";
               container.classList.remove("cm-md-mermaid--has-error");
               container.innerHTML = svg;
               renderedSvgByDom.set(container, svg);
-              // Empty fences have no SVG to open in the media viewer.
-              viewerButton.disabled = svg.trim() === "";
+              refresh();
             }
             scheduleHeightMeasure(view, `mermaid-${this.recordId}`);
           })
           .catch((err: unknown) => {
             if (generation !== renderState.generation) return;
             const errorMsg = err instanceof Error ? err.message : String(err);
-            renderError(`${text("loadFailed", "模块加载失败")} ${errorMsg}`);
+            renderError(() => `${text("loadFailed", "模块加载失败")} ${errorMsg}`);
             scheduleHeightMeasure(view, `mermaid-${this.recordId}`);
           });
       },
     };
     renderStateByWrapper.set(wrapper, renderState);
     observeDocumentTheme(doc, wrapper);
+    refresh();
     renderState.render(isDark);
 
     // 点击语义：只读查看（不改选区、不进入源码态）
@@ -310,22 +387,55 @@ export class MermaidBlockWidget extends WidgetType {
      */
     const openViewer = (): void => {
       const svg = renderedSvgByDom.get(container);
-      if (!svg || !openMediaViewer) {
+      const ports = readHostPorts();
+      if (disposed || openingViewer || !svg?.trim() || !ports.openMediaViewer) {
         return;
       }
-      openMediaViewer({
-        document: doc,
-        host: wrapper,
-        content: { kind: "svg", svg, label: text("diagramLabel", "Mermaid 图表") },
-        // Fit the whole diagram, not just its width. A tall flowchart or a wide
-        // sequence diagram is taller/wider than the viewport, and width-fitting
-        // scaled it to ~4x and pushed most nodes off-screen. Users can still
-        // zoom in with the wheel; the initial view must show the entire graph.
-        fit: "contain",
-        zoomPan: {},
-        takeFocus: true,
-        restoreFocus: () => view.focus(),
-      });
+
+      const previous = activeViewer;
+      const previousHandle = previous?.handle;
+      let owner: MermaidViewerOwner = { handle: undefined, closed: false };
+      let opened: MediaViewerHandle;
+      openingViewer = true;
+      try {
+        opened = ports.openMediaViewer({
+          document: doc,
+          host: wrapper,
+          content: { kind: "svg", svg, label: text("diagramLabel", "Mermaid 图表") },
+          // Fit the whole diagram so tall flowcharts and wide sequences stay in view.
+          fit: "contain",
+          zoomPan: {},
+          takeFocus: true,
+          restoreFocus: () => {
+            if (owner.closed) return;
+            const restoreFocus = activeViewer === owner && !disposed && !openingViewer;
+            forgetViewer(owner);
+            if (restoreFocus) view.focus();
+          },
+        });
+      } finally {
+        openingViewer = false;
+      }
+
+      if (previous && opened === previousHandle) {
+        // A host may notify through either open call when it reuses a live handle.
+        const closedDuringOpen = owner.closed || previous.closed;
+        owner = previous;
+        if (closedDuringOpen) {
+          forgetViewer(owner);
+          if (!disposed) view.focus();
+        }
+        return;
+      }
+      if (!owner.closed) owner.handle = opened;
+      if (disposed) {
+        // A host can synchronously unmount the widget while opening its viewer.
+        forgetViewer(owner)?.close({ restoreFocus: false });
+        return;
+      }
+      activeViewer = owner.closed ? undefined : owner;
+      // Let the opener transfer focus within the modal stack before retiring the old handle.
+      if (previous) forgetViewer(previous)?.close({ restoreFocus: false });
     };
 
     container.addEventListener("click", (event) => {
@@ -340,9 +450,7 @@ export class MermaidBlockWidget extends WidgetType {
         // 加载中（骨架屏）必须不产生任何副作用——否则在 mermaid 动态 import 窗口里
         // 单击会把用户推进源码态，正是本特性要消除的“点击即掉进源码”。
         if (!view.state.readOnly && container.classList.contains("cm-md-mermaid--has-error")) {
-          if (hostPorts.revealCodeBlockSource)
-            hostPorts.revealCodeBlockSource({ recordId: this.recordId });
-          else enterSourceEdit(view, this.anchorPos);
+          revealSource();
         }
         return;
       }
@@ -356,41 +464,27 @@ export class MermaidBlockWidget extends WidgetType {
       openViewer();
     });
 
-    if (canEditFence) {
-      void mermaidGraphicalEditor
-        .inspect(this.code, hostPorts.translateEditorMessage)
-        .then((result) => {
-          // CodeMirror may create widget DOM before inserting it into the live view.
-          // The detached button still belongs to this widget; updating it here avoids
-          // losing the one-shot capability result during that mount window.
-          graphicalEditButton.disabled = !result.supported;
-          graphicalEditButton.hidden = !result.supported && canRevealSource;
-          sourceEditButton.hidden = result.supported || !canRevealSource;
-          if (result.reason) sourceEditButton.title = result.reason;
-        })
-        .catch((error: unknown) => {
-          graphicalEditButton.disabled = true;
-          graphicalEditButton.hidden = canRevealSource;
-          sourceEditButton.hidden = !canRevealSource;
-          sourceEditButton.title =
-            error instanceof Error ? error.message : text("unsupported", "此图表不支持图形编辑");
-        });
-      graphicalEditButton.addEventListener("mousedown", (event) => event.stopPropagation());
-      graphicalEditButton.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (graphicalEditButton.disabled) return;
-        hostPorts.openGraphicalCodeBlockEditor?.({
-          providerId: mermaidGraphicalEditor.id,
-          target: { kind: "record", recordId: this.recordId },
-        });
+    graphicalEditButton.addEventListener("mousedown", (event) => event.stopPropagation());
+    graphicalEditButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const ports = readHostPorts();
+      if (disposed || graphicalEditButton.disabled || !canOpenGraphical(ports)) return;
+      ports.openGraphicalCodeBlockEditor?.({
+        providerId: mermaidGraphicalEditor.id,
+        target: { kind: "record", recordId: this.recordId },
       });
-    }
+    });
+    const revealSource = () => {
+      if (!disposed && !view.state.readOnly) {
+        readHostPorts().revealCodeBlockSource?.({ recordId: this.recordId });
+      }
+    };
     sourceEditButton.addEventListener("mousedown", (event) => event.stopPropagation());
     sourceEditButton.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      hostPorts.revealCodeBlockSource?.({ recordId: this.recordId });
+      if (!sourceEditButton.disabled) revealSource();
     });
 
     return wrapper;
@@ -401,15 +495,18 @@ export class MermaidBlockWidget extends WidgetType {
       return;
     }
     stopObservingDocumentTheme(dom.ownerDocument, dom);
+    const renderState = renderStateByWrapper.get(dom);
     renderStateByWrapper.delete(dom);
-    // 浮层句柄按 host DOM 键控：CM6 复用 DOM 时会丢弃旧实例且不调其 destroy ⇒ 必须按 DOM 关闭
+    if (renderState) {
+      renderState.generation++;
+      renderState.dispose();
+    }
     const view =
       EditorView.findFromDOM(dom) ??
       (typeof dom.closest === "function" && dom.closest(".cm-editor")
         ? EditorView.findFromDOM(dom.closest(".cm-editor") as HTMLElement)
         : null);
     if (view) {
-      view.state.facet(syntaxPluginHostPortsFacet).closeMediaViewerFor?.(dom);
       scheduleHeightMeasure(view, `mermaid-destroy-${this.recordId}`);
     }
   }

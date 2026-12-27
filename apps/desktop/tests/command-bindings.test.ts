@@ -20,6 +20,26 @@ function createKeyEvent(overrides: Partial<KeyboardEvent>): KeyboardEvent {
 }
 
 describe("createRuntimeKeyboardShortcuts", () => {
+  it("never dispatches the graphical shortcut from window capture, including after rebinding", () => {
+    const settings = createDefaultSettings();
+    const id = "editor.editGraphicalCodeBlock";
+    settings.shortcuts = [
+      ...settings.shortcuts.filter((item) => item.id !== id),
+      {
+        id,
+        commandId: id,
+        label: id,
+        defaultKey: "Mod-Shift-Enter",
+        key: "Mod-Shift-Y",
+      },
+    ];
+    const shortcuts = createRuntimeKeyboardShortcuts(vi.fn(), settings);
+    expect(shortcuts.filter((item) => item.commandId === id)).toHaveLength(0);
+    for (const search of ["editor.find", "editor.replace"]) {
+      expect(shortcuts.filter((item) => item.commandId === search)).toHaveLength(1);
+    }
+  });
+
   it("默认能够匹配 format.strikethrough 快捷键 (Mod-Shift-S)", async () => {
     const dispatched: string[] = [];
     const defaultSettings = createDefaultSettings();
@@ -384,8 +404,8 @@ describe("createRuntimeKeyboardShortcuts", () => {
       press("q");
       press("q");
       press("q");
-      // 三次按键只建一次表：createRuntimeKeyboardShortcuts 每次建表调用两次 list()。
-      expect(listSpy).toHaveBeenCalledTimes(2);
+      // 三次按键共用同一张快照，注册表版本变化后才重读。
+      expect(listSpy).toHaveBeenCalledTimes(1);
       expect(dispatched).toEqual([]);
 
       const registration = runtime.keymaps.register({
@@ -395,7 +415,7 @@ describe("createRuntimeKeyboardShortcuts", () => {
       });
       press("q");
       expect(dispatched).toEqual(["author.test.command"]);
-      expect(listSpy).toHaveBeenCalledTimes(4);
+      expect(listSpy).toHaveBeenCalledTimes(2);
 
       registration.dispose();
       press("q");

@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { redo } from "@codemirror/commands";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { redo, redoDepth, undoDepth } from "@codemirror/commands";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { createDocumentState } from "@md-editor/core";
+import { createDocumentState, type EditorMode } from "@md-editor/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createCodeMirrorEditorBridge,
   type CodeMirrorEditorExternalEditSettlement,
 } from "../../src/bridge.ts";
+import { acceptSuggestion } from "../../src/wysiwyg/view/suggestion.ts";
 
 const cleanup: Array<() => void> = [];
 
@@ -18,8 +19,9 @@ afterEach(() => {
 function setup(
   markdown = "中文ABC",
   onSettled?: (result: CodeMirrorEditorExternalEditSettlement) => void,
+  mode?: EditorMode,
 ) {
-  const state = createDocumentState({ markdown });
+  const state = createDocumentState({ markdown, mode });
   const parent = document.body.appendChild(document.createElement("div"));
   const accepted = vi.fn();
   const onSyncError = vi.fn();
@@ -79,7 +81,249 @@ function selectionWrite(ports: ReturnType<typeof setup>["ports"], replacement: s
   return { ...target, originalText: target.text, replacement };
 }
 
+describe.each(["source", "wysiwyg"] as const)("selection replacement in %s", (mode) => {
+  it("rejects writes after the target becomes read-only without changing selection or history", () => {
+    const { ports, state, view } = setup("sample", undefined, mode);
+    view.dispatch({ changes: { from: 6, insert: "!" } });
+    expect(ports.undo()).toBe(true);
+    ports.setSelection(2, 4);
+    const request = { ...selectionWrite(ports, "BLOCK"), highlightInserted: true };
+    expect(request.originalText).toBe("mp");
+    ports.setSelection(5, 1);
+    const lock = new Compartment();
+    view.dispatch({ effects: StateEffect.appendConfig.of(lock.of(EditorState.readOnly.of(true))) });
+    const before = state.getSnapshot();
+    const viewBefore = view.state;
+    const selection = ports.getSelectionSnapshot();
+    expect(redoDepth(viewBefore)).toBe(1);
+
+    for (const replacement of ["BLOCK", ""]) {
+      expect(ports.applySelectionReplacement({ ...request, replacement })).toEqual({
+        status: "rejected",
+      });
+    }
+    expect(state.getSnapshot()).toBe(before);
+    expect(view.state).toBe(viewBefore);
+    expect(view.state.doc.toString()).toBe("sample");
+    expect(ports.getSelectionSnapshot()).toEqual(selection);
+    expect(undoDepth(view.state)).toBe(0);
+    expect(redoDepth(view.state)).toBe(1);
+    expect(view.contentDOM.querySelector("[data-insertion-highlight]")).toBeNull();
+
+    // The same snapshot is still valid after unlocking, even with DOM input disabled.
+    view.dispatch({ effects: lock.reconfigure(EditorView.editable.of(false)) });
+    expect(view.state.facet(EditorView.editable)).toBe(false);
+    expect(ports.applySelectionReplacement(request).status).toBe("applied");
+    expect(state.getSnapshot().markdown).toBe("saBLOCKle");
+    expect(view.contentDOM.querySelector("[data-insertion-highlight]")?.textContent).toBe("BLOCK");
+    expect(ports.undo()).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("sample");
+    expect(ports.undo()).toBe(false);
+  });
+
+  it("keeps an earlier highlight when a new write is rejected", () => {
+    const { ports, view } = setup("Sample", undefined, mode);
+    ports.setSelection(0, 1);
+    expect(
+      ports.applySelectionReplacement({
+        ...selectionWrite(ports, "s"),
+        highlightInserted: true,
+      }).status,
+    ).toBe("applied");
+    ports.setSelection(2, 4);
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+    const mark = view.contentDOM.querySelector("[data-insertion-highlight]");
+    expect(mark?.textContent).toBe("s");
+    expect(
+      ports.applySelectionReplacement({
+        ...selectionWrite(ports, "new"),
+        highlightInserted: true,
+      }),
+    ).toEqual({ status: "rejected" });
+    expect(view.contentDOM.querySelector("[data-insertion-highlight]")).toBe(mark);
+    expect(undoDepth(view.state)).toBe(1);
+  });
+
+  it("preserves validation precedence and never queues a replacement during composition", async () => {
+    const { ports, view, state, composition, settlements } = setup("sample", undefined, mode);
+    ports.setSelection(2, 4);
+    const request = selectionWrite(ports, "next");
+    const lock = new Compartment();
+    view.dispatch({ effects: StateEffect.appendConfig.of(lock.of(EditorState.readOnly.of(true))) });
+    const before = state.getSnapshot();
+    expect(ports.applySelectionReplacement({ ...request, replacement: "mp" })).toEqual({
+      status: "noop",
+    });
+    composition("start");
+    expect(ports.applySelectionReplacement({ ...request, originalText: "xx" })).toEqual({
+      status: "stale",
+      reason: "original-text",
+    });
+    expect(ports.applySelectionReplacement(request)).toEqual({ status: "composing" });
+    view.dispatch({ effects: lock.reconfigure([]) });
+    composition("end");
+    // Let the DOM flush and the renderer’s composition-end microtask finish.
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    expect(ports.isComposing()).toBe(false);
+    expect(state.getSnapshot()).toBe(before);
+    expect(view.state.doc.toString()).toBe("sample");
+    expect(undoDepth(view.state)).toBe(0);
+    expect(settlements).toEqual([]);
+  });
+});
+
+function lockEditor({ state, view, ports, accepted }: ReturnType<typeof setup>) {
+  const lock = new Compartment();
+  view.dispatch({ effects: StateEffect.appendConfig.of(lock.of(EditorState.readOnly.of(true))) });
+  const reserve = vi.spyOn(state, "reserveExternalEdit");
+  const snapshot = state.getSnapshot();
+  const before = view.state;
+  const queue = ports.getSuggestion();
+  return {
+    expectUnchanged() {
+      expect(reserve).not.toHaveBeenCalled();
+      expect(accepted).not.toHaveBeenCalled();
+      expect(ports.getSuggestion()).toEqual(queue);
+      expect(state.getSnapshot()).toBe(snapshot);
+      expect(view.state).toBe(before);
+      expect(undoDepth(view.state)).toBe(0);
+      expect(redoDepth(view.state)).toBe(1);
+    },
+    unlock() {
+      view.dispatch({ effects: lock.reconfigure(EditorView.editable.of(false)) });
+    },
+  };
+}
+
+describe.each(["source", "wysiwyg"] as const)("read-only confirmed edits in %s", (mode) => {
+  function prepare() {
+    const editor = setup("中文ABC", undefined, mode);
+    editor.view.dispatch({ changes: { from: 5, insert: "!" } });
+    expect(editor.ports.undo()).toBe(true);
+    editor.ports.setSelection(0, 5);
+    return editor;
+  }
+
+  it("guards formatting and history at the same reservation boundary", () => {
+    const editor = prepare();
+    const { ports } = editor;
+    const lock = lockEditor(editor);
+    expect(ports.executeFormatting("format.bold")).toBe(false);
+    expect(ports.redo()).toBe(false);
+    lock.expectUnchanged();
+    lock.unlock();
+    expect(ports.executeFormatting("format.bold")).toBe(true);
+    expect(ports.undo()).toBe(true);
+    expect(ports.undo()).toBe(false);
+  });
+
+  it("retains target and argument validation before the read-only check", () => {
+    const editor = prepare();
+    const { ports } = editor;
+    const foreign = prepare().ports;
+    const plan = foreign.planCjkTypography();
+    if (plan.status !== "planned") throw new Error("Expected a plan");
+    const target = ports.getSelectionSnapshot();
+    const lock = lockEditor(editor);
+    expect(ports.applyCjkTypographyPlan(plan.plan)).toEqual({
+      status: "stale",
+      reason: "document",
+    });
+    expect(ports.insertBlock(" ", foreign.getSelectionSnapshot()).status).toBe("stale");
+    expect(ports.insertBlock(" ", target).status).toBe("invalid-block");
+    expect(ports.insertBlock("block", target).status).toBe("rejected");
+    expect(ports.applySelectionReplacement(selectionWrite(foreign, "new")).status).toBe("stale");
+    expect(ports.applySelectionReplacement(selectionWrite(ports, "new")).status).toBe("rejected");
+    lock.expectUnchanged();
+  });
+
+  it("allows planning but rejects confirmation before reserving an edit", () => {
+    const editor = prepare();
+    const { ports, state } = editor;
+    const result = ports.planCjkTypography();
+    if (result.status !== "planned") throw new Error("Expected a plan");
+    const lock = lockEditor(editor);
+    expect(ports.planCjkTypography().status).toBe("planned");
+    expect(ports.applyCjkTypographyPlan(result.plan)).toEqual({ status: "rejected" });
+    lock.expectUnchanged();
+    lock.unlock();
+    expect(ports.applyCjkTypographyPlan(result.plan).status).toBe("applied");
+    expect(state.getSnapshot().markdown).toBe("中文 ABC");
+    expect(ports.undo()).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("中文ABC");
+    expect(ports.undo()).toBe(false);
+  });
+
+  it.each(["port", "Tab", "Mod-Enter", "click"])(
+    "keeps the suggestion queue intact on %s",
+    (action) => {
+      const editor = prepare();
+      const { ports, view, state, accepted } = editor;
+      ports.showSuggestion({
+        items: [
+          { id: "first", from: 0, to: 2, text: "new" },
+          { id: "second", from: 2, to: 5, text: "next" },
+        ],
+      });
+      const lock = lockEditor(editor);
+      let result: boolean;
+      if (action === "port") {
+        result = ports.acceptSuggestion();
+      } else if (action !== "click") {
+        const key = action === "Tab" ? { key: "Tab" } : { key: "Enter", ctrlKey: true };
+        result = view.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }),
+        );
+      } else {
+        const badge = view.dom.querySelector(".cm-md-ai-viewport-cue-btn")!;
+        result = badge.dispatchEvent(
+          new MouseEvent("mousedown", { bubbles: true, cancelable: true }),
+        );
+      }
+      // The port refuses acceptance and key/pointer handlers prevent default edits.
+      expect(result).toBe(false);
+      lock.expectUnchanged();
+      lock.unlock();
+      expect(ports.acceptSuggestion()).toBe(true);
+      expect(accepted).toHaveBeenCalledTimes(1);
+      expect(accepted).toHaveBeenCalledWith(expect.objectContaining({ id: "first" }));
+      expect(state.getSnapshot().markdown).toBe("newABC");
+      expect(ports.undo()).toBe(true);
+      expect(state.getSnapshot().markdown).toBe("中文ABC");
+      expect(ports.undo()).toBe(false);
+    },
+  );
+
+  it("does not skip a matching suggestion or mark an offscreen suggestion as revealed", () => {
+    const editor = prepare();
+    const { ports, view } = editor;
+    ports.showSuggestion({ items: [{ id: "same", from: 0, to: 2, text: "中文" }] });
+    const lock = lockEditor(editor);
+    expect(ports.acceptSuggestion()).toBe(false);
+    lock.expectUnchanged();
+    vi.spyOn(view, "visibleRanges", "get").mockReturnValue([{ from: 4, to: 5 }]);
+    expect(acceptSuggestion(view)).toBe(false);
+    lock.expectUnchanged();
+  });
+});
+
 describe("confirmed document edits", () => {
+  it("does not fall through to adding a table row on read-only suggestion Tab", () => {
+    const { ports, view, accepted } = setup("text\n\n| A |\n| --- |\n| B |", undefined, "wysiwyg");
+    ports.setSelection(6, 6);
+    ports.showSuggestion({ items: [{ id: "first", from: 0, to: 4, text: "new" }] });
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+    const cell = view.dom.querySelector<HTMLElement>("tbody .cm-md-table-widget__cell-editor")!;
+    cell.focus();
+    expect(ports.getSuggestion()).not.toBeNull();
+    const before = view.state;
+    const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    cell.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(view.state).toBe(before);
+  });
+
   it("rejects reserved selection, typography and suggestion writes before changing view or history", () => {
     const editor = setup();
     const { ports, view, state, accepted, onSyncError } = editor;

@@ -16,6 +16,7 @@ import {
   type CodeMirrorEditorPorts,
   type CodeMirrorEditorSyncError,
   setPortsMdxMode,
+  setPortsSyntaxPluginHostPorts,
 } from "../bridge.ts";
 import type {
   SuggestionAcceptedEvent,
@@ -30,6 +31,7 @@ import type {
   SyntaxPluginHostPorts,
 } from "@md-editor/plugin-sdk/syntax";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
+import { forwardEditorMessageTranslator } from "../plugins/editor-messages.ts";
 import "./CodeMirrorEditor.css";
 
 export interface CodeMirrorEditorProps {
@@ -126,6 +128,7 @@ export function CodeMirrorEditor({
 }: CodeMirrorEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const bridgeRef = useRef<CodeMirrorEditorBridge | null>(null);
+  const mountedSyntaxPluginHostPorts = useRef<SyntaxPluginHostPorts | undefined>(undefined);
   const callbacksRef = useRef({
     markdownlint,
     focusDimOpacity,
@@ -181,11 +184,12 @@ export function CodeMirrorEditor({
       throw new Error("CodeMirrorEditor requires a mounted host element.");
     }
 
+    const hostPorts = callbacksRef.current.syntaxPluginHostPorts;
     const bridge = createCodeMirrorEditorBridge({
       parent,
       injectStyles,
       styleNonce,
-      syntaxPluginHostPorts: callbacksRef.current.syntaxPluginHostPorts,
+      syntaxPluginHostPorts: hostPorts,
       focusDimOpacity: callbacksRef.current.focusDimOpacity,
       markdownlint: callbacksRef.current.markdownlint,
       document,
@@ -221,9 +225,12 @@ export function CodeMirrorEditor({
       suggestionLabels: callbacksRef.current.suggestionLabels,
       enableMarkdownLint: callbacksRef.current.enableMarkdownLint,
       language: callbacksRef.current.language,
-      translateEditorMessage: (key, fallback) =>
-        callbacksRef.current.translateEditorMessage?.(key, fallback) ?? fallback,
+      // A new top-level callback alone still takes effect at the next editor transaction.
+      translateEditorMessage: forwardEditorMessageTranslator(
+        () => callbacksRef.current.translateEditorMessage,
+      ),
     });
+    mountedSyntaxPluginHostPorts.current = hostPorts;
     bridgeRef.current = bridge;
     callbacksRef.current.onRendererPortsChange?.(bridge.ports);
 
@@ -262,6 +269,13 @@ export function CodeMirrorEditor({
     // 用对象身份会退化成"每次渲染都重配一次"。三个函数已完整覆盖引擎的可观察行为。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [markdownlint?.lint, markdownlint?.readConfig, markdownlint?.applyFixes, enableMarkdownLint]);
+
+  useLayoutEffect(() => {
+    const bridge = bridgeRef.current;
+    if (!bridge || mountedSyntaxPluginHostPorts.current === syntaxPluginHostPorts) return;
+    setPortsSyntaxPluginHostPorts(bridge.ports, syntaxPluginHostPorts);
+    mountedSyntaxPluginHostPorts.current = syntaxPluginHostPorts;
+  }, [syntaxPluginHostPorts]);
 
   useLayoutEffect(() => {
     bridgeRef.current?.ports.setLanguage(language);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import * as codemirrorState from "@codemirror/state";
 import * as codemirrorView from "@codemirror/view";
 import * as lezerMarkdown from "@lezer/markdown";
@@ -11,8 +11,9 @@ import {
   mathPlugin,
   mermaidPlugin,
 } from "@md-editor/syntax-plugins";
-import { validateKeymapKey } from "@md-editor/core";
-import { createPluginHost, createPluginCommandBindings } from "@md-editor/plugin-host";
+import { createDesktopPluginBindings } from "./shortcut-bindings";
+import type { ShortcutSetting } from "../settings/shortcuts/types";
+import { createPluginHost } from "@md-editor/plugin-host";
 import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import { promotePendingPlugins } from "./promote-pending";
@@ -32,30 +33,31 @@ let promotedPendingVersions = false;
 /** The editor window alone owns the host; settings windows only change persisted state. */
 export function useExternalPlugins(
   ports: CodeMirrorEditorPorts | null,
+  shortcuts: readonly ShortcutSetting[],
 ): readonly MarkdownSyntaxPlugin[] {
   const [syntax, setSyntax] = useState<readonly MarkdownSyntaxPlugin[]>([]);
+  const shortcutsRef = useRef(shortcuts);
+  const refreshBindings = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    shortcutsRef.current = shortcuts;
+    refreshBindings.current?.();
+  }, [shortcuts]);
   const portsRef = useRef(ports);
   portsRef.current = ports;
   useEffect(() => {
     const builtins = [highlightPlugin, containerDirectivePlugin, mathPlugin, mermaidPlugin];
     const validationErrors = new Map<string, string>();
-    const activationTokens = new Map<string, object>();
+    const activations = new Map<string, Promise<void>>();
     let records: StoredPlugin[] = [];
     let closed = false;
     const safeStart = isTauri()
       ? invoke<boolean>("external_plugins_safe_start")
       : Promise.resolve(false);
     let chain = Promise.resolve();
-    const commandBindings = createPluginCommandBindings({
-      commands: {
-        register: (command) =>
-          runtime.commands.register({ ...command, placement: ["command-palette"] }),
-      },
-      keymaps: runtime.keymaps,
-      getBindings: (id) => records.find((plugin) => plugin.id === id)?.keymapOverrides ?? {},
-      validateKey: validateKeymapKey,
-      onChange: () => publishStatus(),
-    });
+    const commandBindings = createDesktopPluginBindings(
+      (id) => records.find((plugin) => plugin.id === id)?.keymapOverrides ?? {},
+      () => publishStatus(),
+    );
     const syntaxRegistrar = createSyntaxRegistrar(builtins, (plugins) => {
       setSyntax(plugins);
     });
@@ -132,6 +134,7 @@ export function useExternalPlugins(
       },
     });
     const publishStatus = (requestId?: string) => {
+      const bindings = commandBindings.reconcile(shortcutsRef.current);
       if (isTauri())
         void emit<PluginStatusEvent>("inkpoint:plugin-status", {
           ...(requestId ? { requestId } : {}),
@@ -143,15 +146,25 @@ export function useExternalPlugins(
               error,
             })),
           ],
-          keymaps: commandBindings.getStatuses(),
-          occupiedKeys: runtime.keymaps.list().filter((keymap) => !keymap.when),
+          ...bindings,
         });
     };
+    refreshBindings.current = publishStatus;
     const statusSubscription = host.subscribe(publishStatus);
     let stopStatusRequest: (() => void) | undefined;
     if (isTauri())
-      void listen<{ requestId?: string }>("inkpoint:plugin-status-request", (event) => {
-        publishStatus(event.payload?.requestId);
+      void listen<{ requestId?: string }>("inkpoint:plugin-status-request", async (event) => {
+        // The settings window can save immediately after a plugin override.
+        // Do not report a free key between the old and new command registrations.
+        if (event.payload?.requestId) {
+          let pending: Promise<void>;
+          do {
+            pending = chain;
+            await pending;
+            await Promise.all(activations.values());
+          } while (pending !== chain);
+        }
+        if (!closed) publishStatus(event.payload?.requestId);
       }).then((fn) => {
         if (closed) fn();
         else stopStatusRequest = fn;
@@ -171,7 +184,7 @@ export function useExternalPlugins(
           records = next;
           for (const old of previous)
             if (!next.some((p) => p.id === old.id && p.enabled)) {
-              activationTokens.delete(old.id);
+              activations.delete(old.id);
               validationErrors.delete(old.id);
               host.disable(old.id);
               publishStatus();
@@ -186,19 +199,17 @@ export function useExternalPlugins(
             ) {
               host.disable(plugin.id);
               validationErrors.delete(plugin.id);
-              const token = {};
-              activationTokens.set(plugin.id, token);
-              void verifyStoredPlugin(plugin.id, plugin.current)
+              const activation: Promise<void> = verifyStoredPlugin(plugin.id, plugin.current)
                 .then(async (pkg) => {
-                  if (closed || activationTokens.get(plugin.id) !== token) return;
+                  if (closed || activations.get(plugin.id) !== activation) return;
                   await host.enable(pkg);
                   const latest = records.find((item) => item.id === plugin.id && item.enabled);
-                  if (!closed && latest && activationTokens.get(plugin.id) === token) {
+                  if (!closed && latest && activations.get(plugin.id) === activation) {
                     await host.synchronizeSettings(plugin.id, latest.settings);
                   }
                 })
                 .catch((error: unknown) => {
-                  if (!closed && activationTokens.get(plugin.id) === token) {
+                  if (!closed && activations.get(plugin.id) === activation) {
                     validationErrors.set(
                       plugin.id,
                       error instanceof Error ? error.message : String(error),
@@ -206,6 +217,7 @@ export function useExternalPlugins(
                     publishStatus();
                   }
                 });
+              activations.set(plugin.id, activation);
             } else if (
               plugin.enabled &&
               old &&
@@ -229,6 +241,7 @@ export function useExternalPlugins(
     });
     return () => {
       closed = true;
+      refreshBindings.current = null;
       unlisten?.();
       stopStatusRequest?.();
       statusSubscription.dispose();

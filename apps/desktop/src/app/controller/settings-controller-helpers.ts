@@ -1,9 +1,20 @@
 /**
  * @file settings-controller-helpers.ts
- * @description 设置控制器内部的快捷键校验与取消错误识别纯函数。
+ * @description 设置控制器内部的快捷键校验与取消错误识别。
  */
 
-import { keyboardShortcutLabel, normalizeShortcutKey } from "../settings/app-settings";
+import { requestPluginStatus } from "../plugins/storage";
+import { runtime } from "../runtime/editor-runtime";
+import {
+  findShortcutConflict,
+  resolveDesktopShortcuts,
+  type ShortcutOwner,
+} from "../settings/shortcuts/effective";
+import {
+  keyboardShortcutLabel,
+  normalizeShortcutKey,
+  shortcutIdentity,
+} from "../settings/app-settings";
 import type { ShortcutSetting } from "../settings/app-settings";
 
 export type ShortcutValidationResult =
@@ -11,6 +22,7 @@ export type ShortcutValidationResult =
   | { readonly ok: false; readonly message: string };
 
 export function validateShortcutDrafts(input: {
+  readonly otherKeys?: readonly ShortcutOwner[];
   readonly saved: readonly ShortcutSetting[];
   readonly drafts: Readonly<Record<string, string>>;
   readonly translate: (key: string, options?: { defaultValue?: string }) => string;
@@ -40,19 +52,53 @@ export function validateShortcutDrafts(input: {
     }
     normalizedShortcuts.push({ ...shortcut, key });
   }
-  const duplicate = findDuplicateShortcut(
-    normalizedShortcuts.map((s) => s.key).filter((key) => key !== ""),
-  );
-  if (duplicate) {
+  // Check the final draft (so swaps and unbinds work) against the host's live
+  // plugin snapshot. Existing collisions remain editable without blocking other saves.
+  const { candidates } = resolveDesktopShortcuts(normalizedShortcuts, runtime.keymaps.list());
+  const occupied = [...candidates, ...(input.otherKeys ?? [])];
+  for (const [index, shortcut] of normalizedShortcuts.entries()) {
+    if (shortcutIdentity(shortcut.key) === shortcutIdentity(saved[index]!.key)) continue;
+    const conflict = findShortcutConflict(occupied, shortcut);
+    if (!conflict) continue;
+    const key = keyboardShortcutLabel(shortcut.key);
+    const name = translate(`commands.titles.${shortcut.id}`, { defaultValue: shortcut.label });
+    const owner = translate(`commands.titles.${conflict.id}`, { defaultValue: conflict.id });
     return {
       ok: false,
       message: translateWithOptions("settings.shortcuts.duplicateShortcut", {
-        key: keyboardShortcutLabel(duplicate),
-        defaultValue: `快捷键 ${keyboardShortcutLabel(duplicate)} 被重复使用。`,
+        key,
+        name,
+        owner,
+        defaultValue: `${name} · ${key} · ${owner}`,
       }),
     };
   }
   return { ok: true, shortcuts: normalizedShortcuts };
+}
+
+// Only the main window owns plugin registrations. A settings-only save must
+// not depend on IPC when no new key is being claimed.
+export async function validateSettingsShortcuts(
+  input: Parameters<typeof validateShortcutDrafts>[0],
+  remote: boolean,
+): Promise<ShortcutValidationResult> {
+  if (
+    !remote ||
+    !input.saved.some(({ id, key }) => {
+      const draft = input.drafts[id];
+      return draft?.trim() && shortcutIdentity(draft) !== shortcutIdentity(key);
+    })
+  )
+    return validateShortcutDrafts(input);
+
+  const status = await requestPluginStatus().catch(() => null);
+  if (!status)
+    return { ok: false, message: input.translate("pluginPreview.shortcutStatusUnavailable") };
+  // Editable rows are replaced by drafts. The other window's old values must
+  // not prevent releasing or swapping keys in a single save.
+  const editable = new Set(input.saved.map(({ id }) => id));
+  const otherKeys = status.occupiedKeys.filter(({ id }) => !editable.has(id));
+  return validateShortcutDrafts({ ...input, otherKeys });
 }
 
 export function createShortcutDrafts(
@@ -64,14 +110,4 @@ export function createShortcutDrafts(
 export function isLocalModelDownloadCancel(error: unknown): boolean {
   const message = "本地模型下载已取消。";
   return error instanceof Error ? error.message.includes(message) : String(error).includes(message);
-}
-
-function findDuplicateShortcut(shortcuts: readonly string[]): string | null {
-  const seen = new Set<string>();
-  for (const key of shortcuts) {
-    if (!key) continue;
-    if (seen.has(key)) return key;
-    seen.add(key);
-  }
-  return null;
 }

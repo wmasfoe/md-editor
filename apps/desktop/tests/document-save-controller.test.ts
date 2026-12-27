@@ -4,18 +4,30 @@ import {
   isDiscardProtectionRequired,
   type DocumentSaveCheckpoint,
   type DocumentSaveExecution,
-  type SaveOutcome,
 } from "@md-editor/core";
-import { FileSaveInvariantError, type FileSaveJob } from "@md-editor/file-system";
+import {
+  FileSaveInvariantError,
+  type FileSaveJob,
+  type FileSaveOutcome,
+} from "@md-editor/file-system";
 import { describe, expect, it, vi } from "vitest";
 import {
   createDesktopSavePort,
+  desktopSaveDestination,
   getSaveFeedback,
   resolveSettledBaseline,
   type CommittedSaveRecord,
 } from "../src/app/controller/document-save";
 
+const current = { kind: "current-path", path: "/doc.md" } as const;
+
 describe("desktop document save orchestration", () => {
+  it("prompts for an untitled document without consulting the disk baseline", () => {
+    const versionFor = vi.fn();
+    expect(desktopSaveDestination(null, false, versionFor)).toEqual({ kind: "prompt" });
+    expect(versionFor).not.toHaveBeenCalled();
+  });
+
   it("enqueues synchronously after beginSave and settles the exact checkpoint once", async () => {
     const document = createDocumentState({
       markdown: "next\r\n",
@@ -23,18 +35,18 @@ describe("desktop document save orchestration", () => {
       filePath: "/doc.md",
     });
     const settle = vi.spyOn(document, "settleSave");
-    let resolveOutcome!: (outcome: SaveOutcome) => void;
+    let resolveOutcome!: (outcome: FileSaveOutcome) => void;
     const jobs: FileSaveJob[] = [];
     const fileService = {
       enqueueSaveJob(job: FileSaveJob) {
         jobs.push(job);
-        return new Promise<SaveOutcome>((resolve) => {
+        return new Promise<FileSaveOutcome>((resolve) => {
           resolveOutcome = resolve;
         });
       },
     };
 
-    const pending = executeDocumentSave(document, createDesktopSavePort(fileService), false);
+    const pending = executeDocumentSave(document, createDesktopSavePort(fileService), current);
     expect(jobs).toEqual([
       expect.objectContaining({
         checkpointSequence: 1,
@@ -63,21 +75,24 @@ describe("desktop document save orchestration", () => {
       filePath: "/doc.md",
     });
     const jobs: FileSaveJob[] = [];
-    const resolvers: Array<(outcome: SaveOutcome) => void> = [];
+    const resolvers: Array<(outcome: FileSaveOutcome) => void> = [];
     const fileService = {
       enqueueSaveJob(job: FileSaveJob) {
         jobs.push(job);
-        return new Promise<SaveOutcome>((resolve) => resolvers.push(resolve));
+        return new Promise<FileSaveOutcome>((resolve) => resolvers.push(resolve));
       },
     };
 
-    const lower = executeDocumentSave(document, createDesktopSavePort(fileService), false);
+    const lower = executeDocumentSave(document, createDesktopSavePort(fileService), current);
     document.applyEditorChange("B\n", {
       kind: "renderer",
       clientId: "document-save-controller-test",
       sequence: 1,
     });
-    const higher = executeDocumentSave(document, createDesktopSavePort(fileService), true);
+    const higher = executeDocumentSave(document, createDesktopSavePort(fileService), {
+      kind: "prompt",
+      suggestedPath: "/doc.md",
+    });
     expect(jobs.map((job) => job.checkpointSequence)).toEqual([1, 2]);
     expect(jobs[1]?.destination).toEqual({ kind: "prompt", suggestedPath: "/doc.md" });
 
@@ -113,7 +128,7 @@ describe("desktop document save orchestration", () => {
         errorCode: "transport-lost",
         verificationRequired: true,
       }),
-      false,
+      current,
     );
 
     expect(execution.settlement.status).toBe("verification-required");
@@ -133,7 +148,7 @@ describe("desktop document save orchestration", () => {
         throw new FileSaveInvariantError("RUNTIME_SEQUENCE_EXHAUSTED", "restart required");
       },
     });
-    const execution = await executeDocumentSave(document, port);
+    const execution = await executeDocumentSave(document, port, current);
     expect(execution.outcome).toEqual({
       status: "failed",
       commit: "not-committed",
@@ -151,7 +166,9 @@ describe("desktop document save orchestration", () => {
         throw new Error("unknown-write-state");
       },
     });
-    expect((await executeDocumentSave(document, port)).outcome.status).toBe("indeterminate");
+    expect((await executeDocumentSave(document, port, current)).outcome.status).toBe(
+      "indeterminate",
+    );
   });
 
   it("guards current-path saves with the expected disk version and reports the committed one", async () => {
@@ -170,13 +187,18 @@ describe("desktop document save orchestration", () => {
         },
       },
       {
-        expectedVersionFor: (filePath) => (filePath === "/doc.md" ? "sha256:baseline" : undefined),
         onCommitted: (record) => committedRecords.push(record),
       },
     );
 
-    const execution = await executeDocumentSave(document, port);
+    const destination = desktopSaveDestination(
+      document.getSnapshot().filePath,
+      false,
+      (filePath) => (filePath === "/doc.md" ? "sha256:baseline" : undefined),
+    );
+    const execution = await executeDocumentSave(document, port, destination);
 
+    expect(jobs[0]?.destination).toBe(execution.checkpoint.destination);
     expect(jobs[0]?.destination).toEqual({
       kind: "current-path",
       path: "/doc.md",
@@ -195,17 +217,17 @@ describe("desktop document save orchestration", () => {
   it("leaves save-as destinations unguarded because the dialog confirms the target", async () => {
     const document = createDocumentState({ markdown: "next\n", filePath: "/doc.md" });
     const jobs: FileSaveJob[] = [];
-    const port = createDesktopSavePort(
-      {
-        enqueueSaveJob(job: FileSaveJob) {
-          jobs.push(job);
-          return Promise.resolve(committed("/chosen/post.md"));
-        },
+    const port = createDesktopSavePort({
+      enqueueSaveJob(job: FileSaveJob) {
+        jobs.push(job);
+        return Promise.resolve(committed("/chosen/post.md"));
       },
-      { expectedVersionFor: () => "sha256:baseline" },
-    );
+    });
 
-    await executeDocumentSave(document, port, true);
+    const versionFor = vi.fn(() => "sha256:baseline");
+    const destination = desktopSaveDestination(document.getSnapshot().filePath, true, versionFor);
+    await executeDocumentSave(document, port, destination);
+    expect(versionFor).not.toHaveBeenCalled();
 
     expect(jobs[0]?.destination).toEqual({ kind: "prompt", suggestedPath: "/doc.md" });
   });
@@ -224,7 +246,7 @@ describe("desktop document save orchestration", () => {
         reason: "target-changed",
         filePath: "/doc.md",
       }),
-      false,
+      current,
     );
 
     expect(execution.outcome.status).toBe("conflict");
@@ -284,7 +306,7 @@ describe("desktop document save orchestration", () => {
   });
 });
 
-function committed(filePath: string): SaveOutcome {
+function committed(filePath: string): FileSaveOutcome {
   return {
     status: "succeeded",
     commit: "committed",

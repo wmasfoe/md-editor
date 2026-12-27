@@ -4,18 +4,68 @@ The Markdown view: one CodeMirror 6 instance that shows a document rendered (WYS
 This guide covers the three integration levels, the props and ports you will actually use, and the
 complete export map. For the reference list, jump to [API map](#api-map).
 
+- [0.x migration](#0x-migration)
 - [Pick an integration level](#pick-an-integration-level)
 - [Recipes](#recipes)
   - [Theme it](#theme-it)
   - [Handle images, links and clipboard](#handle-images-links-and-clipboard)
   - [Turn on Markdown lint](#turn-on-markdown-lint)
   - [Show inline suggestions](#show-inline-suggestions)
+  - [Handle read-only edits](#handle-read-only-edits)
   - [Register a host command without React](#register-a-host-command-without-react)
   - [Add syntax plugins](#add-syntax-plugins)
   - [Remap shortcuts](#remap-shortcuts)
   - [Build a toolbar](#build-a-toolbar)
 - [What you get for free](#what-you-get-for-free)
 - [API map](#api-map)
+
+## 0.x migration
+
+If you pass a hand-built keymap to `setKeymaps`, add `editor.editGraphicalCodeBlock` to keep
+graphical editing on `Mod-Shift-Enter`. An omitted entry now disables it. See [Remap shortcuts](#remap-shortcuts).
+The default media viewer uses a native modal even with `takeFocus: false`.
+
+| Previous API | Use instead |
+| --- | --- |
+| `InsertBlockInput` and `insertBlock({ kind: "markdown", markdown }, target)` | `ports.insertBlock(markdown, target)`. For a table object, first [build Markdown in the host](#register-a-host-command-without-react). |
+| `InjectEditorStylesOptions`, `StyleElementPort`, `StyleInjectionPort` | Set `injectStyles` and `styleNonce` on the bridge or component. Use the React `theme` prop or apply `compileEditorTheme(theme)` variables to the parent. |
+| `CodeBlockLanguageLoadObserver` | Query `CODE_BLOCK_LANGUAGES` or `findCodeBlockLanguage`. Loader observation is internal. |
+| `MarkdownLintDiagnostic` | Read counts from `MarkdownLintRunResult` and `MarkdownLintFixAllResult`. Infer diagnostics from `await ports.runDocumentLint()`. |
+| `MediaViewerContent`, `MediaViewerHandle`, `MediaViewerZoomPan` | Import these types from `@md-editor/plugin-sdk/syntax`. |
+| `MediaViewerOptions` | Use `MediaViewerOpenOptions` from the same SDK entry. Inject translation through `createDefaultSyntaxPluginHostPorts(translate)`. |
+| `DocumentSnapshot`, `DocumentStateEvent`, `EditorMode`, `ModePortResult`, `ModeReceipt`, `ModeRequest`, `RendererExternalEditReceipt`, `RendererSyncResult` from `/internals` | Import directly from `@md-editor/core`. |
+| `installCodeBlockLineNumberGeometryFixture` and `CodeMirrorEditorTestingProbe` from `/react/testing` | Import the fixture and `RendererTestingProbe` from `@md-editor/editor/testing`. Keep using `inspectCodeMirrorEditorForTesting(ports)` from `/react/testing`. |
+
+When importing media viewer types directly, add `@md-editor/plugin-sdk` to your own
+dependencies. Strict dependency layouts only expose the editor’s copy to the editor.
+Use the SDK range declared in your installed `@md-editor/editor` package. For this version run
+`npm install @md-editor/plugin-sdk@^0.10.0`.
+
+<!-- readme-check -->
+```ts
+import { createDefaultSyntaxPluginHostPorts } from "@md-editor/editor";
+import type { MediaViewerOpenOptions, MediaViewerHandle } from "@md-editor/plugin-sdk/syntax";
+
+export function preview(
+  request: MediaViewerOpenOptions,
+  translate: (key: string, fallback: string) => string,
+): MediaViewerHandle | undefined {
+  return createDefaultSyntaxPluginHostPorts(translate).openMediaViewer?.(request);
+}
+```
+
+For libraries that already use the unstable `/internals` entry and emit declarations, annotate
+exported style ports explicitly. Otherwise TypeScript may report TS4023 while trying to name
+the private return type.
+
+<!-- readme-check -->
+```ts
+import { createDocumentStylePort } from "@md-editor/editor/internals";
+
+export const styles: ReturnType<typeof createDocumentStylePort> = createDocumentStylePort(document);
+```
+
+See the [core migration notes](../core/USAGE.md#0x-migration) for host commands, save targets and subscriptions.
 
 ## Pick an integration level
 
@@ -135,6 +185,22 @@ export function WithPlatformGlue() {
 }
 ```
 
+Built-in images and the default plugin media viewer open a native modal dialog in the host
+document. In `MediaViewerOpenOptions`, `takeFocus: true` focuses the dialog itself.
+With `false`, the browser chooses initial focus inside the modal. Background editors stay
+unavailable in both cases. The viewer marks `backgroundRoot` inert when supplied, otherwise
+it follows `host` up to the direct child of `document.body`. It preserves existing inert state
+and releases a shared lock when the last viewer closes.
+
+Tab and Shift+Tab cycle through available controls, falling back to the dialog when none
+can take focus. Escape dismisses the active viewer. A nested viewer returns focus to its
+opener when possible, including a control in a host dialog. On final dismissal the viewer
+calls `restoreFocus` if supplied, otherwise it tries the opener.
+
+When removing a widget, call `closeMediaViewerFor(host)` on the default host ports.
+Teardown skips focus restoration. If focus is lost, the surviving viewer can resume on
+Tab, Shift+Tab or Escape once any covering native dialog has closed.
+
 ### Turn on Markdown lint
 
 `markdownlint` is an optional peer dependency: the editor does not bundle it.
@@ -200,6 +266,19 @@ Viewport cue copy is no longer hardcoded in the editor; the host supplies it thr
 `suggestionLabels` (`viewportAbove`, `viewportBelow`, `viewportLocate`, plus `accept`/`dismiss` for
 inline badges). The library only falls back to English defaults when a host omits these labels.
 
+For replacements, the original passage gets a neutral accessible name from
+`translateEditorMessage("editor.suggestion.originalTextAria", "Original text suggested for replacement")`.
+In React, change `language` when switching locales. The editor reads the latest
+`syntaxPluginHostPorts.translateEditorMessage` or, if absent, the top-level
+`translateEditorMessage` prop. Without either translator it uses the English label.
+You can replace the translator in the same render as the language change.
+
+For the non-React bridge, keep the translator connected to the current locale and call
+`ports.setLanguage(language)` with the new language. If you supply custom
+`syntaxPluginHostPorts`, put the translator on those ports. Changing the language refreshes
+the label even in read-only mode and preserves the selection and suggestion queue.
+No additional field is required in `suggestionLabels`.
+
 ### Replace a captured selection or submit an external edit
 
 Capture the selection before asking for confirmation. The editor binds its snapshot to
@@ -223,6 +302,22 @@ Give each `applyExternalEdit` submission a unique `operationId`. If it returns
 `queued-composition`, await `result.settled` before treating the edit as applied. The
 bridge also calls `onQueuedExternalEditResult` once with the same final result and ID.
 
+### Handle read-only edits
+
+The editor checks CodeMirror’s `EditorState.readOnly` when committing a confirmed edit in
+both source and WYSIWYG modes. `EditorView.editable.of(false)` alone controls DOM input
+and still permits programmatic commands.
+
+- If the document becomes read-only before confirmation, an otherwise valid `insertBlock`,
+  `applySelectionReplacement` or `applyCjkTypographyPlan` write returns `{ status: "rejected" }`.
+  Existing validation results such as `stale`, `invalid-block`, `composing` and `noop` still apply.
+  The refused write leaves the selection and undo/redo history intact.
+- `acceptSuggestion()` returns `false` and keeps the queue. The acceptance callback stays
+  silent. A graphical editor keeps its draft if Apply cannot write.
+- Formatting, paragraph insertion and indentation shortcuts cannot make those edits while
+  locked. Link opening, bracket navigation and movement between existing table cells still
+  work. Tab can leave the last cell without adding a row or committing pending cell text.
+
 ### Register a host command without React
 
 Put this code in a browser TypeScript entry using a bundler. The action captures the target before
@@ -233,6 +328,22 @@ shortcut can call the same registered command.
 ```ts
 import { createDocumentState, createEditorRuntime } from "@md-editor/core";
 import { createCodeMirrorEditorBridge } from "@md-editor/editor";
+
+// Local to the host. Count the header as one row and allow 1–100 rows and columns.
+function createTableMarkdown(headers: readonly string[], rows: number): string | null {
+  if (headers.length < 1 || headers.length > 100 || !Number.isInteger(rows) || rows < 1 || rows > 100) {
+    return null;
+  }
+  const empty = "   ";
+  const row = (cells: string[]) => `| ${cells.join(" | ")} |`;
+  const header = headers.map(label => label === "" ? empty : label.trim()
+    .replace(/[\r\n]+/gu, " ")
+    // Escape a pipe only when preceded by an even number of backslashes.
+    .replace(/(?<!\\)(\\*)\|/gu, (match, slashes: string) =>
+      slashes.length % 2 === 0 ? `\\${match}` : match));
+  const body = row(headers.map(() => empty));
+  return [row(header), row(headers.map(() => "---")), ...Array<string>(rows - 1).fill(body)].join("\n");
+}
 
 export function mount(root: HTMLElement) {
   const dom = root.ownerDocument;
@@ -258,7 +369,12 @@ export function mount(root: HTMLElement) {
       const target = ports.getSelectionSnapshot();
       const rows = dom.defaultView?.prompt("Rows including the header", "3");
       if (rows == null) return;
-      const edit = ports.insertBlock({ kind: "table", rows: Number(rows), columns: 2 }, target);
+      const markdown = createTableMarkdown(["Name | ID", "Notes"], Number(rows));
+      if (markdown === null) {
+        result.value = "Enter a whole number from 1 to 100.";
+        return false;
+      }
+      const edit = ports.insertBlock(markdown, target);
       result.value = edit.status;
       if (edit.status === "applied") ports.focus();
     },
@@ -278,7 +394,8 @@ mount(document.body);
 
 `dispatch` returns `true` when the command handles the request, including opening a prompt that
 the user later cancels. Read the edit result to decide whether to show success. To insert a template,
-pass `{ kind: "markdown", markdown }` using the same capture and confirm flow.
+pass the Markdown string directly using the same capture and confirm flow. For asynchronous dialogs,
+check that the original request is still active before submitting its captured target.
 
 ### Add syntax plugins
 
@@ -302,7 +419,11 @@ export function WithPlugins() {
 
 ### Remap shortcuts
 
-Editor-owned chords (`format.*`, `view.toggleSource`) are applied through one authoritative map:
+Before the first `setKeymaps` call the editor uses its defaults. Each call replaces the complete
+table, including after a document reload. To retain defaults, merge overrides with
+`resolveKeymaps(createBuiltInKeymaps(), overrides)`. In the overrides, an absent key keeps
+its default and `null` or a blank string unbinds it. In the resulting map, a missing entry
+means unbound. An empty map disables all configurable editor bindings.
 
 <!-- readme-check -->
 ```ts
@@ -314,6 +435,7 @@ declare const ports: CodeMirrorEditorPorts;
 
 const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
+  "editor.editGraphicalCodeBlock": "Mod-Shift-y",
   "view.toggleSource": null, // unbind Mod-/
 }));
 effective.set("editor.find", "Mod-f");
@@ -338,6 +460,7 @@ const bridge = createCodeMirrorEditorBridge({
 const registry = createKeymapRegistry();
 const effective = new Map(resolveKeymaps(createBuiltInKeymaps(), {
   "format.bold": "Mod-Shift-b",
+  "editor.editGraphicalCodeBlock": "Mod-Shift-y",
   "view.toggleSource": null, // unbind Mod-/
 }));
 effective.set("editor.find", "Mod-f");
@@ -351,6 +474,17 @@ registry.list();
 The map includes `editor.find` and `editor.replace`; omit either to unbind it.
 The map is authoritative: an id that is absent has no chord, and a command's fixed alias follows
 its command (unbind `format.codeBlock` and `Mod-Shift-k` stops working too).
+
+`editor.editGraphicalCodeBlock` is an editor-owned keymap ID. Its descriptor uses the same
+`commandId` for identification. Core registers no dispatchable command for it, so leave it
+out of window listeners and native menu accelerators. For a toolbar use
+`ports.openGraphicalCodeBlockEditor(request)` directly.
+
+By default `Mod-Shift-Enter` checks the first word of the current closed fence's info string,
+ignoring case. Exactly one active plugin must declare a matching `graphicalEditorShortcut.language`
+and its `graphicalEditor.id` must be unique across all providers. Without a match the shortcut
+opens nothing. In ordinary prose `Mod-Shift-Enter` still inserts a paragraph above, even if
+graphical editing is remapped or disabled.
 
 ### Build a toolbar
 
@@ -372,12 +506,8 @@ const bridge = createCodeMirrorEditorBridge({
 const { ports } = bridge;
 const toggleBold = () => ports.executeFormatting("format.bold");
 const target = ports.getSelectionSnapshot();
-const table = ports.insertBlock({
-  kind: "table",
-  rows: 3, // Includes the header.
-  columns: 2,
-  headers: ["Name", "Notes"], // Optional labels supplied by the host.
-}, target);
+const markdown = "| Name | Notes |\n| --- | --- |\n|     |     |";
+const table = ports.insertBlock(markdown, target);
 if (table.status === "applied") ports.focus();
 ports.openFind();
 ports.toggleFocusMode();
@@ -386,7 +516,8 @@ bridge.destroy();
 ```
 
 For a dialog, capture the target before opening it and pass that same snapshot on confirmation.
-Use `{ kind: "markdown", markdown }` for templates supplied by the host.
+Pass the template as Markdown, including any meaningful indentation. With a valid target,
+blank strings and non-string inputs return `invalid-block`.
 While composing, `insertBlock` returns `composing` without queuing or moving the selection.
 Retry with the same snapshot if it is still current. Partial selections inside fenced code or
 tables are rejected, and a successful insertion is one undo step.
@@ -444,7 +575,7 @@ Entry points:
 | `theme`, `injectStyles`, `styleNonce` | Theming and style injection. |
 | `style`, `className`, `ariaLabel`, `hidden` | Container. |
 | `codeBlockLineNumbers`, `showInlineStyleMarkers`, `focusDimOpacity` | View toggles. |
-| `language`, `translateEditorMessage` | Localization of lint messages and notices. |
+| `language`, `translateEditorMessage` | Localization of lint messages, notices and replacement suggestion labels. |
 | `enableMarkdownLint`, `markdownlint` | Markdown lint (optional peer). |
 | `plugins`, `syntaxPluginHostPorts` | Syntax plugins and their host ports. |
 | `mdxMode`, `mdxComponents` | MDX documents and the component allow-list. |
@@ -461,7 +592,7 @@ Entry points:
 | Mode | `mode.applyMode`, `mode.rollbackMode` |
 | Text & selection | `getSelectionSnapshot`, `setSelection`, `scrollToLine`, `focus`, `undo`, `redo` |
 | Formatting | `executeFormatting(id)` |
-| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock`, `insertBlock(block, snapshot)` |
+| Blocks | `moveBlockUp`, `moveBlockDown`, `duplicateBlock`, `deleteBlock`, `insertBlock(markdown, snapshot)` |
 | Search | `openFind`, `openReplace` |
 | View | `setCodeBlockLineNumbers`, `setInlineStyleMarkers`, `setHostVisibility`, `toggleFocusMode`, `toggleTypewriterMode`, `getViewModeState` |
 | Keys | `setKeymaps(map)` |

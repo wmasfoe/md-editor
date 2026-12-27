@@ -6,8 +6,8 @@
  * AI 服务，以及产品特定的表格/MDX/Mermaid 插入 UI。它们不可能由 `@md-editor/core` 提供，
  * 因此**命令 id、默认 chord 与文案一律由应用层拥有**。
  *
- * core 只保留 Markdown 编辑领域内的通用命令（格式化、块操作、查找替换、lint、视图轴、
- * 导出与链接检查）。这条边界让 core 能被任何宿主复用而不用继承 Inkpoint 的功能清单。
+ * core 只保留 Markdown 编辑领域内的通用命令（格式化、块操作、查找替换、lint、视图轴）。
+ * 导出、剪贴板、链接检查与中文排版预览由宿主组织，编辑器仍负责诊断和排版计划。
  *
  * ## 处理器怎么到达命令
  *
@@ -45,6 +45,12 @@ export interface HostCommandActionHandlers {
   readonly saveDocument?: () => HostCommandResult;
   readonly saveDocumentAs?: () => HostCommandResult;
   readonly openDocumentHistory?: () => HostCommandResult;
+  readonly exportHtml?: () => HostCommandResult;
+  readonly exportPdf?: () => HostCommandResult;
+  readonly copyAsHtml?: () => HostCommandResult;
+  readonly checkLinks?: () => HostCommandResult;
+  /** 打开中文排版预览，用户确认后再由编辑器应用计划。 */
+  readonly openCjkTypography?: () => HostCommandResult;
   readonly openSettings?: () => HostCommandResult;
   readonly openAbout?: () => HostCommandResult;
   readonly toggleSidebarPrimary?: () => HostCommandResult;
@@ -132,6 +138,52 @@ export const HOST_COMMANDS: readonly HostCommandDefinition[] = [
     action: "openDocumentHistory",
   },
   {
+    id: "file.exportHtml",
+    title: "Export as HTML",
+    group: "文件",
+    keywords: ["导出", "html", "export", "web"],
+    action: "exportHtml",
+  },
+  {
+    id: "file.exportPdf",
+    title: "Export as PDF",
+    group: "文件",
+    keywords: ["导出", "pdf", "打印", "print"],
+    action: "exportPdf",
+  },
+  {
+    id: "edit.copyAsHtml",
+    title: "Copy as HTML",
+    group: "编辑",
+    keywords: ["复制", "富文本", "copy", "html"],
+    action: "copyAsHtml",
+  },
+  {
+    id: "file.checkLinks",
+    title: "Check Document Links & Lint",
+    group: "工具",
+    keywords: ["链接", "检查", "lint", "link", "check"],
+    action: "checkLinks",
+  },
+  {
+    id: "edit.cjkTypography",
+    title: "Normalize CJK Typography",
+    group: "编辑",
+    keywords: [
+      "排版",
+      "中文",
+      "中英文",
+      "空格",
+      "间距",
+      "标点",
+      "cjk",
+      "typography",
+      "spacing",
+      "punctuation",
+    ],
+    action: "openCjkTypography",
+  },
+  {
     id: "settings.open",
     title: "Settings",
     group: "设置",
@@ -199,8 +251,8 @@ export const HOST_COMMANDS: readonly HostCommandDefinition[] = [
 /**
  * 宿主命令的默认快捷键。
  *
- * 有默认 chord 的宿主命令包括文件/设置/侧栏/AI、表格/MDX；Mermaid 模板、`file.openRecent`、
- * `file.history`、`app.about` 刻意不绑（避免占用冷门功能的通用键位）。
+ * 有默认 chord 的宿主命令包括文件/设置/侧栏/AI、表格/MDX；导出、复制 HTML、
+ * 链接检查和中文排版等沿用无默认键位的行为，各端可自行绑定。
  * `owner` 缺省即 `"host"`：宿主安装监听并派发，编辑器一条都不绑，事件自由冒泡。
  */
 export const HOST_COMMAND_KEYMAPS: readonly KeymapDescriptor[] = [

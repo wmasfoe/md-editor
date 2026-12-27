@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateShortcutDrafts } from "../../../src/app/controller/settings-controller-helpers";
+import { createDefaultSettings } from "../../../src/app/settings/persistence/storage";
+import { MAC_MENU_ONLY_SHORTCUTS } from "../../../src/app/settings/shortcuts/defaults";
 import type { ShortcutSetting } from "../../../src/app/settings/shortcuts/types";
 
 const shortcut = (id: string, key: string): ShortcutSetting => ({
@@ -16,6 +19,53 @@ const translateWithOptions = (key: string, options?: Record<string, unknown>) =>
   String(options?.defaultValue ?? key);
 
 describe("validateShortcutDrafts", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("accounts for every macOS menu accelerator absent from editable shortcuts", () => {
+    const rust = readFileSync(
+      new URL("../../../src-tauri/src/app_menu.rs", import.meta.url),
+      "utf8",
+    );
+    const table = rust.match(/const MENU_ACCELERATOR_SHORTCUTS:[^=]+=\s*&\[([\s\S]*?)\];/)![1];
+    const editable = new Set(createDefaultSettings().shortcuts.map(({ id }) => id));
+    const menu = Array.from(table.matchAll(/\("([^"]+)", "([^"]+)"\)/g), ([, id, key]) => ({
+      id,
+      key,
+    }));
+    expect(menu.filter(({ id }) => !editable.has(id))).toEqual(MAC_MENU_ONLY_SHORTCUTS);
+    expect(
+      menu.some(
+        ({ id, key }) => id === "editor.editGraphicalCodeBlock" || key === "Mod-Shift-Enter",
+      ),
+    ).toBe(false);
+  });
+
+  it("accepts the graphical remap when the previous owner has been unbound", () => {
+    const result = validateShortcutDrafts({
+      saved: createDefaultSettings().shortcuts,
+      drafts: { "editor.find": "", "editor.editGraphicalCodeBlock": "Mod-F" },
+      translate,
+      translateWithOptions,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it.each(["Mod-S", "Mod-F", "Mod-Alt-F", "Mod-Alt-Y", "Mod-Alt-G", "Mod-J", "Mod-K"])(
+    "rejects graphical editor collisions with %s",
+    (key) => {
+      vi.stubGlobal("navigator", { platform: "MacIntel" });
+      const result = validateShortcutDrafts({
+        saved: createDefaultSettings().shortcuts,
+        drafts: { "editor.editGraphicalCodeBlock": key },
+        translate,
+        translateWithOptions,
+      });
+      expect(result.ok).toBe(false);
+    },
+  );
+
   it("preserves an explicit empty draft as unbind and ignores it for duplicate checks", () => {
     const result = validateShortcutDrafts({
       saved: [shortcut("format.bold", "Mod-b"), shortcut("editor.find", "Mod-f")],

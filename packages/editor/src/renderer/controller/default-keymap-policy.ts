@@ -39,7 +39,7 @@
 
 import { defaultKeymap, historyKeymap } from "@codemirror/commands";
 import { searchKeymap } from "@codemirror/search";
-import { TOGGLE_SOURCE_SHORTCUT } from "@md-editor/core";
+import { createBuiltInKeymaps, resolveKeymaps, TOGGLE_SOURCE_SHORTCUT } from "@md-editor/core";
 import { Prec, type Extension } from "@codemirror/state";
 import { keymap, type KeyBinding } from "@codemirror/view";
 
@@ -104,6 +104,9 @@ export function createEditorDefaultKeymapBindings(): readonly KeyBinding[] {
   return defaultKeymap.filter((binding) => !isSuppressed(binding));
 }
 
+// Only the initial state uses defaults. A subsequent setKeymaps table is complete, even when empty.
+const defaultKeymaps = resolveKeymaps(createBuiltInKeymaps());
+
 /**
  * 编辑器内置键位需要的回调（由渲染器选项注入）。
  *
@@ -111,8 +114,9 @@ export function createEditorDefaultKeymapBindings(): readonly KeyBinding[] {
  * 全部由本模块决定，调用方只负责提供实现。
  */
 export interface EditorKeymapHooks {
-  /** `Mod-Shift-Enter`：编辑 Mermaid 源码。 */
-  readonly editMermaid?: () => boolean;
+  /** 图形编辑仅在当前围栏有唯一匹配的插件时接管按键。 */
+  readonly editGraphicalCodeBlock?: () => boolean;
+  readonly graphicalEditorKey?: string;
   /**
    * `Mod-/`：切换源码 / 所见即所得（`view.toggleSource`）。
    *
@@ -149,11 +153,12 @@ export interface EditorKeymapHooks {
  */
 export function createEditorKeymapExtension(hooks: EditorKeymapHooks = {}): Extension {
   const builtIn: KeyBinding[] = [];
-  // `editMermaid` 需与 WYSIWYG 投影层的 `Mod-Shift-Enter`（上方新段）同层提权：
-  // 根键位在扩展数组中先于投影层装配，同层顺序保证 Mermaid 源码编辑始终优先。
+  // 与上方新段同为 Prec.high，根扩展先装配；未命中插件时让段落命令继续处理。
   const highPriority: KeyBinding[] = [];
-  if (hooks.editMermaid) {
-    highPriority.push({ key: "Mod-Shift-Enter", run: hooks.editMermaid });
+  const graphicalKey =
+    hooks.graphicalEditorKey ?? defaultKeymaps.get("editor.editGraphicalCodeBlock");
+  if (hooks.editGraphicalCodeBlock && graphicalKey?.trim()) {
+    highPriority.push({ key: graphicalKey, run: hooks.editGraphicalCodeBlock });
   }
   const toggleSourceKey = hooks.toggleSourceKey ?? TOGGLE_SOURCE_SHORTCUT;
   if (hooks.onToggleSourceMode && toggleSourceKey.trim() !== "") {

@@ -1,4 +1,3 @@
-import type { InsertBlockInput } from "../wysiwyg/editing/block-insertion.ts";
 /**
  * @file types.ts
  * @description `renderer/` 子模块共享的类型契约（渲染器公开接口、视图适配器协议、测试探针）。
@@ -38,6 +37,7 @@ import type {
   SuggestionAcceptedEvent,
 } from "../wysiwyg/view/suggestion-model.ts";
 import type { DocumentLinterOptions } from "../lint/types.ts";
+import type { MarkdownLintRunResult, MarkdownLintFixAllResult } from "../lint/commands.ts";
 import type { MarkdownLintEngine } from "../lint/engine.ts";
 import type { DocumentMetrics } from "../markdown/document-metrics.ts";
 import type {
@@ -272,8 +272,8 @@ export interface CodeMirrorRenderer {
   /** D-2：切换打字机模式，返回切换后状态 */
   toggleTypewriterMode(): boolean;
   getSelectionSnapshot(): EditorSelectionSnapshot;
-  /** Insert a block at the captured selection, as one undoable edit. */
-  insertBlock(block: InsertBlockInput, snapshot: EditorSelectionSnapshot): InsertBlockResult;
+  /** Insert Markdown at the captured selection, as one undoable edit. */
+  insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
   /** Optional read-only metadata for hosts that guard multi-cursor edits. */
   getSelectionRangeCount?(): number;
   /** Optional read-only caret rect for hosts that position non-blocking overlays. */
@@ -322,17 +322,9 @@ export interface CodeMirrorRenderer {
   /** 执行文档 MarkdownLint 与链接检查，将诊断结果同步分发至视口 */
   runDocumentLint(options?: DocumentLinterOptions): Promise<readonly Diagnostic[]>;
   /** 运行或切换 Markdown 规范检查，分发诊断并打开问题面板（若已开启则 Toggle Off 关闭） */
-  runMarkdownLintCommand(config?: Record<string, unknown>): {
-    readonly total: number;
-    readonly errors: number;
-    readonly warnings: number;
-    readonly toggledOff?: boolean;
-  };
+  runMarkdownLintCommand(config?: Record<string, unknown>): MarkdownLintRunResult;
   /** 一键自动修复所有支持自动修复的 Markdown 规范问题 */
-  fixAllMarkdownLint(config?: Record<string, unknown>): {
-    readonly appliedCount: number;
-    readonly remainingCount: number;
-  };
+  fixAllMarkdownLint(config?: Record<string, unknown>): MarkdownLintFixAllResult;
   /** 清除 Markdown 规范检查状态（波浪线与底部面板） */
   clearMarkdownLint(): void;
   destroy(): void;

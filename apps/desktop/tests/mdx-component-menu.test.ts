@@ -17,13 +17,13 @@ describe("MDX component menu and insertion workflow", () => {
       anchor: 4,
       head: 1,
     };
-    store.openBlockInsertion({ kind: "markdown", target });
+    store.openBlockInsertion({ source: "mdx", target });
     expect(useDocumentUiStore.getState().pendingBlockInsertion).toEqual({
-      kind: "markdown",
+      source: "mdx",
       target,
     });
 
-    store.closeBlockInsertion();
+    store.closeBlockInsertion(useDocumentUiStore.getState().pendingBlockInsertion!);
     expect(useDocumentUiStore.getState().pendingBlockInsertion).toBeNull();
   });
 

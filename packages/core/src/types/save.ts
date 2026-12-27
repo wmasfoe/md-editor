@@ -50,7 +50,8 @@ export interface DocumentSaveCheckpoint {
  * 保存过程中产生的非致命告警
  */
 export interface SaveWarning {
-  readonly code: "asset-directory-registration-failed";
+  /** 具体告警码由宿主的保存端口定义。 */
+  readonly code: string;
   readonly message: string;
 }
 

@@ -380,7 +380,8 @@ export const zh = {
       ariaShortcut: "{{name}}快捷键",
       invalidShortcutFormat:
         '"{{name}}"快捷键格式无效，请使用 Command+Shift+B 或 Option+Shift+L 这类组合。',
-      duplicateShortcut: "快捷键 {{key}} 被重复使用。",
+      duplicateShortcut: "“{{name}}”的快捷键 {{key}} 与“{{owner}}”冲突。",
+      defaultUnavailable: "“{{name}}”未绑定。默认键 {{key}} 已由“{{owner}}”使用。",
     },
     ai: { ...settingsAiZh },
     plugins: {
@@ -752,6 +753,7 @@ export const zh = {
       unsupportedChange: "此更改不支持图形编辑",
     },
     suggestion: {
+      originalTextAria: "建议替换的原文",
       accept: "接受",
       dismiss: "取消",
       kindFix: "修正",
@@ -791,6 +793,10 @@ export const zh = {
       "view.showGraph": "显示文档关系",
       "ai.continueWriting": "AI 续写",
       "ai.fixGrammar": "AI 语法与润色修复",
+      "commandPalette.open": "打开命令面板",
+      "editor.insertParagraphAbove": "在上方新建段落",
+      "editor.insertParagraphBelow": "在下方新建段落",
+      "editor.editGraphicalCodeBlock": "图形化编辑代码块",
       "editor.find": "文档内查找",
       "editor.replace": "文档内替换",
       "format.bold": "加粗 (Bold)",
@@ -1048,6 +1054,7 @@ export const zh = {
       refreshTreeFailed: "刷新文件树失败",
       openFileFailed: "打开文件失败",
       readFileFailed: "读取文件失败",
+      reopenNewerInput: "已停止重开，当前较新的编辑仍保留。你可以重试保存，或导出当前文档。",
       kindMdx: "MDX 文件",
       kindMarkdown: "Markdown 文件",
       kindImage: "图片文件",

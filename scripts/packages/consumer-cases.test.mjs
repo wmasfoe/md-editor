@@ -9,6 +9,37 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { loadConsumerCases } from "./consumer-cases.mjs";
+import { negativeCases as removed } from "./consumer-cases/removed-exports.mjs";
+import { caseApplies } from "./consumer-verification.mjs";
+
+test("旧导出按名称逐一检查，即使整个子入口丢失也不得跳过或接受模块缺失诊断", async () => {
+  const { negativeCases } = await loadConsumerCases();
+  const roots = [{ id: "@md-editor/core" }, { id: "@md-editor/editor" }];
+  const counts = new Map();
+  for (const item of removed) {
+    assert.ok(negativeCases.includes(item), item.id);
+    const namedImport = item.source.match(
+      /^import\s+(type\s+)?\{\s*(\w+)\s*\}\s*from\s*"([^"]+)";\s*$/u,
+    );
+    assert.ok(namedImport, item.id);
+    const [, typeOnly, name, entry] = namedImport;
+    const phase = entry === "@md-editor/editor/react/testing" ? "react" : "non-react";
+    assert.ok(caseApplies(item, phase, roots), item.id);
+    assert.deepEqual(item.expectedDiagnosticCodes, [2305, 2724]);
+    assert.equal(item.expectedMessageIncludes, name);
+    if (!typeOnly) {
+      assert.deepEqual(item.runtimeImport, { entry, exportName: name });
+    }
+    counts.set(entry, (counts.get(entry) ?? 0) + 1);
+  }
+  assert.deepEqual(Object.fromEntries(counts), {
+    "@md-editor/core": 8,
+    "@md-editor/editor": 10,
+    "@md-editor/editor/internals": 8,
+    "@md-editor/editor/react/testing": 2,
+  });
+  assert.equal(removed.filter((item) => item.runtimeImport).length, 5);
+});
 
 test("内置消费用例同时覆盖无 React 与 React 阶段的正负消费", async () => {
   const { positiveCases, negativeCases } = await loadConsumerCases();

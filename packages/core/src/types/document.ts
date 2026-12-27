@@ -36,12 +36,6 @@ import type { DocumentStateEvent } from "./transitions.ts";
  */
 export interface DocumentState {
   /**
-   * 订阅状态变更（旧接口，仅提供无参通知）
-   * @deprecated 请使用 subscribeSnapshot 或 subscribeTransitions 替代
-   */
-  subscribe(listener: () => void): Unsubscribe;
-
-  /**
    * 订阅快照更新
    * 当文档发生任何可见状态变化时被调用，适合轻量级 UI 重新获取 getSnapshot()
    */

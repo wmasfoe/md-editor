@@ -11,7 +11,6 @@ export * from "./document-save.ts";
 export * from "./external-sync.ts";
 export * from "./document-identity.ts";
 export * from "./keymap.ts";
-export * from "./markdown.ts";
 export * from "./raw-fragments.ts";
 export * from "./session/index.ts";
 export { validateKeymapKey } from "./keymap-validation.ts";
@@ -114,18 +113,13 @@ export interface FeatureRegistry {
 /**
  * 域内内置命令的 id 联合。
  *
- * 只登记 Markdown 编辑领域内的通用命令：格式化、块操作、查找替换、lint、视图轴、
- * 导出与链接检查。宿主自有命令（新建/打开/保存、设置、关于、侧栏、AI 写作、文档历史）
+ * 只登记 Markdown 编辑领域内的通用命令：格式化、块操作、查找替换、lint、视图轴。
+ * 宿主自有命令（文件管理、导出、复制 HTML、链接检查、中文排版预览、设置、AI 写作等）
  * 以及产品特定的插入 UI/模板命令（表格、MDX 组件菜单、Mermaid 模板）由应用层注册
  * （见 `@md-editor/app-ui` 的 `host-commands`），core 不认识这些 id ——
  * 否则任何外部宿主都会被 Inkpoint 的功能清单牵着走。
  */
 export type BuiltInCommandId =
-  | "file.exportHtml"
-  | "file.exportPdf"
-  | "edit.copyAsHtml"
-  | "file.checkLinks"
-  | "edit.cjkTypography"
   | "view.toggleSource"
   | "view.showWysiwyg"
   | "view.toggleFocusMode"
@@ -165,15 +159,6 @@ export type BuiltInCommandId =
  * 功能清单的交集。动作返回 `false` 表示未处理；返回 `void`/`true` 表示已受理（不等于已提交）。
  */
 export interface EditorActionHandlers {
-  readonly exportHtml?: () => CommandResult;
-  readonly exportPdf?: () => CommandResult;
-  readonly copyAsHtml?: () => CommandResult;
-  readonly checkLinks?: () => CommandResult;
-  /**
-   * 打开「中文排版规范化」预览：宿主向编辑器索取计划（含受保护源码范围），
-   * 先展示 diff，确认后才单事务落地。
-   */
-  readonly openCjkTypography?: () => CommandResult;
   readonly toggleSourceMode?: () => CommandResult;
   readonly showWysiwygMode?: () => CommandResult;
   /** D-2 专注模式开关（同步切换，菜单勾选态在 host action 里镜像） */
@@ -425,54 +410,7 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
     id: "editor.built-in",
     title: "Built-in editor commands",
     setup(context) {
-      // 宿主自有命令（新建/打开/保存、文档历史、设置、关于、侧栏、AI 写作）以及产品特定的
-      // 表格/MDX/Mermaid 插入 UI 不在这里注册：它们属于应用层，见 `@md-editor/app-ui`
-      // 的 `host-commands`。
-      registerActionCommand(context.commands, "file.exportHtml", "Export as HTML", "exportHtml", {
-        group: "文件",
-        keywords: ["导出", "html", "export", "web"],
-      });
-      registerActionCommand(context.commands, "file.exportPdf", "Export as PDF", "exportPdf", {
-        group: "文件",
-        keywords: ["导出", "pdf", "打印", "print"],
-      });
-      registerActionCommand(context.commands, "edit.copyAsHtml", "Copy as HTML", "copyAsHtml", {
-        group: "编辑",
-        keywords: ["复制", "富文本", "copy", "html"],
-      });
-      registerActionCommand(
-        context.commands,
-        "file.checkLinks",
-        "Check Document Links & Lint",
-        "checkLinks",
-        {
-          group: "工具",
-          keywords: ["链接", "检查", "lint", "link", "check"],
-        },
-      );
-      // 中文排版规范化：只处理选区内的 Han/Latin 间距与常见标点宽度，语法保护归编辑器。
-      // 与块操作同一范式：本批**不绑默认快捷键**，只注册命令（命令面板可搜、可自行配置）。
-      registerActionCommand(
-        context.commands,
-        "edit.cjkTypography",
-        "Normalize CJK Typography",
-        "openCjkTypography",
-        {
-          group: "编辑",
-          keywords: [
-            "排版",
-            "中文",
-            "中英文",
-            "空格",
-            "间距",
-            "标点",
-            "cjk",
-            "typography",
-            "spacing",
-            "punctuation",
-          ],
-        },
-      );
+      // 文档导出、链接检查与排版预览等宿主命令由应用层的 host-commands 特性注册。
       registerActionCommand(
         context.commands,
         "view.toggleSource",
@@ -527,6 +465,14 @@ export function createBuiltInEditorFeature(): FeatureDescriptor {
         id: "lint.fixAll",
         key: "Shift-Alt-F",
         commandId: "lint.fixAll",
+      });
+
+      // A routing ID for the editor keymap only. There is no corresponding core command.
+      context.keymaps.register({
+        id: "editor.editGraphicalCodeBlock",
+        key: "Mod-Shift-Enter",
+        commandId: "editor.editGraphicalCodeBlock",
+        owner: "editor",
       });
 
       context.keymaps.register({
@@ -729,7 +675,7 @@ export function createEditorRuntime(input: EditorRuntimeInput): EditorRuntime {
 /**
  * **域内**默认键位表（默认 chord + 归属）。
  *
- * 只含 Markdown 编辑领域内的通用命令（格式化、块操作、查找替换、lint、视图轴、导出与链接检查）。
+ * 只含 Markdown 编辑领域内的通用命令（格式化、块操作、查找替换、lint、视图轴）。
  * 宿主自有命令（新建/打开/保存、设置、关于、侧栏、AI 写作、表格/MDX/Mermaid 插入 UI）
  * 的 chord 由应用层拥有，
  * **不在这张表里** —— 拿它当"完整默认表"去做快捷键速查表会漏掉 ⌘S / ⌘N / ⌘O 等整行。

@@ -1,9 +1,4 @@
 import type { MarkdownLintEngine } from "./engine.ts";
-import type { Diagnostic } from "@codemirror/lint";
-
-export interface MarkdownLintDiagnostic extends Diagnostic {
-  readonly ruleId?: string;
-}
 
 export interface LinkDiagnosticItem {
   readonly from?: number;

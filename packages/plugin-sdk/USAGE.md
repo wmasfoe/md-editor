@@ -169,6 +169,29 @@ export function WithSyntax() {
 }
 ```
 
+### Graphical editing and media previews
+
+To participate in the editor-owned `editor.editGraphicalCodeBlock` shortcut (default
+`Mod-Shift-Enter`), supply both `graphicalEditor` and `graphicalEditorShortcut: { language: "example" }`.
+The editor compares the first word of the live fence info string case-insensitively. Only one
+matching provider may opt in and its provider ID must be unique, even among explicit-only
+plugins. Registration order has no effect. Omit the shortcut declaration for explicit
+`selection`, `record` and `create` requests only. Unloading or replacing the provider
+invalidates its open draft. Hosts [remap the key](../editor/USAGE.md#remap-shortcuts)
+through the complete editor keymap. There is no core command to dispatch for this ID.
+
+Read `syntaxPluginHostPortsFacet` from the editor state to access optional `openMediaViewer`
+and `closeMediaViewerFor`. Pass the widget element as `host` and its `ownerDocument` as
+`document`. The default viewer uses a native modal. `takeFocus: true` focuses the dialog,
+while `false` lets the browser choose the initial focus inside it. Pass `backgroundRoot` to
+select the inert container explicitly. Otherwise the viewer follows the widget's ancestors
+to the direct child of the body. It preserves pre-existing inert attributes. Reopening on
+the same host replaces the previous viewer. A nested viewer tries to return focus to its
+opener. Use `restoreFocus` to return to the editor on final dismissal. When destroying
+a widget, call `ports.closeMediaViewerFor?.(host)` to skip focus restoration.
+A covering native dialog keeps keyboard priority over any surviving viewer.
+Supply localized viewer labels through the host's `translateEditorMessage`.
+
 ## Callout helpers
 
 Shared data for callout UIs, so an app and a plugin render the same icons and titles:

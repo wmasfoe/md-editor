@@ -382,7 +382,9 @@ export const en: TranslationSchema = {
       ariaShortcut: "{{name}} shortcut",
       invalidShortcutFormat:
         'Invalid shortcut format for "{{name}}". Please use a modifier combination like Command+Shift+B or Option+Shift+L.',
-      duplicateShortcut: "Shortcut {{key}} is already in use.",
+      duplicateShortcut: "The {{key}} shortcut for “{{name}}” conflicts with “{{owner}}”.",
+      defaultUnavailable:
+        "“{{name}}” is unbound. Its default shortcut {{key}} is used by “{{owner}}”.",
     },
     ai: { ...settingsAiEn },
     plugins: {
@@ -776,6 +778,7 @@ export const en: TranslationSchema = {
       unsupportedChange: "This change requires source editing.",
     },
     suggestion: {
+      originalTextAria: "Original text suggested for replacement",
       accept: "Accept",
       dismiss: "Discard",
       kindFix: "Fix",
@@ -815,6 +818,10 @@ export const en: TranslationSchema = {
       "view.showGraph": "Show Document Relations",
       "ai.continueWriting": "AI Continue Writing",
       "ai.fixGrammar": "AI Grammar & Polish Fix",
+      "commandPalette.open": "Open Command Palette",
+      "editor.insertParagraphAbove": "Insert Paragraph Above",
+      "editor.insertParagraphBelow": "Insert Paragraph Below",
+      "editor.editGraphicalCodeBlock": "Edit Code Block Graphically",
       "editor.find": "Find in Document",
       "editor.replace": "Replace in Document",
       "format.bold": "Bold",
@@ -1091,6 +1098,8 @@ export const en: TranslationSchema = {
       refreshTreeFailed: "Could not refresh the file tree",
       openFileFailed: "Could not open the file",
       readFileFailed: "Could not read the file",
+      reopenNewerInput:
+        "Reopening was stopped to keep your newer edits. Try saving again or export the current document.",
       kindMdx: "MDX file",
       kindMarkdown: "Markdown file",
       kindImage: "Image file",

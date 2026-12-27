@@ -1,0 +1,2022 @@
+// @md-editor/core
+
+export type BuiltInCommandId = "view.toggleSource" | "view.showWysiwyg" | "view.toggleFocusMode" | "view.toggleTypewriterMode" | "block.moveUp" | "block.moveDown" | "block.duplicate" | "block.delete" | "lint.run" | "lint.fixAll" | "lint.clear" | "editor.find" | "editor.replace" | "format.bold" | "format.italic" | "format.strikethrough" | "format.inlineCode" | "format.highlight" | "format.codeBlock" | "format.blockquote" | "format.bulletList" | "format.orderedList" | "format.taskList" | "format.heading1" | "format.heading2" | "format.heading3" | "format.heading4" | "format.heading5" | "format.heading6" | "format.paragraph";
+
+export interface CommandContext {
+    readonly actions?: EditorActionHandlers;
+    readonly document: DocumentState;
+}
+
+export interface CommandDescriptor {
+    readonly group?: string;
+    readonly id: string;
+    readonly keywords?: readonly string[];
+    readonly placement?: readonly CommandPlacement[];
+    readonly run: CommandHandler;
+    readonly title: string;
+    readonly when?: (context: CommandContext) => boolean;
+}
+
+export type CommandHandler = (context: CommandContext) => CommandResult;
+
+export type CommandMutationOrigin = {
+    readonly commandId: string;
+    readonly kind: "command";
+};
+
+export type CommandPlacement = "toolbar" | "command-palette" | "editor-menu";
+
+export interface CommandRegistry {
+    dispatch(id: string, context: CommandContext): Promise<boolean>;
+    list(): readonly CommandDescriptor[];
+    listAvailable(context: CommandContext, placement?: CommandPlacement): readonly CommandDescriptor[];
+    listByPlacement(placement: CommandPlacement): readonly CommandDescriptor[];
+    register(command: CommandDescriptor): Disposable_3;
+    subscribe(listener: () => void): Unsubscribe;
+    unregister(id: string): boolean;
+    readonly version: number;
+}
+
+export interface CommitModeInput extends ModeRequest {
+    readonly origin: DocumentMutationOrigin;
+}
+
+export interface CreateEditorContentInput {
+    readonly rawFragments?: readonly RawFragment[];
+    readonly rawMarkdown: string;
+    readonly savedRawMarkdown?: string;
+}
+
+export interface DiskDocumentState {
+    readonly markdown: Markdown;
+    readonly version: string;
+}
+
+export interface DocumentListenerErrorContext {
+    readonly channel: "transition" | "snapshot";
+    readonly event: unknown;
+}
+
+export type DocumentMutationOrigin = RendererMutationOrigin | CommandMutationOrigin;
+
+export type DocumentMutationResult = {
+    readonly event: DocumentStateEvent;
+    readonly snapshot: DocumentSnapshot;
+    readonly status: "applied";
+} | {
+    readonly snapshot: DocumentSnapshot;
+    readonly status: "noop";
+} | MutationBusyResult | MutationRejectedResult | MutationStaleResult;
+
+export type DocumentReplaceIntent = "same" | "different";
+
+export interface DocumentSaveCheckpoint {
+    readonly contentRevision: number;
+    readonly destination: SaveDestination;
+    readonly documentGeneration: number;
+    readonly id: string;
+    readonly markdownLf: Markdown;
+    readonly sequence: number;
+}
+
+export interface DocumentSaveExecution {
+    readonly checkpoint: DocumentSaveCheckpoint;
+    readonly outcome: SaveOutcome;
+    readonly previousPath: string | null;
+    readonly settlement: SettleSaveResult;
+}
+
+export type DocumentSavePort = (checkpoint: DocumentSaveCheckpoint) => SaveOutcome | Promise<SaveOutcome>;
+
+export interface DocumentSnapshot {
+    readonly contentRevision: number;
+    readonly documentGeneration: number;
+    readonly filePath: string | null;
+    readonly isDirty: boolean;
+    readonly markdown: Markdown;
+    readonly mode: EditorMode;
+    readonly persistenceStatus: PersistenceStatus;
+    readonly replaceIntent: DocumentReplaceIntent;
+    readonly savedMarkdown: Markdown;
+    readonly stateRevision: number;
+}
+
+export interface DocumentState {
+    applyEditorChange(markdown: Markdown, origin: RendererMutationOrigin): DocumentMutationResult;
+    beginSave(destination: SaveDestination): DocumentSaveCheckpoint;
+    commitMode(input: CommitModeInput): DocumentMutationResult;
+    finalizeExternalEdit(reservation: ExternalEditReservation, rendererReceipt: RendererExternalEditReceipt): ExternalEditFinalizeReceipt;
+    getSnapshot(): DocumentSnapshot;
+    isMutationBusy?(): boolean;
+    reconcileExternalContent(input: ReconcileExternalContentInput, origin: DocumentMutationOrigin): DocumentMutationResult;
+    releaseExternalEdit(reservation: ExternalEditReservation, reason: ExternalEditReleaseReason): void;
+    replaceDocument(input: ReplaceDocumentInput, origin: DocumentMutationOrigin): DocumentMutationResult;
+    reserveExternalEdit(request: {
+        readonly expectedContentRevision: number;
+        readonly expectedGeneration: number;
+        readonly operationId: string;
+    }): ExternalEditReservationResult;
+    setDocumentPath(input: SetDocumentPathInput): DocumentMutationResult;
+    settleSave(checkpoint: DocumentSaveCheckpoint, outcome: SaveOutcome): SettleSaveResult;
+    subscribeSnapshot(listener: () => void): Unsubscribe;
+    subscribeTransitions(listener: (event: DocumentStateEvent) => void): Unsubscribe;
+}
+
+export interface DocumentStateEvent {
+    readonly snapshot: DocumentSnapshot;
+    readonly transition: DocumentTransition;
+}
+
+export interface DocumentStateInput {
+    readonly filePath?: string | null;
+    readonly markdown?: Markdown;
+    readonly mode?: EditorMode;
+    readonly onListenerError?: (error: unknown, context: DocumentListenerErrorContext) => void;
+    readonly savedMarkdown?: Markdown;
+}
+
+export type DocumentTransition = {
+    readonly kind: "content";
+    readonly operationId: string;
+    readonly origin: DocumentMutationOrigin;
+    readonly sync: "already-applied";
+} | {
+    readonly kind: "document-replace";
+    readonly origin: DocumentMutationOrigin;
+} | {
+    readonly kind: "external-reconcile";
+    readonly origin: DocumentMutationOrigin;
+} | {
+    readonly kind: "mode";
+    readonly operationId: string;
+    readonly origin: DocumentMutationOrigin;
+} | {
+    readonly fields: readonly [
+        "filePath"
+    ];
+    readonly kind: "metadata";
+} | {
+    readonly checkpointId: string;
+    readonly fields: readonly ("savedMarkdown" | "filePath")[];
+    readonly filePath: string;
+    readonly kind: "save-settled";
+    readonly rendererDisposition: "noop";
+    readonly sequence: number;
+} | {
+    readonly checkpointId: string;
+    readonly kind: "save-verification-required";
+    readonly rendererDisposition: "noop";
+    readonly sequence: number;
+};
+
+export interface EditorActionHandlers {
+    readonly clearMarkdownLint?: () => CommandResult;
+    readonly deleteBlock?: () => CommandResult;
+    readonly duplicateBlock?: () => CommandResult;
+    readonly executeFormatting?: (commandId: string) => CommandResult;
+    readonly fixAllMarkdownLint?: () => CommandResult;
+    readonly moveBlockDown?: () => CommandResult;
+    readonly moveBlockUp?: () => CommandResult;
+    readonly openFind?: () => CommandResult;
+    readonly openReplace?: () => CommandResult;
+    readonly runMarkdownLint?: () => CommandResult;
+    readonly showWysiwygMode?: () => CommandResult;
+    readonly toggleFocusMode?: () => CommandResult;
+    readonly toggleSourceMode?: () => CommandResult;
+    readonly toggleTypewriterMode?: () => CommandResult;
+}
+
+export interface EditorContent {
+    readonly dirty: boolean;
+    readonly rawFragments: readonly RawFragment[];
+    readonly rawMarkdown: string;
+    readonly savedRawMarkdown: string;
+}
+
+export type EditorMode = "wysiwyg" | "source";
+
+export interface EditorRuntime {
+    readonly commands: CommandRegistry;
+    readonly document: DocumentState;
+    readonly features: FeatureRegistry;
+    getSnapshot(): DocumentSnapshot;
+    readonly keymaps: KeymapRegistry;
+}
+
+export interface EditorRuntimeInput {
+    readonly commands?: CommandRegistry;
+    readonly document: DocumentState;
+    readonly features?: FeatureRegistry;
+    readonly keymaps?: KeymapRegistry;
+}
+
+export interface EditorSerializeResult {
+    readonly dirty: boolean;
+    readonly rawFragments: readonly RawFragment[];
+    readonly rawMarkdown: string;
+    readonly saveAuthority: "rawMarkdown";
+}
+
+export type ExternalConflictReason = "overlapping-edits" | "merge-unavailable" | "disk-missing";
+
+export type ExternalDiskDecision = {
+    readonly kind: "unchanged";
+} | {
+    readonly disk: DiskDocumentState;
+    readonly kind: "refresh";
+} | {
+    readonly disk: DiskDocumentState;
+    readonly kind: "merged";
+    readonly markdown: Markdown;
+} | {
+    readonly disk: DiskDocumentState | null;
+    readonly kind: "conflict";
+    readonly reason: ExternalConflictReason;
+};
+
+export interface ExternalEditFinalizeReceipt {
+    readonly contentRevision: number;
+    readonly documentGeneration: number;
+    readonly operationId: string;
+    readonly previousContentRevision: number;
+    readonly stateRevision: number;
+    readonly status: "finalized";
+}
+
+export type ExternalEditReleaseReason = "renderer-noop" | "renderer-failed" | "composition-deferred" | "cancelled";
+
+export interface ExternalEditReservation {
+    readonly [externalEditReservationBrand]: true;
+    readonly operationId: string;
+    readonly documentGeneration: number;
+    readonly contentRevision: number;
+}
+
+export type ExternalEditReservationResult = {
+    readonly reservation: ExternalEditReservation;
+    readonly status: "reserved";
+} | {
+    readonly actualContentRevision: number;
+    readonly actualGeneration: number;
+    readonly status: "stale";
+} | MutationBusyResult | MutationRejectedResult;
+
+export interface FeatureContext {
+    readonly commands: CommandRegistry;
+    readonly keymaps: KeymapRegistry;
+}
+
+export interface FeatureDescriptor {
+    readonly id: string;
+    readonly setup: (context: FeatureContext) => void;
+    readonly title: string;
+}
+
+export interface FeatureRegistry {
+    activateAll(context: FeatureContext): void;
+    list(): readonly FeatureDescriptor[];
+    register(feature: FeatureDescriptor): void;
+}
+
+export interface KeymapDescriptor {
+    readonly commandId: string;
+    readonly id: string;
+    readonly key: string;
+    readonly owner?: "editor" | "host";
+    readonly when?: string;
+}
+
+export interface KeymapRegistry {
+    findConflict(key: string, when?: string): KeymapDescriptor | undefined;
+    list(): readonly KeymapDescriptor[];
+    register(keymap: KeymapDescriptor): Disposable_3;
+    unregister(id: string): boolean;
+    readonly version: number;
+}
+
+declare const MARKDOWN_FORMATTING_KEYMAPS: readonly (KeymapDescriptor & {
+    readonly title: string;
+})[];
+
+export interface MarkdownTextChange {
+    readonly from: number;
+    readonly insert: string;
+    readonly to: number;
+}
+
+export type ModePortResult = {
+    readonly receipt: ModeReceipt;
+    readonly status: "applied";
+} | {
+    readonly status: "noop";
+} | {
+    readonly actualGeneration: number;
+    readonly actualStateRevision: number;
+    readonly status: "stale";
+} | {
+    readonly status: "reconcile-required";
+} | {
+    readonly errorCode: string;
+    readonly status: "failed";
+};
+
+export interface ModeReceipt {
+    readonly appliedMode: EditorMode;
+    readonly clientId: string;
+    readonly documentGeneration: number;
+    readonly expectedStateRevision: number;
+    readonly operationId: string;
+    readonly previousMode: EditorMode;
+    readonly stateEpochId: string;
+    readonly viewId: string;
+}
+
+export interface ModeRendererPort {
+    applyMode(request: ModeRequest): ModePortResult;
+    rollbackMode(receipt: ModeReceipt): void;
+}
+
+export interface ModeRequest {
+    readonly expectedGeneration: number;
+    readonly expectedStateRevision: number;
+    readonly mode: EditorMode;
+    readonly operationId: string;
+}
+
+export type ModeSwitchError = "MODE_SWITCH_FAILED";
+
+export interface ModeSwitchFailure {
+    readonly error: ModeSwitchError;
+    readonly message: string;
+    readonly ok: false;
+    readonly snapshot: DocumentSnapshot;
+}
+
+export interface ModeSwitchOk {
+    readonly ok: true;
+    readonly snapshot: DocumentSnapshot;
+}
+
+export interface ModeSwitchOptions {
+    readonly operationId?: string;
+    readonly origin?: CommandMutationOrigin;
+    readonly renderer: ModeRendererPort;
+}
+
+export type ModeSwitchResult = ModeSwitchOk | ModeSwitchFailure;
+
+export type MutationBusyResult = {
+    readonly activeOperationId: string;
+    readonly status: "busy";
+};
+
+export type MutationRejectedResult = {
+    readonly reason: "listener-reentrancy";
+    readonly status: "rejected";
+};
+
+export type MutationStaleResult = {
+    readonly actualContentRevision: number;
+    readonly actualGeneration: number;
+    readonly actualStateRevision: number;
+    readonly status: "stale";
+};
+
+export type PersistenceStatus = {
+    readonly checkpointId: string | null;
+    readonly kind: "verified";
+    readonly sequence: number | null;
+} | {
+    readonly candidatePath?: string;
+    readonly checkpointId: string;
+    readonly kind: "verification-required";
+    readonly sequence: number;
+};
+
+export interface RawFragment {
+    readonly dirty: boolean;
+    readonly id: string;
+    readonly kind: RawFragmentKind;
+    readonly rawSource: string;
+    readonly serializedMarkdown?: string;
+    readonly sourceRange?: SourceRange;
+}
+
+export interface RawFragmentCollectionResult {
+    readonly rawFragments: readonly RawFragment[];
+    readonly rawMarkdown: string;
+}
+
+export type RawFragmentKind = "frontmatter" | "htmlBlock" | "unknownMdxFlow" | "unknownMdxText" | "mdxEsm" | "mdxExpression" | "codeFence";
+
+export declare class RawFragmentRangeError extends Error {
+    constructor(fragment: RawFragment);
+}
+
+export interface ReconcileExternalContentInput {
+    readonly expectedContentRevision: number;
+    readonly expectedGeneration: number;
+    readonly markdown: Markdown;
+    readonly savedMarkdown?: Markdown;
+}
+
+export interface RendererExternalEditReceipt {
+    readonly markdown: Markdown;
+    readonly operationId: string;
+    readonly stateEpochId: string;
+    readonly transactionSequence: number;
+    readonly viewId: string;
+}
+
+export type RendererMutationOrigin = {
+    readonly clientId: string;
+    readonly kind: "renderer";
+    readonly sequence: number;
+};
+
+export type RendererSyncDeliveryResult = {
+    readonly initial: RendererSyncResult;
+    readonly reconciliation?: RendererSyncResult;
+    readonly status: "synchronized";
+} | {
+    readonly initial: Extract<RendererSyncResult, {
+        readonly status: "reconcile-required";
+    }>;
+    readonly reconciliation: Extract<RendererSyncResult, {
+        readonly status: "reconcile-required";
+    }>;
+    readonly status: "sync-error";
+};
+
+export interface RendererSyncPort {
+    reconcile(snapshot: DocumentSnapshot): RendererSyncResult;
+    sync(event: DocumentStateEvent): RendererSyncResult;
+}
+
+export type RendererSyncResult = {
+    readonly status: "applied";
+    readonly transactionCount: 1;
+} | {
+    readonly status: "acknowledged";
+    readonly transactionCount: 0;
+} | {
+    readonly status: "duplicate";
+    readonly transactionCount: 0;
+} | {
+    readonly status: "reconciled";
+    readonly strategy: "revision-only" | "isolated-transaction" | "document-boundary";
+} | {
+    readonly expectedStateRevision: number;
+    readonly receivedStateRevision: number;
+    readonly status: "reconcile-required";
+} | {
+    readonly eventGeneration: number;
+    readonly rendererGeneration: number;
+    readonly status: "stale-generation";
+};
+
+export interface ReplaceDocumentInput {
+    readonly filePath?: string | null;
+    readonly markdown: Markdown;
+    readonly mode?: EditorMode;
+    readonly replaceIntent?: DocumentReplaceIntent;
+    readonly savedMarkdown?: Markdown;
+}
+
+export interface RestoreDraftOptions {
+    readonly cursorOffset?: number;
+    readonly mode?: "wysiwyg" | "source";
+}
+
+export type SaveConflictReason = "target-changed" | "target-missing";
+
+export type SaveDestination = {
+    readonly expectedVersion?: string;
+    readonly kind: "current-path";
+    readonly path: string;
+} | {
+    readonly kind: "prompt";
+    readonly suggestedPath?: string;
+};
+
+export type SaveOutcome = {
+    readonly commit: "committed" | "committed-with-warning";
+    readonly filePath: string;
+    readonly status: "succeeded";
+    readonly version?: string;
+    readonly warnings: readonly SaveWarning[];
+} | {
+    readonly commit: "not-committed";
+    readonly filePath: string;
+    readonly reason: SaveConflictReason;
+    readonly status: "conflict";
+} | {
+    readonly commit: "not-committed";
+    readonly errorCode: string;
+    readonly phase: "validation" | "dialog" | "temp-write" | "temp-sync" | "rename";
+    readonly status: "failed";
+} | {
+    readonly commit: "not-committed";
+    readonly phase: "dialog";
+    readonly reason: "dialog-cancelled";
+    readonly status: "cancelled";
+} | {
+    readonly candidatePath?: string;
+    readonly commit: "unknown";
+    readonly errorCode: string;
+    readonly status: "indeterminate";
+    readonly verificationRequired: true;
+} | {
+    readonly commit: "not-committed";
+    readonly runtimeSequence: number;
+    readonly status: "superseded-before-commit";
+    readonly supersededByRuntimeSequence: number;
+};
+
+export interface SaveWarning {
+    readonly code: string;
+    readonly message: string;
+}
+
+export interface SetDocumentPathInput {
+    readonly expectedGeneration: number;
+    readonly expectedStateRevision: number;
+    readonly filePath: string | null;
+    readonly origin: DocumentMutationOrigin;
+}
+
+export type SettleSaveResult = {
+    readonly authoritativeCheckpointId: string;
+    readonly status: "applied";
+} | {
+    readonly authoritativeCheckpointId: string;
+    readonly status: "promoted";
+    readonly triggeredByCheckpointId: string;
+} | {
+    readonly blockedBySequence: number;
+    readonly status: "deferred";
+} | {
+    readonly authoritativeSequence: number;
+    readonly status: "superseded";
+} | {
+    readonly checkpointId: string;
+    readonly status: "verification-required";
+} | {
+    readonly status: "stale-generation" | "duplicate" | "settled-no-state-change";
+} | MutationBusyResult | MutationRejectedResult;
+
+export interface SourceRange {
+    readonly end: number;
+    readonly start: number;
+}
+
+declare const TOGGLE_SOURCE_SHORTCUT = "Mod-/";
+
+export type ThreeWayMergeResult = {
+    readonly markdown: Markdown;
+    readonly status: "merged";
+} | {
+    readonly reason: Extract<ExternalConflictReason, "overlapping-edits" | "merge-unavailable">;
+    readonly status: "conflict";
+};
+
+export type Unsubscribe = () => void;
+
+export declare function clampCursorOffset(cursorOffset: number | undefined, markdown: string): number;
+
+export declare function collectRawFragments(rawMarkdown: string): RawFragmentCollectionResult;
+
+export declare function computeDirtyState(content: Pick<EditorContent, "rawMarkdown" | "savedRawMarkdown">): boolean;
+
+export declare function createBlockCommandsFeature(): FeatureDescriptor;
+
+export declare function createBuiltInEditorFeature(): FeatureDescriptor;
+
+export declare function createBuiltInKeymaps(): readonly KeymapDescriptor[];
+
+export declare function createCommandRegistry(): CommandRegistry;
+
+export declare function createDocumentState(input?: DocumentStateInput): DocumentState & Required<Pick<DocumentState, "isMutationBusy">>;
+
+export declare function createEditorContent(input: CreateEditorContentInput): EditorContent;
+
+export declare function createEditorRuntime(input: EditorRuntimeInput): EditorRuntime;
+
+export declare function createEditorSearchFeature(): FeatureDescriptor;
+
+export declare function createFeatureRegistry(): FeatureRegistry;
+
+export declare function createKeymapRegistry(): KeymapRegistry;
+
+export declare function createMarkdownFormattingFeature(): FeatureDescriptor;
+
+export declare function decideExternalDiskChange(input: {
+    readonly baseline: DiskDocumentState;
+    readonly disk: DiskDocumentState | null;
+    readonly draftMarkdown: Markdown;
+}): ExternalDiskDecision;
+
+export declare function diffMarkdownChanges(base: Markdown, next: Markdown): readonly MarkdownTextChange[];
+
+export declare function executeDocumentSave(document: DocumentState, save: DocumentSavePort, destination: SaveDestination): Promise<DocumentSaveExecution>;
+
+declare const externalEditReservationBrand: unique symbol;
+
+export declare function getRawFragmentSaveSource(fragment: RawFragment): string;
+
+export declare function isDiscardProtectionRequired(snapshot: DocumentSnapshot): boolean;
+
+export declare function markSaved(content: EditorContent): EditorContent;
+
+export declare function mergeMarkdownVersions(input: {
+    readonly base: Markdown;
+    readonly ours: Markdown;
+    readonly theirs: Markdown;
+}): ThreeWayMergeResult;
+
+export declare function resolveKeymaps(base: readonly KeymapDescriptor[], overrides?: Readonly<Record<string, string | null>>): ReadonlyMap<string, string>;
+
+export declare function resolveReplaceIntent(currentFilePath: string | null, nextFilePath: string | null): DocumentReplaceIntent;
+
+export declare function restoreDraftToDocument(documentState: DocumentState, draftMarkdown: string, options?: RestoreDraftOptions): DocumentMutationResult & {
+    readonly cursorOffset: number;
+};
+
+export declare function revertDocumentToSnapshot(documentState: DocumentState, snapshotMarkdown: string): DocumentMutationResult;
+
+export declare function serializeEditorContent(content: EditorContent): EditorSerializeResult;
+
+export declare function serializeWithRawFragments(rawMarkdown: string, rawFragments: readonly RawFragment[]): string;
+
+export declare function switchEditorModeSafely(document: DocumentState, nextMode: EditorMode, options: ModeSwitchOptions): ModeSwitchResult;
+
+export declare function synchronizeRendererEvent(document: DocumentState, renderer: RendererSyncPort, event: DocumentStateEvent): RendererSyncDeliveryResult;
+
+export declare function updateRawMarkdown(content: EditorContent, rawMarkdown: string): EditorContent;
+
+export declare function validateKeymapKey(key: string): string | null;
+
+// @md-editor/editor
+
+declare const CODE_BLOCK_LANGUAGES: readonly import("@codemirror/language").LanguageDescription[];
+
+export type CjkTypographyApplyResult = {
+    readonly appliedCount: number;
+    readonly status: "applied";
+} | {
+    readonly reason: "document" | "selection";
+    readonly status: "stale";
+} | {
+    readonly status: "destroyed";
+} | {
+    readonly status: "rejected";
+} | {
+    readonly status: "composing";
+};
+
+export interface CjkTypographyPlan {
+    readonly contentRevision: number;
+    readonly documentFingerprint: string;
+    readonly documentGeneration: number;
+    readonly documentLength: number;
+    readonly edits: readonly CjkTypographyEdit[];
+    readonly original: string;
+    readonly punctuationCount: number;
+    readonly spacingCount: number;
+    readonly target: CjkTypographyRange;
+    readonly updated: string;
+}
+
+export type CjkTypographyPlanResult = {
+    readonly plan: CjkTypographyPlan;
+    readonly status: "planned";
+} | {
+    readonly status: "no-selection";
+} | {
+    readonly status: "coverage-incomplete";
+} | {
+    readonly status: "no-changes";
+} | {
+    readonly status: "unavailable";
+} | {
+    readonly status: "composing";
+};
+
+export type CodeBlockLineNumberPortResult = {
+    readonly status: "applied";
+} | {
+    readonly status: "noop";
+} | {
+    readonly status: "destroyed";
+};
+
+export interface CodeMirrorEditorBridge {
+    destroy(): void;
+    readonly ports: CodeMirrorEditorPorts;
+}
+
+export interface CodeMirrorEditorBridgeOptions {
+    readonly document: DocumentState;
+    readonly enableMarkdownLint?: boolean;
+    readonly focusDimOpacity?: number;
+    readonly injectStyles?: boolean;
+    readonly language?: string;
+    readonly markdownlint?: MarkdownLintEngine;
+    readonly mdxComponents?: MdxComponentsLookup;
+    readonly mdxMode?: MdxModePolicy;
+    readonly onCursorLineChange?: (line: number) => void;
+    readonly onQueuedExternalEditResult: (result: CodeMirrorEditorExternalEditSettlement) => void;
+    readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
+    readonly onSyncError: (error: CodeMirrorEditorSyncError) => void;
+    readonly openLinkTarget?: (url: string) => void;
+    readonly parent: HTMLElement;
+    readonly plugins?: readonly MarkdownSyntaxPlugin[];
+    readonly resolveImageSrc?: (source: string) => string;
+    readonly styleNonce?: string;
+    readonly suggestionLabels?: SuggestionLabels;
+    readonly syntaxPluginHostPorts?: SyntaxPluginHostPorts;
+    readonly translateEditorMessage?: EditorMessageTranslator | undefined;
+    readonly writeClipboardText?: CodeMirrorEditorClipboardWriter;
+}
+
+export type CodeMirrorEditorClipboardWriter = (text: string) => Promise<void>;
+
+export type CodeMirrorEditorExternalEditResult = CodeMirrorEditorExternalEditSettlement | {
+    readonly operationId: string;
+    readonly settled: Promise<CodeMirrorEditorExternalEditSettlement>;
+    readonly status: "queued-composition";
+};
+
+export type CodeMirrorEditorExternalEditSettlement = {
+    readonly operationId: string;
+} & ({
+    readonly receipt: ExternalEditFinalizeReceipt;
+    readonly status: "applied";
+} | Exclude<ExternalEditResult, {
+    readonly status: "applied" | "queued-composition";
+}> | MutationBusyResult | MutationRejectedResult);
+
+export interface CodeMirrorEditorPorts {
+    acceptSuggestion(): boolean;
+    addSyntaxPlugin(plugin: MarkdownSyntaxPlugin): Disposable_2;
+    applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
+    applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult;
+    applySelectionReplacement(request: SelectionReplacementRequest): SelectionReplacementResult;
+    clearMarkdownLint(): void;
+    readonly clientId: string;
+    configureMarkdownLint(target: MarkdownLintTarget): MarkdownLintPortResult;
+    deleteBlock(): boolean;
+    dismissSuggestion(): boolean;
+    duplicateBlock(): boolean;
+    executeFormatting(commandId: string): boolean;
+    fixAllMarkdownLint(config?: Record<string, unknown>): MarkdownLintFixAllResult;
+    flushPendingEdits(): boolean;
+    focus(): void;
+    getDocumentMetrics?(snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">): DocumentMetrics | null;
+    getMarkdownLintState(): MarkdownLintTargetState;
+    getSelectionClientRect?(): SelectionClientRect | null;
+    getSelectionRangeCount?(): number;
+    getSelectionSnapshot(): EditorSelectionSnapshot;
+    getSuggestion(): SuggestionInput | null;
+    getViewModeState(): {
+        readonly focus: boolean;
+        readonly typewriter: boolean;
+    };
+    insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
+    isComposing(): boolean;
+    readonly mode: ModeRendererPort;
+    moveBlockDown(): boolean;
+    moveBlockUp(): boolean;
+    openFind(): boolean;
+    openGraphicalCodeBlockEditor(request: GraphicalCodeBlockEditorRequest): boolean;
+    openReplace(): boolean;
+    planCjkTypography(): CjkTypographyPlanResult;
+    prepareImageInsertion(options?: ImageInsertionOptions): PreparedImageInsertion;
+    recomputeMarkdownLint(): MarkdownLintPortResult;
+    redo(): boolean;
+    requestMeasure(): void;
+    runDocumentLint(options?: DocumentLinterOptions): Promise<readonly import("@codemirror/lint").Diagnostic[]>;
+    runMarkdownLint(config?: Record<string, unknown>): MarkdownLintRunResult;
+    scrollToLine(line: number, options?: {
+        readonly focus?: boolean;
+        readonly select?: boolean;
+    }): boolean;
+    setCodeBlockLineNumbers(enabled: boolean): CodeBlockLineNumberPortResult;
+    setHostVisibility(hidden: boolean): void;
+    setInlineStyleMarkers(enabled: boolean): InlineStyleMarkerPortResult;
+    setKeymaps(customKeymaps: ReadonlyMap<string, string>): void;
+    setLanguage(language: string | undefined): MarkdownLintPortResult;
+    setMarkdownLint(enabled: boolean): MarkdownLintPortResult;
+    setMarkdownLintEngine(engine: MarkdownLintEngine | undefined): MarkdownLintPortResult;
+    setSelection(from: number, to: number): void;
+    setSuggestionLabels(labels: SuggestionLabels | undefined): void;
+    setSyntaxPlugins(plugins: readonly MarkdownSyntaxPlugin[]): void;
+    showSuggestion(suggestion: SuggestionInput): void;
+    toggleFocusMode(): boolean;
+    toggleTypewriterMode(): boolean;
+    undo(): boolean;
+}
+
+export type CodeMirrorEditorSyncError = {
+    readonly delivery: Extract<RendererSyncDeliveryResult, {
+        readonly status: "sync-error";
+    }>;
+    readonly kind: "renderer-sync";
+} | {
+    readonly kind: "local-change-rejected";
+    readonly result: Exclude<DocumentMutationResult, {
+        readonly status: "applied" | "noop";
+    }>;
+} | {
+    readonly kind: "mode-switch";
+    readonly result: Extract<ModeSwitchResult, {
+        readonly ok: false;
+    }>;
+};
+
+export interface DocumentLinterOptions extends LinkLintOptions {
+    readonly enableLinkCheck?: boolean;
+    readonly enableMarkdownLint?: boolean;
+    readonly markdownlint?: MarkdownLintEngine;
+    readonly markdownlintConfig?: Record<string, unknown>;
+}
+
+export interface DocumentMetrics {
+    readonly characters: number;
+    readonly lines: number;
+    readonly words: number;
+}
+
+export interface EditorSelectionSnapshot {
+    readonly anchor: number;
+    readonly clientId: string;
+    readonly contentRevision: number;
+    readonly documentGeneration: number;
+    readonly from: number;
+    readonly head: number;
+    readonly text: string;
+    readonly to: number;
+}
+
+export interface EditorTheme {
+    readonly base?: "light" | "dark";
+    readonly colors?: EditorThemeColors;
+    readonly geometry?: EditorThemeGeometry;
+    readonly typography?: EditorThemeTypography;
+}
+
+export interface EditorThemeColors {
+    readonly borderColor?: string;
+    readonly canvasBg?: string;
+    readonly chromeBg?: string;
+    readonly codeBg?: string;
+    readonly inlineCodeBg?: string;
+    readonly primaryColor?: string;
+    readonly textColor?: string;
+    readonly titleColor?: string;
+}
+
+export interface EditorThemeGeometry {
+    readonly contentMaxWidth?: number | string;
+}
+
+export interface EditorThemeTypography {
+    readonly boldFontWeight?: number;
+    readonly codeFontFamily?: string;
+    readonly fontSize?: number;
+    readonly headingFontFamily?: string;
+    readonly headingFontWeight?: number;
+    readonly letterSpacing?: string;
+    readonly lineHeight?: number;
+    readonly proseFontFamily?: string;
+}
+
+export interface ExternalEditRequest {
+    readonly expectedContentRevision: number;
+    readonly expectedGeneration: number;
+    readonly markdown: Markdown;
+    readonly operationId: string;
+    readonly selection: "preserve-offset-clamped" | "start" | "end" | {
+        readonly anchor: number;
+        readonly head?: number;
+    };
+    readonly signal?: AbortSignal;
+}
+
+export interface ExtractMarkdownReferencesOptions {
+    readonly extensions?: readonly import("@lezer/markdown").MarkdownExtension[];
+}
+
+export interface ImageInsertionInput {
+    readonly alt: string;
+    readonly src: string;
+}
+
+export interface ImageInsertionOptions {
+    readonly layout?: "inline" | "block";
+}
+
+export type InlineStyleMarkerPortResult = {
+    readonly status: "applied";
+} | {
+    readonly status: "noop";
+} | {
+    readonly status: "destroyed";
+};
+
+export type InsertBlockResult = SelectionReplacementResult | {
+    readonly status: "invalid-block";
+} | {
+    readonly status: "unsupported-position";
+};
+
+export interface LinkDiagnosticItem {
+    readonly col?: number;
+    readonly from?: number;
+    readonly line?: number;
+    readonly message: string;
+    readonly severity?: "error" | "warning";
+    readonly target?: string;
+    readonly to?: number;
+}
+
+export interface LinkLintOptions {
+    readonly validateLinks?: (markdown: string) => Promise<readonly LinkDiagnosticItem[]> | readonly LinkDiagnosticItem[];
+}
+
+export interface MarkdownLintEngine {
+    readonly applyFixes?: (input: string, errors: MarkdownLintIssue[]) => string;
+    readonly lint: (request: MarkdownLintRequest) => MarkdownLintResult;
+    readonly readConfig?: (...args: never[]) => unknown;
+}
+
+export interface MarkdownLintFixAllResult {
+    readonly appliedCount: number;
+    readonly remainingCount: number;
+}
+
+export interface MarkdownLintIssue {
+    readonly errorContext?: string | null;
+    readonly errorDetail?: string | null;
+    readonly errorRange?: readonly number[] | null;
+    readonly fixInfo?: MarkdownLintFixInfo | null;
+    readonly lineNumber: number;
+    readonly ruleDescription?: string;
+    readonly ruleNames: readonly string[];
+    readonly severity?: "error" | "warning";
+}
+
+export type MarkdownLintPortResult = {
+    readonly status: "applied";
+} | {
+    readonly status: "noop";
+} | {
+    readonly status: "destroyed";
+};
+
+export interface MarkdownLintRequest {
+    config?: Record<string, unknown>;
+    strings: Record<string, string>;
+}
+
+export type MarkdownLintResult = Record<string, MarkdownLintIssue[]>;
+
+export interface MarkdownLintRunResult {
+    readonly errors: number;
+    readonly toggledOff?: boolean;
+    readonly total: number;
+    readonly warnings: number;
+}
+
+export interface MarkdownLintTarget {
+    readonly enabled: boolean;
+    readonly engine: MarkdownLintEngine | undefined;
+}
+
+export interface MarkdownLintTargetState {
+    readonly enabled: boolean;
+    readonly hasEngine: boolean;
+}
+
+export interface MarkdownReference {
+    readonly definitionLabel: string | null;
+    readonly kind: MarkdownReferenceKind;
+    readonly label: string | null;
+    readonly rawTarget: string;
+    readonly sourceRange: MarkdownSourceRange;
+    readonly targetRange: MarkdownSourceRange;
+}
+
+export type MarkdownReferenceKind = "link" | "image" | "reference-definition" | "reference-use";
+
+export interface MarkdownSourceRange {
+    readonly from: number;
+    readonly to: number;
+}
+
+export interface MdxComponentsLookup {
+    getByComponentName(name: string): {
+        readonly component: {
+            readonly displayName: string;
+        };
+    } | undefined;
+}
+
+export type MdxModePolicy = boolean | "auto";
+
+export type PreparedImageInsertion = (image: ImageInsertionInput) => CodeMirrorEditorExternalEditResult;
+
+export type ReferenceResolution = "resolved" | "unresolved" | "outside-workspace" | "external" | "self-anchor" | "unsupported";
+
+export interface SelectionClientRect {
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+    readonly top: number;
+}
+
+export interface SelectionReplacementRequest extends Pick<EditorSelectionSnapshot, "clientId" | "documentGeneration" | "contentRevision" | "from" | "to"> {
+    readonly highlightInserted?: boolean;
+    readonly originalText: string;
+    readonly replacement: string;
+}
+
+export type SelectionReplacementResult = {
+    readonly from: number;
+    readonly insertedLength: number;
+    readonly status: "applied";
+    readonly to: number;
+} | {
+    readonly reason: "document" | "selection" | "original-text";
+    readonly status: "stale";
+} | {
+    readonly status: "composing";
+} | {
+    readonly status: "noop";
+} | {
+    readonly status: "rejected";
+} | {
+    readonly status: "destroyed";
+};
+
+export interface SuggestionAcceptedEvent {
+    readonly from: number;
+    readonly id: string;
+    readonly originalText: string;
+    readonly text: string;
+    readonly to: number;
+}
+
+export interface SuggestionInput {
+    readonly activeIndex?: number;
+    readonly cursorAnchor?: number;
+    readonly items: readonly SuggestionItem[];
+    readonly labels?: SuggestionLabels;
+}
+
+export interface SuggestionItem {
+    readonly badge?: string;
+    readonly explanation?: string;
+    readonly from: number;
+    readonly id: string;
+    readonly originalText?: string;
+    readonly text: string;
+    readonly to: number;
+}
+
+export interface SuggestionLabels {
+    readonly accept?: string;
+    readonly dismiss?: string;
+    readonly escKey?: string;
+    readonly tabKey?: string;
+    readonly viewportAbove?: string;
+    readonly viewportBelow?: string;
+    readonly viewportLocate?: string;
+}
+
+declare const THEME_VARIABLES: readonly ThemeVariableSpec[];
+
+export interface ThemeVariableSpec {
+    readonly group: string;
+    readonly name: string;
+    readonly purpose: string;
+}
+
+export type ThemeVariables = Record<string, string>;
+
+export declare function calculateDocumentMetrics(markdown: string): DocumentMetrics;
+
+export declare function compileEditorTheme(theme: EditorTheme | undefined): ThemeVariables;
+
+export declare function createCodeMirrorEditorBridge(options: CodeMirrorEditorBridgeOptions): CodeMirrorEditorBridge;
+
+export declare function createDefaultSyntaxPluginHostPorts(translate?: (key: string, fallback: string) => string): SyntaxPluginHostPorts;
+
+export declare function extractMarkdownReferences(source: string, options?: ExtractMarkdownReferencesOptions): readonly MarkdownReference[];
+
+export declare function findCodeBlockLanguage(token: string, languages?: readonly import("@codemirror/language").LanguageDescription[]): import("@codemirror/language").LanguageDescription | null;
+
+// @md-editor/editor/react
+
+export declare function CodeMirrorEditor(_: CodeMirrorEditorProps): import("react").JSX.Element;
+
+export interface CodeMirrorEditorProps {
+    readonly ariaLabel?: string;
+    readonly className?: string;
+    readonly codeBlockLineNumbers?: boolean;
+    readonly document: DocumentState;
+    readonly enableMarkdownLint?: boolean;
+    readonly focusDimOpacity?: number;
+    readonly hidden?: boolean;
+    readonly injectStyles?: boolean;
+    readonly language?: string;
+    readonly markdownlint?: MarkdownLintEngine;
+    readonly mdxComponents?: MdxComponentsLookup;
+    readonly mdxMode?: MdxModePolicy;
+    readonly onCursorLineChange?: (line: number) => void;
+    readonly onQueuedExternalEditResult?: (result: CodeMirrorEditorExternalEditSettlement) => void;
+    readonly onRendererPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
+    readonly onSuggestionAccepted?: (event: SuggestionAcceptedEvent) => void;
+    readonly onSyncError?: (error: CodeMirrorEditorSyncError) => void;
+    readonly openLinkTarget?: (url: string) => void;
+    readonly plugins?: readonly MarkdownSyntaxPlugin[];
+    readonly resolveImageSrc?: (source: string) => string;
+    readonly showInlineStyleMarkers?: boolean;
+    readonly style?: import("react").CSSProperties;
+    readonly styleNonce?: string;
+    readonly suggestionLabels?: SuggestionLabels;
+    readonly syntaxPluginHostPorts?: SyntaxPluginHostPorts;
+    readonly theme?: EditorTheme;
+    readonly translateEditorMessage?: EditorMessageTranslator | undefined;
+    readonly writeClipboardText?: CodeMirrorEditorClipboardWriter;
+}
+
+// @md-editor/markdown-fidelity
+
+export interface FrontmatterBlock {
+    readonly body: string;
+    readonly raw: string;
+}
+
+export interface FrontmatterSourceRange {
+    readonly closingFenceRange: MarkdownSourceRange_2 | null;
+    readonly content: string;
+    readonly contentRange: MarkdownSourceRange_2;
+    readonly fullRange: MarkdownSourceRange_2;
+    readonly openingFenceRange: MarkdownSourceRange_2;
+    readonly precedence: "frontmatter";
+    readonly raw: string;
+    readonly status: "closed" | "unterminated";
+}
+
+export interface HeadingOutlineItem {
+    readonly id: string;
+    readonly level: number;
+    readonly line: number;
+    readonly text: string;
+}
+
+export interface MarkdownImagePreviewInput {
+    readonly markdown: string;
+    readonly sourceMap: readonly [
+        previewSrc: string,
+        markdownSrc: string
+    ][];
+}
+
+export interface MarkdownImageSrcResolverOptions {
+    readonly convertFileSrc?: (path: string) => string;
+    readonly hasTauriRuntime?: boolean;
+}
+
+export interface MarkdownRawBlockPreviewInput {
+    readonly markdown: string;
+    readonly sourceMap: readonly [
+        previewBlock: string,
+        markdownBlock: string
+    ][];
+}
+
+export interface MarkdownSourceRange_2 {
+    readonly from: number;
+    readonly to: number;
+}
+
+export { MarkdownSourceRange_2 as MarkdownSourceRange };
+
+export interface RoundTripResult {
+    readonly changed: boolean;
+    readonly markdown: string;
+}
+
+export declare function createMarkdownImageSrcResolver(documentPath: string | null | undefined, options?: MarkdownImageSrcResolverOptions): (src: string) => string;
+
+export declare function extractHeadingOutline(markdown: string): readonly HeadingOutlineItem[];
+
+export declare function findActiveHeadingIdForLine(outline: readonly HeadingOutlineItem[], line: number): string | null;
+
+export declare function findFrontmatterSourceRange(markdown: string): FrontmatterSourceRange | null;
+
+export declare function headingAnchorSlug(source: string): string;
+
+export declare function isLikelyMdxBlock(markdown: string): boolean;
+
+export declare function resolveHeadingAnchor(markdown: string, fragment: string): HeadingOutlineItem | null;
+
+export declare function restoreMarkdownImageSources(markdown: string, sourceMap: readonly [
+    previewSrc: string,
+    markdownSrc: string
+][]): string;
+
+export declare function restoreRawBlocksFromPreview(markdown: string, sourceMap: readonly [
+    previewBlock: string,
+    markdownBlock: string
+][]): string;
+
+export declare function rewriteMarkdownImageSourcesForPreview(markdown: string, resolveImageSrc: (src: string) => string): MarkdownImagePreviewInput;
+
+export declare function rewriteRawBlocksForPreview(markdown: string): MarkdownRawBlockPreviewInput;
+
+export declare function serializeRoundTrip(markdown: string): RoundTripResult;
+
+export declare function splitFrontmatter(markdown: string): FrontmatterBlock | null;
+
+// @md-editor/plugin-host
+
+declare const MAX_CATALOG_BYTES: number;
+
+declare const MAX_PACKAGE_BYTES: number;
+
+export interface PluginCommandBinding {
+    readonly description?: string;
+    readonly effectiveKey: string | null;
+    readonly id: string;
+    readonly key: string;
+    readonly legacyIds: readonly string[];
+    readonly overrideError?: {
+        readonly kind: "invalid" | "conflict" | "registration";
+        readonly message: string;
+    };
+    readonly pluginId: string;
+    readonly title: string;
+}
+
+export interface PluginHostOptions {
+    commands: Registry<Command>;
+    dependencies: PluginContext["dependencies"];
+    editor: {
+        applyEdit(edit: Edit, signal?: AbortSignal): ReturnType<PluginContext["editor"]["applyEdit"]>;
+        getSnapshot: PluginContext["editor"]["getSnapshot"];
+    };
+    keymaps: Registry<Keymap>;
+    loadModule?: (code: string) => Promise<{
+        default: PluginDefinition;
+    }>;
+    settings: {
+        get(id: string): Readonly<Record<string, PluginSettingValue>> | Promise<Readonly<Record<string, PluginSettingValue>>>;
+        update(id: string, values: Readonly<Record<string, PluginSettingValue>>): Promise<void>;
+    };
+    styles: {
+        mount(id: string, css: string): Disposable_2;
+    };
+    syntax: Registry<Syntax>;
+}
+
+export interface PluginStatus {
+    error?: string;
+    id: string;
+    status: "loading" | "active" | "disabled" | "error";
+}
+
+export declare function createPluginCommandBindings(options: BindingOptions): {
+    commands: {
+        register(command: PluginCommand, pluginId: string): Disposable_2;
+    };
+    getStatuses: () => readonly PluginCommandBinding[];
+    keymaps: {
+        register(keymap: PluginKeymap, pluginId: string): Disposable_2;
+    };
+};
+
+export declare function createPluginHost(options: PluginHostOptions): {
+    disable: (id: string) => void;
+    dispose(): void;
+    enable: (input: PluginPackage) => Promise<void>;
+    getStatuses: () => readonly PluginStatus[];
+    subscribe(listener: () => void): Disposable_2;
+    synchronizeSettings(id: string, values: Readonly<Record<string, PluginSettingValue>>): Promise<void>;
+    updateSettings(id: string, patch: Readonly<Record<string, PluginSettingValue>>): Promise<void>;
+};
+
+export declare function isSettingValue(definition: PluginSettingDefinition, value: unknown): value is PluginSettingValue;
+
+export declare function syntaxNodePrefix(id: string): string;
+
+export declare function validateCatalog(value: unknown): PluginCatalog;
+
+export declare function validatePluginPackage(value: unknown, selected?: PluginCatalogEntry): PluginPackage;
+
+// @md-editor/plugin-host/github
+
+export interface GitHubOptions {
+    baseUrl?: string;
+    fetch?: typeof fetch;
+}
+
+export interface GitHubPluginCatalog {
+    owner: string;
+    pinnedPluginId?: string;
+    pinnedSha256?: string;
+    plugins: Array<PluginCatalogEntry & {
+        assetId: number;
+        digest: string | null;
+    }>;
+    releaseId: number;
+    repo: string;
+    tag: string;
+}
+
+export interface PluginSource {
+    assetId: number;
+    owner: string;
+    pluginId: string;
+    releaseId: number;
+    repo: string;
+    sha256: string;
+    tag: string;
+}
+
+export declare function createPluginInstallUrl(source: PluginSource): string;
+
+export declare function createPluginPreviewUrl(source: PluginSource): string;
+
+export declare function downloadPlugin(catalog: GitHubPluginCatalog, pluginId: string, options?: GitHubOptions): Promise<{
+    package: PluginPackage;
+    raw: string;
+    source: PluginSource;
+}>;
+
+export declare function getPluginCatalog(source: string, options?: GitHubOptions): Promise<GitHubPluginCatalog>;
+
+export declare function parsePluginInstallUrl(value: string): PluginSource | null;
+
+// @md-editor/plugin-host/mdx
+
+export declare function componentPluginFromDescriptor(descriptor: MdxComponentDescriptor): MdxComponentPlugin;
+
+export declare function createBuiltInMdxRegistry(plugins?: readonly MdxComponentPlugin[]): MdxComponentRegistry;
+
+export declare function createMdxComponentRegistry(plugins?: readonly MdxComponentPlugin[]): MdxComponentRegistry;
+
+// @md-editor/plugin-sdk
+
+export interface Disposable_2 {
+    dispose(): void;
+}
+
+export { Disposable_2 as Disposable };
+
+export interface PluginCatalog {
+    readonly plugins: readonly PluginCatalogEntry[];
+    readonly schemaVersion: 1;
+}
+
+export interface PluginCatalogEntry extends PluginManifest {
+    readonly asset: string;
+}
+
+export interface PluginCommand {
+    readonly description?: string;
+    readonly id: string;
+    run(): void | Promise<void>;
+    readonly suggestedKey?: string;
+    readonly title: string;
+}
+
+export interface PluginContext {
+    readonly commands: {
+        register(command: PluginCommand): Disposable_2;
+    };
+    readonly dependencies: {
+        readonly codemirrorState: typeof import("@codemirror/state");
+        readonly codemirrorView: typeof import("@codemirror/view");
+        readonly lezerCommon: typeof import("@lezer/common");
+        readonly lezerMarkdown: typeof import("@lezer/markdown");
+    };
+    readonly editor: {
+        applyEdit(request: PluginEditRequest): Promise<PluginEditResult>;
+        getSnapshot(): PluginEditorSnapshot;
+    };
+    readonly keymaps: {
+        register(keymap: PluginKeymap): Disposable_2;
+    };
+    readonly manifest: PluginManifest;
+    readonly settings: {
+        get(): Readonly<Record<string, PluginSettingValue>>;
+        update(patch: Readonly<Record<string, PluginSettingValue>>): Promise<void>;
+    };
+    readonly signal: AbortSignal;
+    readonly syntax: {
+        register(plugin: MarkdownSyntaxPlugin): Disposable_2;
+    };
+}
+
+export interface PluginDefinition {
+    activate(context: PluginContext): void | (() => void) | Promise<void | (() => void)>;
+}
+
+export interface PluginEditRequest {
+    readonly expectedClientId: string;
+    readonly expectedContentRevision: number;
+    readonly expectedGeneration: number;
+    readonly markdown: string;
+    readonly selection?: "preserve-offset-clamped" | "start" | "end";
+}
+
+export interface PluginEditResult {
+    readonly status: "applied" | "noop" | "stale" | "cancelled" | "reconcile-required";
+}
+
+export interface PluginEditorSnapshot {
+    readonly clientId: string;
+    readonly contentRevision: number;
+    readonly documentGeneration: number;
+    readonly markdown: string;
+    readonly selection: {
+        readonly anchor: number;
+        readonly head: number;
+    };
+}
+
+export interface PluginExample {
+    readonly id: string;
+    readonly instructions?: string;
+    readonly markdown: string;
+    readonly name: string;
+    readonly selection?: {
+        readonly anchor: number;
+        readonly head: number;
+    };
+}
+
+export interface PluginKeymap {
+    readonly commandId: string;
+    readonly id: string;
+    readonly key: string;
+}
+
+export interface PluginManifest {
+    readonly apiVersion: 1;
+    readonly description: string;
+    readonly id: string;
+    readonly name: string;
+    readonly version: string;
+}
+
+export interface PluginPackage {
+    readonly code: string;
+    readonly examples: readonly PluginExample[];
+    readonly manifest: PluginManifest;
+    readonly settings?: Readonly<Record<string, PluginSettingDefinition>>;
+    readonly styles?: string;
+}
+
+export type PluginSettingDefinition = {
+    readonly default: string;
+    readonly label: string;
+    readonly type: "string";
+} | {
+    readonly default: number;
+    readonly label: string;
+    readonly type: "number";
+} | {
+    readonly default: boolean;
+    readonly label: string;
+    readonly type: "boolean";
+} | {
+    readonly default: string;
+    readonly label: string;
+    readonly type: "enum";
+    readonly values: readonly string[];
+};
+
+export type PluginSettingValue = string | number | boolean;
+
+export declare function definePlugin(definition: PluginDefinition): PluginDefinition;
+
+// @md-editor/plugin-sdk/callout
+
+declare const CALLOUT_SVG_ICONS: Readonly<Record<string, string>>;
+
+export declare function defaultCalloutTitle(type: string): string;
+
+export declare function getCalloutSvg(type: string): string;
+
+// @md-editor/plugin-sdk/syntax
+
+export { CALLOUT_SVG_ICONS };
+
+declare const CJK_FRIENDLY_MARKDOWN_EXTENSIONS: readonly import("@lezer/markdown").MarkdownConfig[];
+
+export type DelimiterMarker = "*" | "_" | "~" | "=";
+
+export interface DelimiterNeighbors {
+    readonly after: number | null;
+    readonly before: number | null;
+    readonly beforePrevious: number | null;
+}
+
+export interface DelimiterSides {
+    readonly canClose: boolean;
+    readonly canOpen: boolean;
+}
+
+export type EditorMessageTranslator = (key: string, fallback: string) => string;
+
+export interface GraphicalCodeBlockDiagramType {
+    readonly id: string;
+    readonly initialSource: string;
+    readonly label: string;
+}
+
+export interface GraphicalCodeBlockEditorHandle {
+    destroy(): void;
+    setTheme?(isDark: boolean): void;
+}
+
+export interface GraphicalCodeBlockEditorProvider {
+    readonly diagramTypes: readonly GraphicalCodeBlockDiagramType[];
+    readonly id: string;
+    inspect(source: string, translate?: EditorMessageTranslator): Promise<{
+        readonly reason?: string;
+        readonly supported: boolean;
+    }>;
+    mount(input: {
+        readonly container: HTMLElement;
+        readonly isDark: boolean;
+        readonly onBusyChange?: (busy: boolean) => void;
+        readonly onChange: (source: string) => void;
+        readonly onError?: (error: Error) => void;
+        readonly signal?: AbortSignal;
+        readonly source: string;
+        readonly translateEditorMessage?: EditorMessageTranslator | undefined;
+    }): Promise<GraphicalCodeBlockEditorHandle>;
+}
+
+export interface GraphicalCodeBlockEditorRequest {
+    readonly providerId: string;
+    readonly target: {
+        readonly kind: "record";
+        readonly recordId: string;
+    } | {
+        readonly kind: "selection";
+        readonly language?: string;
+    } | {
+        readonly diagramType: string;
+        readonly infoString: string;
+        readonly kind: "create";
+    };
+}
+
+export interface MarkdownAlertMetadata {
+    readonly alertType: MarkdownAlertType;
+    readonly headerLineRange: SourceRange_2;
+    readonly markerRange: SourceRange_2;
+    readonly title: string;
+}
+
+export type MarkdownAlertType = "note" | "tip" | "important" | "warning" | "caution";
+
+export type MarkdownCodeBlockFenceStyle = "backtick" | "tilde" | "none";
+
+export type MarkdownCodeBlockKind = "fenced" | "indented";
+
+export interface MarkdownCodeBlockLanguageInfo {
+    readonly raw: string;
+    readonly resolvedName: string | null;
+    readonly token: string;
+}
+
+export interface MarkdownCodeBlockLineFingerprint extends SourceRange_2 {
+    readonly fingerprint: string;
+}
+
+export interface MarkdownCodeBlockMetadata {
+    readonly blockKind: MarkdownCodeBlockKind;
+    readonly blockStatus: MarkdownCodeBlockStatus;
+    readonly bodyEnvelopeRange: SourceRange_2 | null;
+    readonly bodySegments: readonly SourceRange_2[];
+    readonly closingFenceRange: SourceRange_2 | null;
+    readonly fenceStyle: MarkdownCodeBlockFenceStyle;
+    readonly infoSuffixRange: SourceRange_2 | null;
+    readonly languageInfo: MarkdownCodeBlockLanguageInfo;
+    readonly languageTokenRange: SourceRange_2 | null;
+    readonly openingFenceRange: SourceRange_2 | null;
+    readonly rawInfoRange: SourceRange_2 | null;
+    readonly sourceBlockRange: SourceRange_2;
+    readonly sourceFingerprint: string;
+    readonly sourceLineFingerprints: readonly MarkdownCodeBlockLineFingerprint[];
+    readonly syntaxIndentRanges: readonly SourceRange_2[];
+}
+
+export type MarkdownCodeBlockStatus = "closed" | "unclosed" | "malformed" | "partial";
+
+export type MarkdownContentStrategy = "between-markers" | "after-first-marker" | "before-last-marker" | "link-label" | "url" | "full" | "none";
+
+export interface MarkdownDirectiveMetadata {
+    readonly closingMarkerRange: SourceRange_2 | null;
+    readonly directiveType: string;
+    readonly headerRange: SourceRange_2;
+    readonly openingMarkerRange: SourceRange_2;
+    readonly title: string;
+}
+
+export type MarkdownEditPolicy = "native" | "structured" | "atom-delete" | "source-mode-only";
+
+export interface MarkdownGraphicalCodeBlockMetadata {
+    readonly bodyRange: SourceRange_2;
+    readonly closingFenceRange: SourceRange_2 | null;
+    readonly fenceCharacter: "`" | "~";
+    readonly fenceLength: number;
+    readonly infoString: string;
+    readonly isClosed: boolean;
+    readonly openingFenceRange: SourceRange_2;
+}
+
+export type MarkdownInteractionPolicy = "text" | "active-line" | "structured-block" | "toggle" | "reveal-source" | "select-atom" | "source-mode-required" | "none";
+
+export interface MarkdownMdxBlockMetadata {
+    readonly attributes: readonly {
+        readonly name: string;
+        readonly value: string;
+    }[];
+    readonly componentName: string;
+}
+
+export interface MarkdownNodePolicy {
+    readonly contentStrategy: MarkdownContentStrategy;
+    readonly editPolicy: MarkdownEditPolicy;
+    readonly interactionPolicy: MarkdownInteractionPolicy;
+    readonly kind: MarkdownSyntaxKind;
+    readonly markerNodeNames: readonly string[];
+    readonly priority: number;
+    readonly renderPolicy: MarkdownRenderPolicy;
+}
+
+export interface MarkdownParseCoverage {
+    readonly complete: boolean;
+    readonly to: number;
+}
+
+export interface MarkdownRangeRecord {
+    readonly alert?: MarkdownAlertMetadata;
+    readonly blockRange: SourceRange_2;
+    readonly codeBlock?: MarkdownCodeBlockMetadata;
+    readonly contentRange: SourceRange_2 | null;
+    readonly directive?: MarkdownDirectiveMetadata;
+    readonly editPolicy: MarkdownEditPolicy;
+    readonly fullRange: SourceRange_2;
+    readonly graphicalCodeBlock?: MarkdownGraphicalCodeBlockMetadata;
+    readonly id: string;
+    readonly interactionPolicy: MarkdownInteractionPolicy;
+    readonly kind: MarkdownSyntaxKind;
+    readonly lineRange: SourceRange_2;
+    readonly markerRanges: readonly SourceRange_2[];
+    readonly mdxBlock?: MarkdownMdxBlockMetadata;
+    readonly metadata?: Readonly<Record<string, unknown>>;
+    readonly nodeName: string;
+    readonly parserCoverage: "complete" | "partial";
+    readonly priority: number;
+    readonly renderPolicy: MarkdownRenderPolicy;
+    readonly segments: readonly MarkdownRangeSegment[];
+    readonly sourceFingerprint: string;
+    readonly tableBlock?: MarkdownTableBlockMetadata;
+}
+
+export interface MarkdownRangeSegment extends SourceRange_2 {
+    readonly role: MarkdownRangeSegmentRole;
+}
+
+export type MarkdownRangeSegmentRole = "marker" | "content" | "destination" | "title" | "label" | "body" | "delimiter";
+
+export type MarkdownRenderPolicy = "inline-visible-markers" | "heading-active-marker" | "marker-hidden" | "link-segmented" | "image-widget" | "thematic-break-widget" | "source-only-atom" | "frontmatter-panel" | "table-widget" | "html-widget" | "mdx-widget" | "mdx-placeholder" | "directive-panel" | "deferred-raw" | "raw-fallback";
+
+export type MarkdownSyntaxKind = "bold" | "italic" | "strikethrough" | "inline-code" | "highlight" | "heading-atx" | "heading-setext" | "quote" | "list-item-unordered" | "list-item-ordered" | "task" | "link" | "image" | "thematic-break" | "autolink" | "reference-link" | "reference-image" | "reference-definition" | "footnote" | "frontmatter" | "table" | "html" | "mdx-jsx" | "directive" | "inline-math" | "block-math" | "deferred-code" | "deferred-table" | "deferred-html" | "raw-fallback";
+
+export interface MarkdownSyntaxPlugin {
+    readonly buildDecorations?: (record: MarkdownRangeRecord, state: import("@codemirror/state").EditorState, context?: {
+        active: boolean;
+        selected: boolean;
+    }) => readonly import("@codemirror/state").Range<import("@codemirror/view").Decoration>[];
+    readonly extractMetadata?: (node: import("@lezer/common").SyntaxNode, source: string, children: readonly import("@lezer/common").SyntaxNode[]) => Record<string, unknown> | undefined;
+    readonly graphicalEditor?: GraphicalCodeBlockEditorProvider;
+    readonly graphicalEditorShortcut?: {
+        readonly language: string;
+    };
+    readonly id: string;
+    readonly markdownExtension?: import("@lezer/markdown").MarkdownConfig;
+    readonly name: string;
+    readonly nodePolicies?: Readonly<Record<string, MarkdownNodePolicy>>;
+    readonly nodePolicy?: {
+        readonly isBlock: boolean;
+        readonly kind: MarkdownSyntaxKind;
+        readonly nodeName: string;
+    };
+    readonly projection?: {
+        readonly buildDecorations?: (record: MarkdownRangeRecord, state: import("@codemirror/state").EditorState, context?: {
+            active: boolean;
+            selected: boolean;
+        }) => readonly import("@codemirror/state").Range<import("@codemirror/view").Decoration>[];
+        readonly feature: string;
+    };
+    readonly resolveContentRange?: (node: import("@lezer/common").SyntaxNode, source: string, children: readonly import("@lezer/common").SyntaxNode[], markerRanges: readonly SourceRange_2[]) => SourceRange_2 | null;
+}
+
+export interface MarkdownTableBlockMetadata {
+    readonly alignments: readonly MarkdownTableCellAlignment[];
+    readonly bodyRowCount: number;
+    readonly bodyRowRanges: readonly SourceRange_2[];
+    readonly columnCount: number;
+    readonly delimiterRowRange: SourceRange_2 | null;
+    readonly hasLeadingPipes: boolean;
+    readonly headerRowRange: SourceRange_2 | null;
+    readonly sourceBlockRange: SourceRange_2;
+    readonly sourceFingerprint: string;
+    readonly sourceLineFingerprints: readonly MarkdownCodeBlockLineFingerprint[];
+}
+
+export type MarkdownTableCellAlignment = "left" | "center" | "right" | "none";
+
+export interface MarkdownTableCellRange extends SourceRange_2 {
+    readonly alignment: MarkdownTableCellAlignment;
+}
+
+export type MediaViewerContent = {
+    readonly alt: string;
+    readonly kind: "image";
+    readonly src: string;
+} | {
+    readonly kind: "svg";
+    readonly label: string;
+    readonly svg: string;
+};
+
+export interface MediaViewerHandle {
+    close(options?: {
+        readonly restoreFocus?: boolean;
+    }): void;
+}
+
+export interface MediaViewerOpenOptions {
+    readonly backgroundRoot?: HTMLElement | undefined;
+    readonly content: MediaViewerContent;
+    readonly document: Document;
+    readonly fit: "contain" | "width";
+    readonly host: HTMLElement;
+    readonly onRequestEdit?: (() => void) | undefined;
+    readonly restoreFocus?: (() => void) | undefined;
+    readonly takeFocus: boolean;
+    readonly zoomPan: false | MediaViewerZoomPan;
+}
+
+export interface MediaViewerZoomPan {
+    readonly maxScale?: number;
+    readonly panMargin?: number;
+}
+
+export type PluginRegistrationOrigin = "declarative" | "imperative";
+
+export interface SourceRange_2 {
+    readonly from: number;
+    readonly to: number;
+}
+
+export { SourceRange_2 as SourceRange };
+
+export interface SyntaxPluginHostPorts {
+    readonly canOpenGraphicalCodeBlockEditor?: (state: import("@codemirror/state").EditorState, recordId: string) => boolean;
+    readonly closeMediaViewerFor?: (host: HTMLElement) => void;
+    readonly createCalloutFooterWidget?: () => import("@codemirror/view").WidgetType;
+    readonly createCalloutHeaderWidget?: (input: {
+        readonly recordId: string;
+        readonly title: string;
+        readonly type: string;
+    }) => import("@codemirror/view").WidgetType;
+    readonly openGraphicalCodeBlockEditor?: (input: GraphicalCodeBlockEditorRequest) => boolean;
+    readonly openMediaViewer?: (options: MediaViewerOpenOptions) => MediaViewerHandle;
+    readonly revealCodeBlockSource?: (input: {
+        readonly recordId: string;
+    }) => void;
+    readonly translateEditorMessage?: EditorMessageTranslator | undefined;
+}
+
+export declare class SyntaxPluginRegistry {
+    buildDecorations(record: MarkdownRangeRecord, state: import("@codemirror/state").EditorState, context?: {
+        active: boolean;
+        selected: boolean;
+    }): readonly import("@codemirror/state").Range<import("@codemirror/view").Decoration>[];
+    clear(): this;
+    dispose(id: string, expected?: MarkdownSyntaxPlugin, token?: number): boolean;
+    extractMetadata(nodeName: string, node: import("@lezer/common").SyntaxNode, source: string, children: readonly import("@lezer/common").SyntaxNode[]): Record<string, unknown> | undefined;
+    getMarkdownExtensions(): readonly import("@lezer/markdown").MarkdownConfig[];
+    getNodePolicy(nodeName: string): MarkdownNodePolicy | null;
+    register(plugin: MarkdownSyntaxPlugin, origin?: PluginRegistrationOrigin): this;
+    registerAll(plugins: readonly MarkdownSyntaxPlugin[], origin?: PluginRegistrationOrigin): this;
+    registerImperative(plugin: MarkdownSyntaxPlugin): SyntaxPluginRegistrationHandle;
+    replaceDeclarative(plugins: readonly MarkdownSyntaxPlugin[]): this;
+    resolveContentRange(nodeName: string, node: import("@lezer/common").SyntaxNode, source: string, children: readonly import("@lezer/common").SyntaxNode[], markerRanges: readonly SourceRange_2[]): SourceRange_2 | null;
+    restore(snapshot: SyntaxPluginRegistrySnapshot): void;
+    snapshot(): SyntaxPluginRegistrySnapshot;
+    tokenOf(id: string): number | undefined;
+    constructor(plugins?: readonly MarkdownSyntaxPlugin[]);
+    get plugins(): readonly MarkdownSyntaxPlugin[];
+    get declarativePlugins(): readonly MarkdownSyntaxPlugin[];
+}
+
+declare const cjkFriendlyEmphasisMarkdownExtension: import("@lezer/markdown").MarkdownConfig;
+
+declare const cjkFriendlyStrikethroughMarkdownExtension: import("@lezer/markdown").MarkdownConfig;
+
+export { defaultCalloutTitle };
+
+export { getCalloutSvg };
+
+export declare function readDelimiterNeighbors(cx: import("@lezer/markdown").InlineContext, start: number, end: number): DelimiterNeighbors;
+
+export declare function resolveCjkFriendlyDelimiterSides(marker: DelimiterMarker, neighbors: DelimiterNeighbors): DelimiterSides;
+
+declare const syntaxPluginHostPortsFacet: import("@codemirror/state").Facet<SyntaxPluginHostPorts, SyntaxPluginHostPorts>;
+
+declare const syntaxPluginTranslatorFacet: import("@codemirror/state").Facet<EditorMessageTranslator | undefined, EditorMessageTranslator | undefined>;
+
+// @md-editor/shared
+
+export interface Disposable_3 {
+    dispose(): void;
+}
+
+export { Disposable_3 as Disposable };
+
+declare const EMPTY_HEADING_SLUG = "section";
+
+export type Markdown = string;
+
+export type Result<T, E extends string = string> = ResultOk<T> | ResultErr<E>;
+
+export interface ResultErr<E extends string = string> {
+    readonly error: E;
+    readonly message: string;
+    readonly ok: false;
+}
+
+export interface ResultOk<T> {
+    readonly ok: true;
+    readonly value: T;
+}
+
+export declare function createHeadingSlugAllocator(fallback?: string): (source: string) => string;
+
+export declare function err<E extends string>(error: E, message: string): ResultErr<E>;
+
+export declare function headingSlugSource(source: string): string;
+
+export declare function normalizeLineEndings(value: string): string;
+
+export declare function ok<T>(value: T): ResultOk<T>;
+
+export declare function slugifyHeading(source: string): string;
+
+// @md-editor/shared/mdx
+
+export type MDXComponentRegistry = MdxComponentRegistry;
+
+export interface MdxComponentDescriptor {
+    readonly acceptsChildren: boolean;
+    readonly displayName: string;
+    readonly importName?: string;
+    readonly name: string;
+    readonly packageName?: string;
+    readonly props: readonly MdxPropDescriptor[];
+    readonly version: string;
+}
+
+export interface MdxComponentPlugin {
+    readonly component: MdxComponentDescriptor;
+    readonly id: string;
+    readonly insert?: MdxInsertDefinition;
+}
+
+export interface MdxComponentRegistry {
+    getByComponentName(name: string): MdxComponentPlugin | undefined;
+    getById(id: string): MdxComponentPlugin | undefined;
+    list(): readonly MdxComponentPlugin[];
+    listInsertable(): readonly MdxComponentPlugin[];
+    register(plugin: MdxComponentPlugin): void;
+    registerMany(plugins: readonly MdxComponentPlugin[]): void;
+    unregister(id: string): boolean;
+}
+
+export interface MdxInsertDefinition {
+    createSnippet(): string;
+    readonly description?: string;
+    readonly group?: string;
+    readonly keywords: readonly string[];
+    readonly label: string;
+}
+
+export interface MdxPropDescriptor {
+    readonly name: string;
+    readonly required?: boolean;
+    readonly type: MdxPropType;
+    readonly values?: readonly string[];
+}
+
+export type MdxPropType = "string" | "number" | "boolean" | "enum" | "markdown";
+
+// Referenced declarations
+
+interface BindingOptions {
+    commands: {
+        register(command: PluginCommand): Disposable_2;
+    };
+    getBindings(pluginId: string): Readonly<Record<string, string>>;
+    keymaps: {
+        findConflict(key: string): {
+            readonly id: string;
+        } | undefined;
+        register(keymap: PluginKeymap): Disposable_2;
+    };
+    onChange(): void;
+    validateKey(key: string): string | null;
+}
+
+export interface CjkTypographyEdit {
+    readonly from: number;
+    readonly insert: string;
+    readonly kind: CjkTypographyEditKind;
+    readonly source: string;
+    readonly to: number;
+}
+
+export type CjkTypographyEditKind = "han-latin-space" | "punctuation-width";
+
+export interface CjkTypographyRange {
+    readonly from: number;
+    readonly to: number;
+}
+
+type Command = Parameters<PluginContext["commands"]["register"]>[0];
+
+type CommandResult = boolean | void | Promise<boolean | void>;
+
+type Edit = Parameters<PluginContext["editor"]["applyEdit"]>[0];
+
+export type ExternalEditResult = {
+    readonly receipt: RendererExternalEditReceipt;
+    readonly status: "applied";
+    readonly transactionCount: 1;
+} | {
+    readonly operationId: string;
+    readonly status: "queued-composition";
+} | {
+    readonly status: "noop";
+} | {
+    readonly actualContentRevision: number;
+    readonly actualGeneration: number;
+    readonly status: "stale";
+} | {
+    readonly operationId: string;
+    readonly reason: "superseded" | "document-replaced" | "destroyed" | "aborted";
+    readonly status: "cancelled";
+} | {
+    readonly status: "reconcile-required";
+};
+
+type Keymap = Parameters<PluginContext["keymaps"]["register"]>[0];
+
+export interface MarkdownLintFixInfo {
+    readonly deleteCount?: number;
+    readonly editColumn?: number;
+    readonly insertText?: string;
+    readonly lineNumber?: number;
+}
+
+type Registry<T> = {
+    register(value: T, pluginId: string): Disposable_2;
+};
+
+type Syntax = Parameters<PluginContext["syntax"]["register"]>[0];
+
+export interface SyntaxPluginRegistrationHandle {
+    dispose(): boolean;
+}
+
+export interface SyntaxPluginRegistrySnapshot {
+    readonly declaredNodes: ReadonlyMap<string, MarkdownSyntaxPlugin>;
+    readonly imperative: ReadonlySet<string>;
+    readonly nextToken: number;
+    readonly nodePolicies: ReadonlyMap<string, MarkdownNodePolicy>;
+    readonly nodeToPlugin: ReadonlyMap<string, MarkdownSyntaxPlugin>;
+    readonly plugins: ReadonlyMap<string, MarkdownSyntaxPlugin>;
+    readonly tokens: ReadonlyMap<string, number>;
+}

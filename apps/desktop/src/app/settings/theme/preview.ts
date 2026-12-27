@@ -8,6 +8,11 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { safeUnlisten } from "../../../desktop/safe-unlisten";
 import { isTauri } from "@tauri-apps/api/core";
+import {
+  createPreviewEventGate,
+  normalizePreviewOwnership,
+  type PreviewOwnership,
+} from "../preview-ownership";
 import { APP_THEME_PREVIEW_CHANGED_EVENT } from "./defaults.ts";
 import { normalizeAppTheme } from "./normalizer.ts";
 import type {
@@ -69,8 +74,10 @@ export function listenToAppThemePreviewChanged(
 export function createAppThemePreviewSession({
   sessionId = createAppThemePreviewSessionId(),
   publishEvent = publishAppThemePreviewEvent,
+  ownership,
 }: {
   readonly sessionId?: string;
+  readonly ownership?: PreviewOwnership;
   readonly publishEvent?: (event: AppThemePreviewEvent) => Promise<void>;
 } = {}): AppThemePreviewSession {
   let sequence = 0;
@@ -82,6 +89,7 @@ export function createAppThemePreviewSession({
       const event: AppThemePreviewEvent = {
         sessionId,
         sequence: (sequence += 1),
+        ...(ownership && { ownership }),
         theme: theme === null ? null : normalizeAppTheme(theme),
       };
       // 串行发送保证结束事件一定排在本会话所有预览之后；失败不阻塞后续结束事件。
@@ -104,14 +112,15 @@ export function createAppThemePreviewCoordinator<TSettings extends { theme: AppT
   readonly onPersistedSettings: (settings: TSettings) => void;
   readonly onPreviewTheme: (theme: AppThemeSettings | null) => void;
 }): AppThemePreviewCoordinator {
-  const gate = createAppThemePreviewEventGate();
+  const gate = createPreviewEventGate();
   let revision = 0;
   let disposed = false;
 
   return {
     async handle(event) {
-      const decision = gate(event);
-      if (decision === "ignore" || disposed) return;
+      if (disposed) return;
+      const decision = gate(event, event.theme === null);
+      if (decision === "ignore") return;
 
       const currentRevision = (revision += 1);
       if (decision === "preview") {
@@ -141,32 +150,6 @@ async function publishAppThemePreviewEvent(event: AppThemePreviewEvent): Promise
   window.dispatchEvent(new CustomEvent(APP_THEME_PREVIEW_CHANGED_EVENT, { detail: event }));
 }
 
-function createAppThemePreviewEventGate() {
-  const lastSequenceBySession = new Map<string, number>();
-  const closedSessions = new Set<string>();
-  let activeSessionId: string | null = null;
-
-  return (event: AppThemePreviewEvent): "preview" | "end" | "ignore" => {
-    const lastSequence = lastSequenceBySession.get(event.sessionId) ?? 0;
-    if (event.sequence <= lastSequence || closedSessions.has(event.sessionId)) {
-      return "ignore";
-    }
-    lastSequenceBySession.set(event.sessionId, event.sequence);
-
-    if (event.theme !== null) {
-      activeSessionId = event.sessionId;
-      return "preview";
-    }
-
-    closedSessions.add(event.sessionId);
-    if (activeSessionId !== null && activeSessionId !== event.sessionId) {
-      return "ignore";
-    }
-    activeSessionId = null;
-    return "end";
-  };
-}
-
 function normalizeAppThemePreviewEvent(input: unknown): AppThemePreviewEvent | null {
   if (
     !isRecord(input) ||
@@ -178,8 +161,11 @@ function normalizeAppThemePreviewEvent(input: unknown): AppThemePreviewEvent | n
     return null;
   }
 
+  const ownership = normalizePreviewOwnership(input.ownership);
+  if (input.ownership !== undefined && !ownership) return null;
   return {
     sessionId: input.sessionId,
+    ...(ownership && { ownership }),
     sequence: input.sequence as number,
     theme: input.theme === null ? null : normalizeAppTheme(input.theme),
   };

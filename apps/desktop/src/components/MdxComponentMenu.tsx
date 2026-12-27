@@ -32,19 +32,7 @@ export function MdxComponentMenu({ open, plugins, onInsert, onClose }: MdxCompon
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
-
-  // 打开时重置搜索关键词与高亮索引
-  useEffect(() => {
-    if (open) {
-      setQuery("");
-      setActiveIndex(0);
-      const frame = requestAnimationFrame(() => inputRef.current?.focus());
-      return () => cancelAnimationFrame(frame);
-    }
-    return undefined;
-  }, [open]);
 
   // 根据搜索关键词过滤候选组件列表
   const filteredItems = useMemo<readonly FilteredPluginItem[]>(() => {
@@ -155,7 +143,8 @@ export function MdxComponentMenu({ open, plugins, onInsert, onClose }: MdxCompon
               />
             </svg>
             <input
-              ref={inputRef}
+              autoFocus
+              data-autofocus
               type="text"
               value={query}
               onChange={(event) => {

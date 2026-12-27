@@ -3,6 +3,7 @@
  */
 
 import type { BuiltInThemeId, ThemeColorScheme } from "@md-editor/app-ui";
+import type { PreviewOwnership } from "../preview-ownership";
 
 export type { BuiltInThemeId, ThemeColorScheme };
 
@@ -39,6 +40,7 @@ export interface AppThemeSettings {
 export interface AppThemePreviewEvent {
   readonly sessionId: string;
   readonly sequence: number;
+  readonly ownership?: PreviewOwnership;
   readonly theme: AppThemeSettings | null;
 }
 

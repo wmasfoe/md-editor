@@ -5,7 +5,7 @@
  * 覆盖（原先只能靠 e2e 盲测的部分）：
  * - 组装：浮层根进入 `body`、dialog 语义属性齐全、内容节点就位；
  * - 样式自持：`<style>` 注入 `head` 且**幂等**（第二次 open 不再重复注入）；
- * - 模态诚实化：`#root` 置 `inert`，关闭后恢复；
+ * - 模态隔离：实际挂载根或指定根置 `inert`，最后一层关闭后恢复；
  * - 监听成对：`document` **捕获相** keydown 注册 → 关闭时注销；
  * - 句柄登记：同 host 重复 open 只保留最新浮层；`closeMediaViewerFor` 未登记时幂等；
  * - 键盘：`Escape` 经 document 捕获相关闭浮层并 `preventDefault`；
@@ -61,6 +61,8 @@ describe("openMediaViewer（node 级适配）", () => {
     expect(overlays).toHaveLength(1);
     const overlay = overlays[0]!;
 
+    expect(overlay.tagName).toBe("dialog");
+    expect(overlay.hasAttribute("open")).toBe(true);
     expect(overlay.getAttribute("role")).toBe("dialog");
     expect(overlay.getAttribute("aria-modal")).toBe("true");
     expect(overlay.getAttribute("aria-label")).toBe("猫");
@@ -135,6 +137,7 @@ describe("openMediaViewer（node 级适配）", () => {
     let prevented = false;
     harness.doc.fire("keydown", {
       key: "Escape",
+      stopImmediatePropagation() {},
       metaKey: false,
       ctrlKey: false,
       altKey: false,
@@ -156,4 +159,137 @@ describe("openMediaViewer（node 级适配）", () => {
     overlay.fire("pointerup", { pointerId: 7, clientX: 10, clientY: 10 });
     expect(overlay.releasedCaptureCalls).toBe(0);
   });
+});
+
+describe("media viewer modal ownership", () => {
+  it("locks the actual mount without touching an unrelated #root", () => {
+    const { doc, root } = createFakeDocumentWithRoot();
+    const owner = doc.createElement("main");
+    const host = doc.createElement("span");
+    owner.append(host);
+    doc.body.append(owner);
+    const handle = openMediaViewer({
+      document: doc as unknown as Document,
+      host: host as unknown as HTMLElement,
+      content: IMAGE_CONTENT,
+      fit: "contain",
+      zoomPan: false,
+      takeFocus: true,
+    });
+    expect(root.hasAttribute("inert")).toBe(false);
+    expect(owner.hasAttribute("inert")).toBe(true);
+    handle.close();
+    expect(owner.hasAttribute("inert")).toBe(false);
+  });
+
+  it("holds a shared background until the final viewer closes, even out of order", () => {
+    const shared = createFakeDocumentWithRoot();
+    const first = openImage(shared);
+    const second = openImage(shared);
+    closeMediaViewerFor(first.host as unknown as HTMLElement);
+    first.handle.close();
+    expect(shared.root.hasAttribute("inert")).toBe(true);
+    second.handle.close();
+    expect(shared.root.hasAttribute("inert")).toBe(false);
+  });
+
+  it("preserves a pre-existing inert attribute verbatim", () => {
+    const shared = createFakeDocumentWithRoot();
+    shared.root.setAttribute("inert", "inert");
+    const first = openImage(shared);
+    openImage(shared).handle.close();
+    first.handle.close();
+    expect(shared.root.getAttribute("inert")).toBe("inert");
+  });
+
+  it("only the top viewer consumes Escape and restores its parent's focused control", () => {
+    const shared = createFakeDocumentWithRoot();
+    const first = openImage(shared);
+    const parent = first.overlays()[0]!;
+    const button = parent.querySelector("button")!;
+    button.focus();
+    openImage(shared);
+    let stopped = false;
+    shared.doc.fire("keydown", {
+      key: "Escape",
+      target: first.overlays().at(-1),
+      preventDefault() {},
+      stopImmediatePropagation() {
+        stopped = true;
+      },
+    });
+    expect(first.overlays()).toHaveLength(1);
+    expect(first.overlays()[0]).toBe(parent);
+    expect(stopped).toBe(true);
+    expect(button.focusCalls).toBe(2);
+    expect(shared.root.hasAttribute("inert")).toBe(true);
+    first.handle.close();
+  });
+});
+
+it("releases modal observers and locks on failed open, teardown and normal close", () => {
+  const shared = createFakeDocumentWithRoot();
+  const observers = new Set<unknown>();
+  Object.assign(shared.doc, {
+    defaultView: {
+      MutationObserver: class {
+        observe() {
+          observers.add(this);
+        }
+        disconnect() {
+          observers.delete(this);
+        }
+      },
+    },
+  });
+  const create = shared.doc.createElement.bind(shared.doc);
+  shared.doc.createElement = (tag) => {
+    const node = create(tag);
+    if (tag === "dialog")
+      node.showModal = () => {
+        throw new Error("inactive document");
+      };
+    return node;
+  };
+  expect(() => openImage(shared)).toThrow("inactive document");
+  expect(shared.root.hasAttribute("inert")).toBe(false);
+  expect(shared.doc.body.children).toHaveLength(1);
+  expect(observers.size).toBe(0);
+  shared.doc.createElement = create;
+  const first = openImage(shared);
+  const second = openImage(shared);
+  expect(observers.size).toBe(2);
+  closeMediaViewerFor(second.host as unknown as HTMLElement);
+  expect(observers.size).toBe(1);
+  first.handle.close();
+  expect(observers.size).toBe(0);
+  expect(shared.root.hasAttribute("inert")).toBe(false);
+});
+
+it("destroying the top viewer never explicitly refocuses a lower layer", () => {
+  const shared = createFakeDocumentWithRoot();
+  const first = openImage(shared);
+  const parent = first.overlays()[0]!;
+  const button = parent.querySelector("button")!;
+  button.focus();
+  const second = openImage(shared);
+  closeMediaViewerFor(second.host as unknown as HTMLElement);
+  expect(button.focusCalls).toBe(1);
+  expect(parent.focusCalls).toBe(1);
+  expect(shared.root.hasAttribute("inert")).toBe(true);
+  first.handle.close();
+});
+
+it("removing a middle viewer transfers its own opener to the child", () => {
+  const shared = createFakeDocumentWithRoot();
+  const first = openImage(shared);
+  const opener = first.overlays()[0]!.querySelector("button")!;
+  opener.focus();
+  const second = openImage(shared);
+  const third = openImage(shared);
+  second.handle.close();
+  expect(shared.doc.activeElement).toBe(first.overlays().at(-1));
+  third.handle.close();
+  expect(shared.doc.activeElement).toBe(opener);
+  first.handle.close();
 });

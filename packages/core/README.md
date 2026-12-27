@@ -45,6 +45,11 @@ The state machine also handles:
 - external edits from plugins or AI, which reserve the document first and fail if it changed meanwhile (`reserveExternalEdit`, `finalizeExternalEdit`);
 - saves, tracked as checkpoints so a late result cannot mark a newer edit as saved (`beginSave`, `settleSave`).
 
+For [saving to disk](./USAGE.md#save-to-disk), pass a destination to
+`executeDocumentSave(document, save, destination)`. A `current-path` must exactly match
+the document's current path. Use `prompt` for Save As or an untitled document. A stale
+path or a document switch during destination capture rejects the save before any write.
+
 ## Commands and keymaps
 
 ```typescript
@@ -72,7 +77,7 @@ await commands.dispatch("format.bold", { document: doc });
 
 ## Editor runtime
 
-`createEditorRuntime` combines a document, the command, keymap and feature registries. The built-in commands (`createBuiltInEditorFeature`, `createMarkdownFormattingFeature`, `createEditorSearchFeature`, `createBlockCommandsFeature`) cover generic Markdown editing only: formatting, block moves, find/replace, lint, the source/WYSIWYG and focus/typewriter view axes, export and link checking. Commands that belong to an application or product-specific insertion UI (new/open/save, document history, settings, about, sidebar, AI writing, table/MDX/Mermaid insertion) are registered by the host, so an external host never inherits our feature inventory. The MDX component registry is owned by the desktop/host and passed directly to the editor; core no longer carries it in `EditorRuntime`.
+`createEditorRuntime` combines a document, the command, keymap and feature registries. The built-in commands (`createBuiltInEditorFeature`, `createMarkdownFormattingFeature`, `createEditorSearchFeature`, `createBlockCommandsFeature`) cover generic Markdown editing only: formatting, block moves, find/replace, lint, and the source/WYSIWYG and focus/typewriter view axes. Commands that belong to an application or product-specific insertion UI (new/open/save, document history, settings, about, sidebar, AI writing, table/MDX/Mermaid insertion, CJK typography previews, link checking, HTML/PDF export and copying HTML) are registered by the host, so an external host never inherits our feature inventory. The MDX component registry is owned by the desktop/host and passed directly to the editor; core no longer carries it in `EditorRuntime`.
 
 ## Raw fragments
 

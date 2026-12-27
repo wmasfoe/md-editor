@@ -420,7 +420,7 @@ export function createReferenceIndexStore(
         });
         if (disposeDocumentEvent) disposers.push(disposeDocumentEvent);
         disposers.push(
-          runtime.document.subscribe(() => {
+          runtime.document.subscribeSnapshot(() => {
             if (started && lastScan && updateOverlay()) publishIndex();
           }),
         );

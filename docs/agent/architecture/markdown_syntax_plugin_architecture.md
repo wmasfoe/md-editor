@@ -159,7 +159,33 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
 
 ## 6. Mermaid 图表插件规范 (`mermaidPlugin`)
 
-图形编辑入口通过 `openGraphicalCodeBlockEditor({ providerId, target })` 精确选择当前已注册的 provider。`target` 为 `{ kind: "record", recordId }`、`{ kind: "selection", language? }` 或 `{ kind: "create", diagramType, infoString }`；创建模板由指定 provider 提供，围栏 info string 由调用方提供。返回 `false` 表示请求无法启动，异步检查不支持的源码在会话内说明原因。provider 卸载或被替换后，现有会话不能再提交，即使同一对象随后重新注册。宿主应映射自己的命令 ID；Mermaid 创建请求由 `createMermaidGraphicalEditorRequest` 提供。插件可通过 `graphicalEditorShortcut.language` 参与现有图形编辑快捷键，多个候选时快捷键不作选择。
+图形编辑入口通过 `openGraphicalCodeBlockEditor({ providerId, target })` 精确选择当前已注册的 provider。`target` 为 `{ kind: "record", recordId }`、`{ kind: "selection", language? }` 或 `{ kind: "create", diagramType, infoString }`；创建模板由指定 provider 提供，围栏 info string 由调用方提供。返回 `false` 表示请求无法启动，异步检查不支持的源码在会话内说明原因。provider 卸载或被替换后，现有会话不能再提交，即使同一对象随后重新注册。宿主应映射自己的命令 ID；Mermaid 创建请求由 `createMermaidGraphicalEditorRequest` 提供。插件声明 `graphicalEditorShortcut.language` 后参与图形编辑快捷键。编辑器核验当前围栏后，以 info 第一词忽略大小写匹配。仅匹配一个插件且其 provider ID 在所有插件中唯一时才打开，未声明的插件仍可显式调用。
+
+内置图片及默认插件查看器使用原生模态，`takeFocus: false` 由浏览器在模态内选择初始焦点。显式 `backgroundRoot` 优先，缺省沿 host 祖先链查找 body 直属容器，保留原有 inert 状态。建议替换的原文无障碍标签复用 `translateEditorMessage` 的 `editor.suggestion.originalTextAria`，宿主切换语言时同步更新 `language`。
+
+**翻译迁移 / Translation migration**
+
+插件原先若从 `syntaxPluginHostPortsFacet` 读取 `translateEditorMessage`，请改为从
+`@md-editor/plugin-sdk/syntax` 导入 `syntaxPluginTranslatorFacet`。有效译者按当前宿主端口、
+编辑器顶层译者的优先级解析。插件仍提供自己的默认文案。媒体查看等可选能力继续从原端口 facet 读取，
+并以宿主对象为接收者调用。React 替换端口对象后，现有视图的端口 facet 会读到新引用。
+
+If a plugin used `syntaxPluginHostPortsFacet` to read `translateEditorMessage`, import
+`syntaxPluginTranslatorFacet` from `@md-editor/plugin-sdk/syntax` for message lookup. The editor
+uses the current host translator first and the editor-level translator second. Keep the plugin's
+own default copy for editors without a translator. Use the raw host facet for optional capabilities
+such as the media viewer, and call those methods on their host object. A React port replacement
+updates the raw facet in the existing view.
+
+```ts
+import type { EditorState } from "@codemirror/state";
+import { syntaxPluginTranslatorFacet } from "@md-editor/plugin-sdk/syntax";
+
+export function diagramLabel(state: EditorState): string {
+  const fallback = "流程图 / Flowchart";
+  return state.facet(syntaxPluginTranslatorFacet)?.("myPlugin.diagramLabel", fallback) ?? fallback;
+}
+```
 
 ### 6.1 语法契约与 AST 拦截
 - **语法范畴**：标准 Fenced Code Block 代码块，以 ` ```mermaid ` 作为开头定界符；
@@ -173,10 +199,10 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
 
 ### 6.3 所见即所得交互与未来架构兼容性
 - **鼠标/键盘有意分离（v7 契约）**：
-  - **鼠标单击块体 = 只读查看**：打开共享媒体查看器（默认适应宽度 + 滚轮缩放 + 拖拽平移 + 双击复位），**不修改选区、不展开源码**；打开动作在 `click` 阶段判定（`detail === 1` 且指针位移 < 4px 且目标非工具栏按钮）；
+  - **鼠标单击块体 = 只读查看**：打开共享媒体查看器（默认整图可见 + 滚轮缩放 + 拖拽平移 + 双击复位），**不修改选区、不展开源码**；打开动作在 `click` 阶段判定（`detail === 1` 且指针位移 < 4px 且目标非工具栏按钮）；
   - **鼠标拖拽**不触发打开（位移阈值），避免“想拖选区却弹出浮层”；
   - **键盘仍按 Typora 习惯**：光标/方向键进入块（含块**边界**）即原位暴露源码——块边界也生效是因为激活判定对空选区走闭区间包含（`markdown/range-types.ts::sourceRangeContains`）；
-  - **编辑入口显式化**：块内悬浮工具栏「编辑源码」与浮层内「编辑源码」两处；**不新增任何 keymap**（块边界已激活源码 ⇒ `Enter` 冗余；且仓库已有两个 `Prec.highest` 的 `Enter` 属主），也不再依赖 `mousedown` 内 `dispatch` 选区来进入编辑。
+  - **编辑入口**：块内工具栏提供「查看」与「编辑」，图形编辑按当前记录显式发起。键盘路径由编辑器的 `editor.editGraphicalCodeBlock` 统一路由，插件按钮不写死 `aria-keyshortcuts`。源码编辑通过源码模式进入，普通 `Enter` 行为保持不变。
 - **`ignoreEvent` 返回 `true`**：块体不把指针事件交给 CM6（否则点击会按坐标把光标放到块边界 → 触发激活态）；真正阻止“单击即源码”的是**删除 dispatch**（主因）与 `ignoreEvent` 门控 selectionchange 回读（第二道防线）。
 - **加载/失败态**：SVG 未就绪时「放大查看」禁用且单击不打开；渲染失败卡片单击 = 进入源码编辑（无图可看时编辑是唯一有意义动作，卡片文案“点击卡片进入源码编辑”保持自洽）。
 - **媒体查看能力不在本插件内实现**：浮层、缩放平移、id 隔离、样式与生命周期均由 `@md-editor/editor` 的 `media-viewer` 模块提供（图片与图表共用），插件只做内容注入与事件接线。
@@ -188,7 +214,7 @@ const handle = ports.addSyntaxPlugin(anotherPlugin);
 - **键盘归属**：`Escape` **只关浮层**（document 捕获相 + `preventDefault`）；`Mod+K` **互斥**——先关浮层且不消费事件，让桌面命令面板（window 冒泡相、不检查 `defaultPrevented`）照常打开（命令面板 `z-[70]` 低于浮层 `1000`，因此“面板盖在浮层上”不可能成立）。
   - **防腐约束（除文件隐式契约）**：桌面命令面板的 `Mod+K` 处理器**不得新增 `defaultPrevented` 早退**，否则互斥语义在非本平台键上会出现“面板不开、浮层也关了”的噪声。
   - **已知偏差（已登记）**：浮层不做平台判定，同时接受 Meta 与 Ctrl——非本平台键会“关浮层但不打开面板”，属无害噪声；宁可保持跨平台宽松，也不引入平台检测这一新的注入面。
-- **模态诚实化（本仓第二套模态）**：浮层打开时把应用根置 `inert`（`media-viewer/browser.ts` 的 `inertBackground`），否则 Tab 会回到编辑器、随后键入会修改“被模态盖住”的文档——而浮层却声称 `aria-modal`。本仓 `inert` 先例：`CodeMirrorEditor.tsx` / `AppSidebar.tsx`。**新增第二套模态前先读本节。**
+- **嵌套模态与回焦**由 `media-viewer/modal.ts` 管理。Tab 和 Shift+Tab 跳过无法聚焦的控件，无可用控件时回到查看器本身。正常关闭顶层查看器时优先回到打开它的控件，最后一层可用 `restoreFocus` 指定回焦。销毁部件时调用 `closeMediaViewerFor(host)`，跳过回焦。若焦点丢失，剩余查看器可在下一次 Tab、Shift+Tab 或 Escape 时恢复处理，位于上方的宿主原生对话框优先。
 - **浮层控件的可键盘达性 vs 文档内控件约定（不得混淆）**：
   - 浮层是**宿主级 UI**：挂在 `document.body` 上、不在 `.cm-content` 内，因此**不适用**“文档内可聚焦控件必须 `tabIndex=-1`”的约定（那个约定是为了不让文档内容参与浏览器 Tab 链）；
   - 恰恰相反：一个声称 `aria-modal="true"` 的 dialog 内**必须有可 Tab 达的控件**（关闭 / 编辑源码），否则键盘用户无法抵达入口，`aria-modal` 就只是断言而非事实；
