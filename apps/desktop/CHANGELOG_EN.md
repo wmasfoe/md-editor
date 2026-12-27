@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.32.0 - 2026-12-27 (#401, #402, #403, #407)
+
+- The title bar stays visible as you scroll. A red dot beside the file name appears only when there are unsaved changes.
+- Improved pasting into selected table cells and fixed missed first keystrokes when inserting tables or MDX components.
+- Restored natural-size Mermaid exports and improved print legibility in dark mode.
+- Fixed theme and font size previews when reopening Settings.
+
 ## 0.31.0 - 2026-12-22 (#390)
 
 - Added macOS hold-to-dictate: hold the trackpad or left mouse button for about half a second to start on-device speech input, release to insert and press Esc to cancel; punctuation and CJK/Latin spacing are added automatically while URLs, code spans and Markdown hard breaks are preserved; works in WYSIWYG and source modes, with language, permissions and trackpad haptics managed from the title-bar mic and Editor → Speech Input settings
