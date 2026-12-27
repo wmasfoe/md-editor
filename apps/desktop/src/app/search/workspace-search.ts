@@ -74,6 +74,10 @@ function createReadQueue() {
   };
 }
 
+// A reopened search panel shares native capacity with calls from its previous instance.
+const withReadSlot = createReadQueue();
+let lastGeneration = 0;
+
 function createYieldBudget() {
   let resumedAt = performance.now();
   let paused: Promise<void> | undefined;
@@ -158,8 +162,6 @@ export function createWorkspaceTextSearch(
   ports: WorkspaceSearchPorts,
   limits: SearchLimits = defaultLimits,
 ): WorkspaceTextSearch {
-  const withReadSlot = createReadQueue();
-  let generation = 0;
   let current: { generation: number; rootPath: string | null; controller: AbortController } | null =
     null;
   let disposed = false;
@@ -171,7 +173,7 @@ export function createWorkspaceTextSearch(
   }
 
   function isCurrent(generation: number): boolean {
-    return current?.generation === generation && !current.controller.signal.aborted;
+    return current?.generation === generation;
   }
 
   function candidateIssue(
@@ -241,12 +243,12 @@ export function createWorkspaceTextSearch(
     onBatch?: Parameters<WorkspaceTextSearch["start"]>[1],
   ) {
     cancel();
-    const id = ++generation;
+    const runGeneration = ++lastGeneration;
     const scope = disposed ? null : ports.getScope();
     const rootPath = scope?.rootPath ?? null;
     const controller = new AbortController();
     const { signal } = controller;
-    const base = { generation: id, rootPath };
+    const base = { generation: runGeneration, rootPath };
     if (!disposed) current = { ...base, controller };
     const query = normalizeLineEndings(request.query);
 
@@ -262,7 +264,7 @@ export function createWorkspaceTextSearch(
       if (!query) return finish("empty-query");
       if (!scope) return finish("no-workspace");
       if (query.length > MAX_QUERY_LENGTH) return finish("query-too-long");
-      const { rootPath, candidates } = scope;
+      const { rootPath: scanRoot, candidates } = scope;
       const pattern = literalSearchPattern(query, request.caseSensitive ?? false);
       const queue = candidates[Symbol.iterator]();
       const yieldWhenBusy = createYieldBudget();
@@ -301,7 +303,7 @@ export function createWorkspaceTextSearch(
       }
 
       async function scanCandidate(candidate: WorkspaceSearchCandidate): Promise<void> {
-        const loaded = await load(rootPath, candidate, signal);
+        const loaded = await load(scanRoot, candidate, signal);
         if (!loaded || signal.aborted) return;
         if (loaded.kind === "skipped") {
           recordIssue(candidate, loaded.reason, loaded.message);
@@ -319,7 +321,7 @@ export function createWorkspaceTextSearch(
           yieldWhenBusy,
         );
         if (signal.aborted) return;
-        const issue = candidateIssue(rootPath, candidate);
+        const issue = candidateIssue(scanRoot, candidate);
         if (issue) {
           recordIssue(candidate, issue);
           return;
@@ -370,22 +372,22 @@ export function createWorkspaceTextSearch(
       return finish("complete", snapshotProgress(counters));
     }
 
-    const done = new Promise<WorkspaceSearchResult>((resolve) => {
-      const cancelled = () => resolve(finish("cancelled"));
+    const done = new Promise<WorkspaceSearchResult>((finishRun) => {
+      const cancelled = () => finishRun(finish("cancelled"));
       signal.addEventListener("abort", cancelled, { once: true });
       void scan().then(
         (result) => {
           signal.removeEventListener("abort", cancelled);
-          resolve(result);
+          finishRun(result);
         },
         (error: unknown) => {
           signal.removeEventListener("abort", cancelled);
-          resolve({ ...finish("failed"), error: describeError(error) });
-          if (isCurrent(id)) cancel();
+          finishRun({ ...finish("failed"), error: describeError(error) });
+          controller.abort();
         },
       );
     });
-    return { generation: id, done };
+    return { generation: runGeneration, done };
   }
 
   async function resolve(
@@ -393,7 +395,7 @@ export function createWorkspaceTextSearch(
     group: WorkspaceSearchGroup,
   ): Promise<WorkspaceSearchResolution> {
     const stale: WorkspaceSearchResolution = { kind: "stale" };
-    if (!isCurrent(generation) || !current) return stale;
+    if (!isCurrent(generation) || !current || current.controller.signal.aborted) return stale;
     const { rootPath, controller } = current;
     const scope = ports.getScope();
     if (!scope || scope.rootPath !== rootPath) return stale;
@@ -401,7 +403,12 @@ export function createWorkspaceTextSearch(
     if (!candidate || candidate.path !== group.path || candidate.kind !== group.source.kind)
       return stale;
     const loaded = await load(scope.rootPath, candidate, controller.signal);
-    if (!isCurrent(generation) || !loaded || candidateIssue(scope.rootPath, candidate))
+    if (
+      !isCurrent(generation) ||
+      controller.signal.aborted ||
+      !loaded ||
+      candidateIssue(scope.rootPath, candidate)
+    )
       return stale;
     if (loaded.kind === "live" && group.source.kind === "live") {
       const { documentGeneration, contentRevision, path } = loaded.candidate;
@@ -416,7 +423,7 @@ export function createWorkspaceTextSearch(
       const { document } = loaded;
       if (
         document.version === group.source.version &&
-        ports.isSamePath(document.filePath, group.source.filePath)
+        document.filePath === group.source.filePath
       ) {
         return { kind: "disk", document };
       }
@@ -430,6 +437,7 @@ export function createWorkspaceTextSearch(
     cancel,
     resolve,
     dispose() {
+      if (disposed) return;
       disposed = true;
       cancel();
       unsubscribe();

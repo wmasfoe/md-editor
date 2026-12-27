@@ -4,7 +4,7 @@
 
 ## 目录
 
-- 桌面侧栏正文搜索的调用示例和结果跳转复核：[桌面工作区正文搜索](./architecture/desktop_workspace_text_search.md)
+- [桌面工作区正文搜索](./architecture/desktop_workspace_text_search.md)包含侧栏调用示例和结果跳转复核。
 
 - 产品需求、路线与竞品分析（含 VMark 能力现状、AI 隐私边界和风格学习实现）： [product/index.md](./product/index.md)
 - 设计规范（含 Inkpoint「macOS 原生纸墨风（无边框静默控件 + 克制磨砂浮层）」唯一权威设计体系、宣纸/炭焙令牌、新增页面一致性手册与编辑器提示卡片约束；旧液态玻璃控件做法已下线）： [design/index.md](./design/index.md)

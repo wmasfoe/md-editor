@@ -58,6 +58,11 @@ export async function findWorkspaceMatches(
         line += 1;
         lineStart = nextLine + 1;
         nextLine = markdown.indexOf("\n", lineStart);
+        if (line % MATCHES_BEFORE_YIELD_CHECK === 0) {
+          const pause = yieldWhenBusy();
+          if (pause) await pause;
+          if (signal.aborted) return { matches, totalMatches };
+        }
       }
       matches.push({
         from,
