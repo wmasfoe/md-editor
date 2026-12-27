@@ -45,14 +45,13 @@ afterEach(() => {
 describe("file tree style learning menu", () => {
   it("I-17: shows the exclude item only when style learning offers it, and runs it without a dialog", () => {
     const onRunAction = vi.fn();
-    const menu = { x: 0, y: 0, node };
+    const menu = { x: 0, y: 0, node, canCreate: true, canRename: true, canDelete: true };
     act(() =>
       root.render(
         createElement(FileTreeContextMenu, {
           menu,
           onClose: vi.fn(),
           onRunAction,
-          styleLearning: null,
         }),
       ),
     );
@@ -61,10 +60,9 @@ describe("file tree style learning menu", () => {
     act(() =>
       root.render(
         createElement(FileTreeContextMenu, {
-          menu,
+          menu: { ...menu, styleLearning: "exclude" },
           onClose: vi.fn(),
           onRunAction,
-          styleLearning: "exclude",
         }),
       ),
     );
@@ -72,16 +70,18 @@ describe("file tree style learning menu", () => {
       button.textContent?.includes("不参与风格学习"),
     )!;
     act(() => item.click());
-    expect(onRunAction).toHaveBeenCalledWith(menu, FILE_TREE_CONTEXT_MENU_ACTION.styleExclude);
+    expect(onRunAction).toHaveBeenCalledWith(
+      { ...menu, styleLearning: "exclude" },
+      FILE_TREE_CONTEXT_MENU_ACTION.styleExclude,
+    );
     expect(document.querySelector("[role=dialog]")).toBeNull();
 
     act(() =>
       root.render(
         createElement(FileTreeContextMenu, {
-          menu,
+          menu: { ...menu, styleLearning: "restore" },
           onClose: vi.fn(),
           onRunAction,
-          styleLearning: "restore",
         }),
       ),
     );

@@ -515,7 +515,7 @@ test("E16 图片资产改名：计划改写图片引用，应用后文档链接�
 
   // 1) 图片行可以改名，输入框预填完整文件名（含扩展名）。
   await treeRow(page, `${ROOT}/assets/img.png`).click({ button: "right" });
-  await page.getByRole("button", { name: "重命名" }).click();
+  await page.getByRole("menuitem", { name: "重命名" }).click();
   const nameInput = page.locator('input[type="text"]');
   await expect(nameInput).toHaveValue("img.png");
   // 输入框只选中主干：直接键入新主干就保留了扩展名。

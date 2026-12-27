@@ -30,7 +30,6 @@ import { captureSidebarFocusOwner } from "../AppSidebar/sidebar-focus-ownership"
 import type { TreeItemKind } from "../../types";
 import { FileTreeNodeView } from "./FileTreeNodeView";
 import { SearchResultRow } from "./SearchResultRow";
-import { FileTreeContextMenu } from "./FileTreeContextMenu";
 import { useFileTreeStyleLearning } from "../../app/ai/style-learning/use-file-tree-style-learning";
 import type { InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
@@ -50,7 +49,7 @@ import {
   type FileTreeFocusMemory,
   type FileTreeFocusLease,
 } from "./use-file-tree-focus";
-import { useFileTreeContextMenu } from "./use-file-tree-context-menu";
+import type { OpenFileTreeContextMenu } from "./use-file-tree-context-menu";
 import { useFileTreeDrag } from "./useFileTreeDrag";
 import "./FileTreePanel.css";
 
@@ -58,9 +57,17 @@ export interface FileTreePanelProps {
   readonly fileService: RuntimeFileService;
   readonly searchQuery?: string;
   readonly focusMemory: React.RefObject<FileTreeFocusMemory | null>;
+  readonly showContextMenu: OpenFileTreeContextMenu;
+  readonly contextMenuOpenRef: React.RefObject<boolean>;
 }
 
-export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: FileTreePanelProps) {
+export function FileTreePanel({
+  fileService,
+  searchQuery = "",
+  focusMemory,
+  showContextMenu,
+  contextMenuOpenRef,
+}: FileTreePanelProps) {
   const { t } = useTranslation();
   const { getRendererPorts } = useEditorUiActions();
   const fileTree = useFileTreeStore();
@@ -103,7 +110,6 @@ export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: Fi
     [searchQuery],
   );
   const collapsedPathsRootRef = useRef<string | null>(null);
-  const contextMenuOpenRef = useRef(false);
   const normalizedSearchQuery = normalizeSearchQuery(searchQuery);
   const searchResults = useMemo(
     () =>
@@ -124,24 +130,17 @@ export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: Fi
     setEditing(next);
   }, []);
 
-  const {
-    containerRef,
-    newFileButtonRef,
-    getTabbablePath,
-    registerRow,
-    registerFocus,
-    moveFocusTo,
-    requestFocus,
-  } = useFileTreeFocus({
-    visibleRows,
-    indexByPath,
-    workspaceKey: JSON.stringify([workspaceSession, folder?.rootPath]),
-    activeFilePath,
-    treeVisible: !normalizedSearchQuery,
-    editingActive: editing !== null,
-    editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
-    memory: focusMemory,
-  });
+  const { containerRef, newFileButtonRef, registerRow, registerFocus, moveFocusTo, requestFocus } =
+    useFileTreeFocus({
+      visibleRows,
+      indexByPath,
+      workspaceKey: JSON.stringify([workspaceSession, folder?.rootPath]),
+      activeFilePath,
+      treeVisible: !normalizedSearchQuery,
+      editingActive: editing !== null,
+      editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
+      memory: focusMemory,
+    });
 
   // 拖拽控制器把「拖到哪个目录」交给 store：打开文档路径跟随、最近文件与风格学习同步
   // 全在 store 里完成，面板不硬算移动影响面。
@@ -537,6 +536,7 @@ export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: Fi
       setFolderCollapsed,
       startRename,
       visibleRows,
+      contextMenuOpenRef,
     ],
   );
 
@@ -564,7 +564,7 @@ export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: Fi
       event.stopPropagation();
       returnFocusToEditor();
     },
-    [isNarrowDrawer, returnFocusToEditor],
+    [contextMenuOpenRef, isNarrowDrawer, returnFocusToEditor],
   );
 
   const handleDeleteTreeItem = useCallback(
@@ -610,19 +610,39 @@ export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: Fi
     [captureTreeFocus, deleteTreeItem, fileService, requestFocus, visibleRows],
   );
 
-  const { contextMenu, openContextMenu, closeContextMenu, runContextMenuActionWithErrorHandling } =
-    useFileTreeContextMenu({
-      folder,
-      styleLearning,
-      getTabbablePath,
-      registerFocus,
-      requestFocus,
+  const openContextMenu = useCallback(
+    (event: React.MouseEvent<HTMLElement>, node: MarkdownFileTreeNode | null) => {
+      const trigger = node
+        ? event.currentTarget
+        : containerRef.current?.querySelector<HTMLElement>('[data-file-tree-item][tabindex="0"]');
+      if (!trigger) return;
+      const view = viewLifetime.current;
+      const workspace = getFileTreeWorkspace();
+      showContextMenu(event, {
+        workspaceSession: workspace.workspaceSession,
+        sourcePath: node?.path ?? null,
+        trigger,
+        isCurrent: () => viewLifetime.current === view,
+        onRequestCreate: normalizedSearchQuery
+          ? undefined
+          : (parentPath, kind, defaultName, owner) =>
+              startCreate(parentPath, kind, defaultName, undefined, owner),
+        onRequestRename:
+          !node || normalizedSearchQuery ? undefined : () => startRename(node, workspace),
+        onRequestDelete: normalizedSearchQuery ? undefined : handleDeleteTreeItem,
+        styleLearning,
+      });
+    },
+    [
+      containerRef,
+      handleDeleteTreeItem,
+      normalizedSearchQuery,
+      showContextMenu,
       startCreate,
       startRename,
-      onDeleteTreeItem: handleDeleteTreeItem,
-      showFileActionError,
-      contextMenuOpenRef,
-    });
+      styleLearning,
+    ],
+  );
 
   if (!folder) {
     return (
@@ -684,14 +704,6 @@ export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: Fi
             {t("fileTree.noResults")}
           </p>
         )}
-        {contextMenu ? (
-          <FileTreeContextMenu
-            menu={contextMenu}
-            onClose={closeContextMenu}
-            onRunAction={runContextMenuActionWithErrorHandling}
-            styleLearning={styleLearning.itemFor(contextMenu.node)}
-          />
-        ) : null}
       </div>
     );
   }
@@ -773,14 +785,6 @@ export function FileTreePanel({ fileService, searchQuery = "", focusMemory }: Fi
         >
           {t(dragRejectionMessageKey(dragRejection))}
         </div>
-      ) : null}
-      {contextMenu ? (
-        <FileTreeContextMenu
-          menu={contextMenu}
-          onClose={closeContextMenu}
-          onRunAction={runContextMenuActionWithErrorHandling}
-          styleLearning={styleLearning.itemFor(contextMenu.node)}
-        />
       ) : null}
     </div>
   );

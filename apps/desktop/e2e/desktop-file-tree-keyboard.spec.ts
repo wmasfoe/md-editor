@@ -896,13 +896,13 @@ test("窄抽屉分层 Esc：输入框与菜单先退出且不误关抽屉，再 
 
   // 右键菜单 Esc：只关菜单并回原行，抽屉不关闭。
   await treeRow(page, ALPHA).click({ button: "right" });
-  await expect(page.getByRole("button", { name: "重命名" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "重命名" })).toBeVisible();
   await mkdir(SCREENSHOT_DIR, { recursive: true });
   await page.screenshot({
     path: resolve(SCREENSHOT_DIR, "tree-narrow-drawer-menu.png"),
   });
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "重命名" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "重命名" })).toHaveCount(0);
   await expect(aside).toHaveAttribute("aria-hidden", "false");
   await expect(treeItem(page, ALPHA)).toBeFocused();
 
@@ -952,7 +952,7 @@ test("刷新 / 删除 / 重命名后焦点可恢复并滚入视口", async ({ pa
   await expect(treeItem(page, ALPHA)).toBeVisible();
   await treeItem(page, ALPHA).focus();
   await treeRow(page, ALPHA).click({ button: "right" });
-  await page.getByRole("button", { name: "删除" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading")).toBeVisible();
   await dialog.getByRole("button", { name: "删除" }).click();
@@ -1124,12 +1124,15 @@ test("拖放子行不误触祖先行、不打开文件或折叠根", async ({ pa
 test("右键新建取消只取消并回到父行；取消删除回原行", async ({ page }) => {
   await openTreeWorkspace(page);
   await treeRow(page, NOTES).click({ button: "right" });
-  // 菜单优先：菜单打开时方向键先被菜单消费（只关菜单），不移动树行焦点。
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "新建文件", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("button", { name: "新建文件", exact: true })).toHaveCount(0);
-  await expect(treeItem(page, NOTES)).toBeFocused();
-  await treeRow(page, NOTES).click({ button: "right" });
-  await page.getByRole("button", { name: "新建文件", exact: true }).click();
+  await expect(menu.getByRole("menuitem", { name: "新建 MDX 文件" })).toBeFocused();
+  await page.keyboard.press("Home");
+  await page.keyboard.down("Enter");
+  await expect(inlineInput(page)).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
   await expect(inlineInput(page)).toBeFocused();
   await expect(inlineInput(page)).toHaveValue("untitled.md");
   await page.keyboard.press("Escape");
@@ -1139,7 +1142,7 @@ test("右键新建取消只取消并回到父行；取消删除回原行", async
   await expect(treeItem(page, `${ROOT}/untitled.md`)).toHaveCount(0);
 
   await treeRow(page, ALPHA).click({ button: "right" });
-  await page.getByRole("button", { name: "删除" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading")).toBeVisible();
   await page.keyboard.press("Escape");

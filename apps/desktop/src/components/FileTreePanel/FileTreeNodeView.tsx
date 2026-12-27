@@ -41,7 +41,10 @@ export interface FileTreeNodeViewProps {
   readonly onToggleCollapsed: (path: string) => void;
   readonly onOpenFile: (filePath: string) => void;
   readonly onOpenAsset: (node: MarkdownFileTreeNode) => void;
-  readonly onOpenContextMenu: (event: ReactMouseEvent, node: MarkdownFileTreeNode) => void;
+  readonly onOpenContextMenu: (
+    event: ReactMouseEvent<HTMLDivElement>,
+    node: MarkdownFileTreeNode,
+  ) => void;
   readonly onCommitEdit: (
     editing: EditingState,
     name: string,

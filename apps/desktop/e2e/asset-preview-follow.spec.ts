@@ -92,7 +92,7 @@ function assetPreview(page: Page): Locator {
 /** 走产品唯一的改名入口：右键 → 重命名 → 行内输入框（预填完整文件名，只选中主干）。 */
 async function renameTreeItem(page: Page, path: string, stem: string): Promise<void> {
   await treeRow(page, path).click({ button: "right" });
-  await page.getByRole("button", { name: "重命名" }).click();
+  await page.getByRole("menuitem", { name: "重命名" }).click();
   const nameInput = page.locator('input[type="text"]');
   await expect(nameInput).toHaveValue(path.slice(path.lastIndexOf("/") + 1));
   await page.keyboard.type(stem);
@@ -144,7 +144,7 @@ test("E18 删除被预览的图片：预览关闭，回到文档而不是留下�
   await expect(page.locator(".cm-editor")).toBeHidden();
 
   await treeRow(page, IMAGE_PATH).click({ button: "right" });
-  await page.getByRole("button", { name: "删除" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
   // 确认弹窗的根节点是无尺寸的定位壳（可见的是里面的面板），断言标题而不是容器。
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading")).toBeVisible();

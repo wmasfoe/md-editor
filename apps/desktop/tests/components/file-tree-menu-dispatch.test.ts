@@ -1,0 +1,180 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { describe, expect, it, vi } from "vitest";
+import { FileTreeContextMenu } from "../../src/components/FileTreePanel/FileTreeContextMenu";
+import {
+  useFileTreeContextMenu,
+  type FileTreeMenuRenameTarget,
+} from "../../src/components/FileTreePanel/use-file-tree-context-menu";
+import { useFileTreeStore } from "../../src/app/stores/file-tree-store";
+
+const native = vi.hoisted(() => ({
+  enabled: false,
+  invoke: vi.fn(async () => undefined),
+  listener: null as null | ((event: { payload: string }) => void),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke, isTauri: () => native.enabled }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (_name: string, callback: typeof native.listener) => {
+    native.listener = callback;
+    return () => {
+      native.listener = null;
+    };
+  },
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const sourcePath = "/docs/note.md";
+const session = 19;
+const folder = {
+  rootName: "docs",
+  rootPath: "/docs",
+  tree: {
+    kind: "directory" as const,
+    name: "docs",
+    path: "/docs",
+    children: [{ kind: "markdown" as const, name: "note.md", path: sourcePath }],
+  },
+};
+
+async function mount(nativeMenu = false) {
+  native.enabled = nativeMenu;
+  native.invoke.mockClear();
+  useFileTreeStore.setState((state) => ({ ...state, folder, workspaceSession: session }));
+  const area = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(area);
+  const treeRename = vi.fn<(target: FileTreeMenuRenameTarget) => void>();
+  const searchRename = vi.fn<(target: FileTreeMenuRenameTarget) => void>();
+  let searchCurrent = true;
+
+  function Host() {
+    const controller = useFileTreeContextMenu();
+    const trigger = (name: string, rename: typeof treeRename, isCurrent: () => boolean) =>
+      createElement(
+        "button",
+        {
+          id: name,
+          onContextMenu: (event) =>
+            controller.openContextMenu(event, {
+              workspaceSession: session,
+              sourcePath,
+              trigger: event.currentTarget,
+              isCurrent,
+              onRequestRename: rename,
+            }),
+        },
+        name,
+      );
+    return createElement(
+      "div",
+      null,
+      trigger("tree", treeRename, () => true),
+      trigger("search", searchRename, () => searchCurrent),
+      controller.contextMenu
+        ? createElement(FileTreeContextMenu, {
+            menu: controller.contextMenu,
+            onClose: controller.closeContextMenu,
+            onRunAction: controller.runContextMenuAction,
+          })
+        : null,
+    );
+  }
+  await act(async () => root.render(createElement(Host)));
+
+  const open = (id: "tree" | "search") =>
+    act(() => {
+      area
+        .querySelector(`#${id}`)!
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+  const renameItem = () =>
+    [...area.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find(
+      (item) => item.textContent === "重命名",
+    )!;
+  return {
+    area,
+    open,
+    renameItem,
+    treeRename,
+    searchRename,
+    invalidateSearch: () => {
+      searchCurrent = false;
+    },
+    dispose: () => {
+      act(() => root.unmount());
+      area.remove();
+    },
+  };
+}
+
+describe("file tree menu command origin", () => {
+  it("dispatches once to the originating view and Escape returns to its actual trigger", async () => {
+    const host = await mount();
+    try {
+      host.open("tree");
+      const item = host.renameItem();
+      act(() => {
+        item.click();
+        item.click();
+      });
+      expect(host.treeRename).toHaveBeenCalledTimes(1);
+      expect(host.treeRename).toHaveBeenCalledWith({ workspaceSession: session, sourcePath });
+      expect(host.searchRename).not.toHaveBeenCalled();
+
+      host.open("search");
+      const focused = document.activeElement!;
+      act(() =>
+        focused.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+      );
+      expect(document.activeElement).toBe(host.area.querySelector("#search"));
+
+      host.open("search");
+      act(() => host.renameItem().click());
+      expect(host.searchRename).toHaveBeenCalledTimes(1);
+      expect(host.searchRename).toHaveBeenCalledWith({ workspaceSession: session, sourcePath });
+      expect(host.treeRename).toHaveBeenCalledTimes(1);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("rejects a replaced view or reopened workspace even if the original member path still exists", async () => {
+    const host = await mount();
+    try {
+      host.open("search");
+      host.invalidateSearch();
+      act(() => host.renameItem().click());
+      expect(host.searchRename).not.toHaveBeenCalled();
+
+      host.open("tree");
+      useFileTreeStore.setState((state) => ({ ...state, workspaceSession: session + 1 }));
+      act(() => host.renameItem().click());
+      expect(host.treeRename).not.toHaveBeenCalled();
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("correlates the native callback with the popup that was invoked", async () => {
+    const host = await mount(true);
+    try {
+      host.open("tree");
+      host.open("search");
+      const instances = native.invoke.mock.calls.map(
+        ([, value]) => (value as { request: { menuInstance: string } }).request.menuInstance,
+      );
+      const dispatch = (instance: string) =>
+        act(() => native.listener?.({ payload: `md-editor:file-tree:${instance}:rename` }));
+      dispatch(instances[0]!);
+      expect(host.treeRename).not.toHaveBeenCalled();
+      expect(host.searchRename).not.toHaveBeenCalled();
+      dispatch(instances[1]!);
+      dispatch(instances[1]!);
+      expect(host.searchRename).toHaveBeenCalledTimes(1);
+    } finally {
+      host.dispose();
+    }
+  });
+});

@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
+import { FileTreeContextMenu } from "../FileTreePanel/FileTreeContextMenu";
+import { useFileTreeContextMenu } from "../FileTreePanel/use-file-tree-context-menu";
 import type { FileTreeFocusMemory } from "../FileTreePanel/use-file-tree-focus";
 import { startTitleBarDrag } from "../../app/AppWindowChrome";
 import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../app/window-chrome-metrics";
@@ -67,6 +69,16 @@ export function AppSidebar({
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
   const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
+  const {
+    contextMenu,
+    contextMenuOpenRef,
+    openContextMenu,
+    closeContextMenu,
+    runContextMenuAction,
+  } = useFileTreeContextMenu();
+  useLayoutEffect(() => {
+    if (!isSidebarVisible || sidebarMode !== "files") closeContextMenu();
+  }, [closeContextMenu, isSidebarVisible, sidebarMode]);
 
   // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
   // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
@@ -274,11 +286,20 @@ export function AppSidebar({
               <FileTreePanel
                 fileService={fileService}
                 focusMemory={fileTreeFocusMemory}
+                showContextMenu={openContextMenu}
+                contextMenuOpenRef={contextMenuOpenRef}
                 searchQuery={showFileSearch ? fileSearchQuery : ""}
               />
             ) : (
               <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
             )}
+            {isSidebarVisible && sidebarMode === "files" && contextMenu ? (
+              <FileTreeContextMenu
+                menu={contextMenu}
+                onClose={closeContextMenu}
+                onRunAction={runContextMenuAction}
+              />
+            ) : null}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-[52px] bg-[linear-gradient(to_bottom,transparent_0%,var(--theme-chrome)_86%)]"
