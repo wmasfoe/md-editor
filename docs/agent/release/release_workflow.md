@@ -113,8 +113,8 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
   - Windows：`windows-x86_64`（+`-nsis`），产物按 `.nsis.zip` → `*.zip` → `*-x64-setup.exe` 优先级解析；
   - Linux：`linux-{x86_64,aarch64}`（+`-appimage`）指向 AppImage，`linux-{x86_64,aarch64}-deb` 指向 deb。
     **deb 键必须存在**：否则 deb 安装的应用会落到裸键拿到 AppImage 字节，`dpkg -i` 失败。
-- 只有「产物 + 同名 `.sig`」齐全的平台才写入清单。Linux job 的 artifact 上传必须包含 `*.AppImage.sig` / `*.deb.sig`
-  （签名在 manifest 里内联，不需要上传到 R2）。
+- 只有「产物 + 同名 `.sig`」齐全的平台才写入清单。Linux job 的 artifact 上传必须包含 `*.AppImage.sig` / `*.deb.sig`，
+  发布时同时保留内联签名和版本化的签名文件。直写和 SDK 的切换与预检见 [桌面下载中心 SDK](./desktop_downloads_sdk.md)。
 - 校验：`curl -s https://download.jiaqi.im/inkpoint/desktop/updater.json | jq '.platforms | keys'`。
 - 事故记录（2026-10-17）：旧查找只匹配 `*x64*.nsis.zip|*.zip` → Windows 自 0.12.x 起收不到应用内更新；
   （2026-11-08）Linux 签名早已生成但从未上传、也从未写入清单 → Linux 从未收到过应用内更新。
