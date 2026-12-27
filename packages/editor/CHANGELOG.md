@@ -1,5 +1,42 @@
 # @md-editor/editor
 
+## 0.14.0
+
+### Minor Changes
+
+- a0537c0: Breaking changes for 0.x hosts
+  
+  - Pass Markdown and the captured selection to `insertBlock`. Build table templates in the host.
+  - Pass a required `SaveDestination` to `executeDocumentSave` and handle host-defined string warning codes. Current-path saves reject stale paths before writing. Destination capture preserves version tokens supplied by getters or non-enumerable properties. Replace document `subscribe` with `subscribeSnapshot` or `subscribeTransitions`.
+  - Core checks document identity again after reading save results from the host. A getter that opens another document can no longer overwrite its path or saved content. Unreadable results require verification.
+  - Save execution now reports the outcome captured by the built-in document state, even across separate copies of the same core version. Return a plain, stable result from the port and let `executeDocumentSave` settle the original checkpoint. Copying the settlement for logging does not affect the result.
+  - Core releases settled save checkpoints once they can no longer affect save ordering, so long editing sessions do not retain every saved document snapshot.
+  - Register `edit.cjkTypography`, `file.checkLinks`, `file.exportHtml`, `file.exportPdf` and `edit.copyAsHtml` as host commands. Core no longer installs these commands or declares their action handlers.
+  - Replace core fixture helpers with checks against real Markdown. Use editor configuration and lint results instead of internal implementation types. Install a matching direct dependency on `@md-editor/plugin-sdk` and import media types from `@md-editor/plugin-sdk/syntax`, document and renderer protocols from `@md-editor/core`, and shared testing helpers from `@md-editor/editor/testing`.
+  - Read-only documents reject confirmed block, selection and CJK typography writes. Formatting and indentation shortcuts respect the lock, suggestion acceptance preserves the queue, and table navigation no longer inserts rows or commits pending text while locked.
+- d7ac296: Add the editor-owned `editor.editGraphicalCodeBlock` keymap ID (default `Mod-Shift-Enter`). Only a unique opted-in provider matching the current fence language can open. No core command is registered.
+  
+  Breaking change for 0.x hosts using `setKeymaps`: include this ID in the complete map to retain the shortcut. Use `resolveKeymaps(createBuiltInKeymaps(), overrides)` to preserve defaults or set the override to `null` to unbind it. Ordinary paragraph insertion above still works.
+
+### Patch Changes
+
+- 8b2eeb8: Propagate link validation failures and reject stale document lint results with AbortError without overwriting current diagnostics.
+- 0915600: Expose `syntaxPluginTranslatorFacet` from `@md-editor/plugin-sdk/syntax` so syntax plugins can use
+  the editor's effective translator while keeping the caller's original host ports. Update React host
+  ports in place when their reference changes, preserving the editor's selection, suggestions, and
+  undo history.
+  
+  Refresh visible syntax plugin projections when their editor configuration changes, and keep Mermaid
+  actions and accessible labels in sync with the current host capabilities.
+- d7ac296: Keep keyboard input inside native media viewers, skip unavailable controls and preserve existing inert state across mounts. Nested viewers restore focus to their openers and respect host dialogs after widget teardown. With `takeFocus: false` the browser chooses initial focus inside the modal.
+  
+  Localize the accessible name of original text in replacement suggestions through `translateEditorMessage`. React now uses the latest translator when the language changes, preserving pending suggestions even in read-only mode.
+- Updated dependencies [0915600]
+- Updated dependencies [a0537c0]
+- Updated dependencies [d7ac296]
+  - @md-editor/plugin-sdk@0.11.0
+  - @md-editor/core@0.12.0
+
 ## 0.13.0
 
 ### Minor Changes
