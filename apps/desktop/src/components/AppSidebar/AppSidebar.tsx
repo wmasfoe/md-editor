@@ -73,9 +73,11 @@ export function AppSidebar({
   const revealKeyboardFocus = useSidebarChromeStore((state) => state.revealKeyboardFocus);
   const handledRevealFocus = useRef(revealFocusRequest);
   useEffect(() => {
-    if (!isSidebarVisible || revealFocusRequest === handledRevealFocus.current) {
+    if (!isSidebarVisible) {
+      handledRevealFocus.current = revealFocusRequest;
       return;
     }
+    if (revealFocusRequest === handledRevealFocus.current) return;
     // 展开动画期间 aside 是 inert 的，`focus()` 会被浏览器直接吞掉：
     // 等动画真正结束（inert 解除）再把焦点交给「文件」按钮。
     if (isPanelAnimating) {
@@ -83,9 +85,18 @@ export function AppSidebar({
     }
     handledRevealFocus.current = revealFocusRequest;
     // aside 的 inert 已在本帧解除，下一帧才拿得到可聚焦的按钮。
+    const requestId = useSidebarMotionStore.getState().request?.id;
     const frame = window.requestAnimationFrame(() => {
       const target = filesButtonRef.current;
-      if (!target || !canHandOffSidebarFocus()) return;
+      const motion = useSidebarMotionStore.getState();
+      if (
+        !target ||
+        !useSidebarStore.getState().isSidebarVisible ||
+        motion.active ||
+        motion.request?.id !== requestId ||
+        !canHandOffSidebarFocus()
+      )
+        return;
       if (revealKeyboardFocus) target.setAttribute("data-keyboard-handoff", "");
       target.focus({ preventScroll: true });
     });

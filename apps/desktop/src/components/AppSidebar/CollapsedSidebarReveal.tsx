@@ -30,7 +30,11 @@ import {
   REVEAL_TRIGGER_WIDTH,
 } from "./sidebar-reveal-geometry";
 import { REVEAL_ARROW_INTERACTIVE_CLASS, REVEAL_ARROW_REST_CLASS } from "./sidebar-reveal-visuals";
-import { SIDEBAR_FOCUS_VACATES_ATTRS, isKeyboardFocusVisible } from "./sidebar-focus";
+import {
+  canHandOffSidebarFocus,
+  isKeyboardFocusVisible,
+  SIDEBAR_FOCUS_VACATES_ATTRS,
+} from "./sidebar-focus";
 
 export interface CollapsedSidebarRevealProps {
   /** 有悬浮标题栏时容器从顶栏下方 40px 开始，不侵占拖拽区 */
@@ -193,9 +197,16 @@ export function CollapsedSidebarReveal({
     if (!isMounted || handleFocusRequest === handledHandleFocus.current) {
       return;
     }
+    const collapseMotionId = useSidebarMotionStore.getState().request?.id;
     const frame = window.requestAnimationFrame(() => {
       handledHandleFocus.current = handleFocusRequest;
-      handleButtonRef.current?.focus();
+      // The reveal button can still be fading out after the user reopens the drawer.
+      if (
+        useSidebarMotionStore.getState().request?.id === collapseMotionId &&
+        canHandOffSidebarFocus()
+      ) {
+        handleButtonRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [isMounted, handleFocusRequest]);

@@ -664,6 +664,90 @@ test("locked narrow drawer hands keyboard focus to Files and restores it on imme
   await expect(content).toBeFocused();
 });
 
+test("back-to-back drawer Escape preserves the source selection and leaves search and dialogs first", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 959, height: 520 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openFixture(page);
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("source"));
+  const drawer = page.locator("[data-sidebar-surface]");
+  const editor = page.locator(".cm-content");
+  const files = page
+    .getByTestId("sidebar-top-tools")
+    .getByRole("button", { name: "文件", exact: true });
+  await editor.click({ position: { x: 111, y: 90 } });
+  const paragraph = editor.getByText("One line to find.", { exact: true });
+  await paragraph.click({ position: { x: 90, y: 8 } });
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+
+  const read = () =>
+    page.evaluate(() => {
+      const { snapshot: documentState, renderer } = window.__MD_EDITOR_E2E__!.getDiagnostics();
+      return {
+        anchor: renderer!.selectionAnchor,
+        head: renderer!.selectionHead,
+        top: document.querySelector(".cm-scroller")!.scrollTop,
+        markdown: documentState.markdown,
+        revision: documentState.contentRevision,
+        locked: document.querySelector(".cm-content")!.getAttribute("aria-readonly"),
+      };
+    });
+  const before = await read();
+  expect(before.anchor).toBeGreaterThan(before.head!);
+  for (let iteration = 0; iteration < 5; iteration++) {
+    await page.keyboard.press("Meta+Shift+b");
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveAttribute("aria-hidden", "true");
+    await expect(drawer).toHaveAttribute("data-panel-motion", "idle");
+    await expect(editor).toBeFocused();
+    expect(await read()).toEqual(before);
+  }
+
+  await page.keyboard.press("Meta+Shift+b");
+  await expect(files).toBeFocused();
+  await page.keyboard.press("Meta+k");
+  const modal = page.getByRole("dialog");
+  await expect(modal).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modal).toBeHidden();
+  await expect(drawer).toHaveAttribute("aria-hidden", "false");
+  await page.getByRole("button", { name: "搜索文件", exact: true }).click();
+  const input = page.getByRole("searchbox");
+  await input.pressSequentially("probe");
+  await expect(input).toHaveValue("probe");
+  await page.keyboard.press("Escape");
+  await expect(input).toBeHidden();
+  await expect(drawer).toHaveAttribute("aria-hidden", "false");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveAttribute("aria-hidden", "true");
+  await expect(editor).toBeFocused();
+  expect(await read()).toEqual(before);
+});
+
+test("drawer Escape on the welcome page returns focus to the reveal button", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 520 });
+  await page.goto("/?e2ePlatform=mac");
+  const drawer = page.locator("[data-sidebar-surface]");
+  const reveal = page.getByTestId("sidebar-reveal-handle");
+  await expect(page.locator("#welcome-title")).toBeVisible();
+  await reveal.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveAttribute("aria-hidden", "true");
+  await expect(reveal).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  const files = page
+    .getByTestId("sidebar-top-tools")
+    .getByRole("button", { name: "文件", exact: true });
+  await expect(files).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(reveal).toBeFocused();
+  await expect(page.locator("#welcome-title")).toBeVisible();
+});
+
 test("sidebar shortcut preserves wide focus and hands off at the 959px drawer boundary in source mode", async ({
   page,
 }, testInfo) => {

@@ -94,6 +94,11 @@ export function SidebarCollapseAnnouncer({ onRestoreEditorFocus }: SidebarCollap
     }
     let frame: number;
     const restore = () => {
+      if (
+        useSidebarStore.getState().isSidebarVisible ||
+        useSidebarChromeStore.getState().announcementId !== id
+      )
+        return;
       if (!canHandOffSidebarFocus()) {
         handledFocusId.current = id;
         return;

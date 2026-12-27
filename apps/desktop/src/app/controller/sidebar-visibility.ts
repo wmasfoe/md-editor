@@ -101,10 +101,13 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
     narrow &&
     intent === "shortcut" &&
     (active === document.body || !!active?.closest(SIDEBAR_EDITOR_REGION_SELECTOR));
-  // WebKit can drop focus before the drawer becomes interactive. This is still
-  // the same handoff, including Escape pressed during the opening animation.
+  // An interrupted handoff may still have the old focus in the inert region,
+  // or the browser may already have moved it to BODY.
   const interruptedHandoff =
-    !next && narrow && chrome.focusVacatesOnToggle && active === document.body;
+    !next &&
+    narrow &&
+    chrome.focusVacatesOnToggle &&
+    (active === document.body || !!active?.closest(`${SIDEBAR_EDITOR_REGION_SELECTOR}[inert]`));
   const focusVacates = focusVacatesOnToggle() || openingFromEditor || interruptedHandoff;
   // t0 快照必须最先拍：后面任何一次状态写入都可能在提交里改变布局。
   const snapshot = capturePanelSnapshot();
