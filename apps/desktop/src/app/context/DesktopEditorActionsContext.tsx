@@ -3,10 +3,12 @@ import type { CommandContext } from "@md-editor/core";
 import type { PendingBlockInsertion } from "../stores/document-ui-store";
 import type { WorkspaceTextSearch } from "../search/workspace-search-types";
 import type { DocumentActionsController } from "../controller/useDocumentActionsController";
+import type { useWorkspaceSearchNavigation } from "../controller/use-workspace-search-navigation";
 import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
   readonly workspaceSearch: WorkspaceTextSearch | null;
+  readonly workspaceNavigation: ReturnType<typeof useWorkspaceSearchNavigation>;
   readonly getOpenedSource: () => string | null;
   readonly decideDiscard: DocumentActionsController["decideDiscard"];
   readonly replaceDocument: DocumentActionsController["replaceDocument"];

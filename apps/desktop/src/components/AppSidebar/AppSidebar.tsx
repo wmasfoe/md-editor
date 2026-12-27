@@ -1,5 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  ArrowLeftIcon,
+  FolderIcon,
+  MagnifyingGlassIcon,
+  QueueListIcon,
+} from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import {
   DocumentBar,
@@ -25,7 +30,8 @@ import { cx } from "../../lib/cx";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
 import { WorkspaceSearchResults } from "../WorkspaceSearch/WorkspaceSearchResults";
 import { useWorkspaceSearch } from "../WorkspaceSearch/use-workspace-search";
-import { runtime } from "../../app/runtime/editor-runtime";
+import { collectSearchResults } from "../FileTreePanel/utils";
+import { searchRelativePath, shortestSearchPaths } from "../WorkspaceSearch/search-display-path";
 import { SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
 
 export interface AppSidebarProps {
@@ -72,8 +78,8 @@ export function AppSidebar({
   // 动画进行中：aside 还挂在屏幕上（正在滑出 / 滑入）但不参与交互，等动画真正结束才解禁。
   const isPanelAnimating = useSidebarMotionStore((state) => state.active);
   const { outline, activeOutlineId } = useEditorUiState();
-  const { jumpToTocItem, getRendererPorts } = useEditorUiActions();
-  const { dispatchCommand, openDocumentFromTree } = useDesktopEditorActions();
+  const { jumpToTocItem } = useEditorUiActions();
+  const { dispatchCommand, workspaceNavigation } = useDesktopEditorActions();
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const search = useWorkspaceSearch(isFileSearchOpen && sidebarMode === "files");
@@ -82,6 +88,7 @@ export function AppSidebar({
   const handledSearchRequest = useRef(searchRequest);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const returnFocused = useRef(false);
   const openFolderButtonRef = useRef<HTMLButtonElement>(null);
 
   // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
@@ -126,10 +133,32 @@ export function AppSidebar({
   }, [rootPath, hasFolder, isPanelAnimating, isSidebarVisible, showFileSearch, searchRequest]);
   const closeSearch = () => {
     useWorkspaceSearchUiStore.getState().invalidateInput();
+    workspaceNavigation.clear();
     search.setQuery("");
     setIsFileSearchOpen(false);
     requestAnimationFrame(() => searchButtonRef.current?.focus());
   };
+  const origin = workspaceNavigation.origin;
+  const originPath = origin?.sourcePath ?? origin?.filePath ?? null;
+  const relativeOrigin =
+    originPath && folder ? searchRelativePath(folder.rootPath, originPath) : null;
+  const originNames = folder
+    ? collectSearchResults(folder.tree, "").map((node) =>
+        searchRelativePath(folder.rootPath, node.path),
+      )
+    : [];
+  const originName = relativeOrigin
+    ? (shortestSearchPaths([...originNames, relativeOrigin]).get(relativeOrigin) ?? relativeOrigin)
+    : t("sidebar.workspaceUntitled");
+  useLayoutEffect(() => {
+    if (!origin && returnFocused.current && document.activeElement === document.body) {
+      searchInputRef.current?.focus();
+      returnFocused.current = false;
+    }
+  }, [origin]);
+  const returnLabel = origin?.viewport
+    ? t("sidebar.workspaceReturnLine", { name: originName, line: origin.viewport.line })
+    : t("sidebar.workspaceReturnFile", { name: originName });
   const pendingCollapse = isSidebarVisible && isPendingCollapse;
 
   return (
@@ -272,10 +301,28 @@ export function AppSidebar({
 
           {showFileSearch && folder ? (
             <div className="flex min-h-9 shrink-0 items-center gap-2 px-3 py-1.5" role="search">
-              <MagnifyingGlassIcon
-                className="size-4 shrink-0 text-[var(--theme-control-subtle)]"
-                aria-hidden="true"
-              />
+              {origin ? (
+                <button
+                  type="button"
+                  aria-label={returnLabel}
+                  title={returnLabel}
+                  onFocus={() => {
+                    returnFocused.current = true;
+                  }}
+                  onBlur={() => {
+                    returnFocused.current = false;
+                  }}
+                  className={cx(sidebarIconButtonBaseClassName, sidebarIconButtonInactiveClassName)}
+                  onClick={() => void workspaceNavigation.returnToOrigin()}
+                >
+                  <ArrowLeftIcon aria-hidden="true" />
+                </button>
+              ) : (
+                <MagnifyingGlassIcon
+                  className="size-4 shrink-0 text-[var(--theme-control-subtle)]"
+                  aria-hidden="true"
+                />
+              )}
               <input
                 ref={searchInputRef}
                 type="search"
@@ -334,32 +381,16 @@ export function AppSidebar({
                   status={search.view.status}
                   onEscape={() => searchInputRef.current?.focus()}
                   onOpenFile={(node) => {
-                    if (node.kind === "markdown") void openDocumentFromTree(node.path);
-                    else useDocumentUiStore.getState().openAssetFromTree(node);
+                    if (node.kind === "markdown") void workspaceNavigation.openFile(node.path);
+                    else {
+                      useWorkspaceSearchUiStore.getState().cancelNavigation();
+                      useDocumentUiStore.getState().openAssetFromTree(node);
+                    }
                   }}
                   onOpenMatch={(group, match) => {
-                    const instance = search.service.current;
                     const generation = search.view.generation;
-                    if (!instance || generation === null || group.source.kind !== "live") return;
-                    const access = getRendererPorts();
-                    if (access.status !== "available" || access.ports.isComposing()) return;
-                    access.ports.flushPendingEdits?.();
-                    void instance.resolve(generation, group).then((resolved) => {
-                      if (resolved.kind !== "live" || !instance.isCurrent(generation)) return;
-                      const latest = runtime.document.getSnapshot();
-                      const current = getRendererPorts();
-                      if (
-                        current.status !== "available" ||
-                        current.ports !== access.ports ||
-                        current.ports.isComposing() ||
-                        latest.filePath !== resolved.path ||
-                        latest.documentGeneration !== resolved.revision.documentGeneration ||
-                        latest.contentRevision !== resolved.revision.contentRevision
-                      )
-                        return;
-                      current.ports.setSelection(match.from, match.to);
-                      current.ports.scrollToLine(match.line, { select: false, focus: true });
-                    });
+                    if (generation !== null)
+                      void workspaceNavigation.navigate(generation, group, match);
                   }}
                 />
               ) : (

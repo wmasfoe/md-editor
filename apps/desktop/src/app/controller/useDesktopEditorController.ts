@@ -36,6 +36,7 @@ import {
 } from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
+import { useWorkspaceSearchNavigation } from "./use-workspace-search-navigation";
 import { useExternalConflictResolution } from "./use-external-conflict-resolution";
 import {
   cjkTypographyNoticeKey,
@@ -149,6 +150,25 @@ export function useDesktopEditorController({
     switchMode: switchDocumentMode,
   } = docActions;
 
+  const workspaceNavigation = useWorkspaceSearchNavigation({
+    search: workspaceSearch,
+    getRendererPorts,
+    decideDiscard,
+    replaceDocument,
+    getOpenedSource,
+    showToast,
+    unavailableMessage: t("sidebar.workspaceOriginUnavailable"),
+    staleMessage: t("sidebar.workspaceTargetStale"),
+    tooLargeMessage: t("sidebar.workspaceTargetTooLarge"),
+    // Integration replaces this preflight with A4's shared workspace guard.
+    tryAcquireCommit: (session) =>
+      useFileTreeStore.getState().workspaceSession === session &&
+      !useFileActionStore.getState().pendingAction &&
+      !runtime.document.isMutationBusy?.()
+        ? () => {}
+        : null,
+  });
+
   const switchMode = useCallback(
     async (mode: EditorMode): Promise<boolean> => {
       const access = getRendererPorts();
@@ -219,7 +239,11 @@ export function useDesktopEditorController({
     [getRendererPorts, i18n, showToast, t],
   );
 
-  const commandActions = useMemo<EditorActionHandlers & Required<HostCommandActionHandlers>>(
+  const commandActions = useMemo<
+    EditorActionHandlers &
+      Omit<Required<HostCommandActionHandlers>, "returnFromWorkspaceSearch"> &
+      Pick<HostCommandActionHandlers, "returnFromWorkspaceSearch">
+  >(
     () => ({
       newDocument: createNewDocument,
       openDocument,
@@ -690,8 +714,13 @@ export function useDesktopEditorController({
       // 快捷键 / 命令面板 / 原生菜单都从这里收起（§5.2.1）。
       toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
       searchWorkspace: openWorkspaceSearch,
+      ...(workspaceNavigation.origin
+        ? { returnFromWorkspaceSearch: workspaceNavigation.returnToOrigin }
+        : {}),
     }),
     [
+      workspaceNavigation.origin,
+      workspaceNavigation.returnToOrigin,
       checkLinks,
       createNewDocument,
       getRendererPorts,
@@ -852,7 +881,7 @@ export function useDesktopEditorController({
         if (linked.kind === "markdown") {
           if (!(await ensureDiscardAllowed())) return;
           const document = await fileService.openDocumentAtPath(linked.path);
-          replaceDocument(document);
+          replaceDocument(document, linked.path);
           await refreshFolderForDocumentPath(document.filePath);
           if (parts.fragment) {
             jumpToMarkdownFragment(document.markdown, parts.fragment);
@@ -1148,6 +1177,7 @@ export function useDesktopEditorController({
 
   return {
     workspaceSearch,
+    workspaceNavigation,
     getOpenedSource,
     decideDiscard,
     replaceDocument,

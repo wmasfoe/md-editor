@@ -49,6 +49,7 @@ const EXPECTED_ID_ACTION_PAIRS: readonly (readonly [string, keyof HostCommandAct
   ["app.about", "openAbout"],
   ["view.toggleSidebarPrimary", "toggleSidebarPrimary"],
   ["workspace.search", "searchWorkspace"],
+  ["workspace.returnFromSearch", "returnFromWorkspaceSearch"],
   ["ai.continueWriting", "continueAiWriting"],
   ["ai.fixGrammar", "fixAiGrammar"],
   ["mdx.openComponentMenu", "openMdxComponentMenu"],
@@ -108,6 +109,7 @@ describe("宿主命令清单", () => {
       "file.openRecent",
       "insert.mermaid.flowchart",
       "insert.mermaid.sequence",
+      "workspace.returnFromSearch",
     ]);
   });
 

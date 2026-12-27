@@ -60,8 +60,8 @@ for (const theme of ["light", "dark"] as const) {
     const input = page.getByRole("searchbox", { name: "搜索工作区" });
     await expect(input).toBeFocused();
     await input.fill("needle");
-    await expect(page.getByText(/正文.*2 个文件.*3 处/)).toBeVisible();
-    await expect(page.getByText(/文件名 2/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /正文.*2 个文件.*3 处/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /文件名 2/ })).toBeVisible();
     const sidebar = page.locator("[data-sidebar-surface]");
     await page.screenshot({ path: testInfo.outputPath(`workspace-search-1280-${theme}.png`) });
     await page.setViewportSize({ width: 760, height: 520 });
@@ -195,12 +195,12 @@ test("superseded delayed reads do not change the active query, counts, focus or 
     )
     .toBeGreaterThan(0);
   await input.fill("new");
-  await expect(page.getByText(/正文.*1 个文件.*2 处/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /正文.*1 个文件.*2 处/ })).toBeVisible();
   const scroller = page.locator(".file-tree-scrollbar");
   const before = await scroller.evaluate((element) => element.scrollTop);
   await page.waitForTimeout(900);
   await expect(input).toHaveValue("new");
   await expect(input).toBeFocused();
-  await expect(page.getByText(/正文.*1 个文件.*2 处/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /正文.*1 个文件.*2 处/ })).toBeVisible();
   expect(await scroller.evaluate((element) => element.scrollTop)).toBe(before);
 });

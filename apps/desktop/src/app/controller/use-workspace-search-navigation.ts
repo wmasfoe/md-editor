@@ -10,10 +10,13 @@ import type {
 import { runtime } from "../runtime/editor-runtime";
 import { useFileTreeStore } from "../stores/file-tree-store";
 import { useWorkspaceSearchUiStore } from "../stores/workspace-search-ui-store";
+import { useDocumentUiStore } from "../stores/document-ui-store";
 import { desktopPathStyle, workspacePathIdentity } from "../files/workspace-path";
 import { expectedVersionFor } from "./document-disk-sync";
 import { setSidebarVisible } from "./sidebar-visibility";
 import { commitWorkspaceNavigation } from "./workspace-navigation-commit";
+import { revealSearchMember, type RevealTreeMember } from "./workspace-search-reveal";
+import type { ToastAction } from "../stores/toast-store";
 import {
   canPositionCommittedSearch,
   waitForCommittedSearchPosition,
@@ -43,8 +46,12 @@ interface Dependencies {
   readonly decideDiscard: DocumentActionsController["decideDiscard"];
   readonly replaceDocument: DocumentActionsController["replaceDocument"];
   readonly getOpenedSource: () => string | null;
-  readonly showToast: (message: string | null) => void;
+  readonly showToast: (message: string | null, action?: ToastAction) => void;
+  readonly revealTreeMember?: RevealTreeMember;
+  readonly revealLabel?: string;
   readonly unavailableMessage: string;
+  readonly staleMessage?: string;
+  readonly tooLargeMessage?: string;
   readonly tryAcquireCommit: (session: number) => (() => void) | null;
 }
 
@@ -59,6 +66,10 @@ function isMember(path: string | null, session: number): boolean {
       : node.kind === "markdown" &&
         workspacePathIdentity(node.path, desktopPathStyle()) === expected;
   return visit(folder.tree);
+}
+
+function cancelNavigationForTrustedEvent(event: Event): void {
+  if (event.isTrusted) useWorkspaceSearchUiStore.getState().cancelNavigation();
 }
 
 function sameDocument(
@@ -199,22 +210,38 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           return false;
         }
         if (resolved.kind === "live") {
+          if (provisional) search.releaseOrigin(provisional);
           if (
             authorized.filePath !== resolved.path ||
             authorized.documentGeneration !== resolved.revision.documentGeneration ||
             authorized.contentRevision !== resolved.revision.contentRevision
           )
             return false;
+          const viewport = sameDocument(before, authorized)
+            ? initialViewport
+            : captureSearchViewport();
+          const result = commitWorkspaceNavigation({
+            expectedWorkspaceSession: session,
+            tryAcquire: latest.current.tryAcquireCommit,
+            isCurrent: () =>
+              still(authorized) && search.isCurrent(generation) && isMember(group.path, session),
+            replace: () => {
+              useDocumentUiStore.getState().closeAssetPreview();
+              access.ports.setSelection(match.from, match.to);
+              return true;
+            },
+          });
+          if (result !== "applied") return false;
           if (!attempted.current) {
             attempted.current = true;
-            if (initialViewport) {
+            if (viewport) {
               const next: Origin = {
                 session,
-                filePath: before.filePath,
-                generation: before.documentGeneration,
-                revision: before.contentRevision,
+                filePath: authorized.filePath,
+                generation: authorized.documentGeneration,
+                revision: authorized.contentRevision,
                 sourcePath: latest.current.getOpenedSource(),
-                viewport: initialViewport,
+                viewport,
                 token: null,
               };
               originRef.current = next;
@@ -223,7 +250,6 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           }
           stopTracking();
           if (window.innerWidth < 960) setSidebarVisible(false, "search-navigation");
-          access.ports.setSelection(match.from, match.to);
           access.ports.scrollToLine(match.line, { select: false, focus: true });
           return true;
         }
@@ -354,6 +380,303 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
     [],
   );
 
+  const openFile = useCallback(async (path: string) => {
+    const { search, getRendererPorts } = latest.current;
+    if (!search) return false;
+    const request = useWorkspaceSearchUiStore.getState().beginNavigation();
+    const inputVersion = useWorkspaceSearchUiStore.getState().inputVersion;
+    const session = useFileTreeStore.getState().workspaceSession;
+    const access = getRendererPorts();
+    if (access.status !== "available" || access.ports.isComposing()) return false;
+    access.ports.flushPendingEdits?.();
+    let authorized = runtime.document.getSnapshot();
+    const current = () => {
+      const ui = useWorkspaceSearchUiStore.getState();
+      const ports = getRendererPorts();
+      return (
+        !request.signal.aborted &&
+        ui.navigationSequence === request.sequence &&
+        ui.inputVersion === inputVersion &&
+        useFileTreeStore.getState().workspaceSession === session &&
+        ports.status === "available" &&
+        ports.ports === access.ports &&
+        !ports.ports.isComposing() &&
+        sameDocument(authorized, runtime.document.getSnapshot())
+      );
+    };
+    const cancelForUser = (event: Event) => {
+      if (event.isTrusted) useWorkspaceSearchUiStore.getState().cancelNavigation();
+    };
+    const types = ["keydown", "pointerdown", "wheel", "touchstart", "compositionstart"];
+    let tracking = false;
+    const startTracking = () => {
+      if (!tracking) {
+        tracking = true;
+        for (const type of types) window.addEventListener(type, cancelForUser, true);
+      }
+    };
+    const stopTracking = () => {
+      if (tracking) {
+        tracking = false;
+        for (const type of types) window.removeEventListener(type, cancelForUser, true);
+      }
+    };
+    const reportStale = (reason: string) => {
+      if (!current() || reason === "cancelled") return;
+      const { revealTreeMember, revealLabel, showToast } = latest.current;
+      const action =
+        reason === "too-large" && revealTreeMember && revealLabel
+          ? {
+              label: revealLabel,
+              run: () => {
+                if (!current()) return;
+                const intent = useWorkspaceSearchUiStore.getState().beginNavigation();
+                for (const type of types)
+                  window.addEventListener(type, cancelNavigationForTrustedEvent, true);
+                void revealSearchMember({
+                  workspaceSession: session,
+                  path,
+                  signal: intent.signal,
+                  reveal: revealTreeMember,
+                  isCurrent: () =>
+                    useWorkspaceSearchUiStore.getState().inputVersion === inputVersion &&
+                    useWorkspaceSearchUiStore.getState().navigationSequence === intent.sequence &&
+                    useFileTreeStore.getState().workspaceSession === session,
+                  onFailure: () => showToast(latest.current.staleMessage ?? null),
+                }).finally(() => {
+                  for (const type of types)
+                    window.removeEventListener(type, cancelNavigationForTrustedEvent, true);
+                });
+              },
+            }
+          : undefined;
+      showToast(
+        reason === "too-large"
+          ? (latest.current.tooLargeMessage ?? null)
+          : (latest.current.staleMessage ?? null),
+        action,
+      );
+    };
+    startTracking();
+    try {
+      const initial = await search.resolveTreeMember({
+        workspaceSession: session,
+        path,
+        signal: request.signal,
+      });
+      if (!current()) return false;
+      if (initial.kind === "stale") {
+        reportStale(initial.reason);
+        return false;
+      }
+      if (!initial.isCurrent()) {
+        reportStale("changed");
+        return false;
+      }
+      const showLive = (resolved: typeof initial) => {
+        if (resolved.kind !== "live" || !resolved.isCurrent() || !current()) return false;
+        const snapshot = runtime.document.getSnapshot();
+        if (
+          snapshot.filePath !== resolved.path ||
+          snapshot.documentGeneration !== resolved.revision.documentGeneration ||
+          snapshot.contentRevision !== resolved.revision.contentRevision
+        )
+          return false;
+        const result = commitWorkspaceNavigation({
+          expectedWorkspaceSession: session,
+          tryAcquire: latest.current.tryAcquireCommit,
+          isCurrent: () => current() && resolved.isCurrent() && isMember(path, session),
+          replace: () => {
+            useDocumentUiStore.getState().closeAssetPreview();
+            return true;
+          },
+        });
+        if (result !== "applied") return false;
+        stopTracking();
+        if (window.innerWidth < 960) setSidebarVisible(false, "search-navigation");
+        return true;
+      };
+      if (initial.kind === "live") return showLive(initial);
+      stopTracking();
+      const decision = await latest.current.decideDiscard();
+      if (!("document" in decision)) return false;
+      authorized = runtime.document.getSnapshot();
+      startTracking();
+      if (
+        !current() ||
+        decision.document.documentGeneration !== authorized.documentGeneration ||
+        decision.document.contentRevision !== authorized.contentRevision ||
+        decision.document.filePath !== authorized.filePath
+      )
+        return false;
+      const sourcePath = latest.current.getOpenedSource();
+      let viewport: SearchViewport | null = null;
+      let provisional: WorkspaceSearchOrigin | null = null;
+      if (!attempted.current || (originRef.current && !originRef.current.token)) {
+        const previous = originRef.current;
+        if (
+          !previous ||
+          (previous.session === session &&
+            previous.filePath === authorized.filePath &&
+            previous.generation === authorized.documentGeneration &&
+            previous.revision === authorized.contentRevision)
+        ) {
+          viewport =
+            decision.kind === "discarded" ? null : (previous?.viewport ?? captureSearchViewport());
+          provisional = search.captureOrigin();
+          if (!provisional && sourcePath)
+            provisional = await search.captureOriginFromSource({
+              sourcePath,
+              signal: request.signal,
+            });
+        }
+      }
+      if (!current()) {
+        if (provisional) search.releaseOrigin(provisional);
+        return false;
+      }
+      const verified = await search.resolveTreeMember({
+        workspaceSession: session,
+        path,
+        signal: request.signal,
+      });
+      if (!current()) {
+        if (provisional) search.releaseOrigin(provisional);
+        return false;
+      }
+      if (verified.kind === "stale") {
+        if (provisional) search.releaseOrigin(provisional);
+        reportStale(verified.reason);
+        return false;
+      }
+      if (!verified.isCurrent()) {
+        if (provisional) search.releaseOrigin(provisional);
+        reportStale("changed");
+        return false;
+      }
+      if (verified.kind === "live") {
+        if (provisional) search.releaseOrigin(provisional);
+        return showLive(verified);
+      }
+      if (
+        verified.document.filePath !== initial.document.filePath ||
+        verified.document.version !== initial.document.version
+      ) {
+        if (provisional) search.releaseOrigin(provisional);
+        return false;
+      }
+      const renderer = access.ports.getSelectionSnapshot();
+      let committed: {
+        generation: number;
+        revision: number;
+        path: string;
+        version: string;
+        markdown: string;
+      } | null = null;
+      const result = commitWorkspaceNavigation({
+        expectedWorkspaceSession: session,
+        tryAcquire: latest.current.tryAcquireCommit,
+        isCurrent: () => current() && verified.isCurrent() && isMember(path, session),
+        replace: () => {
+          const applied = latest.current.replaceDocument(verified.document, path);
+          if (!applied || applied.status !== "applied") return false;
+          const snapshot = applied.snapshot;
+          if (
+            snapshot.filePath === verified.document.filePath &&
+            snapshot.markdown === normalizeLineEndings(verified.document.markdown) &&
+            expectedVersionFor(snapshot.filePath) === verified.document.version
+          )
+            committed = {
+              generation: snapshot.documentGeneration,
+              revision: snapshot.contentRevision,
+              path: snapshot.filePath,
+              version: verified.document.version,
+              markdown: snapshot.markdown,
+            };
+          return true;
+        },
+      });
+      if (result !== "applied") {
+        if (provisional) search.releaseOrigin(provisional);
+        return false;
+      }
+      if (!attempted.current || (originRef.current && !originRef.current.token)) {
+        attempted.current = true;
+        if (provisional) {
+          const previous = originRef.current;
+          const next: Origin = {
+            session,
+            filePath: authorized.filePath,
+            generation: authorized.documentGeneration,
+            revision: authorized.contentRevision,
+            sourcePath,
+            viewport,
+            token: provisional,
+          };
+          originRef.current = previous ? { ...previous, token: provisional, viewport } : next;
+          setOrigin(originRef.current);
+        } else {
+          originRef.current = null;
+          setOrigin(null);
+          latest.current.showToast(latest.current.unavailableMessage);
+          unavailableNotified.current = true;
+        }
+      } else if (!originRef.current && !unavailableNotified.current) {
+        latest.current.showToast(latest.current.unavailableMessage);
+        unavailableNotified.current = true;
+      }
+      if (!committed) return true;
+      const target: {
+        generation: number;
+        revision: number;
+        path: string;
+        version: string;
+        markdown: string;
+      } = committed;
+      try {
+        for (let frame = 0; frame < 120; frame++) {
+          const ui = useWorkspaceSearchUiStore.getState();
+          const snapshot = runtime.document.getSnapshot();
+          const ports = getRendererPorts();
+          if (
+            request.signal.aborted ||
+            ui.navigationSequence !== request.sequence ||
+            ui.inputVersion !== inputVersion ||
+            !isMember(path, session) ||
+            snapshot.filePath !== target.path ||
+            snapshot.documentGeneration !== target.generation ||
+            snapshot.contentRevision !== target.revision ||
+            expectedVersionFor(target.path) !== target.version ||
+            ports.status !== "available" ||
+            ports.ports !== access.ports ||
+            ports.ports.isComposing()
+          )
+            break;
+          const view = currentSearchEditorView();
+          const selection = ports.ports.getSelectionSnapshot();
+          if (
+            view &&
+            selection.clientId === renderer.clientId &&
+            selection.documentGeneration === target.generation &&
+            selection.contentRevision === target.revision &&
+            view.state.doc.toString() === target.markdown
+          ) {
+            stopTracking();
+            if (window.innerWidth < 960) setSidebarVisible(false, "search-navigation");
+            ports.ports.focus();
+            break;
+          }
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        }
+      } finally {
+        stopTracking();
+      }
+      return true;
+    } finally {
+      stopTracking();
+    }
+  }, []);
+
   const returnToOrigin = useCallback(async () => {
     const selected = originRef.current;
     const { search, getRendererPorts } = latest.current;
@@ -425,12 +748,18 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
         origin: selected.token,
         signal: request.signal,
       });
-      if (
-        !still(authorized) ||
-        resolved.kind !== "disk" ||
-        useFileTreeStore.getState().folder !== folder
-      )
+      if (!still(authorized) || useFileTreeStore.getState().folder !== folder) return false;
+      if (resolved.kind === "stale") {
+        if (resolved.reason !== "cancelled") {
+          latest.current.showToast(latest.current.unavailableMessage);
+          if (resolved.reason !== "live" && resolved.reason !== "read-failed") {
+            search.releaseOrigin(selected.token);
+            originRef.current = null;
+            setOrigin(null);
+          }
+        }
         return false;
+      }
       const renderer = access.ports.getSelectionSnapshot();
       let committed: {
         generation: number;
@@ -536,5 +865,5 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
     }
   }, []);
 
-  return { origin, clear, navigate, returnToOrigin };
+  return { origin, clear, navigate, openFile, returnToOrigin };
 }

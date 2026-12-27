@@ -51,6 +51,14 @@ const noop = () => {};
 
 const actions: DesktopEditorActions = {
   workspaceSearch: null,
+  workspaceNavigation: {
+    origin: null,
+    clear: noop,
+    navigate: async () => false,
+    openFile: async () => false,
+    returnToOrigin: async () => false,
+  },
+  getOpenedSource: () => null,
   decideDiscard: async () => ({ kind: "cancelled" }),
   replaceDocument: () => undefined,
   dispatchCommand: asyncNoop,

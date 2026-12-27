@@ -55,6 +55,7 @@ export interface HostCommandActionHandlers {
   readonly openAbout?: () => HostCommandResult;
   readonly toggleSidebarPrimary?: () => HostCommandResult;
   readonly searchWorkspace?: () => HostCommandResult;
+  readonly returnFromWorkspaceSearch?: () => HostCommandResult;
   readonly continueAiWriting?: () => HostCommandResult;
   readonly fixAiGrammar?: () => HostCommandResult;
   /** 打开表格尺寸对话框（命令 `table.insert`）；实际插入由宿主实现。 */
@@ -211,6 +212,13 @@ export const HOST_COMMANDS: readonly HostCommandDefinition[] = [
     group: "视图",
     keywords: ["搜索", "workspace", "search"],
     action: "searchWorkspace",
+  },
+  {
+    id: "workspace.returnFromSearch",
+    title: "Return to Original Document",
+    group: "视图",
+    keywords: ["返回原文", "return", "search"],
+    action: "returnFromWorkspaceSearch",
   },
   {
     id: "ai.continueWriting",

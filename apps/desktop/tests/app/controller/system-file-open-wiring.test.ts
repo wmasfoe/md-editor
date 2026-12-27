@@ -95,6 +95,10 @@ vi.mock("../../../src/app/controller/use-workspace-search-window", () => ({
   useWorkspaceSearchWindow: () => ({ workspaceSearch: null, openWorkspaceSearch: vi.fn() }),
 }));
 
+vi.mock("../../../src/app/controller/use-workspace-search-navigation", () => ({
+  useWorkspaceSearchNavigation: () => ({ origin: null, returnToOrigin: vi.fn() }),
+}));
+
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
 
 let root: Root;

@@ -70,7 +70,7 @@ const formattingCommands = [
 
 /** 由 core `createEditorSearchFeature` 注册并转发到编辑器查找端口的搜索命令。 */
 const searchCommands = ["editor.find", "editor.replace"] as const;
-const workspaceSearchCommands = ["workspace.search"] as const;
+const workspaceSearchCommands = ["workspace.search", "workspace.returnFromSearch"] as const;
 
 /** 历史基线中只有日志、现已被移除的旧命令 id（仍保留审计记录）。 */
 const silentNoopCommands = ["format.code", "format.link"] as const;
