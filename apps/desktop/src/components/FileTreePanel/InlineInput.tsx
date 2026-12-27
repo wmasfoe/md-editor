@@ -11,6 +11,7 @@ export interface InlineInputProps {
   readonly defaultValue: string;
   readonly paddingLeft: number;
   readonly action?: "rename" | "newFile" | "newFolder";
+  readonly canAutoFocus?: () => boolean;
   readonly onCommit: (name: string, source: InlineInputCommitSource) => void | Promise<void>;
   readonly onCancel: () => void;
 }
@@ -27,6 +28,7 @@ export function InlineInput({
   defaultValue,
   paddingLeft,
   action = "rename",
+  canAutoFocus,
   onCommit,
   onCancel,
 }: InlineInputProps) {
@@ -35,10 +37,11 @@ export function InlineInput({
   const settledRef = useRef(false);
   const composingRef = useRef(false);
   const [pending, setPending] = useState(false);
+  const canAutoFocusOnMount = useRef(canAutoFocus);
 
   useLayoutEffect(() => {
     const el = inputRef.current;
-    if (!el) return;
+    if (!el || canAutoFocusOnMount.current?.() === false) return;
     el.focus();
     // 自动选中主干文件名（排除 .md / .mdx 等后缀）
     const dotIndex = el.value.lastIndexOf(".");

@@ -51,6 +51,7 @@ export interface FileTreeNodeViewProps {
     source: InlineInputCommitSource,
   ) => void | Promise<void>;
   readonly onCancelEdit: (editing: EditingState) => void;
+  readonly canFocusEdit?: (editing: EditingState) => boolean;
   readonly registerRow: (path: string, element: HTMLElement | null) => void;
   readonly onRowFocus: (path: string) => void;
   readonly onRowKeyDown: (
@@ -80,6 +81,7 @@ export function FileTreeNodeView({
   onOpenContextMenu,
   onCommitEdit,
   onCancelEdit,
+  canFocusEdit,
   registerRow,
   onRowFocus,
   onRowKeyDown,
@@ -185,6 +187,7 @@ export function FileTreeNodeView({
         <div className="px-1.5 pb-0.5">
           <InlineInput
             defaultValue={node.name}
+            canAutoFocus={() => canFocusEdit?.(editing) ?? true}
             paddingLeft={BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX + CHEVRON_SLOT_OFFSET_PX}
             onCommit={(name, source) => onCommitEdit(editing, name, source)}
             onCancel={() => onCancelEdit(editing)}
@@ -302,6 +305,7 @@ export function FileTreeNodeView({
               onOpenContextMenu={onOpenContextMenu}
               onCommitEdit={onCommitEdit}
               onCancelEdit={onCancelEdit}
+              canFocusEdit={canFocusEdit}
               registerRow={registerRow}
               onRowFocus={onRowFocus}
               onRowKeyDown={onRowKeyDown}
@@ -315,6 +319,7 @@ export function FileTreeNodeView({
                   BASE_PADDING_LEFT_PX + (depth + 1) * DEPTH_INDENT_PX + CHEVRON_SLOT_OFFSET_PX
                 }
                 action={editing.kind === "markdown" ? "newFile" : "newFolder"}
+                canAutoFocus={() => canFocusEdit?.(editing) ?? true}
                 onCommit={(name, source) => onCommitEdit(editing, name, source)}
                 onCancel={() => onCancelEdit(editing)}
               />

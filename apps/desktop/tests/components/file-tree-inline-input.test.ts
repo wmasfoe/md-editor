@@ -9,6 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InlineInput } from "../../src/components/FileTreePanel/InlineInput";
+import { isUnmodifiedEditingDefault } from "../../src/components/FileTreePanel/file-tree-keyboard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -160,5 +161,30 @@ describe("InlineInput", () => {
     expect(onCancel).not.toHaveBeenCalled();
     keyDown(input, "Enter");
     expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("editing defaults on focused tree controls", () => {
+  it("leaves chords, IME processing and dead keys to their owners", () => {
+    for (const key of ["x", "X", "文", "Backspace", "Delete"]) {
+      expect(isUnmodifiedEditingDefault(new KeyboardEvent("keydown", { key }))).toBe(true);
+    }
+    for (const key of ["Dead", "Process", "Enter", "ArrowDown"]) {
+      expect(isUnmodifiedEditingDefault(new KeyboardEvent("keydown", { key }))).toBe(false);
+    }
+    for (const init of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { modifierAltGraph: true },
+      { isComposing: true },
+    ]) {
+      expect(isUnmodifiedEditingDefault(new KeyboardEvent("keydown", { key: "x", ...init }))).toBe(
+        false,
+      );
+    }
+    const legacyComposition = new KeyboardEvent("keydown", { key: "x" });
+    Object.defineProperty(legacyComposition, "keyCode", { value: 229 });
+    expect(isUnmodifiedEditingDefault(legacyComposition)).toBe(false);
   });
 });

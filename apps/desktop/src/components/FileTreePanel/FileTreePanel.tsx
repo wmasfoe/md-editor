@@ -108,6 +108,7 @@ export function FileTreePanel({
   const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(() => new Set());
   const [editing, setEditing] = useState<EditingState | null>(null);
   const editingRef = useRef<EditingState | null>(null);
+  const editStartLease = useRef<FileTreeFocusLease | null>(null);
   const submittingEditRef = useRef<EditingState | null>(null);
   const viewLifetime = useRef({});
   useLayoutEffect(
@@ -132,10 +133,15 @@ export function FileTreePanel({
   );
   const indexByPath = useMemo(() => indexVisibleFileTreeRows(visibleRows), [visibleRows]);
 
-  const updateEditingState = useCallback((next: EditingState | null) => {
-    editingRef.current = next;
-    setEditing(next);
-  }, []);
+  const updateEditingState = useCallback(
+    (next: EditingState | null, lease: FileTreeFocusLease | null = null) => {
+      editStartLease.current?.release();
+      editStartLease.current = lease;
+      editingRef.current = next;
+      setEditing(next);
+    },
+    [],
+  );
 
   const { containerRef, newFileButtonRef, registerRow, registerFocus, moveFocusTo, requestFocus } =
     useFileTreeFocus({
@@ -255,7 +261,13 @@ export function FileTreePanel({
     if (!editing) return;
     const container = containerRef.current;
     const input = container?.querySelector<HTMLElement>("[data-file-tree-inline-input]");
-    if (!container || !input || input !== document.activeElement) return;
+    const start = editStartLease.current;
+    editStartLease.current = null;
+    start?.release();
+    if (!container || !input || input !== document.activeElement) {
+      if (start && editingRef.current === editing) updateEditingState(null);
+      return;
+    }
     ensureFileTreeElementVisible(container, input);
     const lease = captureSidebarFocusOwner(input);
     const frame = window.requestAnimationFrame(() => {
@@ -268,7 +280,14 @@ export function FileTreePanel({
       lease.release();
       window.cancelAnimationFrame(frame);
     };
-  }, [containerRef, editing]);
+  }, [containerRef, editing, updateEditingState]);
+
+  const canFocusEdit = useCallback(
+    (current: EditingState) =>
+      editingRef.current === current && editStartLease.current?.ownsFocus() === true,
+    [],
+  );
+  useLayoutEffect(() => () => editStartLease.current?.release(), []);
 
   const toggleFolderCollapsed = useCallback((path: string) => {
     setCollapsedPaths((current) => {
@@ -290,47 +309,6 @@ export function FileTreePanel({
     [consumeDragClick, toggleFolderCollapsed],
   );
 
-  const startCreate = useCallback(
-    (
-      parentPath: string,
-      kind: TreeItemKind,
-      defaultName?: string,
-      origin?: "root-new-file",
-      workspace = getFileTreeWorkspace(),
-    ) => {
-      if (
-        normalizedSearchQuery ||
-        getCurrentFileTreeMember(workspace, parentPath)?.kind !== "directory"
-      )
-        return;
-      expandFolder(parentPath);
-      updateEditingState({
-        mode: "create",
-        workspace,
-        parentPath,
-        kind,
-        defaultName: defaultName ?? (kind === "markdown" ? "untitled.md" : "untitled"),
-        origin,
-      });
-    },
-    [expandFolder, normalizedSearchQuery, updateEditingState],
-  );
-
-  const startRename = useCallback(
-    (node: MarkdownFileTreeNode, workspace = getFileTreeWorkspace()) => {
-      const member = getCurrentFileTreeMember(workspace, node.path);
-      if (
-        !containerRef.current ||
-        !member ||
-        member.kind !== node.kind ||
-        member.path === workspace.rootPath
-      )
-        return;
-      updateEditingState({ mode: "rename", node: member, workspace });
-    },
-    [containerRef, updateEditingState],
-  );
-
   const captureTreeFocus = useCallback(
     (
       workspace: FileTreeWorkspace,
@@ -348,6 +326,50 @@ export function FileTreePanel({
       };
     },
     [],
+  );
+
+  const startCreate = useCallback(
+    (
+      parentPath: string,
+      kind: TreeItemKind,
+      defaultName?: string,
+      origin?: "root-new-file",
+      workspace = getFileTreeWorkspace(),
+    ) => {
+      if (
+        normalizedSearchQuery ||
+        getCurrentFileTreeMember(workspace, parentPath)?.kind !== "directory"
+      )
+        return;
+      expandFolder(parentPath);
+      updateEditingState(
+        {
+          mode: "create",
+          workspace,
+          parentPath,
+          kind,
+          defaultName: defaultName ?? (kind === "markdown" ? "untitled.md" : "untitled"),
+          origin,
+        },
+        captureTreeFocus(workspace),
+      );
+    },
+    [captureTreeFocus, expandFolder, normalizedSearchQuery, updateEditingState],
+  );
+
+  const startRename = useCallback(
+    (node: MarkdownFileTreeNode, workspace = getFileTreeWorkspace()) => {
+      const member = getCurrentFileTreeMember(workspace, node.path);
+      if (
+        !containerRef.current ||
+        !member ||
+        member.kind !== node.kind ||
+        member.path === workspace.rootPath
+      )
+        return;
+      updateEditingState({ mode: "rename", node: member, workspace }, captureTreeFocus(workspace));
+    },
+    [captureTreeFocus, containerRef, updateEditingState],
   );
 
   const returnFocusToEditor = useCallback((): boolean => {
@@ -810,6 +832,7 @@ export function FileTreePanel({
             onOpenContextMenu={openContextMenu}
             onCommitEdit={commitEdit}
             onCancelEdit={cancelEdit}
+            canFocusEdit={canFocusEdit}
             registerRow={registerRow}
             onRowFocus={registerFocus}
             onRowKeyDown={handleRowKeyDown}
