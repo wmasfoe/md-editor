@@ -37,19 +37,30 @@ const documentUiStoreSource = readFileSync(
 describe("desktop document controller boundaries", () => {
   it("routes open, recent, tree, folder, and linked Markdown through document replacement", () => {
     expect(documentActionsSource).toMatch(
-      /const document = await fileService\.openDocument\(\);[\s\S]{0,160}replaceDocument\(document\)/u,
+      /const openDocument = useCallback[\s\S]{0,140}navigateWorkspace\([\s\S]{0,100}fileService\.openDocument\(\)/u,
     );
     expect(documentActionsSource).toMatch(
-      /const document = await fileService\.openDocumentAtPath\(filePath\);[\s\S]{0,160}replaceDocument\(document\)/u,
+      /const openRecentFile = useCallback[\s\S]{0,180}navigateWorkspace\([\s\S]{0,120}fileService\.openDocumentAtPath\(filePath\)/u,
     );
     expect(documentActionsSource).toMatch(
-      /const firstDocument = firstMarkdownPath[\s\S]{0,280}replaceDocument\(firstDocument\)[\s\S]{0,80}startBlankDocument\(\)/u,
+      /const openFolder = useCallback[\s\S]{0,120}navigateWorkspace\([\s\S]{0,420}fileService\.openDocumentAtPath\(firstMarkdownPath\)[\s\S]{0,100}return \{ folder, document \}/u,
+    );
+    expect(documentActionsSource).toMatch(
+      /const openDocumentFromTree = useCallback[\s\S]{0,130}openWorkspaceDocumentAtPath\(filePath\)/u,
     );
     expect(desktopControllerSource).toMatch(
-      /const document = await fileService\.openDocumentAtPath\(linked\.path\);[\s\S]{0,160}replaceDocument\(document\)/u,
+      /linked\.kind === "markdown"[\s\S]{0,120}openWorkspaceDocumentAtPath\(linked\.path, \{ intent \}\)/u,
     );
+    const commit = documentActionsSource.slice(
+      documentActionsSource.indexOf("const committed = commitNavigation"),
+      documentActionsSource.indexOf("if (committed)"),
+    );
+    expect(commit).toMatch(
+      /commitNavigation\(\s*\(\) =>\s*canLand\(\) &&\s*commitWorkspaceNavigation\(/u,
+    );
+    expect(commit).toMatch(/\? replaceDocument\(loaded\.document\)\s*:\s*startBlankDocument\(\)/u);
     expect(documentActionsSource).toMatch(
-      /if \(!document\) \{\s*return;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
+      /if \(!document\) return false;[\s\S]{0,180}runtime\.document\.replaceDocument/u,
     );
   });
 
