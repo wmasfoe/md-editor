@@ -282,7 +282,7 @@ describe("resolveFileTreeRowKey", () => {
     expect(resolveFileTreeRowKey({ ...baseKey, key: "Escape" })).toEqual({
       action: "escape",
       preventDefault: false,
-      ignoreRepeat: false,
+      ignoreRepeat: true,
     });
     expect(resolveFileTreeRowKey({ ...baseKey, key: "Escape", metaKey: true })).toBeNull();
   });

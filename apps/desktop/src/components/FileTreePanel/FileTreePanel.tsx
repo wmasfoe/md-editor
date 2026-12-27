@@ -469,6 +469,10 @@ export function FileTreePanel({ fileService, searchQuery = "" }: FileTreePanelPr
         contextMenuOpenRef.current
       )
         return;
+      if (event.repeat && (event.key === "Enter" || event.key === "Escape")) {
+        event.preventDefault();
+        return;
+      }
       // Space retains the button's native activation; other editing defaults have no button action.
       if (event.key !== " " && isUnmodifiedEditingDefault(event.nativeEvent)) {
         event.preventDefault();

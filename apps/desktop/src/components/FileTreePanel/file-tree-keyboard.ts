@@ -189,7 +189,7 @@ export function resolveFileTreeRowKey(input: FileTreeRowKeyInput): FileTreeRowKe
       return { action: "move", direction, preventDefault: true, ignoreRepeat: false };
     }
     if (input.key === "Escape") {
-      return { action: "escape", preventDefault: false, ignoreRepeat: false };
+      return { action: "escape", preventDefault: false, ignoreRepeat: true };
     }
     if (input.key === " ") {
       return { action: "activate", preventDefault: true, ignoreRepeat: true };

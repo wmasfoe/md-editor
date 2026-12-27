@@ -788,6 +788,78 @@ test("＋ 焦点往返、IME 候选不创建、Esc 只取消并回＋（220px �
   expect(await activeDocumentPath(page)).toBe(docBefore);
 });
 
+async function readTreeMutationCounts(page: Page) {
+  return page.evaluate(
+    () => window.__MD_EDITOR_E2E__!.getDiagnostics().platform.treeMutationCounts,
+  );
+}
+
+test("行内输入的组字与按住确认键不会穿过抽屉层级", async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 880, height: 700 });
+  await openTreeWorkspace(page);
+  const aside = page.locator("aside");
+  const zero = { create: 0, rename: 0, delete: 0 };
+
+  await newFileButton(page).focus();
+  await page.keyboard.down("Enter");
+  await expect(inlineInput(page)).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(inlineInput(page)).toBeFocused();
+  expect(await readTreeMutationCounts(page)).toEqual(zero);
+
+  // Neither the trusted Chromium composition flag nor WebKit's app-managed composition
+  // state is permission for the containing drawer to act on the candidate Escape.
+  if (browserName === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "中文", selectionStart: 0, selectionEnd: 2 });
+    await page.keyboard.press("Escape");
+    await expect(inlineInput(page)).toBeFocused();
+    await expect(aside).toHaveAttribute("aria-hidden", "false");
+    await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    await cdp.detach();
+  }
+  await inlineInput(page).dispatchEvent("compositionstart");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(inlineInput(page)).toBeFocused();
+  await expect(aside).toHaveAttribute("aria-hidden", "false");
+  expect(await readTreeMutationCounts(page)).toEqual(zero);
+  await inlineInput(page).dispatchEvent("compositionend");
+
+  await page.keyboard.down("Escape");
+  await expect(newFileButton(page)).toBeFocused();
+  await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await expect(aside).toHaveAttribute("aria-hidden", "false");
+  expect(await readTreeMutationCounts(page)).toEqual(zero);
+
+  await page.keyboard.down(" ");
+  await page.keyboard.down(" ");
+  await page.keyboard.up(" ");
+  await expect(inlineInput(page)).toBeFocused();
+  await inlineInput(page).fill("once.md");
+  await page.keyboard.down("Enter");
+  await expect(treeItem(page, `${ROOT}/once.md`)).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(inlineInput(page)).toHaveCount(0);
+  expect(await readTreeMutationCounts(page)).toEqual({ ...zero, create: 1 });
+
+  await treeItem(page, LONG_FILE).focus();
+  await page.keyboard.down("Enter");
+  await expect(inlineInput(page)).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(inlineInput(page)).toBeFocused();
+  await inlineInput(page).fill("never-renamed.md");
+  await page.keyboard.press("Escape");
+  await expect(treeItem(page, LONG_FILE)).toBeFocused();
+  expect(await readTreeMutationCounts(page)).toEqual({ ...zero, create: 1 });
+  await page.keyboard.press("Escape");
+  await expect(aside).toHaveAttribute("aria-hidden", "true");
+});
+
 test("窄抽屉分层 Esc：输入框与菜单先退出且不误关抽屉，再 Esc 由行关抽屉并把焦点交还编辑器", async ({
   page,
 }) => {

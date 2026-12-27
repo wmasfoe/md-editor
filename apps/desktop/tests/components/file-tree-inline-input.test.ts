@@ -33,12 +33,12 @@ function render(defaultValue = "long-中文-file-name.md"): HTMLInputElement {
   return input;
 }
 
-function keyDown(input: HTMLInputElement, key: string, init?: KeyboardEventInit): void {
+function keyDown(input: HTMLInputElement, key: string, init?: KeyboardEventInit): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
   act(() => {
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
-    );
+    input.dispatchEvent(event);
   });
+  return event;
 }
 
 beforeEach(() => {
@@ -134,9 +134,30 @@ describe("InlineInput", () => {
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  it("does not commit or cancel twice when Enter repeats", () => {
+  it("keeps candidate Enter and Escape defaults while stopping their propagation", () => {
     const input = render();
-    keyDown(input, "Enter");
+    const onDrawerKey = vi.fn();
+    document.addEventListener("keydown", onDrawerKey);
+    try {
+      expect(keyDown(input, "Enter", { isComposing: true }).defaultPrevented).toBe(false);
+      act(() => {
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      });
+      expect(keyDown(input, "Escape").defaultPrevented).toBe(false);
+      expect(onDrawerKey).not.toHaveBeenCalled();
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(onCancel).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", onDrawerKey);
+    }
+  });
+
+  it("ignores a held key whose initial press happened before the input mounted", () => {
+    const input = render();
+    expect(keyDown(input, "Enter", { repeat: true }).defaultPrevented).toBe(true);
+    expect(keyDown(input, "Escape", { repeat: true }).defaultPrevented).toBe(true);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
     keyDown(input, "Enter");
     expect(onCommit).toHaveBeenCalledTimes(1);
   });

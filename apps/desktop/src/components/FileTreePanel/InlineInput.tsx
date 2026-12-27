@@ -64,18 +64,15 @@ export function InlineInput({ defaultValue, paddingLeft, onCommit, onCancel }: I
           settle("commit");
         }}
         onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== "Escape") return;
+          // Keep candidate acceptance/cancellation in the IME without closing the drawer.
+          event.stopPropagation();
           if (composingRef.current || isComposingKeyboardEvent(event.nativeEvent)) {
             return;
           }
-          if (event.key === "Enter") {
-            event.preventDefault();
-            event.stopPropagation();
-            settle("commit", "keyboard");
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            settle("cancel");
-          }
+          event.preventDefault();
+          if (event.repeat) return;
+          settle(event.key === "Enter" ? "commit" : "cancel", "keyboard");
         }}
       />
     </div>

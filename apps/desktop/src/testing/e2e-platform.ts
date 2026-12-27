@@ -103,6 +103,7 @@ let currentRegistration: NativeSaveRuntimeRegistration | null = null;
 let folderEmpty = false;
 const saveBehaviors: E2eSaveBehavior[] = [];
 const saveLog: E2eSaveLogEntry[] = [];
+const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
 
 export interface E2eSaveBehavior {
   readonly status: "success" | "warning" | "failure" | "cancel" | "indeterminate";
@@ -125,6 +126,7 @@ export interface E2ePlatformDiagnostics {
   readonly maxConcurrentNativeJobs: number;
   readonly registration: NativeSaveRuntimeRegistration | null;
   readonly saveLog: readonly E2eSaveLogEntry[];
+  readonly treeMutationCounts: Readonly<typeof treeMutationCounts>;
 }
 
 export function attachE2eSaveRuntime(): Promise<NativeSaveRuntimeRegistration> {
@@ -157,6 +159,7 @@ export function getE2ePlatformDiagnostics(): E2ePlatformDiagnostics {
     maxConcurrentNativeJobs,
     registration: currentRegistration,
     saveLog: Object.freeze([...saveLog]),
+    treeMutationCounts: Object.freeze({ ...treeMutationCounts }),
   });
 }
 
@@ -335,6 +338,7 @@ function createE2eFileAdapter(): FileServiceAdapter {
       return fixtureFolder();
     },
     async createMarkdownTreeItem(input) {
+      treeMutationCounts.create += 1;
       const extension = input.kind === "markdown" && !/\.mdx?$/u.test(input.name) ? ".md" : "";
       const path = `${input.parentPath}/${input.name}${extension}`.replace(/\/+/gu, "/");
       if (input.kind === "markdown") {
@@ -343,6 +347,7 @@ function createE2eFileAdapter(): FileServiceAdapter {
       return { folder: fixtureFolder(), affectedPath: path };
     },
     async renameMarkdownTreeItem(input) {
+      treeMutationCounts.rename += 1;
       const nextPath = `${input.path.slice(0, input.path.lastIndexOf("/"))}/${input.name}`;
       const markdown = files.get(input.path);
       if (markdown !== undefined) {
@@ -373,6 +378,7 @@ function createE2eFileAdapter(): FileServiceAdapter {
       return { folder: fixtureFolder(), affectedPath: nextPath };
     },
     async deleteMarkdownTreeItem(input) {
+      treeMutationCounts.delete += 1;
       files.delete(input.path);
       return { folder: fixtureFolder(), affectedPath: null };
     },
