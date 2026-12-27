@@ -21,16 +21,7 @@ async function readJSON(fetchImpl, url, options) {
   return response.json();
 }
 
-async function checkPublishState({ target, category, channel, version, token, fetchImpl }) {
-  const params = new URLSearchParams({ category, version, channel });
-  const url = `${target.origin}/api/publish/${target.app}/preflight?${params}`;
-  const result = await readJSON(fetchImpl, url, {
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      "Cache-Control": "no-store",
-    },
-  });
+function checkPublishState(result, { target, category, channel, version }) {
   if (
     result?.app !== target.app ||
     result.category !== category ||
@@ -44,9 +35,7 @@ async function checkPublishState({ target, category, channel, version, token, fe
 
 const normalizeVersion = (value) => (typeof value === "string" ? value.replace(/^v/u, "") : "");
 
-async function readCatalog(fetchImpl, origin, app, version) {
-  const url = `${origin}/api/${app}/releases`;
-  const catalog = await readJSON(fetchImpl, url);
+function checkCatalog(catalog, url, app, version) {
   if (
     catalog?.app !== app ||
     !Array.isArray(catalog.releases) ||
@@ -74,9 +63,7 @@ async function readCatalog(fetchImpl, origin, app, version) {
   };
 }
 
-async function readLegacyAssets({ target, category, version, probes, fetchImpl }) {
-  const prefix = `${target.publicOrigin}/${target.app}/${category}`;
-  const updater = await readJSON(fetchImpl, `${prefix}/updater.json`);
+function checkLegacyUpdater(updater, version) {
   const current = normalizeVersion(updater?.version);
   if (
     !valid(current) ||
@@ -96,18 +83,6 @@ async function readLegacyAssets({ target, category, version, probes, fetchImpl }
     throw new Error("Invalid updater manifest at the legacy desktop origin");
   }
   if (current === version) throw new Error(`Desktop version ${version} is already live`);
-
-  const responses = await Promise.all(
-    [...new Set(probes)].map(async (name) => {
-      const url = `${prefix}/${version}/${encodeURIComponent(name)}`;
-      const response = await preflightFetch(fetchImpl, url, { method: "HEAD" });
-      if (response.ok) return name;
-      if (response.status !== 404) {
-        throw new Error(`Preflight could not check ${url} (HTTP ${response.status})`);
-      }
-    }),
-  );
-  return responses.filter(Boolean);
 }
 
 async function verifyGitHubAssets({
@@ -162,20 +137,55 @@ async function verifyGitHubAssets({
 }
 
 export async function preflightDesktopDownloads(options) {
-  const { target, version, fetchImpl } = options;
-  // The authenticated service distinguishes live history from GitHub mirrors and resumable drafts.
-  // The service checks conflicts and generation ownership again when registering the upload.
-  await checkPublishState(options);
-  const catalog = await readCatalog(fetchImpl, target.origin, target.app, version);
-  if (target.publicOrigin === target.origin) {
+  const { target, category, channel, version, token, fetchImpl } = options;
+  const { app, origin, publicOrigin, publishOrigin } = target;
+  const headers = {
+    Accept: "application/json",
+    Authorization: `Bearer ${token}`,
+    "Cache-Control": "no-store",
+  };
+  const catalogUrl = `${origin}/api/${app}/releases`;
+
+  if (!publishOrigin) {
+    const params = new URLSearchParams({ category, version, channel });
+    const state = await readJSON(fetchImpl, `${origin}/api/publish/${app}/preflight?${params}`, {
+      headers,
+    });
+    checkPublishState(state, options);
+    const catalog = checkCatalog(await readJSON(fetchImpl, catalogUrl), catalogUrl, app, version);
     if (catalog.seen) throw new Error(`Staging desktop version ${version} is already visible`);
     return;
   }
 
-  const [legacy, visibleFiles] = await Promise.all([
-    readCatalog(fetchImpl, target.publicOrigin, target.app, version),
-    readLegacyAssets(options),
-  ]);
+  // The production service reads the public data through its internal downloads binding.
+  // Send original filenames so that the service can encode the public HEAD paths once.
+  const probes = new Set(options.probes);
+  const result = await readJSON(
+    fetchImpl,
+    `${publishOrigin}/api/publish/${app}/desktop-preflight`,
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ version, channel, probes: [...probes] }),
+    },
+  );
+  checkPublishState(result, options);
+  const catalog = checkCatalog(result.catalog, catalogUrl, app, version);
+  const legacy = checkCatalog(
+    result.legacyCatalog,
+    `${publicOrigin}/api/${app}/releases`,
+    app,
+    version,
+  );
+  checkLegacyUpdater(result.updater, version);
+  const { visibleFiles } = result;
+  if (
+    !Array.isArray(visibleFiles) ||
+    !visibleFiles.every((name) => probes.has(name)) ||
+    new Set(visibleFiles).size !== visibleFiles.length
+  ) {
+    throw new Error("Invalid visible files in Download Center preflight response");
+  }
   if (catalog.seen || legacy.seen || visibleFiles.length) {
     await verifyGitHubAssets({
       ...options,

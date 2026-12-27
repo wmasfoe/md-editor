@@ -5,9 +5,16 @@ on:
     tags:
       - "v*"
       - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      confirm_version:
+        description: "Type v0.32.3 to resume its desktop release from the original build artifacts"
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The tag run and its recovery share the same publishing lock.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_version == 'v0.32.3' && 'refs/tags/v0.32.3' || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -27,6 +34,7 @@ jobs:
   # 而下面各平台的 release 构建本身就会真正编译、链接、打包 Rust 代码。
   verify:
     name: Verify release commit
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -67,6 +75,7 @@ jobs:
 
   build-macos:
     name: Build macOS (Apple Silicon)
+    if: github.event_name == 'push'
     runs-on: macos-latest
     permissions:
       contents: read
@@ -128,6 +137,7 @@ jobs:
 
   build-linux-x64:
     name: Build Linux (x86_64)
+    if: github.event_name == 'push'
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -189,6 +199,7 @@ jobs:
 
   build-linux-arm64:
     name: Build Linux (aarch64)
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04-arm
     continue-on-error: true
     permissions:
@@ -251,6 +262,7 @@ jobs:
 
   build-windows:
     name: Build Windows (${{ matrix.arch }})
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -285,6 +297,19 @@ jobs:
       - build-linux-x64
       - build-linux-arm64
       - build-windows
+    # Recovery has deliberately skipped dependencies. Tag pushes still require every dependency.
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'push' &&
+        needs.verify.result == 'success' &&
+        needs.build-macos.result == 'success' &&
+        needs.build-linux-x64.result == 'success' &&
+        needs.build-linux-arm64.result == 'success' &&
+        needs.build-windows.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' &&
+        github.repository == 'wmasfoe/md-editor' &&
+        github.ref == 'refs/heads/main' &&
+        inputs.confirm_version == 'v0.32.3'))
     # 发布 job 本身只是 shell + node + `gh` + wrangler，没有任何 macOS 专属操作
     # （Tauri 更新包签名早在各平台构建 job 内完成，CI 目前也没有 Apple 公证步骤），因此跑在 ubuntu 上。
     # 曾经的 macos-latest 会因 macOS runner 排队满 15m01s 被 GitHub 自动取消，
@@ -292,12 +317,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
 
       - name: Select desktop distribution backend
         id: distribution
@@ -309,6 +336,14 @@ jobs:
             sdk) echo "mode=sdk" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::DESKTOP_DOWNLOAD_PUBLISH_MODE must be legacy or sdk"; exit 1 ;;
           esac
+
+      - name: Restore verified v0.32.3 artifacts
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESKTOP_RESUME_CONFIRMATION: ${{ inputs.confirm_version }}
+          DESKTOP_RESUME_DISTRIBUTION_MODE: ${{ steps.distribution.outputs.mode }}
+        run: python3 scripts/release/resume-desktop-0323.py
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -364,6 +399,7 @@ jobs:
           echo "body_file=$RUNNER_TEMP/release-body.md" >> "$GITHUB_OUTPUT"
 
       - name: Download all artifacts
+        if: github.event_name == 'push'
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
@@ -389,7 +425,12 @@ jobs:
           RELEASE_VERSION: ${{ steps.release_version.outputs.version }}
           RELEASE_TAG: ${{ steps.release_version.outputs.tag }}
           RELEASE_NOTES_FILE: ${{ steps.release_notes.outputs.notes_file }}
-        run: node scripts/release/publish-desktop-downloads.mjs
+        run: |
+          # The SDK entry point expects tag metadata. Recovery already verified the original tag.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            export GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$RELEASE_TAG"
+          fi
+          node scripts/release/publish-desktop-downloads.mjs
 
       - name: Create or update GitHub Release
         env:
@@ -405,6 +446,10 @@ jobs:
           done <<< "$(find release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.AppImage.zsync' -o -name '*.deb' -o -name '*.exe' -o -name '*.exe.sig' -o -name '*.AppImage.sig' -o -name '*.deb.sig' -o -name '*.zip' -o -name '*.zip.sig' -o -name '*.app.tar.gz*' \))"
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::The recovered GitHub Release already exists"
+              exit 1
+            fi
             edit_flags=()
             if [[ "$IS_PRERELEASE" == "true" ]]; then
               edit_flags+=(--prerelease)
@@ -414,6 +459,9 @@ jobs:
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           else
             release_flags=()
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              release_flags+=(--verify-tag)
+            fi
             if [[ "$IS_PRERELEASE" == "true" ]]; then
               release_flags+=(--prerelease)
             fi
@@ -442,6 +490,10 @@ jobs:
             [[ -n "$file" ]] && files+=("$file")
           done <<< "$(find release-artifacts -type f \( -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.exe' -o -name '*.exe.sig' -o -name '*.zip' -o -name '*.zip.sig' -o -name '*.app.tar.gz*' \))"
           if gh release view "$RELEASE_TAG" --repo wmasfoe/homebrew-tap >/dev/null 2>&1; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::The recovered Homebrew Release already exists"
+              exit 1
+            fi
             gh release upload "$RELEASE_TAG" "${files[@]}" --repo wmasfoe/homebrew-tap --clobber
           else
             gh release create "$RELEASE_TAG" "${files[@]}" \

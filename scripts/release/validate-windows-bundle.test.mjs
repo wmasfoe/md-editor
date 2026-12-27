@@ -222,7 +222,10 @@ function assertTaggedReleaseGates(source) {
   assert.match(legacyStep, /run: node scripts\/release\/write-r2-updater-manifest\.mjs/u);
   const sdkStep = workflowStepYaml(publish, sdk);
   assert.match(sdkStep, /if: steps\.distribution\.outputs\.mode == 'sdk'/u);
-  assert.match(sdkStep, /run: node scripts\/release\/publish-desktop-downloads\.mjs/u);
+  assert.match(
+    workflowStep(publish, sdk),
+    /^node scripts\/release\/publish-desktop-downloads\.mjs$/mu,
+  );
   const guard = publish.indexOf("validate-windows-bundle.mjs release");
   const legacyIndex = publish.indexOf(legacy);
   const sdkIndex = publish.indexOf(sdk);
@@ -273,8 +276,11 @@ function workflowStepYaml(source, name) {
 }
 
 function workflowStep(source, name) {
-  const block = workflowStepYaml(source, name).split("        run: |\n")[1];
-  assert.ok(block, `Missing workflow shell block: ${name}`);
+  const step = workflowStepYaml(source, name);
+  const inline = step.match(/^        run: (?!\|$)(.+)$/mu)?.[1];
+  if (inline) return inline;
+  const block = step.split("        run: |\n")[1];
+  assert.ok(block, `Missing workflow shell command: ${name}`);
   return block
     .split("\n")
     .map((line) => line.slice(10))
@@ -297,6 +303,9 @@ test(
 case "$1" in
   scripts/release/validate-windows-bundle.mjs) shift; exec "$TEST_NODE" "$TEST_VALIDATOR" "$@" ;;
   scripts/release/write-r2-updater-manifest.mjs|scripts/release/publish-desktop-downloads.mjs)
+    if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+      [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" = "$RELEASE_TAG" ] || exit 79
+    fi
     echo "preflight rejected" >&2
     exit 23 ;;
   *) exit 78 ;;
@@ -307,19 +316,23 @@ esac
     write("bin/gh", '#!/bin/sh\necho "unexpected GitHub release command"\n', 0o755);
     const guard = "Verify both signed Windows installers before publishing";
     const publish = "Create or update GitHub Release";
-    const runLine = (step) => workflowStepYaml(tagged, step).match(/^        run: (.+)$/mu)?.[1];
-    for (const preflight of [
-      "Preflight the legacy updater manifest before publishing",
-      "Publish desktop artifacts with the Download Center SDK",
+    const sdk = "Publish desktop artifacts with the Download Center SDK";
+    for (const [preflight, event] of [
+      ["Preflight the legacy updater manifest before publishing", "push"],
+      [sdk, "push"],
+      [sdk, "workflow_dispatch"],
     ]) {
-      const commands = [runLine(guard), runLine(preflight), workflowStep(tagged, publish)];
-      assert.ok(commands.every(Boolean));
+      const commands = [guard, preflight, publish].map((step) => workflowStep(tagged, step));
       const result = spawnSync("/bin/bash", ["-e", "-o", "pipefail", "-c", commands.join("\n")], {
         cwd,
         env: {
           PATH: `${path.join(cwd, "bin")}${path.delimiter}${process.env.PATH}`,
           TEST_NODE: process.execPath,
           TEST_VALIDATOR: script,
+          GITHUB_EVENT_NAME: event,
+          GITHUB_REF_TYPE: event === "push" ? "tag" : "branch",
+          GITHUB_REF_NAME: event === "push" ? "v0.32.3" : "main",
+          RELEASE_TAG: "v0.32.3",
         },
         encoding: "utf8",
       });
