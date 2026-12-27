@@ -31,6 +31,8 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
   let coalescedRetry = false;
   let retries = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let refreshAfterInstall = false;
+  const recovered = new Set<(owner: FolderWatchOwner) => void>();
 
   function enqueue(command: () => Promise<void>): void {
     commands = commands.then(command);
@@ -64,8 +66,10 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
         await ports.install(owner);
         // Even if the request became obsolete while in flight, native state was replaced.
         installed = owner;
+        if (requested === owner) retries = 0;
       } catch (error) {
         if (requested === owner) {
+          refreshAfterInstall = true;
           ports.reportError(error);
           if (requested !== owner) return;
           if (coalescedRetry) install(rootPath, session);
@@ -73,6 +77,12 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
         }
       } finally {
         if (pending === owner) pending = null;
+      }
+    });
+    // Recovery observers read the tree independently of the serialized install queue.
+    void commands.then(() => {
+      if (installed === owner && requested === owner && refreshAfterInstall) {
+        for (const listener of recovered) listener(owner);
       }
     });
   }
@@ -112,6 +122,7 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
       workspaceRoot = rootPath;
       requested = null;
       pending = null;
+      refreshAfterInstall = false;
       retries = 0;
       clearTimeout(retryTimer);
       retryTimer = undefined;
@@ -129,7 +140,22 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
       else install(rootPath, session);
     },
     rearm(owner: FolderWatchOwner) {
-      if (owns(owner)) install(owner.rootPath, owner.workspaceSession);
+      if (owns(owner)) {
+        refreshAfterInstall = true;
+        install(owner.rootPath, owner.workspaceSession);
+      }
+    },
+    subscribeToRecovery(listener: (owner: FolderWatchOwner) => void) {
+      recovered.add(listener);
+      return () => {
+        recovered.delete(listener);
+      };
+    },
+    pendingRecovery() {
+      return refreshAfterInstall && requested === installed ? requested : null;
+    },
+    completeRecovery(owner: FolderWatchOwner) {
+      if (owns(owner)) refreshAfterInstall = false;
     },
     stop: stopCurrent,
   };
