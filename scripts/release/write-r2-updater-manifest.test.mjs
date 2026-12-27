@@ -11,6 +11,17 @@ import {
   tapUrlFor,
 } from "./write-r2-updater-manifest.mjs";
 
+it("checks the desktop updater manifest endpoints in primary and fallback order", () => {
+  const configPath = new URL("../../apps/desktop/src-tauri/tauri.conf.json", import.meta.url);
+  const { plugins } = JSON.parse(fs.readFileSync(configPath, "utf8"));
+
+  assert.deepEqual(plugins.updater.endpoints, [
+    "https://downloads.jiaqi.im/inkpoint/desktop/updater.json",
+    "https://download.jiaqi.im/inkpoint/desktop/updater.json",
+    "https://raw.githubusercontent.com/wmasfoe/homebrew-tap/main/md-editor-latest.json",
+  ]);
+});
+
 /** 在临时目录里放置同名文件（可带子目录），跑完即清理；用于验证发布链路对 artifacts 目录的解析。 */
 function withArtifacts(files, run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inkpoint-updater-artifacts-"));

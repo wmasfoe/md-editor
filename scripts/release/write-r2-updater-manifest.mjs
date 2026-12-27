@@ -3,11 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * 应用内更新 manifest 的唯一生成器（Tauri updater 静态 JSON 格式）。
+ * 生成 legacy R2 清单和 Homebrew tap 备用清单（Tauri updater 静态 JSON 格式）。
  *
- * 客户端注册了两个 endpoint：R2（`download.jiaqi.im/inkpoint/desktop/updater.json`）与
- * Homebrew tap（`md-editor-latest.json`）。两份清单都由这里生成，平台条目永远一致；
- * 区别只在下载地址的前缀（R2 版本目录 vs tap 的 GitHub Release）。
+ * 客户端依次配置 `downloads.jiaqi.im`、`download.jiaqi.im` 的同路径 updater.json
+ * 和 GitHub raw 上的 tap `md-editor-latest.json`。
+ * 两个下载域的稳定清单一致性由发版验收核对。
  *
  * 平台键遵循 tauri-plugin-updater 的查找顺序：先 `{os}-{arch}-{installer}`，再 `{os}-{arch}`。
  * Linux 必须同时写 AppImage 与 deb 的带安装器后缀的键：

@@ -67,8 +67,8 @@ apps/desktop/CHANGELOG_EN.md┘   ├─ notes（中文区块）→ R2 updater.j
 
 ### 检查失败与平台缺失
 
-`app-updater.ts` 把所有检查失败（R2 与 tap 两个 endpoint 都不可用、当前平台没有条目、网络错误）
-一律按「已是最新」处理，原因只写日志；不再退回 GitHub Releases 手动安装通道。下载带 30 分钟总超时，
+`app-updater.ts` 把插件返回的检查错误（例如清单来源均不可用，或选中的清单缺少当前平台）
+按「已是最新」处理并记录原因。清单查找顺序与备用边界见 [应用内更新 manifest 契约](./release_workflow.md#应用内更新-manifest-契约全平台)。下载带 30 分钟总超时，
 避免网络卡死后永久停在「下载中」挡住后续检查；手动下载失败给 toast，状态回到「可更新」可直接重试。
 
 ### 主窗口是唯一执行者
