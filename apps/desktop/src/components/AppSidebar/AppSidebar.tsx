@@ -77,6 +77,7 @@ export function AppSidebar({
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
+  const fileSearchInputRef = useRef<HTMLInputElement>(null);
   const showTreeForReveal = useCallback(() => {
     const restoreSearch = isFileSearchOpen;
     setSidebarMode("files");
@@ -92,6 +93,7 @@ export function AppSidebar({
     openContextMenu,
     closeContextMenu,
     runContextMenuAction,
+    bindContextMenuFocus,
   } = useFileTreeContextMenu();
   useLayoutEffect(() => {
     if (!isSidebarVisible || sidebarMode !== "files") closeContextMenu();
@@ -270,6 +272,7 @@ export function AppSidebar({
             >
               <MagnifyingGlassIcon aria-hidden="true" />
               <input
+                ref={fileSearchInputRef}
                 type="search"
                 className="h-6 min-w-0 border-0 bg-transparent font-sans text-[13px] leading-none text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
                 value={fileSearchQuery}
@@ -308,6 +311,7 @@ export function AppSidebar({
                 revealTreeMember={revealTreeMember}
                 pendingTreeReveal={isSidebarVisible && !isPanelAnimating ? pendingTreeReveal : null}
                 searchQuery={showFileSearch ? fileSearchQuery : ""}
+                searchInputRef={fileSearchInputRef}
               />
             ) : (
               <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
@@ -317,6 +321,7 @@ export function AppSidebar({
                 menu={contextMenu}
                 onClose={closeContextMenu}
                 onRunAction={runContextMenuAction}
+                onFocusWithin={bindContextMenuFocus}
               />
             ) : null}
             <div

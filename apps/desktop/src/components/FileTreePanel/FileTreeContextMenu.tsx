@@ -13,12 +13,18 @@ export interface FileTreeContextMenuProps {
   readonly menu: FileTreeContextMenuState;
   readonly onClose: (restoreTrigger?: boolean) => void;
   readonly onRunAction: (menu: FileTreeContextMenuState, action: FileTreeContextMenuAction) => void;
+  readonly onFocusWithin?: (menu: FileTreeContextMenuState, element: HTMLElement) => void;
 }
 
 /**
  * 苹果风格毛玻璃右键上下文菜单
  */
-export function FileTreeContextMenu({ menu, onClose, onRunAction }: FileTreeContextMenuProps) {
+export function FileTreeContextMenu({
+  menu,
+  onClose,
+  onRunAction,
+  onFocusWithin,
+}: FileTreeContextMenuProps) {
   const { t } = useTranslation();
   const menuRef = useRef<HTMLDivElement>(null);
   const spaceTarget = useRef<HTMLButtonElement | null>(null);
@@ -83,6 +89,7 @@ export function FileTreeContextMenu({ menu, onClose, onRunAction }: FileTreeCont
     <div
       ref={menuRef}
       role="menu"
+      onFocus={(event) => onFocusWithin?.(menu, event.currentTarget)}
       aria-label={menu.node?.name ?? t("sidebar.fileTreeAria")}
       onKeyDown={(event) => {
         if (event.defaultPrevented || isComposingKeyboardEvent(event.nativeEvent)) return;

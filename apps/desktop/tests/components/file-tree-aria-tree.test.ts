@@ -71,6 +71,7 @@ const indexByPath = indexVisibleFileTreeRows(visibleRows);
 
 function TreeHarness(props: HarnessProps) {
   const memory = useRef<FileTreeFocusMemory | null>(null);
+  const removalFocus = useRef(null);
   const editing = props.editing ?? null;
   const activeFilePath = props.activeFilePath ?? README;
   const focus = useFileTreeFocus({
@@ -82,6 +83,7 @@ function TreeHarness(props: HarnessProps) {
     editingActive: editing !== null,
     editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
     memory,
+    removalFocus,
   });
   return createElement(
     Fragment,

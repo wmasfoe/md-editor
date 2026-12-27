@@ -16,6 +16,7 @@ export type FileTreeFocusRequest = (
       readonly showRevealFocus?: boolean;
     }
   | { readonly kind: "new-file-button" }
+  | { readonly kind: "tab-stop" }
 ) & {
   readonly lease?: FileTreeFocusLease;
   readonly onSettled?: (focusedPath: string | null) => void;
@@ -35,6 +36,7 @@ interface UseFileTreeFocusOptions {
   readonly editingActive: boolean;
   readonly editingPath?: string;
   readonly memory: RefObject<FileTreeFocusMemory | null>;
+  readonly removalFocus: RefObject<FileTreeFocusLease | null>;
 }
 
 export function ensureFileTreeElementVisible(container: HTMLElement, element: HTMLElement): void {
@@ -60,6 +62,7 @@ export function useFileTreeFocus({
   editingActive,
   editingPath,
   memory,
+  removalFocus,
 }: UseFileTreeFocusOptions) {
   const [focusNonce, setFocusNonce] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -160,6 +163,11 @@ export function useFileTreeFocus({
     setFocusNonce((nonce) => nonce + 1);
   }, []);
 
+  const focusTabStop = useCallback(() => {
+    const path = tabStop.current;
+    return path !== null && moveFocusTo(path);
+  }, [moveFocusTo]);
+
   useLayoutEffect(() => {
     committedWorkspace.current = workspaceKey;
     committedEditingPath.current = editingPath;
@@ -195,10 +203,15 @@ export function useFileTreeFocus({
           }
         }
       } else if (!editingActive) {
-        const requested = currentRequest.candidates.find((path) => indexByPath.has(path));
+        const requested =
+          currentRequest.kind === "tab-stop"
+            ? remembered && indexByPath.has(remembered)
+              ? remembered
+              : null
+            : currentRequest.candidates.find((path) => indexByPath.has(path));
         const candidate =
           requested ??
-          (currentRequest.exact
+          (currentRequest.kind === "rows" && currentRequest.exact
             ? null
             : resolveFileTreeFocusFallback({
                 rows: visibleRows,
@@ -208,7 +221,8 @@ export function useFileTreeFocus({
               }));
         if (candidate && moveFocusTo(candidate)) {
           completedPath = candidate;
-          if (currentRequest.showRevealFocus) showRevealFocus(candidate);
+          if (currentRequest.kind === "rows" && currentRequest.showRevealFocus)
+            showRevealFocus(candidate);
         }
       }
     }
@@ -230,6 +244,7 @@ export function useFileTreeFocus({
       !editingActive &&
       next &&
       treeOwnsFocus &&
+      !removalFocus.current?.ownsFocus() &&
       (visibleRows !== oldRows || !sameWorkspace)
     ) {
       moveFocusTo(next);
@@ -245,6 +260,7 @@ export function useFileTreeFocus({
     indexByPath,
     memory,
     moveFocusTo,
+    removalFocus,
     showRevealFocus,
     treeVisible,
     updateTabStop,
@@ -269,6 +285,7 @@ export function useFileTreeFocus({
     registerRow,
     registerFocus,
     moveFocusTo,
+    focusTabStop,
     requestFocus,
   };
 }

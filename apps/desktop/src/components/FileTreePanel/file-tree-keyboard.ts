@@ -335,6 +335,7 @@ export function resolveFocusCandidatesAfterRemoval(
   }
 
   const candidates: string[] = [];
+  const ancestors: string[] = [];
   for (let next = index + 1; next < previousRows.length; next += 1) {
     const path = previousRows[next]!.path;
     if (!isSameOrChildPath(path, removedPath)) {
@@ -342,11 +343,9 @@ export function resolveFocusCandidatesAfterRemoval(
     }
   }
   for (let previous = index - 1; previous >= 0; previous -= 1) {
-    candidates.push(previousRows[previous]!.path);
+    const path = previousRows[previous]!.path;
+    if (isSameOrChildPath(removedPath, path)) ancestors.push(path);
+    else candidates.push(path);
   }
-  const parent = dirname(removedPath);
-  if (parent && parent !== removedPath) {
-    candidates.push(parent);
-  }
-  return candidates;
+  return [...candidates, ...ancestors];
 }

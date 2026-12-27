@@ -957,22 +957,8 @@ test("刷新 / 删除 / 重命名后焦点可恢复并滚入视口", async ({ pa
   await expect(dialog.getByRole("heading")).toBeVisible();
   await dialog.getByRole("button", { name: "删除" }).click();
   await expect(treeItem(page, ALPHA)).toHaveCount(0);
-  await expect
-    .poll(async () => {
-      const activePath = await page.evaluate(() => {
-        const active = document.activeElement;
-        return active?.getAttribute("data-file-tree-item") ?? null;
-      });
-      return activePath;
-    })
-    .not.toBeNull();
-  const focusedAfterDelete = await page.evaluate(() => {
-    const active = document.activeElement;
-    return active?.getAttribute("data-file-tree-item") ?? null;
-  });
-  expect(focusedAfterDelete).not.toBeNull();
-  expect(focusedAfterDelete).not.toBe(ALPHA);
-  await expectRowFullyVisibleAboveFade(page, focusedAfterDelete!);
+  await expect(treeItem(page, LONG_FILE)).toBeFocused();
+  await expectRowFullyVisibleAboveFade(page, LONG_FILE);
 
   // 重命名后焦点到新行（Enter 确认），新行完整可见。
   await treeItem(page, NOTES).focus();
@@ -1088,7 +1074,11 @@ test("晚到的改名回执不抢正文、其他行或离开后重回的输入�
       await expect(editor).toBeFocused();
     } else {
       await treeItem(page, ALPHA).focus();
-      if (target === "return-to-input") await inlineInput(page).focus();
+      if (target === "return-to-input") {
+        await expect(inlineInput(page)).toHaveAttribute("readonly", "");
+        await inlineInput(page).click();
+        await expect(inlineInput(page)).toBeFocused();
+      }
     }
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.releaseTreeRenameReceipt());
     path = `${ROOT}/${name}`;
@@ -1097,8 +1087,11 @@ test("晚到的改名回执不抢正文、其他行或离开后重回的输入�
     await expect(treeItem(page, path)).not.toBeFocused();
     if (target === "editor") await expect(editor).toBeFocused();
     if (target === "row") await expect(treeItem(page, ALPHA)).toBeFocused();
-    if (target === "return-to-input")
-      await expect(treeItem(page, ALPHA)).toHaveAttribute("tabindex", "0");
+    if (target === "return-to-input") {
+      await expect(treeItem(page, ALPHA)).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(treeItem(page, EMPTY_DIR)).toBeFocused();
+    }
   }
 });
 
@@ -1362,10 +1355,10 @@ for (const control of ["row", "plus", "menu"] as const) {
         };
       });
     await page.evaluate(() => {
-      const editor = document.querySelector(".cm-content")!;
+      const content = document.querySelector(".cm-content")!;
       for (const type of ["beforeinput", "cut", "copy"]) {
-        editor.addEventListener(type, (event) => {
-          editor.setAttribute(`data-observed-${type}`, "");
+        content.addEventListener(type, (event) => {
+          content.setAttribute(`data-observed-${type}`, "");
           // The regression must not change the host clipboard even when run on a broken build.
           if (type !== "beforeinput") event.preventDefault();
         });
@@ -1421,6 +1414,67 @@ for (const control of ["row", "plus", "menu"] as const) {
     expect((await documentState()).markdown).toContain("ghi.z");
   });
 }
+
+test("刷新移除菜单来源时只交接给仍有效的树或文件名视图", async ({ page }) => {
+  await openTreeWorkspace(page, { active: ALPHA });
+  const menu = page.getByRole("menu");
+  const treeFiles = {
+    ...workspaceFiles(),
+    [`${ROOT}/a-find-first.md`]: "# First",
+    [`${ROOT}/b-find-next.md`]: "# Next",
+    [`${ROOT}/c-find-last.md`]: "# Last",
+    [`${ROOT}/late-open-elsewhere.md`]: "# Elsewhere",
+  };
+  const refreshWithout = async (path: string) => {
+    delete treeFiles[path];
+    await page.evaluate(async (files) => {
+      const bridge = window.__MD_EDITOR_E2E__!;
+      bridge.setWorkspaceFiles(files);
+      await bridge.refreshFolder();
+    }, treeFiles);
+  };
+  await treeRow(page, ACTIVE).click({ button: "right" });
+  await page.keyboard.press("End");
+  await expect(menu.getByRole("menuitem", { name: "删除" })).toBeFocused();
+  const obsoleteAction = (await menu.getByRole("menuitem", { name: "重命名" }).elementHandle())!;
+  await refreshWithout(ACTIVE);
+  await expect(menu).toHaveCount(0);
+  await obsoleteAction.evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(treeItem(page, NESTED)).toBeFocused();
+  await expect(treeRow(page, NESTED)).toHaveCSS("outline-width", "2px");
+  await page.keyboard.press("ArrowDown");
+  await expect(treeItem(page, SECOND)).toBeFocused();
+
+  await page.getByTestId("sidebar-top-tools").getByRole("button", { name: "搜索文件" }).click();
+  const input = page.getByRole("searchbox");
+  const result = (name: string) => page.getByRole("button", { name: new RegExp(name) });
+  await input.fill("find-");
+  await result("a-find-first").click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "复制相对路径" })).toBeFocused();
+  await refreshWithout(`${ROOT}/a-find-first.md`);
+  await expect(result("b-find-next")).toBeFocused();
+
+  await result("b-find-next").click({ button: "right" });
+  await input.fill("elsewhere");
+  await expect(menu).toHaveCount(0);
+  await refreshWithout(`${ROOT}/b-find-next.md`);
+  await expect(input).toBeFocused();
+
+  await input.fill("find-");
+  await result("c-find-last").click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "复制相对路径" })).toBeFocused();
+  await refreshWithout(`${ROOT}/c-find-last.md`);
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("find-");
+
+  await input.fill("elsewhere");
+  await result("late-open-elsewhere").click({ button: "right" });
+  const editor = page.locator(".cm-content");
+  await editor.click();
+  await refreshWithout(`${ROOT}/late-open-elsewhere.md`);
+  await expect(editor).toBeFocused();
+  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 0 });
+});
 
 for (const theme of ["light", "dark"] as const) {
   test(`受限高度的菜单仅在内部滚动，完整显示每次键盘聚焦项（${theme}）`, async ({

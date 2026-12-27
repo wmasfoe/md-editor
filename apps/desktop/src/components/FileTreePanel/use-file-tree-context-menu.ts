@@ -29,7 +29,10 @@ export interface FileTreeMenuSource {
   readonly workspaceSession: number;
   readonly sourcePath: string | null;
   readonly trigger: HTMLElement;
+  /** Checks the lifetime of the source panel/query, independently of the trigger or member. */
   readonly isCurrent: () => boolean;
+  /** Focus the replacement trigger or a local fallback when a focused page menu loses its source. */
+  readonly onRestoreFocus?: () => void;
   readonly onRequestRename?: (target: FileTreeMenuRenameTarget) => void | Promise<void>;
   readonly onRequestCreate?: (
     parentPath: string,
@@ -56,6 +59,7 @@ interface BoundMenu {
   readonly source: FileTreeMenuSource;
   readonly workspace: FileTreeWorkspace;
   readonly nativeLease?: ReturnType<typeof captureSidebarFocusOwner>;
+  pageElement?: HTMLElement;
 }
 
 function isMenuSourceCurrent({ source, workspace, model }: BoundMenu): boolean {
@@ -83,6 +87,18 @@ export function useFileTreeContextMenu() {
     }
   }, []);
 
+  const closeInvalidMenu = useCallback(
+    (menu: BoundMenu) => {
+      const restore =
+        menu.pageElement?.contains(document.activeElement) &&
+        isCurrentFileTreeWorkspace(menu.workspace) &&
+        menu.source.isCurrent();
+      closeContextMenu();
+      if (restore) menu.source.onRestoreFocus?.();
+    },
+    [closeContextMenu],
+  );
+
   const dispatch = useCallback(
     (menu: BoundMenu, action: FileTreeContextMenuAction) => {
       if (
@@ -90,7 +106,7 @@ export function useFileTreeContextMenu() {
         !isMenuSourceCurrent(menu) ||
         menu.nativeLease?.ownsFocus() === false
       ) {
-        if (activeMenu.current === menu) closeContextMenu();
+        if (activeMenu.current === menu) closeInvalidMenu(menu);
         return;
       }
 
@@ -159,7 +175,7 @@ export function useFileTreeContextMenu() {
         if (isMenuSourceCurrent(menu)) useFileActionStore.getState().showFileActionError(error);
       });
     },
-    [closeContextMenu],
+    [closeContextMenu, closeInvalidMenu],
   );
 
   useEffect(
@@ -172,7 +188,8 @@ export function useFileTreeContextMenu() {
   );
 
   useLayoutEffect(() => {
-    if (activeMenu.current && !isMenuSourceCurrent(activeMenu.current)) closeContextMenu();
+    if (activeMenu.current && !isMenuSourceCurrent(activeMenu.current))
+      closeInvalidMenu(activeMenu.current);
   });
   useLayoutEffect(
     () => () => {
@@ -245,11 +262,20 @@ export function useFileTreeContextMenu() {
     [dispatch],
   );
 
+  const bindContextMenuFocus = useCallback(
+    (model: FileTreeContextMenuState, element: HTMLElement) => {
+      const menu = activeMenu.current;
+      if (menu?.model === model) menu.pageElement = element;
+    },
+    [],
+  );
+
   return {
     contextMenu,
     contextMenuOpenRef,
     openContextMenu,
     closeContextMenu,
     runContextMenuAction,
+    bindContextMenuFocus,
   };
 }

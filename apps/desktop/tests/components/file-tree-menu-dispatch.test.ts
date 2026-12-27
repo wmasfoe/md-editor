@@ -47,7 +47,9 @@ async function mount(nativeMenu = false) {
   const root = createRoot(area);
   const treeRename = vi.fn<(target: FileTreeMenuRenameTarget) => void>();
   const searchRename = vi.fn<(target: FileTreeMenuRenameTarget) => void>();
+  const restoreSearchFocus = vi.fn(() => area.querySelector<HTMLElement>("#search")?.focus());
   let searchCurrent = true;
+  let searchVersion = 0;
 
   function Host() {
     const controller = useFileTreeContextMenu();
@@ -55,6 +57,7 @@ async function mount(nativeMenu = false) {
       createElement(
         "button",
         {
+          key: name === "search" ? searchVersion : name,
           id: name,
           onContextMenu: (event) =>
             controller.openContextMenu(event, {
@@ -63,6 +66,7 @@ async function mount(nativeMenu = false) {
               trigger: event.currentTarget,
               isCurrent,
               onRequestRename: rename,
+              onRestoreFocus: name === "search" ? restoreSearchFocus : undefined,
             }),
         },
         name,
@@ -77,6 +81,7 @@ async function mount(nativeMenu = false) {
             menu: controller.contextMenu,
             onClose: controller.closeContextMenu,
             onRunAction: controller.runContextMenuAction,
+            onFocusWithin: controller.bindContextMenuFocus,
           })
         : null,
     );
@@ -99,6 +104,12 @@ async function mount(nativeMenu = false) {
     renameItem,
     treeRename,
     searchRename,
+    restoreSearchFocus,
+    replaceSearchTrigger: () =>
+      act(() => {
+        searchVersion += 1;
+        root.render(createElement(Host));
+      }),
     invalidateSearch: () => {
       searchCurrent = false;
     },
@@ -153,6 +164,49 @@ describe("file tree menu command origin", () => {
       act(() => host.renameItem().click());
       expect(host.treeRename).not.toHaveBeenCalled();
     } finally {
+      host.dispose();
+    }
+  });
+
+  it("hands off focus once to a redrawn source, without dispatching the old command", async () => {
+    const host = await mount();
+    try {
+      host.open("search");
+      const previous = host.area.querySelector("#search");
+      const obsoleteAction = host.renameItem();
+      host.replaceSearchTrigger();
+      expect(host.restoreSearchFocus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(host.area.querySelector("#search"));
+      expect(document.activeElement).not.toBe(previous);
+      act(() => obsoleteAction.click());
+      expect(host.searchRename).not.toHaveBeenCalled();
+
+      host.open("search");
+      host.invalidateSearch();
+      host.replaceSearchTrigger();
+      expect(host.restoreSearchFocus).toHaveBeenCalledTimes(1);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("does not restore focus after external navigation or a session change", async () => {
+    const host = await mount();
+    const external = document.body.appendChild(document.createElement("button"));
+    try {
+      host.open("search");
+      act(() => external.focus());
+      host.replaceSearchTrigger();
+      expect(document.activeElement).toBe(external);
+      expect(host.restoreSearchFocus).not.toHaveBeenCalled();
+
+      host.open("search");
+      useFileTreeStore.setState((state) => ({ ...state, workspaceSession: session + 1 }));
+      host.replaceSearchTrigger();
+      expect(host.restoreSearchFocus).not.toHaveBeenCalled();
+      expect(host.area.querySelector("[role=menu]")).toBeNull();
+    } finally {
+      external.remove();
       host.dispose();
     }
   });

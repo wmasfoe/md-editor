@@ -4,6 +4,7 @@ import { useTranslation } from "@md-editor/i18n";
 import { formatKeymapParts, OPEN_FOLDER_SHORTCUT, useEditorUiActions } from "@md-editor/app-ui";
 import {
   createDefaultCollapsedDirectoryPaths,
+  dirname,
   readCollapsedPaths,
   writeCollapsedPaths,
   isSameOrChildPath,
@@ -59,6 +60,7 @@ import "./FileTreePanel.css";
 export interface FileTreePanelProps {
   readonly fileService: RuntimeFileService;
   readonly searchQuery?: string;
+  readonly searchInputRef: React.RefObject<HTMLInputElement | null>;
   readonly focusMemory: React.RefObject<FileTreeFocusMemory | null>;
   readonly showContextMenu: OpenFileTreeContextMenu;
   readonly contextMenuOpenRef: React.RefObject<boolean>;
@@ -69,6 +71,7 @@ export interface FileTreePanelProps {
 export function FileTreePanel({
   fileService,
   searchQuery = "",
+  searchInputRef,
   focusMemory,
   showContextMenu,
   contextMenuOpenRef,
@@ -110,6 +113,8 @@ export function FileTreePanel({
   const editingRef = useRef<EditingState | null>(null);
   const editStartLease = useRef<FileTreeFocusLease | null>(null);
   const submittingEditRef = useRef<EditingState | null>(null);
+  const removalFocus = useRef<FileTreeFocusLease | null>(null);
+  const searchResultsRef = useRef<HTMLDivElement>(null);
   const viewLifetime = useRef({});
   useLayoutEffect(
     () => () => {
@@ -143,17 +148,25 @@ export function FileTreePanel({
     [],
   );
 
-  const { containerRef, newFileButtonRef, registerRow, registerFocus, moveFocusTo, requestFocus } =
-    useFileTreeFocus({
-      visibleRows,
-      indexByPath,
-      workspaceKey: JSON.stringify([workspaceSession, folder?.rootPath]),
-      activeFilePath,
-      treeVisible: !normalizedSearchQuery,
-      editingActive: editing !== null,
-      editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
-      memory: focusMemory,
-    });
+  const {
+    containerRef,
+    newFileButtonRef,
+    registerRow,
+    registerFocus,
+    moveFocusTo,
+    focusTabStop,
+    requestFocus,
+  } = useFileTreeFocus({
+    visibleRows,
+    indexByPath,
+    workspaceKey: JSON.stringify([workspaceSession, folder?.rootPath]),
+    activeFilePath,
+    treeVisible: !normalizedSearchQuery,
+    editingActive: editing !== null,
+    editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
+    memory: focusMemory,
+    removalFocus,
+  });
 
   useFileTreeRevealHandoff({
     pending: pendingTreeReveal,
@@ -422,6 +435,22 @@ export function FileTreePanel({
       }
       submittingEditRef.current = current;
       let handedOff = false;
+      const input =
+        current.mode === "rename"
+          ? containerRef.current?.querySelector<HTMLInputElement>("[data-file-tree-inline-input]")
+          : null;
+      const returnFocus: { lease?: FileTreeFocusLease } = {};
+      const trackReturn = () => {
+        returnFocus.lease?.release();
+        // The rebased handoff can only land on the current tab stop, even if this input
+        // disappears during the store update before the rename promise resolves.
+        returnFocus.lease = captureTreeFocus(
+          current.workspace,
+          input,
+          (target) => target === input,
+        );
+      };
+      input?.addEventListener("focus", trackReturn);
       try {
         const result =
           current.mode === "create"
@@ -436,12 +465,15 @@ export function FileTreePanel({
         if (editingRef.current !== current) return;
         if (result.kind === "failed" || result.kind === "busy") return;
         updateEditingState(null);
-        if (
-          !lease ||
-          !lease.ownsFocus() ||
-          result.workspaceSession !== current.workspace.workspaceSession
-        )
+        if (result.workspaceSession !== current.workspace.workspaceSession) return;
+        if (!lease?.ownsFocus()) {
+          const fallback = returnFocus.lease;
+          if (result.kind === "applied" && fallback?.ownsFocus()) {
+            requestFocus({ kind: "tab-stop", lease: fallback });
+            returnFocus.lease = undefined;
+          }
           return;
+        }
         if (result.kind === "applied") {
           requestFocus({ kind: "rows", candidates: [result.affectedPath], exact: true, lease });
           handedOff = true;
@@ -453,12 +485,15 @@ export function FileTreePanel({
         if (editingRef.current === current && isCurrentFileTreeWorkspace(current.workspace))
           showFileActionError(error);
       } finally {
+        input?.removeEventListener("focus", trackReturn);
+        returnFocus.lease?.release();
         if (submittingEditRef.current === current) submittingEditRef.current = null;
         if (!handedOff) lease?.release();
       }
     },
     [
       captureTreeFocus,
+      containerRef,
       createTreeItem,
       fileService,
       renameTreeItem,
@@ -634,8 +669,10 @@ export function FileTreePanel({
       });
       let handedOff = false;
       try {
+        const before = useConfirmationStore.getState().confirmation;
         const result = deleteTreeItem(fileService, node, workspace);
         confirmation = useConfirmationStore.getState().confirmation;
+        if (confirmation && confirmation !== before) removalFocus.current = lease;
         const { kind } = await result;
         if (
           containerRef.current &&
@@ -650,10 +687,42 @@ export function FileTreePanel({
           handedOff = true;
         }
       } finally {
+        if (removalFocus.current === lease) removalFocus.current = null;
         if (!handedOff) lease.release();
       }
     },
     [captureTreeFocus, containerRef, deleteTreeItem, fileService, requestFocus, visibleRows],
+  );
+
+  const restoreMenuSourceFocus = useCallback(
+    (path: string | undefined) => {
+      if (!normalizedSearchQuery) {
+        for (let candidate = path; candidate;) {
+          if (moveFocusTo(candidate)) return;
+          const parent = dirname(candidate);
+          if (parent === candidate) break;
+          candidate = parent;
+        }
+        focusTabStop();
+        return;
+      }
+
+      const buttons = new Map(
+        Array.from(
+          searchResultsRef.current?.querySelectorAll<HTMLButtonElement>("button[title]") ?? [],
+          (button) => [button.title, button] as const,
+        ),
+      );
+      const index = searchResults.findIndex((node) => node.path === path);
+      const order =
+        index < 0
+          ? []
+          : [...searchResults.slice(index), ...searchResults.slice(0, index).toReversed()];
+      const fallback = order.map((node) => buttons.get(node.path)).find(Boolean);
+      if (fallback) fallback.focus();
+      else searchInputRef.current?.focus({ preventScroll: true });
+    },
+    [focusTabStop, moveFocusTo, normalizedSearchQuery, searchInputRef, searchResults],
   );
 
   const openContextMenu = useCallback(
@@ -688,6 +757,7 @@ export function FileTreePanel({
         sourcePath: node?.path ?? null,
         trigger,
         isCurrent: () => viewLifetime.current === view,
+        onRestoreFocus: () => restoreMenuSourceFocus(node?.path ?? trigger.dataset.fileTreeItem),
         onRequestCreate: normalizedSearchQuery
           ? undefined
           : (parentPath, kind, defaultName, owner) =>
@@ -702,6 +772,7 @@ export function FileTreePanel({
       containerRef,
       handleDeleteTreeItem,
       normalizedSearchQuery,
+      restoreMenuSourceFocus,
       revealTreeMember,
       showContextMenu,
       showFileActionError,
@@ -752,6 +823,7 @@ export function FileTreePanel({
   if (normalizedSearchQuery) {
     return (
       <div
+        ref={searchResultsRef}
         className="file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-1"
         onContextMenu={(event) => openContextMenu(event, null)}
       >
