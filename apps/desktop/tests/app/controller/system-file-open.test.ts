@@ -133,6 +133,31 @@ afterEach(() => {
 });
 
 describe("system file open integration", () => {
+  it("ignores a superseded save confirmation even if the newer navigation cancels", async () => {
+    runtime.document.replaceDocument(
+      { markdown: "edited", savedMarkdown: "old", filePath: "/a/current.md" },
+      { kind: "command", commandId: "fixture.dirty" },
+    );
+    let confirmOlder!: (choice: string) => void;
+    mocks.confirmation
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            confirmOlder = resolve;
+          }),
+      )
+      .mockResolvedValueOnce("cancel");
+    await mount();
+    const old = actions.openRecentFile("/b/outdated.md");
+    await vi.waitFor(() => expect(mocks.confirmation).toHaveBeenCalledTimes(1));
+    await actions.openRecentFile("/a/current.md");
+    confirmOlder("confirm");
+    await old;
+    expect(mocks.enqueueSaveJob).not.toHaveBeenCalled();
+    expect(mocks.openDocumentAtPath).not.toHaveBeenCalled();
+    expect(runtime.document.getSnapshot().markdown).toBe("edited");
+  });
+
   it("commits the last navigation if an older tree is still reading", async () => {
     useFileTreeStore.getState().showOpenedFolder(await mocks.refreshFolder("/a"));
     const session = useFileTreeStore.getState().workspaceSession;

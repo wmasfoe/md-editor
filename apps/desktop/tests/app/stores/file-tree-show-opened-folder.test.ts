@@ -9,7 +9,11 @@
  */
 import type { MarkdownFolder, RuntimeFileService } from "@md-editor/file-system";
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
+import {
+  beginWorkspaceNavigation,
+  endWorkspaceNavigation,
+  useFileTreeStore,
+} from "../../../src/app/stores/file-tree-store";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
 import { useSidebarChromeStore } from "../../../src/app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../../src/app/stores/sidebar-motion-store";
@@ -76,6 +80,31 @@ describe("showOpenedFolder 走侧栏显隐的唯一入口", () => {
 });
 
 describe("file tree workspace sessions", () => {
+  it("reconciles a saved path when the navigation confirmed by that save cancels", async () => {
+    useFileTreeStore.getState().showOpenedFolder(folder);
+    const intent = beginWorkspaceNavigation();
+    runtime.document.replaceDocument(
+      { filePath: "/saved/note.md", markdown: "persisted", savedMarkdown: "persisted" },
+      { kind: "command", commandId: "fixture.saved" },
+    );
+    const savedFolder = {
+      rootPath: "/saved",
+      rootName: "saved",
+      tree: { ...folder.tree, path: "/saved", children: [] },
+    };
+    const refreshFolder = vi.fn(async () => savedFolder);
+    await useFileTreeStore
+      .getState()
+      .refreshFolderForDocumentPath(
+        { refreshFolder } as unknown as RuntimeFileService,
+        "/saved/note.md",
+      );
+    expect(refreshFolder).not.toHaveBeenCalled();
+    endWorkspaceNavigation(intent);
+    await vi.waitFor(() => expect(useFileTreeStore.getState().folder).toBe(savedFolder));
+    expect(runtime.document.getSnapshot().markdown).toBe("persisted");
+  });
+
   it("keeps an origin through an ordinary refresh and invalidates it on a real session reopen", async () => {
     useFileTreeStore.getState().showOpenedFolder(folder);
     const path = "/docs/open.md";
