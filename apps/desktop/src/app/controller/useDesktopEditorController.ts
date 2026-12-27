@@ -18,7 +18,7 @@ import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/wi
 import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
-import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
+import { useSystemFileOpen } from "./use-system-file-open";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
 import { mdxComponents, runtime } from "../runtime/editor-runtime";
@@ -60,7 +60,6 @@ import {
   getWorkspaceUserNavigationVersion,
   ownsWorkspaceNavigation,
   useFileTreeStore,
-  type CommitWorkspaceNavigation,
 } from "../stores/file-tree-store";
 import {
   useWorkspaceFolderWatch,
@@ -80,9 +79,7 @@ import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
-  readonly workspaceOperations?: WorkspaceFolderOperations & {
-    readonly commitNavigation: CommitWorkspaceNavigation;
-  };
+  readonly workspaceOperations?: WorkspaceFolderOperations;
 }
 
 export function useDesktopEditorController({
@@ -936,21 +933,8 @@ export function useDesktopEditorController({
     ],
   );
 
-  // Keep the OS listener stable across renders, including while an unsaved-file
-  // confirmation is pending. Opening uses the existing protected document action.
-  const systemFileOpenRef = useRef({ openRecentFile, showToast });
-  systemFileOpenRef.current = { openRecentFile, showToast };
-  useEffect(
-    () =>
-      listenToDesktopFileOpens(
-        (path) => systemFileOpenRef.current.openRecentFile(path),
-        (error) =>
-          systemFileOpenRef.current.showToast(
-            error instanceof Error ? error.message : String(error),
-          ),
-      ),
-    [],
-  );
+  // --- lifecycle bindings ---
+  useSystemFileOpen(openRecentFile, showToast);
   useEffect(
     () => bindRuntimeKeyboardShortcuts(dispatchCommand, settings),
     [dispatchCommand, settings],

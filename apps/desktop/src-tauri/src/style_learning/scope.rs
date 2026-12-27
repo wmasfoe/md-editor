@@ -2,27 +2,74 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 
 use crate::file_commands::path_utils::{
     canonicalize_existing_path, ensure_path_inside_root, path_to_string,
 };
+use crate::file_commands::tree::canonical_workspace_directory;
 
 /// 记录用户当前在文件树中打开的工作区根目录。学习只允许读取这个目录内的文件。
 #[derive(Default)]
 pub(crate) struct StyleLearningScope {
-    workspace: Mutex<(u64, Option<PathBuf>)>,
+    workspace: Mutex<(u64, RootAuthorization)>,
+}
+
+#[derive(Default)]
+enum RootAuthorization {
+    #[default]
+    Closed,
+    Pending(String),
+    Ready(PathBuf),
 }
 
 impl StyleLearningScope {
-    pub(super) fn commit(&self, session: u64, root: Option<PathBuf>) -> Result<(), String> {
-        let mut current = self
-            .workspace
+    fn workspace(&self) -> Result<MutexGuard<'_, (u64, RootAuthorization)>, String> {
+        self.workspace
             .lock()
-            .map_err(|_| "风格学习范围状态锁已损坏。".to_string())?;
-        if session > current.0 {
-            *current = (session, root);
+            .map_err(|_| "风格学习范围状态锁已损坏。".to_string())
+    }
+
+    pub(super) fn set_workspace(&self, session: u64, root: Option<&str>) -> Result<(), String> {
+        let stale = || "The workspace authorization has changed".to_string();
+        {
+            let mut current = self.workspace()?;
+            if session < current.0 {
+                return Err(stale());
+            }
+            if session > current.0 {
+                // Revoke the old authorization before touching the candidate directory.
+                *current = (
+                    session,
+                    root.map_or(RootAuthorization::Closed, |root| {
+                        RootAuthorization::Pending(root.to_owned())
+                    }),
+                );
+            }
+            match (&current.1, root) {
+                (RootAuthorization::Closed, None) => return Ok(()),
+                (RootAuthorization::Ready(path), Some(root))
+                    if path.as_os_str() == Path::new(root).as_os_str() =>
+                {
+                    return Ok(())
+                }
+                (RootAuthorization::Pending(pending), Some(root)) if pending == root => {}
+                _ => return Err(stale()),
+            }
+        }
+        let root = root.ok_or_else(stale)?;
+        let canonical = canonical_workspace_directory(root)?;
+        let mut current = self.workspace()?;
+        if current.0 != session {
+            return Err(stale());
+        }
+        match &current.1 {
+            RootAuthorization::Pending(expected) if expected == root => {
+                current.1 = RootAuthorization::Ready(canonical)
+            }
+            RootAuthorization::Ready(path) if path.as_os_str() == canonical.as_os_str() => {}
+            _ => return Err(stale()),
         }
         Ok(())
     }
@@ -41,12 +88,10 @@ impl StyleLearningScope {
 
     /// 返回当前工作区根目录；未打开任何工作区时拒绝一切学习读取。
     pub(crate) fn root(&self) -> Result<PathBuf, String> {
-        self.workspace
-            .lock()
-            .map_err(|_| "风格学习范围状态锁已损坏。".to_string())?
-            .1
-            .clone()
-            .ok_or_else(|| "当前没有打开的工作区，无法进行风格学习。".to_string())
+        match &self.workspace()?.1 {
+            RootAuthorization::Ready(root) => Ok(root.clone()),
+            _ => Err("当前没有打开的工作区，无法进行风格学习。".into()),
+        }
     }
 }
 
@@ -61,25 +106,7 @@ pub(crate) fn set_workspace_style_scope(
     if !crate::platform_contract::is_main_webview(window.label()) {
         return Err("Only the editor window can commit the workspace learning scope".into());
     }
-    let root = root_path
-        .map(|path| {
-            let canonical = canonicalize_existing_path(&path, "workspace")?;
-            if canonical != Path::new(&path) || !canonical.is_dir() {
-                return Err(
-                    "The learning scope must be a canonical workspace directory".to_string()
-                );
-            }
-            Ok(canonical)
-        })
-        .transpose();
-    // An unavailable new root must also invalidate the old root.
-    match root {
-        Ok(root) => scope.commit(workspace_session, root),
-        Err(error) => {
-            scope.commit(workspace_session, None)?;
-            Err(error)
-        }
-    }
+    scope.set_workspace(workspace_session, root_path.as_deref())
 }
 
 /// 当前风格学习范围（主窗口打开的工作区根目录）；独立设置窗口据此展示当前工作区的数据。

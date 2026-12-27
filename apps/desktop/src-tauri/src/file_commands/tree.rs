@@ -3,14 +3,18 @@
 //! 负责递归扫描文件系统目录结构、过滤构建工作区 Markdown 与资产节点树，
 //! 并向 Tauri 注册资产协议访问权限。
 
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 use super::{
     path_utils::{
         canonicalize_existing_path, folder_name, is_image_asset_path, is_markdown_path,
-        path_to_string, strip_verbatim_prefix,
+        normalize_path_without_fs, path_to_string, strip_verbatim_prefix,
     },
     types::{MarkdownFileTreeNode, MarkdownFileTreeNodeKind, MarkdownFolder},
 };
@@ -51,9 +55,23 @@ pub(crate) fn refresh_markdown_folder(
     app: tauri::AppHandle,
     root_path: String,
 ) -> Result<MarkdownFolder, String> {
-    let root = canonicalize_existing_path(&root_path, "root folder")?;
+    let root = canonical_workspace_directory(&root_path)?;
     let _ = allow_asset_directory(&app, &root);
     build_markdown_folder(&root)
+}
+
+pub(crate) fn canonical_workspace_directory(root_path: &str) -> Result<PathBuf, String> {
+    let root = canonicalize_existing_path(root_path, "root folder")?;
+    let expected = normalize_path_without_fs(&strip_verbatim_prefix(Path::new(root_path)));
+    if root != expected
+        || classify_workspace_root(fs::symlink_metadata(root_path))
+            != WorkspaceRootPresence::Present
+    {
+        return Err(format!(
+            "Workspace root is no longer a canonical directory: {root_path}"
+        ));
+    }
+    Ok(root)
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -64,15 +82,16 @@ pub(crate) enum WorkspaceRootPresence {
     Unknown,
 }
 
-pub(super) fn classify_workspace_root(
+pub(crate) fn classify_workspace_root(
     result: std::io::Result<fs::Metadata>,
 ) -> WorkspaceRootPresence {
     match result {
-        Ok(_) => WorkspaceRootPresence::Present,
+        Ok(metadata) if metadata.is_dir() => WorkspaceRootPresence::Present,
+        Ok(metadata) if metadata.is_file() => WorkspaceRootPresence::Missing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             WorkspaceRootPresence::Missing
         }
-        Err(_) => WorkspaceRootPresence::Unknown,
+        Ok(_) | Err(_) => WorkspaceRootPresence::Unknown,
     }
 }
 

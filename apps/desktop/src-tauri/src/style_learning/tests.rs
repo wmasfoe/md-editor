@@ -187,7 +187,7 @@ fn r_sp_1_reading_rejects_paths_outside_scope_and_without_a_root() {
 
     let scope = StyleLearningScope::default();
     assert!(scope.root().is_err());
-    scope.commit(1, Some(workspace.0.clone())).unwrap();
+    scope.set_workspace(1, workspace.0.to_str()).unwrap();
     assert_eq!(scope.root().unwrap(), workspace.0);
 }
 
@@ -308,16 +308,48 @@ fn reads_are_rejected_after_the_workspace_changes() {
     let first = TempDir::new("root-a");
     let second = TempDir::new("root-b");
     let scope = StyleLearningScope::default();
-    scope.commit(1, Some(first.0.clone())).unwrap();
+    scope.set_workspace(1, first.0.to_str()).unwrap();
     let first_root = first.0.to_string_lossy().into_owned();
     assert_eq!(scope.expect_root(&first_root).unwrap(), first.0);
 
-    scope.commit(2, Some(second.0.clone())).unwrap();
+    scope.set_workspace(2, second.0.to_str()).unwrap();
     assert!(scope.expect_root(&first_root).is_err());
 
-    scope.commit(1, Some(first.0.clone())).unwrap();
+    assert!(scope.set_workspace(1, first.0.to_str()).is_err());
     assert_eq!(scope.root().unwrap(), second.0);
-    scope.commit(3, None).unwrap();
-    scope.commit(2, Some(second.0.clone())).unwrap();
+    scope.set_workspace(3, None).unwrap();
+    assert!(scope.set_workspace(2, second.0.to_str()).is_err());
+    assert!(scope.root().is_err());
+}
+
+#[test]
+fn pending_workspace_can_recover_only_its_original_root() {
+    let first = TempDir::new("ready-root");
+    let parent = TempDir::new("recover-root");
+    let pending = parent.0.join("not-yet-present");
+    let scope = StyleLearningScope::default();
+    scope.set_workspace(1, first.0.to_str()).unwrap();
+    assert!(scope.set_workspace(2, pending.to_str()).is_err());
+    assert!(scope.root().is_err());
+    assert!(scope.set_workspace(1, first.0.to_str()).is_err());
+    assert!(scope.set_workspace(2, first.0.to_str()).is_err());
+
+    fs::create_dir(&pending).unwrap();
+    scope.set_workspace(2, pending.to_str()).unwrap();
+    scope.set_workspace(2, pending.to_str()).unwrap();
+    assert_eq!(
+        scope.expect_root(pending.to_str().unwrap()).unwrap(),
+        pending
+    );
+    fs::remove_dir(&pending).unwrap();
+    // The root remains authorized for the presence probe after an actual deletion.
+    assert_eq!(
+        scope.expect_root(pending.to_str().unwrap()).unwrap(),
+        pending
+    );
+
+    scope.set_workspace(3, None).unwrap();
+    assert!(scope.set_workspace(3, first.0.to_str()).is_err());
+    assert!(scope.set_workspace(2, pending.to_str()).is_err());
     assert!(scope.root().is_err());
 }

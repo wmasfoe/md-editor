@@ -55,7 +55,67 @@ describe("workspace folder watch lifecycle", () => {
     const [recovered] = ports.install.mock.calls[1];
     expect(recovered.watchId).not.toBe(failed.watchId);
     expect(watch.owns(recovered)).toBe(true);
-    expect(ports.setScope.mock.calls).toEqual([["/a", 1]]);
+    expect(ports.setScope.mock.calls).toEqual([
+      ["/a", 1],
+      ["/a", 1],
+    ]);
+  });
+
+  it("retries the scope before installing a watch for a recovered root", async () => {
+    const { watch, ports } = fixture();
+    ports.setScope.mockRejectedValueOnce(new Error("root temporarily unavailable"));
+    watch.setWorkspace("/restored", 1);
+    await vi.waitFor(() => expect(ports.reportError).toHaveBeenCalledTimes(1));
+    expect(ports.install).not.toHaveBeenCalled();
+
+    watch.retry("/restored", 1);
+    await vi.waitFor(() => expect(ports.install).toHaveBeenCalledTimes(1));
+    const [owner] = ports.install.mock.calls[0];
+    expect(watch.owns(owner)).toBe(true);
+    expect(ports.setScope.mock.calls).toEqual([
+      ["/restored", 1],
+      ["/restored", 1],
+    ]);
+  });
+
+  it("coalesces a refresh that recovers the exact root while its authorization is pending", async () => {
+    const { watch, ports } = fixture();
+    let reject!: (error: Error) => void;
+    ports.setScope.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    watch.setWorkspace("/a", 1);
+    await vi.waitFor(() => expect(ports.setScope).toHaveBeenCalledTimes(1));
+    watch.retry("/other", 1);
+    watch.retry("/a", 1);
+    watch.retry("/a", 1);
+    reject(new Error("scope validation began before recovery"));
+    await vi.waitFor(() => expect(ports.install).toHaveBeenCalledTimes(1), { timeout: 250 });
+    expect(ports.setScope.mock.calls).toEqual([
+      ["/a", 1],
+      ["/a", 1],
+    ]);
+  });
+
+  it("stops the old watcher when closing even if native scope revocation needs a retry", async () => {
+    const { watch, ports } = fixture();
+    watch.setWorkspace("/a", 1);
+    await vi.waitFor(() => expect(ports.install).toHaveBeenCalledTimes(1));
+    const [old] = ports.install.mock.calls[0];
+    ports.setScope.mockRejectedValueOnce(new Error("temporary revoke error"));
+    watch.setWorkspace(null, 2);
+    await vi.waitFor(() => expect(ports.stop.mock.calls).toEqual([[old]]));
+    await vi.waitFor(() =>
+      expect(ports.setScope.mock.calls).toEqual([
+        ["/a", 1],
+        [null, 2],
+        [null, 2],
+      ]),
+    );
+    expect(watch.owns(old)).toBe(false);
   });
 
   it("serializes installation and discards a superseded watcher failure", async () => {

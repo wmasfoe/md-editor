@@ -71,9 +71,8 @@ vi.mock("../../../src/app/events/window-guards", () => ({
   bindBrowserDirtyDocumentGuard: vi.fn(),
   bindTauriCloseGuard: vi.fn(),
 }));
-vi.mock("../../../src/desktop/folder-watcher-events", () => ({
-  listenToFolderChanged: vi.fn(),
-  listenToFolderMissing: vi.fn(),
+vi.mock("../../../src/app/controller/use-workspace-folder-watch", () => ({
+  useWorkspaceFolderWatch: () => vi.fn(),
 }));
 vi.mock("../../../src/app/updates/update-bridge", () => ({ listenUpdateCommands: vi.fn() }));
 vi.mock("../../../src/app/stores/confirmation-store", () => ({

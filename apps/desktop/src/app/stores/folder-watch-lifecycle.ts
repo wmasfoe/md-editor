@@ -13,25 +13,39 @@ interface WatchPorts {
   readonly reportError: (error: unknown) => void;
 }
 
+function matches(left: FolderWatchOwner | null, right: FolderWatchOwner): boolean {
+  return (
+    left?.watchId === right.watchId &&
+    left.rootPath === right.rootPath &&
+    left.workspaceSession === right.workspaceSession
+  );
+}
+
 export function createFolderWatchLifecycle(ports: WatchPorts) {
   let requested: FolderWatchOwner | null = null;
   let installed: FolderWatchOwner | null = null;
   let pending: FolderWatchOwner | null = null;
   let workspaceSession = 0;
+  let workspaceRoot: string | null = null;
   let commands = Promise.resolve();
+  let coalescedRetry = false;
+  let retries = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   function enqueue(command: () => Promise<void>): void {
     commands = commands.then(command);
   }
 
   function owns(owner: FolderWatchOwner): boolean {
-    return (
-      requested !== null &&
-      installed === requested &&
-      owner.watchId === requested.watchId &&
-      owner.rootPath === requested.rootPath &&
-      owner.workspaceSession === requested.workspaceSession
-    );
+    return installed === requested && matches(requested, owner);
+  }
+
+  function scheduleRetry(retry: () => void): void {
+    if (retryTimer !== undefined || retries >= 2) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      retry();
+    }, ++retries * 350);
   }
 
   function install(rootPath: string, session: number): void {
@@ -39,17 +53,55 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
     const owner = { rootPath, workspaceSession: session, watchId: token };
     requested = owner;
     pending = owner;
+    coalescedRetry = false;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
     enqueue(async () => {
       if (requested !== owner) return;
       try {
+        await ports.setScope(rootPath, session);
+        if (requested !== owner) return;
         await ports.install(owner);
         // Even if the request became obsolete while in flight, native state was replaced.
         installed = owner;
       } catch (error) {
-        if (requested === owner) ports.reportError(error);
+        if (requested === owner) {
+          ports.reportError(error);
+          if (requested !== owner) return;
+          if (coalescedRetry) install(rootPath, session);
+          else scheduleRetry(() => install(rootPath, session));
+        }
       } finally {
         if (pending === owner) pending = null;
       }
+    });
+  }
+
+  function stopCurrent(owner: FolderWatchOwner): void {
+    if (owns(owner)) requested = null;
+    enqueue(async () => {
+      if (!matches(installed, owner)) return;
+      try {
+        await ports.stop(owner);
+        installed = null;
+      } catch (error) {
+        if (workspaceSession === owner.workspaceSession && !requested) ports.reportError(error);
+      }
+    });
+  }
+
+  function revokeScope(session: number): void {
+    enqueue(async () => {
+      if (workspaceSession !== session) return;
+      try {
+        await ports.setScope(null, session);
+      } catch (error) {
+        if (workspaceSession === session) {
+          ports.reportError(error);
+          if (workspaceSession === session) scheduleRetry(() => revokeScope(session));
+        }
+      }
+      if (workspaceSession === session && installed) stopCurrent(installed);
     });
   }
 
@@ -57,46 +109,29 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
     owns,
     setWorkspace(rootPath: string | null, session: number) {
       workspaceSession = session;
+      workspaceRoot = rootPath;
       requested = null;
       pending = null;
-      enqueue(async () => {
-        if (workspaceSession !== session) return;
-        try {
-          await ports.setScope(rootPath, session);
-        } catch (error) {
-          if (workspaceSession === session) ports.reportError(error);
-        }
-        if (workspaceSession !== session || rootPath !== null || installed === null) return;
-        try {
-          await ports.stop(installed);
-          installed = null;
-        } catch (error) {
-          if (workspaceSession === session) ports.reportError(error);
-        }
-      });
+      retries = 0;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
       if (rootPath) install(rootPath, session);
+      else revokeScope(session);
     },
     retry(rootPath: string, session: number) {
-      if (session !== workspaceSession || pending || (requested && owns(requested))) return;
-      install(rootPath, session);
+      if (
+        session !== workspaceSession ||
+        rootPath !== workspaceRoot ||
+        (requested && owns(requested))
+      )
+        return;
+      if (pending) coalescedRetry = true;
+      else install(rootPath, session);
     },
-    stop(owner: FolderWatchOwner) {
-      if (owns(owner)) requested = null;
-      enqueue(async () => {
-        if (
-          installed?.watchId !== owner.watchId ||
-          installed.rootPath !== owner.rootPath ||
-          installed.workspaceSession !== owner.workspaceSession
-        )
-          return;
-        try {
-          await ports.stop(owner);
-          installed = null;
-        } catch (error) {
-          if (workspaceSession === owner.workspaceSession && !requested) ports.reportError(error);
-        }
-      });
+    rearm(owner: FolderWatchOwner) {
+      if (owns(owner)) install(owner.rootPath, owner.workspaceSession);
     },
+    stop: stopCurrent,
   };
 }
 
