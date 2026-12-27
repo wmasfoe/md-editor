@@ -88,6 +88,26 @@ it("isolates POSIX backslashes and case while sharing Windows drive and UNC tick
   );
 });
 
+it("reads the recorded source lock without retaining a transient write ticket", () => {
+  const lock = createDocumentEditLock();
+  const path = "C:/Notes/A.md";
+  const spelling = "c:\\notes\\a.md";
+  expect(lock.isFileLocked(spelling)).toBe(false);
+  const ticket = lock.captureWrite(path);
+  expect(lock.isFileLocked(spelling)).toBe(false);
+  ticket.release();
+  const fresh = lock.captureWrite(path);
+  expect(fresh.signal).not.toBe(ticket.signal);
+  fresh.release();
+  expect(lock.getVersion()).toBe(0);
+
+  lock.setLocked({ filePath: path, documentGeneration: 1 }, true);
+  expect(lock.isFileLocked(spelling)).toBe(true);
+  expect(lock.isFileLocked("C:/Notes/B.md")).toBe(false);
+  lock.setLocked({ filePath: path, documentGeneration: 1 }, false);
+  expect(lock.isFileLocked(spelling)).toBe(false);
+});
+
 it("releases unmodified transient admission records and fences lock cycles per target", () => {
   const { lock, doc } = setup("/ws/a.md");
   const a = lock.captureWrite("/ws/a.md");

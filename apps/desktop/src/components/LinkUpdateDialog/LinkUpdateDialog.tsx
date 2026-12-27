@@ -18,7 +18,15 @@
  * 绝对路径既长又会把重点挤掉。行号缺失时显示 `—`，不伪造一个位置。
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Dialog,
   DialogBackdrop,
@@ -34,6 +42,7 @@ import {
   type LinkUpdateEdit,
   type LinkUpdatePlan,
 } from "../../app/references/link-update-plan";
+import { documentEditLock } from "../../app/runtime/editor-runtime";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { captureRetryRemoval, useLinkUpdateStore } from "../../app/stores/link-update-store";
 import { useToastStore } from "../../app/stores/toast-store";
@@ -51,6 +60,7 @@ export function LinkUpdateDialog() {
   const { t } = useTranslation();
   const reviewing = useLinkUpdateStore((state) => state.reviewingLocked);
   const retryStatuses = useLinkUpdateStore((state) => state.retryStatuses);
+  useSyncExternalStore(documentEditLock.subscribe, documentEditLock.getVersion);
   const dialogOpen = useLinkUpdateStore((state) => state.dialogOpen);
   const plan = useLinkUpdateStore((state) =>
     state.reviewingLocked ? state.lockedPlan : state.mergedPlan,
@@ -271,6 +281,9 @@ export function LinkUpdateDialog() {
                   </header>
                   {group.edits.map((edit, index) => {
                     const key = linkUpdateEditKey(edit);
+                    const sourceLocked =
+                      reviewing && documentEditLock.isFileLocked(edit.sourcePath);
+                    const lastStatus = reviewing ? retryStatuses.get(key) : undefined;
                     // Keep the selection identity when a retry moves the range.
                     const rowId = JSON.stringify(key);
                     const isFirstRow = groups[0] === group && index === 0;
@@ -313,9 +326,14 @@ export function LinkUpdateDialog() {
                           </span>
                           {" → "}
                           <span className="text-[var(--theme-primary)]">{edit.newRawTarget}</span>
-                          {reviewing && retryStatuses.has(key) ? (
+                          {sourceLocked ? (
                             <span className="block font-sans text-[var(--theme-muted)]">
-                              {t(`linksRepair.retryStatus.${retryStatuses.get(key)!}`)}
+                              {t("linksRepair.retryStatus.locked")}
+                            </span>
+                          ) : null}
+                          {lastStatus && lastStatus !== "locked" && lastStatus !== "compliant" ? (
+                            <span className="block font-sans text-[var(--theme-muted)]">
+                              {t(`linksRepair.retryStatus.${lastStatus}`)}
                             </span>
                           ) : null}
                         </span>

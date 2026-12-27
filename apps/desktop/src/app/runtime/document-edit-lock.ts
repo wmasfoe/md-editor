@@ -99,6 +99,10 @@ export function createDocumentEditLock(operations = createWindowOperationCoordin
   return {
     documentSignal,
     fileSignal,
+    /** Read only the window's recorded lock for this file, without retaining an entry. */
+    isFileLocked(path: string): boolean {
+      return files.get(writePathKey(path))?.controller.signal.aborted === true;
+    },
     captureWrite(path: string): DocumentWriteTicket {
       const key = writePathKey(path);
       const entry = access(key, path);

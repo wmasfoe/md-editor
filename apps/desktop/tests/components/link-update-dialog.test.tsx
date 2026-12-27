@@ -20,11 +20,13 @@ import { t } from "@md-editor/i18n";
 import type { FileService } from "@md-editor/file-system";
 import {
   buildLinkUpdatePlan,
+  linkUpdateEditKey,
   mergeLinkUpdatePlans,
   type LinkUpdatePlan,
 } from "../../src/app/references/link-update-plan";
 import { extractReferenceSource } from "../../src/app/references/reference-extraction";
 import type { ReferenceIndexDocument } from "../../src/app/references/reference-index";
+import { documentEditLock } from "../../src/app/runtime/editor-runtime";
 import { useFileTreeStore } from "../../src/app/stores/file-tree-store";
 import {
   connectLinkUpdate,
@@ -222,6 +224,71 @@ async function settle(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
+
+it("shows current source locks independently of retained retry failures", async () => {
+  const built = plan();
+  const a = { filePath: `${ROOT}/notes/a.md`, documentGeneration: 1 };
+  const d = { filePath: `${ROOT}/docs/d.md`, documentGeneration: 1 };
+  const statuses = new Map(
+    built.edits.map(
+      (edit) =>
+        [
+          linkUpdateEditKey(edit),
+          edit.sourcePath === a.filePath
+            ? "locked"
+            : edit.rawTarget.includes("?")
+              ? "temporary"
+              : "unverified",
+        ] as const,
+    ),
+  );
+  const locked = t("linksRepair.retryStatus.locked");
+  const unverified = t("linksRepair.retryStatus.unverified");
+  const temporary = t("linksRepair.retryStatus.temporary");
+  const group = (path: string) => panel().querySelector(`[data-link-update-group="${path}"]`)!;
+  documentEditLock.setLocked(a, true);
+  documentEditLock.setLocked(d, true);
+  documentEditLock.setLocked(a, false);
+  try {
+    await act(async () => {
+      useLinkUpdateStore.setState({
+        lockedPlan: built,
+        reviewingLocked: true,
+        dialogOpen: true,
+        retryStatuses: statuses,
+      });
+      root.render(<LinkUpdateDialog />);
+    });
+    expect(group(a.filePath).textContent).not.toContain(locked);
+    expect(group(d.filePath).textContent).toContain(locked);
+    expect(group(d.filePath).textContent).toContain(unverified);
+    expect(group(d.filePath).textContent).toContain(temporary);
+
+    const checkbox = group(a.filePath).querySelector("input")!;
+    act(() => {
+      checkbox.click();
+      checkbox.focus();
+    });
+    act(() => {
+      documentEditLock.setLocked(a, true);
+      documentEditLock.setLocked(d, false);
+    });
+    expect(group(a.filePath).textContent).toContain(locked);
+    expect(group(d.filePath).textContent).not.toContain(locked);
+    expect(group(d.filePath).textContent).toContain(unverified);
+    expect(group(d.filePath).textContent).toContain(temporary);
+    expect(document.activeElement).toBe(checkbox);
+    expect(checkbox.checked).toBe(false);
+    expect(useLinkUpdateStore.getState().retryStatuses).toBe(statuses);
+    expect(useLinkUpdateStore.getState().lockedPlan).toBe(built);
+    expect(workspace.writes).toHaveLength(0);
+  } finally {
+    act(() => {
+      documentEditLock.setLocked(a, false);
+      documentEditLock.setLocked(d, false);
+    });
+  }
+});
 
 it("keeps the control the user focuses during the removal commit, with no writes", async () => {
   await act(async () => {
