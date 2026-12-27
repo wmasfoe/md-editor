@@ -184,10 +184,11 @@ describe("sentry sourcemap upload contract", () => {
       new URL("../../../.github/workflows/build-windows.yml", import.meta.url),
       "utf8",
     );
-    expect(windowsPackager).toContain("if: inputs.channel != 'unsigned'");
-    expect(windowsPackager).toContain("REQUIRE_SENTRY: ${{ inputs.channel == 'stable' }}");
-    expect(windowsPackager).toContain(
-      'node scripts/release/note-sentry-auth.mjs "${sentry_flags[@]}"',
-    );
+    const signedWindowsStep = windowsPackager
+      .split("      - name: Build signed NSIS package\n")[1]
+      ?.split("\n      - name:")[0];
+    expect(signedWindowsStep).toContain("if: inputs.channel != 'unsigned'");
+    expect(signedWindowsStep).toContain("REQUIRE_SENTRY: ${{ inputs.channel == 'stable' }}");
+    expect(signedWindowsStep).toContain("SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}");
   });
 });

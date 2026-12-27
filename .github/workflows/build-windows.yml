@@ -117,7 +117,8 @@ jobs:
 
       - name: Build signed NSIS package
         if: inputs.channel != 'unsigned'
-        shell: bash
+        # Keep updater signing inputs in the native Windows process environment.
+        shell: pwsh
         env:
           RUST_TARGET: ${{ steps.target.outputs.triple }}
           REQUIRE_SENTRY: ${{ inputs.channel == 'stable' }}
@@ -127,12 +128,11 @@ jobs:
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
         run: |
-          sentry_flags=()
-          if [[ "$REQUIRE_SENTRY" == 'true' ]]; then
-            sentry_flags+=(--require)
-          fi
-          node scripts/release/note-sentry-auth.mjs "${sentry_flags[@]}"
-          pnpm build:windows:release --target "$RUST_TARGET" -- --locked
+          $sentryFlags = @()
+          if ($env:REQUIRE_SENTRY -eq 'true') {
+            $sentryFlags += '--require'
+          }
+          node scripts/release/note-sentry-auth.mjs @sentryFlags && pnpm build:windows:release --target "$env:RUST_TARGET" -- --locked
 
       - name: Verify Windows app, installer, and release signature
         id: bundle
