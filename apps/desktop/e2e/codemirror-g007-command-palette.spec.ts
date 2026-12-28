@@ -28,7 +28,9 @@ test.describe("G007 command palette (P3-9 unified UI entry)", () => {
     await expect(page.getByLabel(/命令搜索|Command search/)).toBeFocused();
     // 至少包含文件组与保存命令(registry 元数据驱动,非硬编码)
     await expect(palette.locator("div", { hasText: /^文件$|^File$/ })).toBeVisible();
-    await expect(palette.getByRole("button", { name: /save|保存/i }).first()).toBeVisible();
+    const save = palette.locator('button[data-command-id="file.save"]');
+    await expect(save).toBeVisible();
+    await expect(save).toHaveAccessibleName(/^(保存|Save)(?:\s|$)/iu);
   });
 
   test("E02: typing filters by title and keywords with an empty state", async ({ page }) => {
