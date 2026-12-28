@@ -1,5 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   evaluateReleaseHistoryShrink,
   matchPlatform,
@@ -65,6 +69,110 @@ function iosReleaseEntry(version, publishedAt) {
 const windowsInstallerAsset = (version, arch) => ({
   name: `Inkpoint_${version}_${arch}-setup.exe`,
   size: 42,
+});
+
+function runSyncCliFixture(t, { snapshot, github, remote }) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "inkpoint-release-history-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const releaseDir = path.join(cwd, "scripts", "release");
+  fs.mkdirSync(releaseDir, { recursive: true });
+  for (const file of ["sync-r2-releases-manifest.mjs", "windows-desktop-artifacts.mjs"]) {
+    fs.copyFileSync(new URL(file, import.meta.url), path.join(releaseDir, file));
+  }
+
+  const snapshotPath = path.join(releaseDir, "fallback-releases.json");
+  if (snapshot !== undefined) fs.writeFileSync(snapshotPath, snapshot);
+
+  // Feed the actual CLI both upstream responses without credentials or network access.
+  const fetchStub = `
+    const responses = new Map(${JSON.stringify([
+      ["https://api.github.com/repos/example/fixture/releases?per_page=100&page=1", github],
+      ["https://downloads.example.invalid/api/inkpoint/releases", remote],
+    ])});
+    globalThis.fetch = async (url) => {
+      if (!responses.has(url)) {
+        console.error("Unexpected URL: " + url);
+        process.exit(1);
+      }
+      const response = responses.get(url);
+      return typeof response === "number"
+        ? new Response(null, { status: response })
+        : Response.json(response);
+    };
+  `;
+  execFileSync(
+    process.execPath,
+    [
+      "--import",
+      `data:text/javascript,${encodeURIComponent(fetchStub)}`,
+      path.join(releaseDir, "sync-r2-releases-manifest.mjs"),
+    ],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        APP_NAME: "inkpoint",
+        GITHUB_REPO: "example/fixture",
+        GITHUB_TOKEN: "offline-fixture",
+        DISTRIBUTION_URL: "https://downloads.example.invalid",
+        UPLOAD_TO_R2: "false",
+        ALLOW_RELEASE_HISTORY_SHRINK: "false",
+      },
+      stdio: "pipe",
+    },
+  );
+
+  assert.equal(fs.existsSync(path.join(cwd, "infra")), false);
+  return JSON.parse(fs.readFileSync(snapshotPath, "utf8"));
+}
+
+describe("release history snapshot CLI", () => {
+  it("keeps desktop and mobile history when both upstream sources are unavailable", (t) => {
+    const desktop = desktopEntry("0.12.1");
+    const ios = iosReleaseEntry("0.2.1", "2026-10-07T12:57:53Z");
+    const result = runSyncCliFixture(t, {
+      snapshot: JSON.stringify({ releases: [desktop, ios] }),
+      github: 403,
+      remote: 404,
+    });
+
+    assert.deepEqual(result.releases, [
+      { ...desktop, isLatest: true },
+      { ...ios, isLatest: true },
+    ]);
+  });
+
+  it("merges the snapshot, live history and GitHub releases and writes back the result", (t) => {
+    const cached = desktopEntry("0.12.1");
+    const live = desktopEntry("0.12.0");
+    const cachedIos = iosReleaseEntry("0.2.1", "2026-10-07T12:57:53Z");
+    const liveIos = { ...cachedIos, publishedAt: "2026-10-08T12:57:53Z" };
+    const result = runSyncCliFixture(t, {
+      snapshot: JSON.stringify({ releases: [desktopEntry("0.13.0"), cached, cachedIos] }),
+      github: [rawGitHubRelease("0.13.0", "Inkpoint_0.13.0_signed_aarch64.dmg")],
+      remote: { releases: [desktopEntry("0.12.1", "remote.dmg"), live, liveIos] },
+    });
+
+    assert.equal(result.latestDesktopVersion, "0.13.0");
+    assert.equal(result.releases[0].assets[0].fileName, "Inkpoint_0.13.0_signed_aarch64.dmg");
+    assert.deepEqual(result.releases.slice(1), [cached, live, { ...liveIos, isLatest: true }]);
+  });
+
+  for (const [name, snapshot] of [
+    ["missing", undefined],
+    ["unreadable JSON", "{"],
+  ]) {
+    it(`rebuilds a ${name} snapshot from the live history`, (t) => {
+      const live = desktopEntry("0.12.0");
+      const result = runSyncCliFixture(t, {
+        snapshot,
+        github: 403,
+        remote: { releases: [live] },
+      });
+
+      assert.deepEqual(result.releases, [{ ...live, isLatest: true }]);
+    });
+  }
 });
 
 describe("sync-r2-releases-manifest", () => {
