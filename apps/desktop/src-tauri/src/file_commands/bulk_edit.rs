@@ -288,6 +288,9 @@ impl WorkspaceWriter<'_> {
         let previous = read_bytes(&file).map_err(|error| conflict(guard.path, error))?;
         self.check_version(guard, &previous)?;
         self.check(guard, &target, &file)?;
+        // Release the target handle before staging/renaming so Windows atomic replace
+        // and external concurrent writers are not blocked by an open handle.
+        drop(file);
         let temp_path = temporary_save_path(&target.path)
             .map_err(|error| fail(guard.path, "temp-write", error))?;
         let temp_name = temp_path
@@ -303,6 +306,7 @@ impl WorkspaceWriter<'_> {
                     format!("temp-create-failed:{error}"),
                 )
             })?;
+        let expected_temp_id = file_id(&temp);
         let result = (|| {
             write_save_temporary(&mut temp, bytes, |file| {
                 file.sync_all()?;
@@ -317,6 +321,9 @@ impl WorkspaceWriter<'_> {
             let identity = target
                 .identity(&temp)
                 .map_err(|error| conflict(guard.path, error))?;
+            // Close the temporary handle before verifying and replacing so Windows rename/unlink
+            // never fails with a sharing violation.
+            drop(temp);
             let version = content_version(bytes);
             let current = target
                 .open_file(self.workspace)
@@ -338,6 +345,10 @@ impl WorkspaceWriter<'_> {
                 return Err(fail(guard.path, "conflict", "temporary-changed"));
             }
             self.check(guard, &target, &current)?;
+            // Drop both verification handles before replacing so neither source nor target
+            // remains open on Windows.
+            drop(staged);
+            drop(current);
             target
                 .directory
                 .replace(temp_name, target.name())
@@ -355,13 +366,20 @@ impl WorkspaceWriter<'_> {
             })
         })();
         if result.is_err() {
-            // A vanished/replaced directory is still anchored here. Only remove our own temp file.
-            if let Ok(staged) = target.directory.open_file(temp_name) {
-                if file_id(&staged)
-                    .is_ok_and(|id| file_id(&temp).is_ok_and(|expected| expected == id))
-                {
-                    let _ = target.directory.remove(temp_name);
-                }
+            // A vanished/replaced directory is still anchored here. Only remove our own temp file,
+            // and drop the inspection handle first so Windows remove_file can unlink it cleanly.
+            let matches_temp = target
+                .directory
+                .open_file(temp_name)
+                .ok()
+                .and_then(|staged| file_id(&staged).ok())
+                .is_some_and(|id| {
+                    expected_temp_id
+                        .as_ref()
+                        .is_ok_and(|expected| expected == &id)
+                });
+            if matches_temp {
+                let _ = target.directory.remove(temp_name);
             }
         }
         result.map(|receipt| WrittenEdit { receipt, previous })

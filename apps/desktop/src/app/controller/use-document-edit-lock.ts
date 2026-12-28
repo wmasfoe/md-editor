@@ -24,8 +24,9 @@ const disableDocumentWriteActions = {
   openCjkTypography: undefined,
   continueAiWriting: undefined,
   fixAiGrammar: undefined,
-  openInsertTableDialog: undefined,
-  openMdxComponentMenu: undefined,
+  // Keep openInsertTableDialog and openMdxComponentMenu available so openBlockInsertion
+  // can inspect live read-only state and emit the localized read-only toast without
+  // opening dialogs or mutating the document.
   insertMermaidFlowchart: undefined,
   insertMermaidSequence: undefined,
 };

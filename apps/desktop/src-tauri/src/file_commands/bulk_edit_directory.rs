@@ -113,7 +113,8 @@ mod windows {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    const FILE_SHARE_READ: u32 = 1;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ_WRITE: u32 = 3;
 
     pub(in crate::file_commands) struct BulkEditDirectory {
         path: PathBuf,
@@ -122,8 +123,9 @@ mod windows {
 
     impl BulkEditDirectory {
         pub(in crate::file_commands) fn new(directory: File, path: &Path) -> io::Result<Self> {
-            // Pin each canonical component from the volume/share root. Deny delete and writes
-            // to directory reparse data while the absolute-path rename is in flight.
+            // Pin each canonical component from the volume/share root. Allow READ|WRITE
+            // so same-directory atomic renames succeed while still denying delete/rename
+            // of any canonical ancestor directory.
             let ancestors = path
                 .ancestors()
                 .filter(|path| path.has_root())
@@ -131,8 +133,8 @@ mod windows {
             let mut pinned = Vec::with_capacity(ancestors.len());
             for ancestor in ancestors.into_iter().rev() {
                 let handle = OpenOptions::new()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ)
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .share_mode(FILE_SHARE_READ_WRITE)
                     .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                     .open(ancestor)?;
                 let metadata = handle.metadata()?;

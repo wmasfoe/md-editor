@@ -473,6 +473,9 @@ export function createCodeMirrorEditorBridge(
   const protocol = controllerByRenderer.get(renderer)?.portContext();
   const selectionSignals = new WeakMap<EditorSelectionSnapshot, AbortSignal>();
   const typographySignals = new WeakMap<CjkTypographyPlan, AbortSignal>();
+  // Track the edit signal observed when the latest selection snapshot was captured so
+  // spread copies passed to applySelectionReplacement also go stale across lock/unlock.
+  let latestSelectionSignal: AbortSignal | null | undefined;
   const editSignal = () => options.document.getEditSignal?.();
   const refreshEditPolicy = () => {
     if (protocol && refreshDocumentEditPolicy(protocol, editSignal())) renderer.dismissSuggestion();
@@ -566,6 +569,7 @@ export function createCodeMirrorEditorBridge(
       const selection = renderer.getSelectionSnapshot();
       const signal = editSignal();
       if (signal) selectionSignals.set(selection, signal);
+      latestSelectionSignal = signal ?? null;
       return selection;
     },
     insertBlock: (markdown: string, selection: EditorSelectionSnapshot) => {
@@ -577,7 +581,23 @@ export function createCodeMirrorEditorBridge(
     },
     getSelectionRangeCount: () => renderer.getSelectionRangeCount?.() ?? 1,
     getSelectionClientRect: () => renderer.getSelectionClientRect?.() ?? null,
-    applySelectionReplacement: renderer.applySelectionReplacement,
+    applySelectionReplacement: (request: SelectionReplacementRequest) => {
+      const currentSignal = editSignal();
+      if (currentSignal?.aborted) {
+        return { status: "stale" as const, reason: "document" as const };
+      }
+      const directSignal = selectionSignals.get(request as unknown as EditorSelectionSnapshot);
+      if (directSignal && (directSignal.aborted || directSignal !== currentSignal)) {
+        return { status: "stale" as const, reason: "document" as const };
+      }
+      if (
+        latestSelectionSignal &&
+        (latestSelectionSignal.aborted || latestSelectionSignal !== currentSignal)
+      ) {
+        return { status: "stale" as const, reason: "document" as const };
+      }
+      return renderer.applySelectionReplacement(request);
+    },
     planCjkTypography: () => {
       const result = renderer.planCjkTypography();
       const signal = editSignal();
