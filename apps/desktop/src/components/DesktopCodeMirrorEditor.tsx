@@ -85,10 +85,12 @@ export function DesktopCodeMirrorEditor({
   );
   const recordAcceptedAiText = useAcceptedAiTextRecorder();
   const portsRef = useRef<CodeMirrorEditorPorts | null>(null);
-  portsRef.current = ports;
+  const editorRootRef = useRef<HTMLDivElement>(null);
 
   const handlePortsChange = (newPorts: CodeMirrorEditorPorts | null) => {
-    if (ports && ports !== newPorts) clearSuggestionOrigins(ports);
+    const previousPorts = portsRef.current;
+    if (previousPorts && previousPorts !== newPorts) clearSuggestionOrigins(previousPorts);
+    portsRef.current = newPorts;
     setPorts(newPorts);
     onRendererPortsChange?.(newPorts);
   };
@@ -151,7 +153,11 @@ export function DesktopCodeMirrorEditor({
     };
 
     const cleanupDrop = bindDropImageListener(pasteRuntime);
-    const cleanupPaste = bindPasteImageListener(pasteRuntime);
+    const cleanupPaste = bindPasteImageListener(pasteRuntime, () =>
+      ports && portsRef.current === ports
+        ? editorRootRef.current?.querySelector<HTMLElement>(".cm-content")
+        : null,
+    );
 
     return () => {
       cleanupDrop();
@@ -212,6 +218,7 @@ export function DesktopCodeMirrorEditor({
 
   return (
     <div
+      ref={editorRootRef}
       data-desktop-editor-root
       data-dictation-editor-root
       className="flex min-h-0 flex-1 flex-col"
