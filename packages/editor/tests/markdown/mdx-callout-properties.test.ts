@@ -2,7 +2,7 @@ import { EditorState } from "@codemirror/state";
 import { parser } from "@lezer/markdown";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  planMdxCalloutPropertyChanges,
+  encodeMdxCalloutProperty,
   readMdxCalloutProperties,
 } from "../../src/markdown/mdx-callout-properties.ts";
 import { parseMdxJsxElements } from "../../src/markdown/mdx-parse.ts";
@@ -44,7 +44,6 @@ describe("static MDX Callout properties", () => {
     ]);
 
     const title = ` A 'quote' "too" &copy; <tag> 📝 ${"\t\r\n"}{literal} `;
-    const changes = planMdxCalloutPropertyChanges(properties, { type: "success", title });
     const state = EditorState.create({
       doc: source,
       extensions: EditorState.lineSeparator.of("\r\n"),
@@ -52,15 +51,13 @@ describe("static MDX Callout properties", () => {
     // CodeMirror uses one position per line break; the source parser takes the editor's LF form.
     const editorSource = state.doc.toString();
     const editorCallout = parseMdxJsxElements(editorSource)[0]!;
-    const editorChanges = planMdxCalloutPropertyChanges(
-      readMdxCalloutProperties(editorSource, editorCallout),
-      { type: "success", title },
-    );
-    expect(changes).toHaveLength(2);
-    expect(editorChanges).not.toBeNull();
-    const edited = state.sliceDoc(0, state.doc.length);
-    expect(edited).toBe(source);
-    const transaction = state.update({ changes: editorChanges ?? [] });
+    const draft = { type: "success", title };
+    const changes = readMdxCalloutProperties(editorSource, editorCallout).map((literal) => {
+      const replacement = encodeMdxCalloutProperty(literal, draft[literal.name]);
+      if (typeof replacement === "string") throw new Error(replacement);
+      return { from: literal.from, to: literal.to, ...replacement };
+    });
+    const transaction = state.update({ changes });
     const result = transaction.state.sliceDoc(0, transaction.newDoc.length);
     expect(result).toBe(
       source
@@ -81,12 +78,15 @@ describe("static MDX Callout properties", () => {
   it("inserts into an empty literal and preserves alternate entity spellings for unchanged values", () => {
     const source = `Text <Callout title="" type='&#105;nfo'/> after`;
     const callout = parseMdxJsxElements(source)[0]!;
-    const properties = readMdxCalloutProperties(source, callout);
-    expect(planMdxCalloutPropertyChanges(properties, { title: "", type: "info" })).toEqual([]);
-    const changes = planMdxCalloutPropertyChanges(properties, { title: `"new" and 'old' \\end` });
+    const [title, type] = readMdxCalloutProperties(source, callout);
+    expect(encodeMdxCalloutProperty(title!, "")).toBe("unchanged");
+    expect(encodeMdxCalloutProperty(type!, "info")).toBe("unchanged");
+    const replacement = encodeMdxCalloutProperty(title!, `"new" and 'old' \\end`);
+    expect(replacement).toEqual({ insert: `&quot;new&quot; and 'old' \\end` });
+    if (typeof replacement === "string") throw new Error(replacement);
     expect(
       EditorState.create({ doc: source })
-        .update({ changes: changes ?? [] })
+        .update({ changes: { from: title!.from, to: title!.to, ...replacement } })
         .newDoc.toString(),
     ).toBe(`Text <Callout title="&quot;new&quot; and 'old' \\end" type='&#105;nfo'/> after`);
     expect(readMdxCalloutProperties(source, { from: callout.from, to: callout.to - 1 })).toEqual(
@@ -94,14 +94,11 @@ describe("static MDX Callout properties", () => {
     );
   });
 
-  it.each(["\0", "\uD800", "\uDC00"])(
-    "rejects an unrepresentable draft without partial edits (%j)",
-    (title) => {
-      const source = '<Callout type="info" title="old" />';
-      const properties = readMdxCalloutProperties(source, { from: 0, to: source.length });
-      expect(planMdxCalloutPropertyChanges(properties, { type: "danger", title })).toBeNull();
-    },
-  );
+  it.each(["\0", "\uD800", "\uDC00"])("rejects an unrepresentable draft (%j)", (title) => {
+    const source = '<Callout type="info" title="old" />';
+    const [, literal] = readMdxCalloutProperties(source, { from: 0, to: source.length });
+    expect(encodeMdxCalloutProperty(literal!, title)).toBe("invalid");
+  });
 
   it.each([
     '<Callout title="old" title="new" />',

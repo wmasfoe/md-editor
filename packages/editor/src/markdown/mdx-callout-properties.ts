@@ -1,8 +1,5 @@
-import type { ChangeSpec } from "@codemirror/state";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { parseMdxJsxElements, type MdxCalloutLiteral } from "./mdx-parse.ts";
-
-export type CalloutPropertyValues = Readonly<Partial<Record<MdxCalloutLiteral["name"], string>>>;
 
 /** Resolve the exact parsed element in its document context, including Markdown containers. */
 export function readMdxCalloutProperties(
@@ -35,18 +32,12 @@ function encodeLiteral(value: string, quote: MdxCalloutLiteral["quote"]): string
   });
 }
 
-/** Plan only changed literal values. An invalid draft rejects the entire edit. */
-export function planMdxCalloutPropertyChanges(
-  literals: readonly MdxCalloutLiteral[],
-  draft: CalloutPropertyValues,
-): readonly ChangeSpec[] | null {
-  const changes: ChangeSpec[] = [];
-  for (const literal of literals) {
-    const value = draft[literal.name];
-    if (value === undefined || value === literal.value) continue;
-    const insert = encodeLiteral(value, literal.quote);
-    if (insert === null) return null;
-    changes.push({ from: literal.from, to: literal.to, insert });
-  }
-  return changes;
+/** Preserve the original entity spelling when the literal's decoded value is unchanged. */
+export function encodeMdxCalloutProperty(
+  literal: MdxCalloutLiteral,
+  value: string,
+): { readonly insert: string } | "invalid" | "unchanged" {
+  if (value === literal.value) return "unchanged";
+  const insert = encodeLiteral(value, literal.quote);
+  return insert === null ? "invalid" : { insert };
 }

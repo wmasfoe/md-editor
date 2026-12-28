@@ -1,17 +1,145 @@
-import { WidgetType, type EditorView } from "@codemirror/view";
+import { keymap, WidgetType, type EditorView } from "@codemirror/view";
+import type { EditorMessageTranslator } from "@md-editor/plugin-sdk/syntax";
+import type { MdxPropDescriptor } from "@md-editor/shared/mdx";
+import {
+  encodeMdxCalloutProperty,
+  readMdxCalloutProperties,
+} from "../../markdown/mdx-callout-properties.ts";
+import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { selectWysiwygAtom } from "../blocks/atom-selection.ts";
+import {
+  capturePropertyEdit,
+  commitPropertyEdit,
+  createPropertyHistoryHandler,
+} from "../editing/property-editing.ts";
+import { createPropertyInput, handlePropertyPanelTab } from "./property-input.ts";
+
+const PROPERTY_LABELS = {
+  title: "Title",
+  type: "Type",
+  emptyValue: "Empty",
+  invalid: "Enter a valid Callout property value.",
+  invalidType: "Choose one of these types",
+  stale: "The document changed. Reopen this property to edit it.",
+  unavailable: "This property cannot be edited right now.",
+};
+
+export function calloutPropertyLabels(translate: EditorMessageTranslator | undefined) {
+  const labels = { ...PROPERTY_LABELS };
+  for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
+    labels[key] =
+      translate?.(`editor.calloutProperties.${key}`, PROPERTY_LABELS[key]) ?? labels[key];
+  }
+  return {
+    ...labels,
+    save: translate?.("common.save", "Save") ?? "Save",
+    cancel: translate?.("common.cancel", "Cancel") ?? "Cancel",
+  };
+}
+
+type CalloutPropertyLabels = ReturnType<typeof calloutPropertyLabels>;
 
 export interface MdxComponentWidgetValue {
   /** 所属 record id(原子选中/数据回写) */
   readonly recordId: string;
   /** registry 匹配到的组件展示名(未注册组件为 null → 占位) */
-  readonly descriptor: { readonly displayName: string } | null;
+  readonly descriptor: {
+    readonly displayName: string;
+    readonly props?: readonly MdxPropDescriptor[];
+  } | null;
   readonly componentName: string;
   /** 解析出的字符串属性(表达式属性已在解析层丢弃) */
   readonly attributes: readonly { readonly name: string; readonly value: string }[];
+  readonly editableCallout: CalloutPropertyLabels | null;
   /** children 源码预览(渲染为纯文本,不执行任何内容) */
   readonly childrenSource: string;
   readonly selected: boolean;
+}
+
+function isPropertyEvent(event: Event): event is Event & { target: Element } {
+  return event.target instanceof Element && !!event.target.closest(".cm-md-property");
+}
+
+function findCalloutPropertyTrigger(
+  view: EditorView,
+  recordId: string,
+  name?: "title" | "type",
+): HTMLButtonElement | null {
+  const widget = [
+    ...view.contentDOM.querySelectorAll<HTMLElement>(".cm-md-mdx-widget--callout"),
+  ].find((element) => element.dataset.recordId === recordId);
+  const field = name ? widget?.querySelector(`[data-property-key="${name}"]`) : widget;
+  return field?.querySelector<HTMLButtonElement>(".cm-md-property__value") ?? null;
+}
+
+function restoreCalloutPropertyFocus(
+  view: EditorView,
+  from: number | undefined,
+  name?: "title" | "type",
+): void {
+  const current =
+    from === undefined
+      ? undefined
+      : view.state
+          .field(markdownRangeIndexField, false)
+          ?.at(from)
+          .find((item) => item.nodeName === "mdx-jsx:Callout" && item.fullRange.from === from);
+  const trigger = current && findCalloutPropertyTrigger(view, current.id, name);
+  if (trigger) trigger.focus();
+  else view.focus();
+}
+
+function renderCalloutProperty(
+  view: EditorView,
+  recordId: string,
+  labels: CalloutPropertyLabels,
+  name: "title" | "type",
+  value: string,
+  choices?: readonly string[],
+): HTMLElement {
+  const row = createPropertyInput(view.dom.ownerDocument, {
+    label: labels[name],
+    value,
+    emptyValue: labels.emptyValue,
+    saveLabel: labels.save,
+    cancelLabel: labels.cancel,
+    errors: choices
+      ? { ...labels, invalid: `${labels.invalidType} (${choices.join(", ")}).` }
+      : labels,
+    beginEdit() {
+      if (!view.dom.contains(row)) return null;
+      const { state } = view;
+      const record = state.field(markdownRangeIndexField, false)?.get(recordId);
+      if (record?.nodeName !== "mdx-jsx:Callout" || record.parserCoverage !== "complete")
+        return null;
+      const range = record.fullRange;
+      const original = state.sliceDoc(range.from, range.to);
+      // Range-index offsets use the document's logical LF positions, including with CRLF output.
+      const literal = readMdxCalloutProperties(state.doc.toString(), range).find(
+        (property) => property.name === name,
+      );
+      if (!literal || literal.value !== value) return null;
+      const target = capturePropertyEdit(view, literal);
+      if (!target) return null;
+      return (draft) => {
+        if (!view.dom.contains(row)) return "stale";
+        const result = commitPropertyEdit(view, target, () => {
+          if (view.state.sliceDoc(range.from, range.to) !== original) return "stale";
+          if (draft !== value && choices && !choices.includes(draft)) return "invalid";
+          if (/[\r\n]/u.test(draft)) return "invalid";
+          return encodeMdxCalloutProperty(literal, draft);
+        });
+        // The record ID changes with the source. Restore focus to the same property
+        // in the new widget if the shared control's original trigger was replaced.
+        if (result === "committed" && !view.dom.contains(row)) {
+          restoreCalloutPropertyFocus(view, range.from, name);
+        }
+        return result;
+      };
+    },
+  });
+  row.dataset.propertyKey = name;
+  return row;
 }
 
 /**
@@ -20,7 +148,7 @@ export interface MdxComponentWidgetValue {
  * 源码预览),不执行组件代码,不引入 React 运行时。
  */
 function preventWidgetSelection(event: Event): void {
-  event.preventDefault();
+  if (!isPropertyEvent(event)) event.preventDefault();
 }
 
 export class MdxComponentWidget extends WidgetType {
@@ -37,16 +165,26 @@ export class MdxComponentWidget extends WidgetType {
       other.value.descriptor === this.value.descriptor &&
       other.value.componentName === this.value.componentName &&
       other.value.attributes === this.value.attributes &&
+      other.value.editableCallout === this.value.editableCallout &&
       other.value.childrenSource === this.value.childrenSource &&
       other.value.selected === this.value.selected
     );
   }
 
   override toDOM(view: EditorView): HTMLElement {
-    const { descriptor, componentName, attributes, childrenSource, selected, recordId } =
-      this.value;
-    const root = document.createElement("div");
+    const {
+      descriptor,
+      componentName,
+      attributes,
+      childrenSource,
+      selected,
+      recordId,
+      editableCallout,
+    } = this.value;
+    const doc = view.dom.ownerDocument;
+    const root = doc.createElement("div");
     root.className = "cm-md-mdx-widget" + (selected ? " cm-md-mdx-widget--selected" : "");
+    root.classList.toggle("cm-md-mdx-widget--callout", componentName === "Callout");
     root.dataset.recordId = recordId;
     root.setAttribute("role", "group");
     root.setAttribute("tabindex", "-1");
@@ -54,6 +192,7 @@ export class MdxComponentWidget extends WidgetType {
     root.setAttribute("aria-selected", String(selected));
     // 原子选中:点击组件块选中整块(与 HTML/table widget 同语义)
     const click = (event: Event): void => {
+      if (isPropertyEvent(event)) return;
       const mouseEvent = event as MouseEvent;
       selectWysiwygAtom(
         view,
@@ -61,20 +200,45 @@ export class MdxComponentWidget extends WidgetType {
         mouseEvent.metaKey || mouseEvent.ctrlKey,
       );
     };
+    const handleHistory = createPropertyHistoryHandler(view, root);
+    const keydown = (event: KeyboardEvent): void => {
+      if (!isPropertyEvent(event) || event.isComposing || event.keyCode === 229) return;
+      const { state } = view;
+      if (handleHistory(event)) {
+        if (!view.dom.contains(root)) {
+          const before = state.field(markdownRangeIndexField, false)?.get(recordId);
+          const key = event.target.closest<HTMLElement>("[data-property-key]")?.dataset.propertyKey;
+          restoreCalloutPropertyFocus(
+            view,
+            before?.fullRange.from,
+            key === "title" || key === "type" ? key : undefined,
+          );
+        }
+        return;
+      }
+      if (handlePropertyPanelTab(event, root, () => view.focus())) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        view.focus();
+      }
+    };
     root.addEventListener("pointerdown", preventWidgetSelection);
     root.addEventListener("click", click);
+    root.addEventListener("keydown", keydown);
     this.#cleanup = () => {
       root.removeEventListener("pointerdown", preventWidgetSelection);
       root.removeEventListener("click", click);
+      root.removeEventListener("keydown", keydown);
     };
 
-    const header = document.createElement("div");
+    const header = doc.createElement("div");
     header.className = "cm-md-mdx-widget__header";
-    const name = document.createElement("strong");
+    const name = doc.createElement("strong");
     name.textContent = descriptor?.displayName ?? componentName;
     header.appendChild(name);
     if (!descriptor) {
-      const badge = document.createElement("span");
+      const badge = doc.createElement("span");
       badge.className = "cm-md-mdx-widget__badge";
       badge.textContent = "未注册组件";
       header.appendChild(badge);
@@ -82,20 +246,34 @@ export class MdxComponentWidget extends WidgetType {
     root.appendChild(header);
 
     if (attributes.length > 0) {
-      const list = document.createElement("dl");
+      const list = doc.createElement("dl");
       list.className = "cm-md-mdx-widget__props";
       for (const attribute of attributes) {
-        const term = document.createElement("dt");
+        const { name: key, value: rawValue } = attribute;
+        if (editableCallout && (key === "title" || key === "type") && !/[\r\n]/u.test(rawValue)) {
+          const schema = descriptor?.props?.find((property) => property.name === key);
+          if (
+            (key === "title" && schema?.type === "string") ||
+            (key === "type" && schema?.type === "enum" && schema.values?.length)
+          ) {
+            root.append(
+              renderCalloutProperty(view, recordId, editableCallout, key, rawValue, schema.values),
+            );
+            root.setAttribute("aria-keyshortcuts", "Alt+Enter");
+            continue;
+          }
+        }
+        const term = doc.createElement("dt");
         term.textContent = attribute.name;
-        const value = document.createElement("dd");
+        const value = doc.createElement("dd");
         value.textContent = attribute.value;
         list.append(term, value);
       }
-      root.appendChild(list);
+      if (list.childElementCount > 0) root.appendChild(list);
     }
 
     if (childrenSource) {
-      const children = document.createElement("pre");
+      const children = doc.createElement("pre");
       children.className = "cm-md-mdx-widget__children";
       // textContent:children 源码仅作预览,不解析为 HTML
       children.textContent = childrenSource;
@@ -111,7 +289,31 @@ export class MdxComponentWidget extends WidgetType {
     this.#cleanup = null;
   }
 
-  override ignoreEvent(): boolean {
-    return false;
+  override ignoreEvent(event: Event): boolean {
+    return isPropertyEvent(event);
   }
 }
+
+export const calloutPropertiesKeymap = keymap.of([
+  {
+    key: "Alt-Enter",
+    run(view) {
+      if (view.state.readOnly || view.compositionStarted) return false;
+      const { main } = view.state.selection;
+      const callout = view.state
+        .field(markdownRangeIndexField, false)
+        ?.at(main.from)
+        .find(
+          (record) =>
+            record.nodeName === "mdx-jsx:Callout" &&
+            (main.empty ||
+              (main.from === record.fullRange.from && main.to === record.fullRange.to)),
+        );
+      if (!callout) return false;
+      const trigger = findCalloutPropertyTrigger(view, callout.id);
+      if (!trigger) return false;
+      trigger.focus();
+      return true;
+    },
+  },
+]);

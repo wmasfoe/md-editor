@@ -541,6 +541,15 @@ export const en: TranslationSchema = {
       empty: "No headings in this document.",
       navAria: "Table of contents",
     },
+    calloutProperties: {
+      invalidType: "Choose one of these types",
+      title: "Title",
+      type: "Type",
+      emptyValue: "Empty",
+      invalid: "Enter a valid Callout property value.",
+      stale: "The document changed. Reopen this property to edit it.",
+      unavailable: "This property cannot be edited right now.",
+    },
     assetPreview: {
       title: "Asset Preview",
       dimensions: "Dimensions: {{width}} × {{height}}",

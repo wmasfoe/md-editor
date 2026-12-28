@@ -12,6 +12,31 @@ export interface PropertyInputOptions {
 
 let inputCount = 0;
 
+/** Navigate only within the active panel, then return to the editor at either end. */
+export function handlePropertyPanelTab(
+  event: KeyboardEvent,
+  panel: HTMLElement | null,
+  focusEditor: () => void,
+  leadingControl?: HTMLElement,
+): boolean {
+  if (event.key !== "Tab") return false;
+  event.preventDefault();
+  event.stopPropagation();
+  const controls = leadingControl ? [leadingControl] : [];
+  if (panel) {
+    controls.push(
+      ...[...panel.querySelectorAll<HTMLElement>("button, input")].filter(
+        (control) => !control.closest("[hidden]"),
+      ),
+    );
+  }
+  const current = controls.findIndex((control) => control === control.ownerDocument.activeElement);
+  const next = controls[current + (event.shiftKey ? -1 : 1)];
+  if (next) next.focus();
+  else focusEditor();
+  return true;
+}
+
 /** Shared inline scalar control. Callers own their source syntax and guarded commit. */
 export function createPropertyInput(doc: Document, options: PropertyInputOptions): HTMLElement {
   const row = doc.createElement("div");

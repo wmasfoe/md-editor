@@ -18,7 +18,7 @@ import type {
 import { matchLineBreakLedHtmlBlock } from "./line-break-html-block.ts";
 import { fingerprintSource, sourceRangesOverlap } from "./range-types.ts";
 import type * as reference from "./reference-definition-sync.ts";
-import { LINE_BREAK_HTML_BLOCK_POLICY } from "./node-policy.ts";
+import { SOURCE_ONLY_HTML_BLOCK_POLICY } from "./node-policy.ts";
 import { resolveAlertMetadata } from "./extractors/alert.ts";
 import { createCodeBlockMetadata } from "./extractors/code-block.ts";
 import { createTableBlockMetadata } from "./extractors/table.ts";
@@ -80,7 +80,7 @@ export function visitParserNode(
     if (!frontmatter || !sourceRangesOverlap(nodeRange(child), frontmatter.fullRange)) {
       const policy =
         child.name === "HTMLBlock" && isSourceOnlyHtmlBlock(source, nodeRange(child), mdx.active)
-          ? LINE_BREAK_HTML_BLOCK_POLICY
+          ? SOURCE_ONLY_HTML_BLOCK_POLICY
           : pass.policyFor(child, source, childBlockRange, pluginRegistry);
       if (policy) {
         insertRecord(
