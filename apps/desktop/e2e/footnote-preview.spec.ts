@@ -556,26 +556,25 @@ test("A4 lock preserves source copy after footnote Tab, Shift+Tab and Escape", a
   const origin = source.indexOf(marker);
   await select(page, origin + marker.length, origin);
   const action = page.locator(layer).getByRole("button");
-  await expect(action).toBeVisible();
-  await page.keyboard.press("Tab");
-  await expectKeyboardRing(action);
-  await page.keyboard.press("Shift+Tab");
-  await expect(content).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(action).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(content).toBeFocused();
-  expect(await position(page)).toEqual([origin + marker.length, origin]);
-  await page.evaluate(() =>
-    document.addEventListener(
-      "copy",
-      (event) => {
-        document.body.dataset.footnoteCopied = event.clipboardData?.getData("text/plain");
-      },
-      { once: true },
-    ),
-  );
-  await page.keyboard.press("ControlOrMeta+c");
-  await expect(page.locator("body")).toHaveAttribute("data-footnote-copied", marker);
+  for (const exit of ["Shift+Tab", "Escape"]) {
+    await expect(action).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expectKeyboardRing(action);
+    await page.keyboard.press(exit);
+    await expect(content).toBeFocused();
+    expect(await position(page)).toEqual([origin + marker.length, origin]);
+    await page.evaluate(() => {
+      delete document.body.dataset.footnoteCopied;
+      document.addEventListener(
+        "copy",
+        (event) => {
+          document.body.dataset.footnoteCopied = event.clipboardData?.getData("text/plain");
+        },
+        { once: true },
+      );
+    });
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect(page.locator("body")).toHaveAttribute("data-footnote-copied", marker);
+  }
   expect(await readDoc(page)).toBe(source);
 });
