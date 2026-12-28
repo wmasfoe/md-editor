@@ -399,8 +399,12 @@ describe("settings save stages", () => {
     await editPreviews(harness, "dark", 21);
     writeSettings.mockImplementationOnce(async (settings) => {
       savedPayloads.push(settings);
-      diskSettingsRef.current = structuredClone(settings);
-      return { status: "menuRefreshFailed", message: "menu fault" };
+      const pinnedCommandIds = ["file.save", "plugin.uninstalled"];
+      diskSettingsRef.current = structuredClone({
+        ...settings,
+        commandPalette: { pinnedCommandIds },
+      });
+      return { status: "menuRefreshFailed", message: "menu fault", pinnedCommandIds };
     });
     announceSettings.mockRejectedValueOnce(new Error("broadcast fault"));
     await act(async () => harness.ctrl.saveSettings());
@@ -410,7 +414,11 @@ describe("settings save stages", () => {
     expect(received.onPreviewEditor).toHaveBeenLastCalledWith(null);
     expect(mockHideWindow).not.toHaveBeenCalled();
 
-    diskSettingsRef.current = { ...diskSettingsRef.current!, assetsDirectory: "newer-preference" };
+    diskSettingsRef.current = {
+      ...diskSettingsRef.current!,
+      assetsDirectory: "newer-preference",
+      commandPalette: { pinnedCommandIds: ["plugin.uninstalled"] },
+    };
     await act(async () => harness.ctrl.saveSettings());
     expect(
       invokeSettings.mock.calls
@@ -421,6 +429,9 @@ describe("settings save stages", () => {
       "assets",
       "newer-preference",
     ]);
+    expect(
+      announceSettings.mock.calls.map(([value]) => value.commandPalette.pinnedCommandIds),
+    ).toEqual([["file.save", "plugin.uninstalled"], ["plugin.uninstalled"]]);
     expect(diskSettingsRef.current?.assetsDirectory).toBe("newer-preference");
     expect(savedPayloads).toHaveLength(1);
     expect(clearAttempts("theme")).toHaveLength(1);

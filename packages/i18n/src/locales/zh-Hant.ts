@@ -920,6 +920,9 @@ export const zhHant: TranslationSchema = {
     navigate: "↑↓ 導覽",
     run: "Enter 執行",
     commandCount: "{{count}} 個命令",
+    pinned: "已固定",
+    pinCommand: "固定命令：{{title}}",
+    pinSaveFailed: "固定命令儲存失敗，已恢復原狀態。",
   },
   dialogs: {
     unsavedTitle: "未儲存的變更",
