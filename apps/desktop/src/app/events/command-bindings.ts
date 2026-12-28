@@ -9,6 +9,13 @@ import { runtime } from "../runtime/editor-runtime";
 
 export type DesktopCommandDispatcher = (id: string) => Promise<void>;
 
+const BLOCK_EDIT_COMMANDS = new Set([
+  "block.moveUp",
+  "block.moveDown",
+  "block.duplicate",
+  "block.delete",
+]);
+
 const MENU_COMMANDS: Record<string, string> = {
   "md-editor:new": "file.new",
   "md-editor:open": "file.open",
@@ -90,6 +97,18 @@ export function bindRuntimeKeyboardShortcuts(
 
     // 编辑器正文中的编辑命令由 CodeMirror 执行，宿主只处理正文以外的源码切换。
     const target = event.target as HTMLElement | null;
+    // A retained editor selection does not mean the editor still owns keyboard focus.
+    if (shortcut.commandId && BLOCK_EDIT_COMMANDS.has(shortcut.commandId)) {
+      const content = getBlockShortcutContent(target);
+      if (
+        !content ||
+        getBlockShortcutContent(content.ownerDocument.activeElement) !== content ||
+        event.getModifierState("AltGraph")
+      ) {
+        return;
+      }
+    }
+
     if (
       target?.closest?.(".cm-content") &&
       shortcut.commandId &&
@@ -142,6 +161,12 @@ interface ShortcutEventTarget {
   tagName?: string;
   isContentEditable?: boolean;
   closest?: (selector: string) => unknown;
+}
+
+function getBlockShortcutContent(target: Element | null): Element | null {
+  // Native form controls keep their own editing behavior, including inside the editor.
+  if (!target?.closest || target.closest("input, textarea, select")) return null;
+  return target.closest("[data-desktop-editor-root] .cm-content");
 }
 
 /**

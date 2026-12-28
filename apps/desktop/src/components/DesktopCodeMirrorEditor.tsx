@@ -42,6 +42,10 @@ import { bindDropImageListener } from "../app/events/drop-image-listener";
 import { bindPasteImageListener } from "../app/events/paste-image-listener";
 import type { PasteImageRuntime } from "../lib/paste-image";
 import { useConfirmationStore } from "../app/stores/confirmation-store";
+import {
+  SIDEBAR_FOCUS_VACATES_SELECTOR,
+  SIDEBAR_SURFACE_SELECTOR,
+} from "./AppSidebar/sidebar-focus";
 import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
 import type { AppSettings } from "../app/settings/app-settings";
 
@@ -71,6 +75,7 @@ export function DesktopCodeMirrorEditor({
   const { openWysiwygLink, dispatchCommand, prepareWorkspaceImageRefresh } =
     useDesktopEditorActions();
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
+  const editorRootRef = useRef<HTMLDivElement>(null);
 
   const suggestionLabels = useMemo(
     () => ({
@@ -126,6 +131,42 @@ export function DesktopCodeMirrorEditor({
   }, [ports, settings.shortcuts]);
 
   useAutomaticAiEditing({ ports, settings });
+
+  useEffect(() => {
+    const editorRoot = editorRootRef.current;
+    if (!editorRoot) return;
+
+    // Sidebar controls and toast actions may retain a selection in the unfocused body.
+    const suppressUnfocusedBodyEdit = (event: Event) => {
+      const target = event.target as Element | null;
+      const input = target?.closest?.("input, textarea, select, [contenteditable]");
+      if (!input?.matches(".cm-content") || !editorRoot.contains(input)) return;
+
+      const focused = editorRoot.ownerDocument.activeElement;
+      const isSidebarControl =
+        focused?.matches("button, [role='treeitem'], [role='menuitem']") &&
+        focused.closest(`${SIDEBAR_SURFACE_SELECTOR}, ${SIDEBAR_FOCUS_VACATES_SELECTOR}`);
+      if (!isSidebarControl && !focused?.matches("[data-toast] button")) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const onBeforeInput = (event: InputEvent) => {
+      if (
+        event.cancelable &&
+        !event.isComposing &&
+        event.inputType.startsWith("delete") &&
+        event.inputType !== "deleteByDrag"
+      ) {
+        suppressUnfocusedBodyEdit(event);
+      }
+    };
+    editorRoot.addEventListener("cut", suppressUnfocusedBodyEdit, true);
+    editorRoot.addEventListener("beforeinput", onBeforeInput, true);
+    return () => {
+      editorRoot.removeEventListener("cut", suppressUnfocusedBodyEdit, true);
+      editorRoot.removeEventListener("beforeinput", onBeforeInput, true);
+    };
+  }, []);
 
   // 绑定图片粘贴与拖拽导入监听器
   useEffect(() => {
@@ -208,6 +249,7 @@ export function DesktopCodeMirrorEditor({
 
   return (
     <div
+      ref={editorRootRef}
       data-desktop-editor-root
       data-dictation-editor-root
       className="flex min-h-0 flex-1 flex-col"
