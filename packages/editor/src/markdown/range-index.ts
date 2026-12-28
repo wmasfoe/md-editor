@@ -609,14 +609,13 @@ function updateMarkdownRangeIndex(
         newDoc.lineAt(newRange.to).to,
       );
       if (hasMdxModuleStart(oldLines, true) || hasMdxModuleStart(newLines, true)) return true;
+      const changedText =
+        oldSource.slice(oldRange.from, oldRange.to) + newSource.slice(newRange.from, newRange.to);
+      const touchesExpressionSyntax = /[{}<"'$`\\/*\r\n\u2028\u2029]/u.test(changedText);
       return (
-        /[{}<"'$`\\/*\r\n\u2028\u2029]/u.test(
-          oldSource.slice(oldRange.from, oldRange.to) + newSource.slice(newRange.from, newRange.to),
-        ) &&
-        (oldSource.includes("{") ||
-          newSource.includes("{") ||
-          hasMdxModuleStart(oldSource, true) ||
-          hasMdxModuleStart(newSource, true))
+        (touchesExpressionSyntax && (oldSource.includes("{") || newSource.includes("{"))) ||
+        ((touchesExpressionSyntax || /[()[\];]/u.test(changedText)) &&
+          (hasMdxModuleStart(oldSource, true) || hasMdxModuleStart(newSource, true)))
       );
     });
   let mdxExtractionNeeded =

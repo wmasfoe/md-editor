@@ -154,9 +154,10 @@ function collectMdxCodeRanges(
     const to = node.position?.end?.offset;
     if (to !== undefined && to <= coveredTo) return;
     const from = node.position?.start?.offset;
+    // A Setext underline inside a module template can make its first lines a heading.
     if (
       topLevel &&
-      node.type === "paragraph" &&
+      (node.type === "paragraph" || node.type === "heading") &&
       from !== undefined &&
       from >= coveredTo &&
       to !== undefined &&

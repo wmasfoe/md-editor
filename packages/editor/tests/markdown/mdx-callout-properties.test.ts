@@ -287,6 +287,26 @@ describe("static MDX Callout properties", () => {
     ]);
   });
 
+  it.each(["---", "==="])("rejects a module template decoy after a Setext %s underline", (line) => {
+    const declaration = `export const doc = \`\n${line}\n${moduleDecoy}\n${line}\n\`\n\n`;
+    const source = declaration + realCallout;
+    const decoyFrom = source.indexOf(moduleDecoy);
+    const range = { from: decoyFrom, to: decoyFrom + moduleDecoy.length };
+    const [literal] = readMdxCalloutProperties(moduleDecoy, { from: 0, to: moduleDecoy.length });
+    expect(parseMdxJsxElements(source).map(({ from, to }) => source.slice(from, to))).toEqual([
+      realCallout,
+    ]);
+    expect(readMdxCalloutProperties(source, range)).toEqual([]);
+    expect(
+      validateMdxCalloutPropertyEdit(
+        source,
+        range,
+        { ...literal!, from: decoyFrom + literal!.from, to: decoyFrom + literal!.to },
+        'cannot insert "here"',
+      ),
+    ).toBe("invalid");
+  });
+
   it("keeps the next Callout editable when a complete module string contains an unmatched tag", () => {
     const decoy = "<Callout title='unclosed'>";
     const module = `export const sample = \`before\n\n${decoy}\n\nend\`\n`;
@@ -312,6 +332,21 @@ describe("static MDX Callout properties", () => {
     expect(projectedCallouts(guarded)).toEqual([realCallout]);
     const restored = guarded.update({ changes: { from: 0, to: 1, insert: "f" } }).state;
     expect(projectedCallouts(restored)).toEqual([moduleDecoy, realCallout]);
+  });
+
+  it("updates a distant Callout when a module continuation loses and regains its closing parenthesis", () => {
+    const source = `export const sample = (\n  1\n)\n\n# Heading\n\nSeparate paragraph\n\n${realCallout}`;
+    const state = EditorState.create({
+      doc: source,
+      extensions: [markdown(), mdxModeFacet.of(true), markdownRangeIndexField],
+    });
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    const closing = source.indexOf(")");
+    const guarded = state.update({ changes: { from: closing, to: closing + 1 } }).state;
+    expect(parseMdxJsxElements(guarded.doc.toString())).toEqual([]);
+    expect(projectedCallouts(guarded)).toEqual([]);
+    const restored = guarded.update({ changes: { from: closing, insert: ")" } }).state;
+    expect(projectedCallouts(restored)).toEqual([realCallout]);
   });
 
   it("updates Callout source fallback across edits that add and remove an enclosing expression", () => {
