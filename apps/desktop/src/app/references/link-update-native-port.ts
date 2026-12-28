@@ -7,13 +7,13 @@
  * - `link-update-journal.ts`：撤销时按 `expectedVersion` 批量恢复磁盘、按 after 比对恢复 buffer；
  * - `stores/link-update-store.ts`：把端口接到真实宿主（文件服务 + 编辑器 port + 引用索引）。
  *
- * 边界：原生命令只接受「路径 + 期望版本 + 全文」，不含任何链接语义；
+ * 原生层负责校验工作区、实际文件身份及字节版本；
  * 打开文档的写入只能走 `applyExternalEdit` 的外部编辑预留协议（PRD §4.4）。
  */
 
 import { type FileService } from "@md-editor/file-system";
 import type { EditorRendererPortsAccess } from "@md-editor/app-ui";
-import { applyWorkspaceTextEdits } from "../../desktop/file-adapter";
+import { applyWorkspaceTextEdits, prepareWorkspaceTextEdit } from "../../desktop/file-adapter";
 import type { WorkspaceTextEditPayload, WorkspaceTextEditResult } from "../../types";
 import type { DocumentWriteTicket } from "../runtime/document-edit-lock";
 import { writePathKey } from "../runtime/window-operation-coordinator";
@@ -31,6 +31,7 @@ export interface LinkUpdateOpenDocument {
 /** 磁盘文档读取结果：原始正文 + 内容版本令牌。 */
 export interface LinkUpdateClosedDocument {
   readonly path?: string;
+  readonly identity?: string;
   readonly markdown: string;
   readonly version: string;
 }
@@ -82,13 +83,96 @@ export interface DesktopLinkUpdatePortsInput {
 /** 桌面端默认端口（不含 `markDocumentsChanged`：它属于引用索引 store 的职责）。 */
 export type DesktopLinkUpdatePorts = Omit<LinkUpdateDocumentPorts, "markDocumentsChanged">;
 
+/** Keep canonical and alias paths leased through settlement, including any per-file undo retry. */
+export function createLinkNativeWriteScope(write: LinkUpdateDocumentPorts["writeClosedDocuments"]) {
+  const held = new Set<string>();
+  const releases: (() => void)[] = [];
+  const writeClosedDocuments: LinkUpdateDocumentPorts["writeClosedDocuments"] = async (
+    edits,
+    signals,
+  ) => {
+    const paths = new Set(
+      edits.flatMap(({ path, sourcePath }) => (sourcePath ? [path, sourcePath] : [path])),
+    );
+    const targets = [...paths].map((path) => ({ path, signal: signals?.get(path) }));
+    if (
+      !targets.every(
+        ({ path, signal }) => signal && documentEditLock.isCurrentWrite({ path, signal }),
+      )
+    ) {
+      return writeAdmissionFailure(edits);
+    }
+    const pending = targets.flatMap(({ path, signal }) =>
+      signal && !held.has(writePathKey(path)) ? [{ path, signal }] : [],
+    );
+    if (pending.length) {
+      const release = documentEditLock.beginNativeWrite(pending);
+      if (!release) return writeAdmissionFailure(edits);
+      for (const { path } of pending) held.add(writePathKey(path));
+      releases.push(release);
+    }
+    return write(edits);
+  };
+  return {
+    writeClosedDocuments,
+    releaseWriteAdmission() {
+      for (const release of releases.splice(0)) release();
+      held.clear();
+    },
+  };
+}
+
+/** Wrap host ports with a single native write lease scope and live workspace guard. */
+export function createScopedLinkUpdatePorts(
+  base: LinkUpdateDocumentPorts,
+  isWorkspaceCurrent: () => boolean,
+) {
+  function ensureWorkspace() {
+    if (!isWorkspaceCurrent()) throw new Error("The link repair workspace changed.");
+  }
+  const writeScope = createLinkNativeWriteScope(base.writeClosedDocuments);
+  const ports: LinkUpdateDocumentPorts = {
+    ...base,
+    readClosedDocument(path) {
+      ensureWorkspace();
+      return base.readClosedDocument(path);
+    },
+    writeClosedDocuments(edits, signals) {
+      ensureWorkspace();
+      return writeScope.writeClosedDocuments(edits, signals);
+    },
+    applyOpenDocument(markdown, expected, signals) {
+      ensureWorkspace();
+      return base.applyOpenDocument(markdown, expected, signals);
+    },
+    markDocumentsChanged(paths) {
+      if (isWorkspaceCurrent()) base.markDocumentsChanged(paths);
+    },
+  };
+  return { ports, releaseWriteAdmission: writeScope.releaseWriteAdmission };
+}
+
+function writeAdmissionFailure(
+  edits: readonly WorkspaceTextEditPayload[],
+): WorkspaceTextEditResult {
+  return {
+    applied: [],
+    failure: {
+      path: edits[0]?.path ?? "",
+      phase: "admission",
+      code: "source-locked-or-busy",
+    },
+    rollback: null,
+  };
+}
+
 /** 外部编辑操作的单调序列号：一次进程内不重复即可，渲染器只把它当身份。 */
 let nextExternalEditSequence = 1;
 
 /**
  * 创建桌面端默认端口。
  *
- * 读取走 `readWorkspaceMarkdownFile`（工作区范围内、不授予资产目录），写入走原生批量命令，
+ * 原生准备从同一文件句柄获取正文、版本和目标身份，写入走原生批量命令，
  * 打开文档写入走 `applyExternalEdit` 并带上当前代际与内容版本；组合输入排队时等到同一
  * `operationId` 的 `settled` 终态，绝不把「已排队」当成「已跳过」。
  */
@@ -116,6 +200,9 @@ export function createDesktopLinkUpdatePorts(
     async readClosedDocument(path) {
       const root = getWorkspaceRoot();
       if (!root) throw new Error("Workspace is not open.");
+      const prepared = prepareWorkspaceTextEdit(root, path);
+      if (prepared) return prepared;
+      // Browser fixtures use the workspace reader in the absence of native IPC.
       if (!fileService.readWorkspaceMarkdownFile) {
         throw new Error("Workspace reads are unavailable.");
       }

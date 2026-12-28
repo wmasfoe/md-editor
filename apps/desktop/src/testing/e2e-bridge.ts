@@ -18,6 +18,7 @@ import { createDictationE2eHarness, type DictationE2eApi } from "./dictation-e2e
 import type { DesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { selectAllInWebview } from "../desktop/menu-events";
 import { runtime } from "../app/runtime/editor-runtime";
+import { getWorkspaceSession } from "../app/runtime/workspace-operations";
 import { pasteImageInput, type PasteImageRuntime } from "../lib/paste-image";
 import { useAiActivityStore } from "../app/ai/ai-activity";
 import { getModeMenuChecks } from "../app/stores/mode-menu-store";
@@ -40,6 +41,7 @@ export interface EditorE2eDiagnostics {
   readonly snapshot: ReturnType<typeof runtime.document.getSnapshot>;
   readonly transitionCounts: Readonly<Record<string, number>>;
   readonly platform: ReturnType<typeof getE2ePlatformDiagnostics>;
+  readonly workspaceSession: ReturnType<typeof getWorkspaceSession>;
 }
 
 export interface EditorE2eBridge {
@@ -145,6 +147,7 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
         snapshot: runtime.document.getSnapshot(),
         transitionCounts: Object.freeze({ ...transitionCounts }),
         platform: getE2ePlatformDiagnostics(),
+        workspaceSession: getWorkspaceSession(),
       });
     },
     async openFixture(path: string) {
@@ -220,12 +223,14 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
     ) {
       const editor = ports;
       if (!editor) throw new Error("Renderer ports are not mounted.");
+      const imageActions = requireActions();
       await pasteImageInput(
         { file, mimeType: file.type, preferredName: file.name },
         {
           editor,
           isEditorCurrent: () => ports === editor,
-          ensureDocumentSaved: async () => ({ status: "did-not-save" }),
+          ensureDocumentSaved: imageActions.saveForImageInsertion,
+          prepareWorkspaceRefresh: imageActions.prepareWorkspaceImageRefresh,
           checkDirectoryExists: async () => true,
           prepareImageInsertion: (input) => prepareDesktopImageInsertion(editor, input),
           runFileAction: async (_label, action) => {

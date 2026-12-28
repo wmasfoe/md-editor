@@ -30,6 +30,7 @@ export interface PasteImageRuntime {
   readonly editor?: Pick<CodeMirrorEditorPorts, "clientId" | "isComposing" | "settlePendingEdits">;
   readonly isEditorCurrent?: () => boolean;
   readonly afterSaveImage?: (documentPath: string) => Promise<void> | void;
+  readonly prepareWorkspaceRefresh?: (documentPath: string) => (() => Promise<void>) | undefined;
   readonly assetsDirectory?: string;
   readonly requestConfirmation?: (state: ConfirmationState) => Promise<ConfirmationChoice>;
   readonly checkDirectoryExists?: (path: string) => Promise<boolean>;
@@ -83,7 +84,9 @@ export async function pasteImageInput(
   let editSignal = runtime.document.getEditSignal?.();
   let filePath = original.filePath;
   let contentRevision = original.contentRevision;
-  let workspaceSession = getWorkspaceSession();
+  const initialWorkspaceSession = getWorkspaceSession();
+  if (initialWorkspaceSession === undefined) return;
+  let workspaceSession = initialWorkspaceSession;
   const lockVersion = documentEditLock.getVersion();
   function sameDocument() {
     const snapshot = runtime.document.getSnapshot();
@@ -190,6 +193,7 @@ export async function pasteImageInput(
     }
 
     assertCurrent();
+    const refreshWorkspace = runtimeActions.prepareWorkspaceRefresh?.(filePath);
     const pattern = runtimeActions.assetsDirectory ?? "assets";
     const resolved = resolveAssetsDirectoryForDocument(filePath, pattern);
     const targetDir = resolved.assetsDirectory;
@@ -245,6 +249,7 @@ export async function pasteImageInput(
     } finally {
       release();
     }
+    await refreshWorkspace?.();
     await runtimeActions.afterSaveImage?.(filePath);
   });
 }

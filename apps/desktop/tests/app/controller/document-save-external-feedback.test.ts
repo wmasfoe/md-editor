@@ -31,12 +31,17 @@ const FILE = "/notes/post.md";
 
 vi.mock("../../../src/app/runtime/editor-runtime", async () => {
   const { createDocumentState: create } = await import("@md-editor/core");
+  const { createDocumentEditLock } = await import("../../../src/app/runtime/document-edit-lock");
+  const { windowOperations: ops } = await import("../../../src/app/runtime/workspace-operations");
   mocks.document = create({
     markdown: "draft\n",
     savedMarkdown: "disk\n",
     filePath: "/notes/post.md",
   });
-  return { runtime: { document: mocks.document } };
+  return {
+    runtime: { document: mocks.document },
+    documentEditLock: createDocumentEditLock(ops),
+  };
 });
 
 // 端口全部注入：磁盘读取、保存进行中判定与审阅落地都在测试里观察。

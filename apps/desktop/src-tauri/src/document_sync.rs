@@ -39,6 +39,7 @@ pub(crate) fn content_version(bytes: &[u8]) -> String {
 }
 
 /// 落盘前基线与磁盘现状的比对结论。
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DiskGuardVerdict {
     /// 磁盘内容与期望基线一致，可以安全覆盖
@@ -100,6 +101,7 @@ pub(crate) fn read_disk_document(path: &str) -> Result<Option<DiskDocumentSnapsh
 ///
 /// 无法读取（权限、非 UTF-8 等）按 `Changed` 处理：既然无法证明磁盘内容与基线一致，
 /// 就不能覆盖它。
+#[cfg(test)]
 pub(crate) fn verify_expected_version(path: &Path, expected: &str) -> DiskGuardVerdict {
     match read_file_settling_missing(path) {
         FileReadOutcome::Missing => DiskGuardVerdict::Missing,

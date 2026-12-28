@@ -1,91 +1,116 @@
-//! # Workspace Bulk Markdown Edits
-//!
-//! 提供「一次 IPC 改写一批工作区 Markdown 文件」的原生能力，供移动/改名后的链接修复使用。
-//!
-//! 语义是**整批尽力写成、失败尽力回滚**（PRD §4.6 / §9.5）：
-//! 1. 入口只做静态校验（canonicalize、工作区内、非目录、无重复路径），**不做**「全量预检后统一写」；
-//! 2. 逐文件先读旧字节，再复用保存路径的 [`commit_markdown_save_with`]——它的
-//!    `expected_version` 复验发生在 rename **紧前**，把 TOCTOU 窗口压到与普通保存一致；
-//! 3. 任一文件失败即用旧字节尽力恢复已写文件，并如实上报哪些恢复了、哪些没恢复
-//!    （没恢复的文件继续持有新内容，绝不谎报「全部回滚」）。
-//!
-//! 批量写不是跨文件原子操作：前端必须按返回的 `failure` / `rollback` 决定是否提交撤销记录。
+//! Workspace-scoped atomic replacements and best-effort rollback for link repairs.
 
 use std::{
     collections::HashSet,
-    fs,
-    path::{Path, PathBuf},
+    fs::File,
+    io::{self, Read},
+    path::Path,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::save_runtime::SaveCommitResult;
+use crate::{document_sync::content_version, save_runtime::SaveCommitResult};
 
 use super::{
-    document::commit_markdown_save_with,
-    path_utils::{
-        canonicalize_existing_path, ensure_path_inside_root, normalize_path_without_fs,
-        path_to_string,
-    },
+    bulk_edit_directory::file_id,
+    bulk_edit_target::{check_edit_scope, BulkEditTarget},
+    document::{temporary_save_path, write_save_temporary},
+    path_utils::path_to_string,
+    workspace_access::WorkspaceAccess,
 };
 
-/// 单个待写入文件：目标路径、期望的磁盘内容版本令牌与新的 Markdown 全文。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceTextEdit {
     pub(crate) path: String,
-    /// `None` 表示不校验基线（仅用于刻意覆盖的场景，链接修复一律携带令牌）。
+    pub(crate) source_path: Option<String>,
+    pub(crate) expected_identity: String,
     pub(crate) expected_version: Option<String>,
     pub(crate) markdown: String,
 }
 
-/// 成功写入的一个文件及其新的内容版本令牌（供撤销记录使用）。
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreparedWorkspaceTextEdit {
+    pub(crate) path: String,
+    pub(crate) identity: String,
+    pub(crate) version: String,
+    pub(crate) markdown: String,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppliedWorkspaceTextEdit {
     pub(crate) path: String,
     pub(crate) version: String,
+    pub(crate) identity: String,
 }
 
-/// 失败后回滚的结果：已恢复为旧字节的文件与未能恢复的文件。
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceTextEditRollback {
     pub(crate) restored: Vec<String>,
     pub(crate) failed: Vec<String>,
+    pub(crate) restored_edits: Vec<AppliedWorkspaceTextEdit>,
 }
 
-/// 整批写入的失败信息（第一个失败的文件即整批的中止点）。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceTextEditFailure {
     pub(crate) path: String,
-    /// `read` / `conflict` / `temp-write` / `temp-sync` / `rename` 之一。
     pub(crate) phase: String,
-    /// 具体原因（冲突原因或原生错误码）。
     pub(crate) code: String,
 }
 
-/// 批量写结果。
-///
-/// 成功时 `failure` 与 `rollback` 都是 `None`，`applied` 是全部写入的文件；
-/// 失败时 `applied` **只包含回滚失败、仍持有新内容的文件**，其余文件已恢复为旧字节。
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceTextEditResult {
+    /// Failed rollback entries are only applied when verified to still hold this batch's replacement.
     pub(crate) applied: Vec<AppliedWorkspaceTextEdit>,
     pub(crate) failure: Option<WorkspaceTextEditFailure>,
     pub(crate) rollback: Option<WorkspaceTextEditRollback>,
 }
 
-/// 批量改写工作区内一批 Markdown 文件。
+#[tauri::command]
+pub(crate) async fn prepare_workspace_text_edit(
+    root_path: String,
+    path: String,
+) -> Result<PreparedWorkspaceTextEdit, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        prepare_workspace_text_edit_blocking(Path::new(&root_path), Path::new(&path))
+    })
+    .await
+    .map_err(|error| format!("workspace edit preparation join failed: {error}"))?
+}
+
+pub(super) fn prepare_workspace_text_edit_blocking(
+    root: &Path,
+    source: &Path,
+) -> Result<PreparedWorkspaceTextEdit, String> {
+    let workspace = WorkspaceAccess::open(root).map_err(|error| error.to_string())?;
+    check_edit_scope(&workspace, root, source)?;
+    (|| {
+        let (target, file) = BulkEditTarget::open(&workspace, source)?;
+        let bytes = read_bytes(&file)?;
+        target.validate_live(&workspace, root, source, &file)?;
+        let identity = target.identity(&file)?;
+        let version = content_version(&bytes);
+        let markdown = String::from_utf8(bytes).map_err(io::Error::other)?;
+        Ok(PreparedWorkspaceTextEdit {
+            path: path_to_string(&target.canonical_path()),
+            identity,
+            version,
+            markdown,
+        })
+    })()
+    .map_err(|error: io::Error| format!("Failed to prepare {}: {error}", source.display()))
+}
+
 #[tauri::command]
 pub(crate) async fn apply_workspace_text_edits(
     root_path: String,
     edits: Vec<WorkspaceTextEdit>,
 ) -> Result<WorkspaceTextEditResult, String> {
-    // 与 `read_workspace_markdown_file` / 代际保存同一范式：读写磁盘都在阻塞线程池里跑，
-    // 不占 Tauri 主线程。
     tauri::async_runtime::spawn_blocking(move || {
         apply_workspace_text_edits_blocking(&root_path, &edits)
     })
@@ -93,194 +118,306 @@ pub(crate) async fn apply_workspace_text_edits(
     .map_err(|error| format!("workspace edit join failed: {error}"))?
 }
 
-/// 批量写的同步实现：入口校验失败返回 `Err`，写入阶段的失败由结果结构体报告。
 pub(crate) fn apply_workspace_text_edits_blocking(
     root_path: &str,
     edits: &[WorkspaceTextEdit],
 ) -> Result<WorkspaceTextEditResult, String> {
-    let root = canonicalize_existing_path(root_path, "root folder")?;
-    if !root.is_dir() {
-        return Err(format!("{} is not a folder.", root.display()));
-    }
-
-    apply_workspace_text_edits_with(
-        &root,
-        edits,
-        |path, expected_version, bytes| {
-            commit_markdown_save_with(
-                path,
-                expected_version,
-                bytes,
-                |file| file.sync_all(),
-                |temporary, target| fs::rename(temporary, target),
-                |_| Ok(()),
-            )
-        },
-        restore_previous_bytes,
-    )
+    apply_workspace_text_edits_with(Path::new(root_path), edits, |_, _| Ok(()))
 }
 
-/// 入口校验 + 写入的可注入形式。
-///
-/// `commit` / `restore` 以闭包注入，测试可以复刻「sync 阶段被外部改写」与「回滚本身失败」
-/// 这两种无法在真实文件系统上稳定构造的场景；生产实现的闭包见
-/// [`apply_workspace_text_edits_blocking`]。
-pub(super) fn apply_workspace_text_edits_with<Commit, Restore>(
+/// Tests can pause a staged write after sync, with the same validations and replacement as production.
+pub(super) fn apply_workspace_text_edits_with(
     root: &Path,
     edits: &[WorkspaceTextEdit],
-    commit: Commit,
-    restore: Restore,
-) -> Result<WorkspaceTextEditResult, String>
-where
-    Commit: FnMut(&Path, Option<&str>, &[u8]) -> SaveCommitResult,
-    Restore: FnMut(&Path, &[u8]) -> Result<(), String>,
-{
-    let targets = resolve_targets(root, edits)?;
-    Ok(apply_resolved_edits(edits, &targets, commit, restore))
-}
-
-/// 用旧字节覆盖回滚：复用同一条原子写与 rename，不做基线复验。
-pub(super) fn restore_previous_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    match commit_markdown_save_with(
-        path,
-        None,
-        bytes,
-        |file| file.sync_all(),
-        |temporary, target| fs::rename(temporary, target),
-        |_| Ok(()),
-    ) {
-        SaveCommitResult::Committed { .. } => Ok(()),
-        SaveCommitResult::Conflict { reason, .. } => Err(reason.to_string()),
-        SaveCommitResult::Failed { phase, error_code } => Err(format!("{phase}:{error_code}")),
-    }
-}
-
-/// 入口校验：每个目标都必须存在、位于工作区内、不是目录，且整批没有重复路径。
-///
-/// 先做**词法**工作区包含判断（不存在/被挪走的路径无法 canonicalize），再对真实路径复核，
-/// 符号链接逃逸到工作区外一律拒绝。返回规范化后的写入目标。
-fn resolve_targets(root: &Path, edits: &[WorkspaceTextEdit]) -> Result<Vec<PathBuf>, String> {
-    let mut seen: HashSet<PathBuf> = HashSet::with_capacity(edits.len());
-    let mut targets = Vec::with_capacity(edits.len());
-
+    mut after_sync: impl FnMut(&Path, bool) -> io::Result<()>,
+) -> Result<WorkspaceTextEditResult, String> {
+    let workspace = WorkspaceAccess::open(root).map_err(|error| error.to_string())?;
+    let writer = WorkspaceWriter {
+        root,
+        workspace: &workspace,
+    };
+    let mut paths = HashSet::with_capacity(edits.len());
+    let mut identities = HashSet::with_capacity(edits.len());
     for edit in edits {
-        let lexical = normalize_path_without_fs(Path::new(&edit.path));
-        ensure_path_inside_root(root, &lexical)?;
-
-        let target = canonicalize_existing_path(&edit.path, "workspace document")?;
-        ensure_path_inside_root(root, &target)?;
-
-        let metadata = fs::metadata(&target)
-            .map_err(|error| format!("Failed to inspect {}: {error}", target.display()))?;
-        if metadata.is_dir() {
-            return Err(format!("{} is a folder.", target.display()));
+        let guard = EditGuard::from(edit);
+        check_edit_scope(&workspace, root, guard.path)?;
+        check_edit_scope(&workspace, root, guard.source)?;
+        if !paths.insert(guard.path) {
+            return Err(format!("Duplicate workspace edit for {}.", edit.path));
         }
-        if !seen.insert(target.clone()) {
-            return Err(format!(
-                "Duplicate workspace edit for {}.",
-                target.display()
-            ));
+    }
+    for edit in edits {
+        // Check the entire prepared target set before changing any document.
+        let (_, file) = match writer.open(EditGuard::from(edit)) {
+            Ok(opened) => opened,
+            Err(failure) => {
+                return Ok(WorkspaceTextEditResult {
+                    failure: Some(failure),
+                    ..Default::default()
+                });
+            }
+        };
+        if !identities.insert(file_id(&file).map_err(|error| error.to_string())?) {
+            return Err(format!("Duplicate workspace edit for {}.", edit.path));
         }
-        targets.push(target);
     }
 
-    Ok(targets)
+    let mut written = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let guard = EditGuard::from(edit);
+        match writer.replace(guard, edit.markdown.as_bytes(), || {
+            after_sync(guard.path, false)
+        }) {
+            Ok(write) => {
+                let confirmed = writer.confirm(write.guard()).is_ok();
+                written.push(write);
+                if !confirmed {
+                    let failure = fail(guard.path, "conflict", "target-changed");
+                    return Ok(writer.rollback(failure, written, after_sync));
+                }
+            }
+            Err(failure) => return Ok(writer.rollback(failure, written, after_sync)),
+        }
+    }
+    Ok(WorkspaceTextEditResult {
+        applied: written.into_iter().map(|write| write.receipt).collect(),
+        ..Default::default()
+    })
 }
 
-/// 逐文件写入并记录旧字节；任一失败即回滚已写文件。
-fn apply_resolved_edits<Commit, Restore>(
-    edits: &[WorkspaceTextEdit],
-    targets: &[PathBuf],
-    mut commit: Commit,
-    mut restore: Restore,
-) -> WorkspaceTextEditResult
-where
-    Commit: FnMut(&Path, Option<&str>, &[u8]) -> SaveCommitResult,
-    Restore: FnMut(&Path, &[u8]) -> Result<(), String>,
-{
-    let mut applied: Vec<AppliedWorkspaceTextEdit> = Vec::with_capacity(edits.len());
-    // 已写入文件的旧字节，按写入顺序保存（回滚按同样的顺序尽力恢复）。
-    let mut written: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(edits.len());
-    let mut failure: Option<WorkspaceTextEditFailure> = None;
+#[derive(Clone, Copy)]
+struct EditGuard<'a> {
+    path: &'a Path,
+    source: &'a Path,
+    identity: &'a str,
+    version: Option<&'a str>,
+}
 
-    for (index, edit) in edits.iter().enumerate() {
-        let path = &targets[index];
-        // 旧字节必须在写入前读：它既是回滚来源，也证明目标在本次写入前确实是一份文档。
-        let previous = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                failure = Some(WorkspaceTextEditFailure {
-                    path: path_to_string(path),
-                    phase: "read".to_string(),
-                    code: format!("read-failed:{error}"),
-                });
-                break;
-            }
-        };
+impl<'a> From<&'a WorkspaceTextEdit> for EditGuard<'a> {
+    fn from(edit: &'a WorkspaceTextEdit) -> Self {
+        Self {
+            path: Path::new(&edit.path),
+            source: Path::new(edit.source_path.as_deref().unwrap_or(&edit.path)),
+            identity: &edit.expected_identity,
+            version: edit.expected_version.as_deref(),
+        }
+    }
+}
 
-        match commit(
+struct WrittenEdit {
+    receipt: AppliedWorkspaceTextEdit,
+    previous: Vec<u8>,
+}
+
+impl WrittenEdit {
+    fn guard(&self) -> EditGuard<'_> {
+        let path = Path::new(&self.receipt.path);
+        EditGuard {
             path,
-            edit.expected_version.as_deref(),
-            edit.markdown.as_bytes(),
-        ) {
-            SaveCommitResult::Committed { version, .. } => {
-                applied.push(AppliedWorkspaceTextEdit {
-                    path: path_to_string(path),
-                    version,
-                });
-                written.push((path.clone(), previous));
-            }
-            SaveCommitResult::Conflict { reason, .. } => {
-                failure = Some(WorkspaceTextEditFailure {
-                    path: path_to_string(path),
-                    phase: "conflict".to_string(),
-                    code: reason.to_string(),
-                });
-                break;
-            }
-            SaveCommitResult::Failed { phase, error_code } => {
-                failure = Some(WorkspaceTextEditFailure {
-                    path: path_to_string(path),
-                    phase: phase.to_string(),
-                    code: error_code,
-                });
-                break;
-            }
+            source: path,
+            identity: &self.receipt.identity,
+            version: Some(&self.receipt.version),
         }
     }
+}
 
-    if failure.is_none() {
-        return WorkspaceTextEditResult {
+struct WorkspaceWriter<'a> {
+    root: &'a Path,
+    workspace: &'a WorkspaceAccess,
+}
+
+impl WorkspaceWriter<'_> {
+    fn open(
+        &self,
+        guard: EditGuard<'_>,
+    ) -> Result<(BulkEditTarget, File), WorkspaceTextEditFailure> {
+        let (target, file) = BulkEditTarget::open(self.workspace, guard.source)
+            .map_err(|error| conflict(guard.path, error))?;
+        if target.canonical_path() != guard.path {
+            return Err(fail(guard.path, "conflict", "target-changed"));
+        }
+        self.check(guard, &target, &file)?;
+        Ok((target, file))
+    }
+
+    fn check(
+        &self,
+        guard: EditGuard<'_>,
+        target: &BulkEditTarget,
+        file: &File,
+    ) -> Result<(), WorkspaceTextEditFailure> {
+        let identity = target
+            .identity(file)
+            .map_err(|error| conflict(guard.path, error))?;
+        if identity != guard.identity {
+            return Err(fail(guard.path, "conflict", "target-changed"));
+        }
+        target
+            .validate_live(self.workspace, self.root, guard.source, file)
+            .map_err(|error| conflict(guard.path, error))
+    }
+
+    fn confirm(&self, guard: EditGuard<'_>) -> Result<(), WorkspaceTextEditFailure> {
+        let (target, file) = self.open(guard)?;
+        let bytes = read_bytes(&file).map_err(|error| conflict(guard.path, error))?;
+        self.check_version(guard, &bytes)?;
+        self.check(guard, &target, &file)
+    }
+
+    fn check_version(
+        &self,
+        guard: EditGuard<'_>,
+        bytes: &[u8],
+    ) -> Result<(), WorkspaceTextEditFailure> {
+        if guard
+            .version
+            .is_some_and(|version| content_version(bytes) != version)
+        {
+            return Err(fail(guard.path, "conflict", "target-changed"));
+        }
+        Ok(())
+    }
+
+    fn replace(
+        &self,
+        guard: EditGuard<'_>,
+        bytes: &[u8],
+        after_sync: impl FnOnce() -> io::Result<()>,
+    ) -> Result<WrittenEdit, WorkspaceTextEditFailure> {
+        let (target, file) = self.open(guard)?;
+        let previous = read_bytes(&file).map_err(|error| conflict(guard.path, error))?;
+        self.check_version(guard, &previous)?;
+        self.check(guard, &target, &file)?;
+        let temp_path = temporary_save_path(&target.path)
+            .map_err(|error| fail(guard.path, "temp-write", error))?;
+        let temp_name = temp_path
+            .file_name()
+            .expect("temporary save path has a name");
+        let mut temp = target
+            .directory
+            .create_temporary(temp_name)
+            .map_err(|error| {
+                fail(
+                    guard.path,
+                    "temp-write",
+                    format!("temp-create-failed:{error}"),
+                )
+            })?;
+        let result = (|| {
+            write_save_temporary(&mut temp, bytes, |file| {
+                file.sync_all()?;
+                after_sync()
+            })
+            .map_err(|result| match result {
+                SaveCommitResult::Failed { phase, error_code } => {
+                    fail(guard.path, phase, error_code)
+                }
+                _ => unreachable!("staging only produces write and sync failures"),
+            })?;
+            let identity = target
+                .identity(&temp)
+                .map_err(|error| conflict(guard.path, error))?;
+            let version = content_version(bytes);
+            let current = target
+                .open_file(self.workspace)
+                .map_err(|error| conflict(guard.path, error))?;
+            let current_bytes =
+                read_bytes(&current).map_err(|error| conflict(guard.path, error))?;
+            if current_bytes != previous {
+                return Err(fail(guard.path, "conflict", "target-changed"));
+            }
+            let staged = target
+                .directory
+                .open_file(temp_name)
+                .map_err(|error| conflict(guard.path, error))?;
+            if target
+                .identity(&staged)
+                .map_err(|error| conflict(guard.path, error))?
+                != identity
+            {
+                return Err(fail(guard.path, "conflict", "temporary-changed"));
+            }
+            self.check(guard, &target, &current)?;
+            target
+                .directory
+                .replace(temp_name, target.name())
+                .map_err(|error| {
+                    fail(
+                        guard.path,
+                        "rename",
+                        format!("atomic-rename-failed:{error}"),
+                    )
+                })?;
+            Ok(AppliedWorkspaceTextEdit {
+                path: path_to_string(guard.path),
+                version,
+                identity,
+            })
+        })();
+        if result.is_err() {
+            // A vanished/replaced directory is still anchored here. Only remove our own temp file.
+            if let Ok(staged) = target.directory.open_file(temp_name) {
+                if file_id(&staged)
+                    .is_ok_and(|id| file_id(&temp).is_ok_and(|expected| expected == id))
+                {
+                    let _ = target.directory.remove(temp_name);
+                }
+            }
+        }
+        result.map(|receipt| WrittenEdit { receipt, previous })
+    }
+
+    fn rollback(
+        &self,
+        failure: WorkspaceTextEditFailure,
+        written: Vec<WrittenEdit>,
+        mut after_sync: impl FnMut(&Path, bool) -> io::Result<()>,
+    ) -> WorkspaceTextEditResult {
+        let mut rollback = WorkspaceTextEditRollback::default();
+        let mut applied = Vec::new();
+        for write in written {
+            let guard = write.guard();
+            let restored = self.replace(guard, &write.previous, || after_sync(guard.path, true));
+            match restored {
+                Ok(restored) if self.confirm(restored.guard()).is_ok() => {
+                    rollback.restored.push(restored.receipt.path.clone());
+                    rollback.restored_edits.push(restored.receipt);
+                }
+                _ => {
+                    rollback.failed.push(write.receipt.path.clone());
+                    if self.confirm(guard).is_ok() {
+                        applied.push(write.receipt);
+                    }
+                }
+            }
+        }
+        WorkspaceTextEditResult {
             applied,
-            failure: None,
-            rollback: None,
-        };
-    }
-
-    let mut restored: Vec<String> = Vec::new();
-    let mut unrecovered: Vec<String> = Vec::new();
-    for (path, previous) in written {
-        match restore(&path, &previous) {
-            Ok(()) => restored.push(path_to_string(&path)),
-            Err(error) => {
-                // 不覆盖未回滚的文件：保留它现在的新内容，只如实上报。
-                eprintln!("Failed to roll back {}: {error}", path_to_string(&path));
-                unrecovered.push(path_to_string(&path));
-            }
+            failure: Some(failure),
+            rollback: Some(rollback),
         }
     }
+}
 
-    let still_new: Vec<AppliedWorkspaceTextEdit> = applied
-        .into_iter()
-        .filter(|entry| unrecovered.contains(&entry.path))
-        .collect();
+fn conflict(path: &Path, error: io::Error) -> WorkspaceTextEditFailure {
+    let code = if error.kind() == io::ErrorKind::NotFound {
+        "target-missing"
+    } else {
+        "target-changed"
+    };
+    fail(path, "conflict", code)
+}
 
-    WorkspaceTextEditResult {
-        applied: still_new,
-        failure,
-        rollback: Some(WorkspaceTextEditRollback {
-            restored,
-            failed: unrecovered,
-        }),
+fn read_bytes(mut file: &File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn fail(path: &Path, phase: &str, code: impl Into<String>) -> WorkspaceTextEditFailure {
+    WorkspaceTextEditFailure {
+        path: path_to_string(path),
+        phase: phase.to_string(),
+        code: code.into(),
     }
 }

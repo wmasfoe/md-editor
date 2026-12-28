@@ -43,4 +43,30 @@ describe("window operation admission", () => {
     settle();
     expect(admission.tryAcquireExclusive()).toBeTypeOf("function");
   });
+
+  it("shares a save batch only within its generation and holds other writes until every receipt settles", async () => {
+    const admission = createWindowOperationCoordinator(() => 1);
+    const endWrite = admission.tryAcquireWrite(["/work/other.md"])!;
+    expect(admission.tryAcquireSave(2)).toBeNull();
+    endWrite();
+    const first = admission.tryAcquireSave(2)!;
+    const second = admission.tryAcquireSave(2)!;
+    expect(second.batchId).toBe(first.batchId);
+    expect(admission.tryAcquireSave(3)).toBeNull();
+    expect(admission.tryAcquireWrite(["/work/other.md"])).toBeNull();
+    expect(admission.tryAcquireNavigationCommit(1)).toBeNull();
+    expect(admission.tryAcquireSettlement()).toBeNull();
+    let idle = false;
+    const whenIdle = admission.whenIdle().then(() => (idle = true));
+    first.release();
+    first.release();
+    await Promise.resolve();
+    expect(idle).toBe(false);
+    expect(admission.isWriting("/work/other.md")).toBe(true);
+    second.release();
+    await whenIdle;
+    const next = admission.tryAcquireSave(3)!;
+    expect(next.batchId).not.toBe(first.batchId);
+    next.release();
+  });
 });

@@ -987,6 +987,11 @@ export const zh = {
     undoDirtyDraft: "{{documents}} 篇文档含未保存的修改，请保存或关闭后重试。",
     undoRemaining: "还可撤销 {{batches}} 批修复，最近一批剩余 {{documents}} 篇文档。",
     undoConflict: "{{conflicts}} 个文档已被修改，未撤销",
+    unrecoveredDiskChanges:
+      "{{documents}} 篇文档可能保留了未恢复的磁盘改动，旧勾选已冻结，请重新确认。",
+    reconfirmUnrecovered:
+      "部分文档可能仍有未恢复的磁盘改动，无法直接沿用旧勾选，请先核对文档并重新确认。",
+    unrecoveredFrozen: "磁盘可能残留未恢复改动，旧勾选已冻结，请核对后重新确认",
     indexUnavailable: "引用索引刷新失败，有一次移动的链接修复没有算出来",
     indexTooSlow: "引用索引刷新太慢，有一次移动的链接修复还没能算出来",
     retry: "重试",

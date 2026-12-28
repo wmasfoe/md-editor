@@ -1,7 +1,10 @@
 import { changeLanguage, getCurrentLocale } from "@md-editor/i18n";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../src/app/main-window-workspace";
 import { documentEditLock, runtime } from "../../src/app/runtime/editor-runtime";
 import { pasteImageInput, type PasteImageRuntime } from "../../src/lib/paste-image";
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 const path = "/fixtures/paste.md";
 const origin = { kind: "command", commandId: "test.fixture" } as const;

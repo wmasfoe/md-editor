@@ -46,6 +46,14 @@ impl WorkspaceAccess {
         Ok(opened)
     }
 
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn directory(&self) -> &File {
+        &self.directory
+    }
+
     fn check_path(&self, path: &Path) -> io::Result<()> {
         if path_is_in_workspace(path, &self.root) {
             return Ok(());
@@ -62,7 +70,7 @@ pub(super) fn path_is_in_workspace(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
-fn open_for_inspection(path: &Path) -> io::Result<File> {
+pub(super) fn open_for_inspection(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(target_os = "windows")]
@@ -86,13 +94,13 @@ fn open_for_inspection(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(target_os = "linux")]
-fn opened_path(file: &File) -> io::Result<PathBuf> {
+pub(super) fn opened_path(file: &File) -> io::Result<PathBuf> {
     use std::os::fd::AsRawFd;
     fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 #[cfg(target_os = "macos")]
-fn opened_path(file: &File) -> io::Result<PathBuf> {
+pub(super) fn opened_path(file: &File) -> io::Result<PathBuf> {
     use std::{ffi::CStr, os::fd::AsRawFd, os::unix::ffi::OsStrExt};
     extern "C" {
         fn fcntl(fd: std::ffi::c_int, command: std::ffi::c_int, ...) -> std::ffi::c_int;
@@ -110,7 +118,7 @@ fn opened_path(file: &File) -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-fn opened_path(file: &File) -> io::Result<PathBuf> {
+pub(super) fn opened_path(file: &File) -> io::Result<PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt, os::windows::io::AsRawHandle};
     #[link(name = "kernel32")]
     extern "system" {
@@ -145,7 +153,7 @@ fn opened_path(file: &File) -> io::Result<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-fn opened_path(_file: &File) -> io::Result<PathBuf> {
+pub(super) fn opened_path(_file: &File) -> io::Result<PathBuf> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "This platform cannot verify the path of an opened file",

@@ -1,14 +1,36 @@
 import { createWindowOperationCoordinator } from "./window-operation-coordinator";
 
-let workspaceSession = 0;
+let readWorkspaceSession: (() => number) | undefined;
 
-export const getWorkspaceSession = () => workspaceSession;
+/** The main window installs its live reader before mounting React. */
+export function bindWorkspaceSessionReader(read: () => number): void {
+  if (readWorkspaceSession && readWorkspaceSession !== read)
+    throw new Error("The main window workspace session reader is already bound.");
+  readWorkspaceSession = read;
+}
+
+export function requireWorkspaceSessionReader(): void {
+  if (!readWorkspaceSession)
+    throw new Error("The main window workspace session reader is missing.");
+}
+
+export const getWorkspaceSession = () => readWorkspaceSession?.();
 export const windowOperations = createWindowOperationCoordinator(getWorkspaceSession);
 export const tryAcquireNavigationCommit = windowOperations.tryAcquireNavigationCommit;
 
-export function advanceWorkspaceSession(): number {
-  return ++workspaceSession;
-}
+export const applicationWorkspaceOperations = {
+  whenIdle: windowOperations.whenIdle,
+  commitNavigation(commit: () => boolean, workspaceSession = getWorkspaceSession()) {
+    if (workspaceSession === undefined) return false;
+    const release = windowOperations.tryAcquireNavigationCommit(workspaceSession);
+    if (!release) return false;
+    try {
+      return commit();
+    } finally {
+      release();
+    }
+  },
+};
 
 export interface WorkspaceFolderPublication {
   readonly previousSession: number;
@@ -18,5 +40,6 @@ export interface WorkspaceFolderPublication {
 
 export interface WorkspaceFolderRefreshProof {
   readonly expectedSession: number;
+  readonly stillOwned: () => boolean;
   readonly onPublished: (publication: WorkspaceFolderPublication) => void;
 }

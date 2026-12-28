@@ -15,8 +15,16 @@
 
 import { createLinkWriteAdmission } from "./link-write-admission";
 import { writePathKey } from "../runtime/window-operation-coordinator";
-import type { WorkspaceTextEditResult } from "../../types";
+import type { WorkspaceTextEditPayload, WorkspaceTextEditResult } from "../../types";
 import type { LinkUpdateDocumentPorts } from "./link-update-native-port";
+import {
+  hasReceiptAnomaly,
+  linkRollbackIdentityChanges,
+  linkWriteRescanPaths,
+  matchConfirmedDiskWrites,
+  rollbackRestoredKeys,
+  type LinkWriteIdentityChange,
+} from "./link-write-receipts";
 
 /** 一笔 journal 里的一条记录：一个文档改写前后的全文与版本令牌。 */
 export interface LinkUpdateJournalEntry {
@@ -29,8 +37,10 @@ export interface LinkUpdateJournalEntry {
   readonly editCount?: number;
   /** 磁盘写入前的版本令牌（诊断用）。 */
   readonly beforeVersion?: string;
+  readonly beforeIdentity?: string;
   /** 磁盘写入后的版本令牌；撤销时作为 `expectedVersion`，防止覆盖外部改动。 */
   readonly afterVersion?: string;
+  readonly afterIdentity?: string;
 }
 
 /** 撤销需要的宿主端口（与 apply 共用同一批端口）。 */
@@ -70,6 +80,7 @@ export interface LinkUpdateJournal {
   readonly commit: (entries: readonly LinkUpdateJournalEntry[]) => void;
   /** 把条目并入最近提交的那一笔（一次 apply 的 buffer 条目追加到磁盘条目之后）。 */
   readonly append: (entries: readonly LinkUpdateJournalEntry[]) => void;
+  readonly rebaseDiskIdentity: (change: LinkWriteIdentityChange) => void;
   /** 撤销最近一笔；空栈返回 `null`。 */
   readonly undoLast: (
     ports: LinkUpdateUndoPorts,
@@ -98,6 +109,24 @@ export function createLinkUpdateJournal(): LinkUpdateJournal {
   const batches: LinkUpdateJournalEntry[][] = [];
   let undoing = false;
 
+  function rebaseDiskIdentity(change: LinkWriteIdentityChange, maxIndex = batches.length - 1) {
+    const key = writePathKey(change.path);
+    for (let i = Math.min(maxIndex, batches.length - 1); i >= 0; i--) {
+      const batch = batches[i]!;
+      const entryIndex = batch.findIndex(
+        (entry) =>
+          !entry.wasOpen &&
+          writePathKey(entry.path) === key &&
+          entry.afterIdentity === change.beforeIdentity &&
+          entry.afterVersion === change.version,
+      );
+      if (entryIndex >= 0) {
+        batch[entryIndex] = { ...batch[entryIndex]!, afterIdentity: change.afterIdentity };
+        return;
+      }
+    }
+  }
+
   return {
     size: () => batches.length,
 
@@ -115,6 +144,8 @@ export function createLinkUpdateJournal(): LinkUpdateJournal {
       else batches.push([...entries]);
     },
 
+    rebaseDiskIdentity: (change) => rebaseDiskIdentity(change),
+
     undoLast: async (ports, signal) => {
       const batch = batches.at(-1);
       if (!batch || undoing || signal?.aborted) return null;
@@ -124,8 +155,20 @@ export function createLinkUpdateJournal(): LinkUpdateJournal {
         batch.map(({ path }) => path),
       );
       try {
-        const result = await undoBatch(batch, ports, admission, signal);
-        if (!result || batches.at(-1) !== batch) return null;
+        const rescan = new Set<string>();
+        const result = await undoBatch(
+          batch,
+          ports,
+          admission,
+          rescan,
+          (change, earlierOnly) => {
+            if (batches.at(-1) === batch) {
+              rebaseDiskIdentity(change, earlierOnly ? batches.length - 2 : batches.length - 1);
+            }
+          },
+          signal,
+        );
+        if (batches.at(-1) !== batch) return null;
         const retained = new Set([
           ...result.failed,
           ...(result.locked ?? []),
@@ -133,7 +176,8 @@ export function createLinkUpdateJournal(): LinkUpdateJournal {
         ]);
         if (retained.size === 0) batches.pop();
         else batch.splice(0, batch.length, ...batch.filter((entry) => retained.has(entry.path)));
-        if (result.restored.length > 0) ports.markDocumentsChanged(result.restored);
+        const changed = [...new Set([...result.restored, ...rescan])];
+        if (changed.length) ports.markDocumentsChanged(changed);
         return result;
       } finally {
         admission.release();
@@ -151,8 +195,10 @@ async function undoBatch(
   batch: readonly LinkUpdateJournalEntry[],
   ports: LinkUpdateUndoPorts,
   admission: ReturnType<typeof createLinkWriteAdmission>,
+  rescan: Set<string>,
+  rebase: (change: LinkWriteIdentityChange, earlierOnly?: boolean) => void,
   operationSignal?: AbortSignal,
-): Promise<LinkUpdateUndoResult | null> {
+): Promise<LinkUpdateUndoResult> {
   const signals = new Map(batch.map(({ path }) => [path, admission.forSource(path)]));
 
   const restored: string[] = [];
@@ -245,13 +291,63 @@ async function undoBatch(
   }
 
   if (restorable.length > 0) {
-    const payloads = restorable.map(({ entry, baseline }) => ({
+    const payloads: WorkspaceTextEditPayload[] = restorable.map(({ entry, baseline }) => ({
       path: entry.path,
       expectedVersion: baseline,
+      ...(entry.afterIdentity ? { expectedIdentity: entry.afterIdentity } : {}),
       markdown: entry.before,
     }));
+    const byPath = new Map(restorable.map(({ entry }) => [writePathKey(entry.path), entry]));
+    const refreshed = new Map<string, string>();
+    const unrefreshedRestored = new Set<string>();
+
+    async function write(edits: readonly WorkspaceTextEditPayload[]): Promise<WriteAttempt> {
+      return tryWrite(ports, edits, signals, byPath, rescan, (result, confirmed) => {
+        for (const path of linkWriteRescanPaths(edits, result)) rescan.add(path);
+        const rollbackChanges = linkRollbackIdentityChanges(edits, result.rollback, result.applied);
+        const refreshedKeys = new Set<string>();
+        for (const change of rollbackChanges) {
+          const key = writePathKey(change.path);
+          refreshedKeys.add(key);
+          rebase(change, false);
+          refreshed.set(key, change.afterIdentity);
+          unrefreshedRestored.delete(key);
+        }
+        // In identity mode, a rollback that reports `restored` without a unique valid
+        // `restoredEdits` receipt has already replaced the file with an unknown identity;
+        // never retry it immediately with the stale old identity.
+        const restoredKeys = rollbackRestoredKeys(result.rollback);
+        for (const edit of edits) {
+          const key = writePathKey(edit.path);
+          if (edit.expectedIdentity && restoredKeys.has(key) && !refreshedKeys.has(key)) {
+            unrefreshedRestored.add(key);
+          }
+        }
+        // Only rebase earlier history once this undo itself is confirmed complete.
+        for (const [key, receipt] of confirmed) {
+          const entry = byPath.get(key);
+          if (
+            entry?.beforeIdentity &&
+            receipt.identity &&
+            receipt.version === entry.beforeVersion
+          ) {
+            // The preceding repair still owns this history only if it supplied the old identity.
+            rebase(
+              {
+                path: receipt.path,
+                version: receipt.version,
+                beforeIdentity: entry.beforeIdentity,
+                afterIdentity: receipt.identity,
+              },
+              true,
+            );
+          }
+        }
+      });
+    }
+
     // 先整批恢复：路径与应用时一致时这就是一次 IPC。
-    const batchAttempt = await tryWrite(ports, payloads, signals);
+    const batchAttempt = await write(payloads);
     if (batchAttempt.ok) {
       restored.push(...restorable.map(({ entry }) => entry.path));
     } else if (batchAttempt.uncertain) {
@@ -274,9 +370,18 @@ async function undoBatch(
           temporarilyBlocked.push(entry.path);
           continue;
         }
-        const attempt = await tryWrite(ports, [payloads[index]!], signals);
-        if (attempt.ok || attempt.confirmed?.has(writePathKey(entry.path)))
-          restored.push(entry.path);
+        const key = writePathKey(entry.path);
+        if (unrefreshedRestored.has(key)) {
+          failed.push(entry.path);
+          continue;
+        }
+        const payload = payloads[index]!;
+        const expectedIdentity = refreshed.get(key);
+        const attempt = await write([
+          expectedIdentity ? { ...payload, expectedIdentity } : payload,
+        ]);
+        if (attempt.ok || attempt.confirmed?.has(key)) restored.push(entry.path);
+        else if (attempt.uncertain) failed.push(entry.path);
         else if (attempt.conflict) conflicts.push(entry.path);
         else failed.push(entry.path);
       }
@@ -309,8 +414,14 @@ function openDirty(ports: LinkUpdateUndoPorts, path: string): boolean {
  */
 async function tryWrite(
   ports: LinkUpdateUndoPorts,
-  payloads: readonly { path: string; expectedVersion: string | null; markdown: string }[],
+  payloads: readonly WorkspaceTextEditPayload[],
   signals: ReadonlyMap<string, AbortSignal | undefined>,
+  byPath: ReadonlyMap<string, LinkUpdateJournalEntry>,
+  rescan: Set<string>,
+  settle: (
+    result: WorkspaceTextEditResult,
+    confirmed: ReadonlyMap<string, WorkspaceTextEditResult["applied"][number]>,
+  ) => void,
 ): Promise<WriteAttempt> {
   let result: WorkspaceTextEditResult;
   try {
@@ -322,15 +433,39 @@ async function tryWrite(
     console.debug(
       `[link-update] 撤销写入失败：${error instanceof Error ? error.message : String(error)}`,
     );
+    for (const { path } of payloads) rescan.add(path);
     return { ok: false, conflict: false, uncertain: true };
   }
-  if (!result.failure) return { ok: true };
+  const confirmed = new Map(matchConfirmedDiskWrites(payloads, result));
+  for (const [key, receipt] of confirmed) {
+    const entry = byPath.get(key);
+    if (entry?.beforeVersion !== undefined && receipt.version !== entry.beforeVersion) {
+      confirmed.delete(key);
+    }
+  }
+  settle(result, confirmed);
+  const confirmedKeys = new Set(confirmed.keys());
+  if (!result.failure) {
+    return !hasReceiptAnomaly(payloads, result, confirmed)
+      ? { ok: true }
+      : { ok: false, conflict: false, uncertain: true, confirmed: confirmedKeys };
+  }
   console.debug(`[link-update] 撤销跳过 ${result.failure.path}：${result.failure.code}`);
+  const requestedKeys = new Set(payloads.map(({ path }) => writePathKey(path)));
+  const hasUnconfirmedApplied = result.applied.some((receipt) => {
+    const key = writePathKey(receipt.path);
+    return requestedKeys.has(key) && !confirmedKeys.has(key);
+  });
+  const singleRolledBack =
+    payloads.length === 1 &&
+    rollbackRestoredKeys(result.rollback).has(writePathKey(payloads[0]!.path));
+  const uncertain =
+    (result.rollback?.failed.length ?? 0) > 0 || hasUnconfirmedApplied || singleRolledBack;
   return {
     ok: false,
     conflict: isConflictFailure(result.failure.phase, result.failure.code),
-    uncertain: (result.rollback?.failed.length ?? 0) > 0,
-    confirmed: new Set(result.applied.map(({ path }) => writePathKey(path))),
+    uncertain,
+    confirmed: confirmedKeys,
   };
 }
 

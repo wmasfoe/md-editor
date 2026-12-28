@@ -49,6 +49,7 @@ export interface LinkRetrySource {
   readonly path: string;
   readonly before: string;
   readonly version: string | null;
+  readonly identity?: string;
   readonly editSignal: AbortSignal | undefined;
   readonly sourceSignal: AbortSignal | undefined;
 }
@@ -87,6 +88,7 @@ export async function matchesDiskRevision(
   source: LinkRetrySource,
   markdown = source.before,
   version = source.version,
+  identity = source.identity,
 ): Promise<boolean> {
   if (!version) return false;
   try {
@@ -95,7 +97,8 @@ export async function matchesDiskRevision(
       !!read.path &&
       writePathKey(read.path) === writePathKey(source.path) &&
       read.version === version &&
-      read.markdown === markdown
+      read.markdown === markdown &&
+      (identity === undefined ? read.identity === undefined : read.identity === identity)
     );
   } catch {
     return false;

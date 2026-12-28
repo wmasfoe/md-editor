@@ -43,6 +43,7 @@ import {
   type LinkUpdatePlan,
 } from "../../app/references/link-update-plan";
 import { documentEditLock } from "../../app/runtime/editor-runtime";
+import { writePathKey } from "../../app/runtime/window-operation-coordinator";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { captureRetryRemoval, useLinkUpdateStore } from "../../app/stores/link-update-store";
 import { useToastStore } from "../../app/stores/toast-store";
@@ -60,6 +61,7 @@ export function LinkUpdateDialog() {
   const { t } = useTranslation();
   const reviewing = useLinkUpdateStore((state) => state.reviewingLocked);
   const retryStatuses = useLinkUpdateStore((state) => state.retryStatuses);
+  const frozenSourcePaths = useLinkUpdateStore((state) => state.frozenSourcePaths);
   useSyncExternalStore(documentEditLock.subscribe, documentEditLock.getVersion);
   const dialogOpen = useLinkUpdateStore((state) => state.dialogOpen);
   const plan = useLinkUpdateStore((state) =>
@@ -96,6 +98,7 @@ export function LinkUpdateDialog() {
    * 于是写入用户明确排除的地址。这里只给**新增的 key** 默认勾选，已有 key 一律沿用用户的选择。
    */
   const knownEditKeysRef = useRef<ReadonlySet<string> | null>(null);
+  const previousFrozenRef = useRef<ReadonlySet<string>>(new Set());
 
   const edits = plan?.edits ?? [];
   const groups = useMemo(() => (plan ? groupEditsByDocument(plan) : []), [plan]);
@@ -119,7 +122,9 @@ export function LinkUpdateDialog() {
   useEffect(() => {
     if (!dialogOpen || !plan) {
       knownEditKeysRef.current = null;
+      previousFrozenRef.current = new Set();
       setSelected(new Set());
+      setFeedback("");
       return;
     }
     const currentKeys = plan.edits.map(linkUpdateEditKey);
@@ -127,12 +132,40 @@ export function LinkUpdateDialog() {
     knownEditKeysRef.current = new Set(currentKeys);
     setSelected((previous) => {
       const next = new Set<string>();
-      for (const key of currentKeys) {
-        if (!known || !known.has(key) || previous.has(key)) next.add(key);
+      for (const edit of plan.edits) {
+        const key = linkUpdateEditKey(edit);
+        const isFrozen = !reviewing && frozenSourcePaths.has(writePathKey(edit.sourcePath));
+        if (isFrozen) {
+          if (known?.has(key) && previous.has(key)) next.add(key);
+        } else if (!known || !known.has(key) || previous.has(key)) {
+          next.add(key);
+        }
       }
       return next;
     });
-  }, [dialogOpen, plan]);
+  }, [dialogOpen, plan, reviewing, frozenSourcePaths]);
+
+  // 未恢复或结果不明的源被冻结后，清空其旧勾选并提示重新确认，防止沿用旧序号误改未选项。
+  useEffect(() => {
+    if (!dialogOpen || reviewing || !plan) {
+      previousFrozenRef.current = new Set();
+      return;
+    }
+    const newlyFrozen = new Set<string>();
+    for (const key of frozenSourcePaths) {
+      if (!previousFrozenRef.current.has(key)) newlyFrozen.add(key);
+    }
+    previousFrozenRef.current = new Set(frozenSourcePaths);
+    if (newlyFrozen.size === 0) return;
+    setSelected((previous) => {
+      const next = new Set(previous);
+      for (const edit of plan.edits) {
+        if (newlyFrozen.has(writePathKey(edit.sourcePath))) next.delete(linkUpdateEditKey(edit));
+      }
+      return next;
+    });
+    setFeedback(t("linksRepair.reconfirmUnrecovered"));
+  }, [dialogOpen, frozenSourcePaths, plan, reviewing, t]);
 
   const cancel = useCallback(() => {
     // 应用进行中不接受取消：此时磁盘写入已经开始，放弃队列只会让「已写入但已记不得」发生。
@@ -143,15 +176,21 @@ export function LinkUpdateDialog() {
   const apply = useCallback(async () => {
     if (applying || selected.size === 0) return;
     setApplying(true);
+    setFeedback("");
     try {
       const stats = await applyPlan([...selected]);
       // `null` 表示没有可应用的计划（期间队列被清空）；失败时磁盘已回滚，保留现场重试。
-      if (!stats || stats.rolledBack) return;
+      if (!stats || stats.rolledBack) {
+        if (!reviewing && useLinkUpdateStore.getState().frozenSourcePaths.size > 0) {
+          setFeedback(t("linksRepair.reconfirmUnrecovered"));
+        }
+        return;
+      }
       if (!reviewing || !useLinkUpdateStore.getState().lockedPlan) dismissDialog();
     } finally {
       setApplying(false);
     }
-  }, [applying, applyPlan, dismissDialog, reviewing, selected]);
+  }, [applying, applyPlan, dismissDialog, reviewing, selected, t]);
 
   const toggle = useCallback((key: string) => {
     setSelected((current) => {
@@ -283,6 +322,8 @@ export function LinkUpdateDialog() {
                     const key = linkUpdateEditKey(edit);
                     const sourceLocked =
                       reviewing && documentEditLock.isFileLocked(edit.sourcePath);
+                    const sourceFrozen =
+                      !reviewing && frozenSourcePaths.has(writePathKey(edit.sourcePath));
                     const lastStatus = reviewing ? retryStatuses.get(key) : undefined;
                     // Keep the selection identity when a retry moves the range.
                     const rowId = JSON.stringify(key);
@@ -329,6 +370,11 @@ export function LinkUpdateDialog() {
                           {sourceLocked ? (
                             <span className="block font-sans text-[var(--theme-muted)]">
                               {t("linksRepair.retryStatus.locked")}
+                            </span>
+                          ) : null}
+                          {sourceFrozen ? (
+                            <span className="block font-sans text-[var(--theme-muted)]">
+                              {t("linksRepair.unrecoveredFrozen")}
                             </span>
                           ) : null}
                           {lastStatus && lastStatus !== "locked" && lastStatus !== "compliant" ? (

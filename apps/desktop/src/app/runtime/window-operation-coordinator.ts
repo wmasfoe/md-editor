@@ -23,14 +23,16 @@ export function writePathKey(path: string): string {
 }
 
 /** Window boundary shared by synchronous identity commits and native writes. */
-export function createWindowOperationCoordinator(readWorkspaceSession: () => number) {
+export function createWindowOperationCoordinator(readWorkspaceSession: () => number | undefined) {
   const writeOwners = new Set<string>();
   const idleWaiters = new Set<() => void>();
   let exclusive = false;
   let settling = false;
+  let nextSaveBatch = 0;
+  let saves: { id: number; generation: number; pending: number } | null = null;
 
   function busy() {
-    return exclusive || settling || writeOwners.size > 0;
+    return exclusive || settling || saves !== null || writeOwners.size > 0;
   }
 
   function publishIdle() {
@@ -57,12 +59,30 @@ export function createWindowOperationCoordinator(readWorkspaceSession: () => num
       return busy() ? new Promise((resolve) => idleWaiters.add(resolve)) : Promise.resolve();
     },
     tryAcquireExclusive,
+    isSaving: () => saves !== null,
+    tryAcquireSave(generation: number) {
+      if (saves ? saves.generation !== generation : busy()) return null;
+      const batch = (saves ??= { id: ++nextSaveBatch, generation, pending: 0 });
+      batch.pending++;
+      let held = true;
+      return {
+        batchId: batch.id,
+        release() {
+          if (!held) return;
+          held = false;
+          if (--batch.pending === 0) {
+            saves = null;
+            publishIdle();
+          }
+        },
+      };
+    },
     tryAcquireNavigationCommit(expectedWorkspaceSession: number): Release | null {
       if (readWorkspaceSession() !== expectedWorkspaceSession) return null;
       return tryAcquireExclusive();
     },
     tryAcquireSettlement(): Release | null {
-      if (exclusive || settling) return null;
+      if (exclusive || settling || saves) return null;
       settling = true;
       let held = true;
       return () => {
@@ -73,11 +93,11 @@ export function createWindowOperationCoordinator(readWorkspaceSession: () => num
       };
     },
     isWriting(path: string): boolean {
-      return exclusive || writeOwners.has(writePathKey(path));
+      return exclusive || saves !== null || writeOwners.has(writePathKey(path));
     },
     tryAcquireWrite(paths: readonly string[]): Release | null {
       const keys = new Set(paths.map(writePathKey));
-      if (exclusive || [...keys].some((key) => writeOwners.has(key))) return null;
+      if (exclusive || saves || [...keys].some((key) => writeOwners.has(key))) return null;
       for (const key of keys) writeOwners.add(key);
       let held = true;
       return () => {

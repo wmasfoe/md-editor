@@ -990,6 +990,11 @@ export const zhHant: TranslationSchema = {
     undoDirtyDraft: "{{documents}} 份文件含未儲存的修改，請儲存或關閉後再試。",
     undoRemaining: "還可復原 {{batches}} 批修復，最近一批剩下 {{documents}} 份文件。",
     undoConflict: "{{conflicts}} 個文件已被修改，未復原",
+    unrecoveredDiskChanges:
+      "{{documents}} 份文件可能保留了未復原的磁碟變更，舊勾選已凍結，請重新確認。",
+    reconfirmUnrecovered:
+      "部分文件可能仍有未復原的磁碟變更，無法直接沿用舊勾選，請先核對文件並重新確認。",
+    unrecoveredFrozen: "磁碟可能殘留未復原變更，舊勾選已凍結，請核對後重新確認",
     indexUnavailable: "引用索引重新整理失敗，有一次移動的連結修復沒有算出來",
     indexTooSlow: "引用索引重新整理太慢，有一次移動的連結修復還沒能算出來",
     retry: "重試",

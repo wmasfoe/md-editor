@@ -134,13 +134,22 @@ export function createDocumentEditLock(operations = createWindowOperationCoordin
       return false;
     },
     getVersion: () => version,
+    protectedSavePaths(currentPath: string | null): string[] {
+      const currentKey = currentPath === null ? null : writePathKey(currentPath);
+      const protectedPaths: string[] = [];
+      for (const [key, entry] of files) {
+        if (key !== currentKey && entry.controller.signal.aborted) protectedPaths.push(entry.path);
+      }
+      return protectedPaths;
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     setLocked(snapshot: Identity, locked: boolean): boolean {
       const path = snapshot.filePath;
-      if (path !== null && locked && operations.isWriting(path)) return false;
+      if (locked && (path === null ? operations.isSaving() : operations.isWriting(path)))
+        return false;
       const key = path === null ? null : writePathKey(path);
       const entry = path !== null && key !== null ? access(key, path) : null;
       const previous = entry?.controller ?? unnamed;

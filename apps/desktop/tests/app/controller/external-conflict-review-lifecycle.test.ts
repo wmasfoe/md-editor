@@ -62,8 +62,13 @@ const OPENED_VERSION = "sha256:opened";
 
 vi.mock("../../../src/app/runtime/editor-runtime", async () => {
   const { createDocumentState } = await import("@md-editor/core");
+  const { createDocumentEditLock } = await import("../../../src/app/runtime/document-edit-lock");
+  const { windowOperations } = await import("../../../src/app/runtime/workspace-operations");
   mocks.document = createDocumentState({ markdown: "" });
-  return { runtime: { document: mocks.document } };
+  return {
+    runtime: { document: mocks.document },
+    documentEditLock: createDocumentEditLock(windowOperations),
+  };
 });
 
 // 端口与生产一致：磁盘读写可控，审阅窗口的开关落在**真实 store** 上。

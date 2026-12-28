@@ -42,6 +42,11 @@ export const linksRepairJa: TranslationSchema["linksRepair"] = {
     "{{documents}} 件の文書に未保存の変更があります。保存するか閉じてから再試行してください。",
   undoRemaining: "残りは {{batches}} バッチです。直近のバッチは {{documents}} 件です。",
   undoConflict: "{{conflicts}} 件の文書は変更されているため元に戻していません",
+  unrecoveredDiskChanges:
+    "{{documents}} 件の文書に未復元のディスク変更が残っている可能性があります。前回の選択は凍結されたため、再確認してください。",
+  reconfirmUnrecovered:
+    "一部の文書に未復元のディスク変更が残っている可能性があるため、前回の選択を再利用できません。文書を確認して再確認してください。",
+  unrecoveredFrozen: "未復元のディスク変更が残っている可能性があります。前回の選択は凍結されました",
   indexUnavailable: "参照インデックスの更新に失敗したため、リンク修復を 1 件計算できませんでした",
   indexTooSlow: "参照インデックスの更新が遅すぎるため、リンク修復をまだ計算できていません",
   retry: "再試行",

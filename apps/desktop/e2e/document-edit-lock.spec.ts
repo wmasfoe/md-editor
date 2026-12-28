@@ -140,6 +140,49 @@ test("macOS title, source and visual write refusal, document identity, and undo 
   await expect(content).toHaveAttribute("aria-readonly", "true");
 });
 
+test("locked source and visual modes copy the selected text without changing the document", async ({
+  page,
+}) => {
+  await openFixture(page);
+  await menuToggle(page, false);
+  const content = page.locator(".cm-content");
+  const text = "One line to find.";
+  const from = ARTICLE.indexOf(text);
+  const before = await snapshot(page);
+  for (const mode of ["wysiwyg", "source"] as const) {
+    await page.evaluate(
+      async ({ editorMode, selectionStart, selectionEnd }) => {
+        const bridge = window.__MD_EDITOR_E2E__!;
+        await bridge.setMode(editorMode);
+        bridge.setSelection(selectionStart, selectionEnd);
+      },
+      { editorMode: mode, selectionStart: from, selectionEnd: from + text.length },
+    );
+    await expect(content).toHaveAttribute("aria-readonly", "true");
+    await content.focus();
+    await page.evaluate(() => {
+      delete document.body.dataset.documentLockCopied;
+      document.addEventListener(
+        "copy",
+        (event) => {
+          if (event.isTrusted) {
+            document.body.dataset.documentLockCopied = event.clipboardData?.getData("text/plain");
+          }
+          event.preventDefault();
+        },
+        { once: true },
+      );
+    });
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect(page.locator("body")).toHaveAttribute("data-document-lock-copied", text);
+    expect(await snapshot(page)).toMatchObject({
+      mode,
+      markdown: before.markdown,
+      contentRevision: before.contentRevision,
+    });
+  }
+});
+
 test("IME preserves the draft while a queued edit is cancelled before locking", async ({
   page,
 }) => {
@@ -253,7 +296,14 @@ test("settles a table draft before locking and lets Save As keep the current loc
     (path) => window.__MD_EDITOR_E2E__!.replaceDocument("Reopened fixture", path),
     savePath,
   );
-  await expect(page.locator(".cm-content")).not.toHaveAttribute("aria-readonly", "true");
+  const reloadedEditor = page.locator(".cm-content");
+  await expect(reloadedEditor).not.toHaveAttribute("aria-readonly", "true");
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.setSelection(0, 0));
+  await reloadedEditor.focus();
+  await page.keyboard.insertText("Edited after restart. ");
+  await expect
+    .poll(() => snapshot(page))
+    .toMatchObject({ markdown: "Edited after restart. Reopened fixture", isDirty: true });
 });
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -585,6 +635,61 @@ test("persists the pending table cell before saving and inserting a pasted image
   await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
   await expect.poll(async () => (await snapshot(page)).markdown).toBe(receipt.markdownAtStorage);
   await expect(cell).toContainText("typed");
+  await expect(cell).toBeFocused();
+});
+
+test("publishes an unnamed table's first-save root before storing its image", async ({ page }) => {
+  await openFixture(page);
+  await page.evaluate(
+    (markdown) => window.__MD_EDITOR_E2E__!.replaceDocument(markdown, null),
+    ARTICLE,
+  );
+  const cell = page.locator("tbody .cm-md-table-widget__cell-editor").first();
+  await cell.click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText(" typed");
+  await expect(cell).toContainText("typed");
+  expect(await snapshot(page)).toMatchObject({ filePath: null });
+  expect((await snapshot(page)).markdown).not.toContain("typed");
+
+  const target = "/fixtures/first-save-image.md";
+  const observed = await page.evaluate(async (path) => {
+    const bridge = window.__MD_EDITOR_E2E__!;
+    const initial = bridge.getDiagnostics();
+    bridge.enqueueSaveBehavior({ status: "success", actualPath: path });
+    const storage: { path: string; session: number | undefined; persisted: string | null }[] = [];
+    await bridge.pasteImage(new File(["image"], "fixture.png", { type: "image/png" }), {
+      save: async ({ context }) => {
+        storage.push({
+          path: context.documentPath,
+          session: bridge.getDiagnostics().workspaceSession,
+          persisted: bridge.readPersistedMarkdown(path),
+        });
+        return { src: "assets/fixture.png" };
+      },
+    });
+    const after = bridge.getDiagnostics();
+    return {
+      storage,
+      initialSession: initial.workspaceSession,
+      finalSession: after.workspaceSession,
+      saves: after.platform.nativeSaveCount - initial.platform.nativeSaveCount,
+    };
+  }, target);
+
+  expect(observed.initialSession).toBe(0);
+  expect(observed.storage).toHaveLength(1);
+  const stored = observed.storage[0]!;
+  expect(stored.path).toBe(target);
+  expect(stored.session).not.toBe(observed.initialSession);
+  expect(stored.session).toBe(observed.finalSession);
+  expect(stored.persisted).toMatch(/\| .*typed \|/);
+  expect(stored.persisted).not.toContain("fixture.png");
+  expect(observed.saves).toBe(1);
+  expect(await snapshot(page)).toMatchObject({
+    filePath: target,
+    markdown: stored.persisted!.replace("typed |", "typed![fixture](assets/fixture.png) |"),
+  });
   await expect(cell).toBeFocused();
 });
 

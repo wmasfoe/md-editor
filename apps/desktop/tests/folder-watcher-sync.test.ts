@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../src/app/main-window-workspace";
 import { useFileTreeStore } from "../src/app/stores/file-tree-store";
 import {
   listenToFolderChanged,
@@ -8,6 +9,8 @@ import {
 } from "../src/desktop/folder-watcher-events";
 import { watchFolder, unwatchFolder } from "../src/desktop/file-adapter";
 import type { RuntimeFileService, MarkdownFolder } from "@md-editor/file-system";
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 describe("folder watcher and tree sync", () => {
   it("gracefully handles watchFolder and unwatchFolder in non-Tauri environment", async () => {

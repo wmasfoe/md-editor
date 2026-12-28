@@ -51,7 +51,14 @@ import { useConfirmationStore } from "../stores/confirmation-store";
 import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
-import { useFileTreeStore } from "../stores/file-tree-store";
+import {
+  beginWorkspaceNavigation,
+  endWorkspaceNavigation,
+  getWorkspaceUserNavigationVersion,
+  ownsWorkspaceNavigation,
+  prepareWorkspaceImageRefresh,
+  useFileTreeStore,
+} from "../stores/file-tree-store";
 import { bindFolderWatchReactions } from "./bind-folder-watch-reactions";
 import {
   closeInvalidatedConflictReview,
@@ -121,7 +128,6 @@ export function useDesktopEditorController({
   const refreshFolderForDocumentPathWithService = useFileTreeStore(
     (state) => state.refreshFolderForDocumentPath,
   );
-  const showOpenedFolder = useFileTreeStore((state) => state.showOpenedFolder);
   const refreshFolderForDocumentPath = useCallback(
     (documentPath: string, proof?: WorkspaceFolderRefreshProof) =>
       refreshFolderForDocumentPathWithService(fileService, documentPath, proof),
@@ -136,7 +142,6 @@ export function useDesktopEditorController({
     runFileAction,
     setHasActiveDocument,
     setOpenedAsset,
-    showOpenedFolder,
     showToast,
   });
   const {
@@ -148,6 +153,7 @@ export function useDesktopEditorController({
     openFolder,
     openRecentDocument,
     openRecentFile,
+    openWorkspaceDocumentAtPath,
     replaceDocument,
     saveDocument,
     saveForImageInsertion,
@@ -821,6 +827,9 @@ export function useDesktopEditorController({
     async (href: string) => {
       const parts = splitLinkHref(href);
       if (parts.path === "" && parts.fragment !== null) {
+        const anchorIntent = beginWorkspaceNavigation();
+        if (!ownsWorkspaceNavigation(anchorIntent)) return;
+        endWorkspaceNavigation(anchorIntent);
         if (parts.fragment) {
           jumpToMarkdownFragment(runtime.document.getSnapshot().markdown, parts.fragment);
           return;
@@ -849,12 +858,23 @@ export function useDesktopEditorController({
         return;
       }
 
-      await runFileAction("正在打开链接", async () => {
+      const intent = beginWorkspaceNavigation();
+      const userNavigationVersion = getWorkspaceUserNavigationVersion();
+      try {
+        if (!ownsWorkspaceNavigation(intent)) return;
         const linked = await inspectLocalLinkTarget(
           current.filePath!,
           href,
           useFileTreeStore.getState().folder?.rootPath ?? null,
         );
+        const latest = runtime.document.getSnapshot();
+        if (
+          !ownsWorkspaceNavigation(intent) ||
+          latest.documentGeneration !== current.documentGeneration ||
+          latest.filePath !== current.filePath ||
+          latest.contentRevision !== current.contentRevision
+        )
+          return;
         if (!linked) {
           showToast("无法解析链接目标。");
           return;
@@ -866,27 +886,38 @@ export function useDesktopEditorController({
         }
 
         if (linked.kind === "markdown") {
-          if (!(await ensureDiscardAllowed())) return;
-          const document = await fileService.openDocumentAtPath(linked.path);
-          replaceDocument(document);
-          await refreshFolderForDocumentPath(document.filePath);
-          if (parts.fragment) {
-            jumpToMarkdownFragment(document.markdown, parts.fragment);
+          const opened = await openWorkspaceDocumentAtPath(linked.path, { intent });
+          const displayed = runtime.document.getSnapshot();
+          if (
+            opened &&
+            getWorkspaceUserNavigationVersion() === userNavigationVersion &&
+            useDocumentUiStore.getState().openedAsset === null &&
+            parts.fragment &&
+            opened.filePath === displayed.filePath &&
+            opened.documentGeneration === displayed.documentGeneration &&
+            opened.contentRevision === displayed.contentRevision
+          ) {
+            jumpToMarkdownFragment(opened.markdown, parts.fragment);
           }
           return;
         }
 
         await openExternalTarget(linked.path);
-      });
+      } catch (error) {
+        if (ownsWorkspaceNavigation(intent)) {
+          await runFileAction("正在打开链接", () => {
+            throw error;
+          });
+        }
+      } finally {
+        endWorkspaceNavigation(intent);
+      }
     },
     [
-      ensureDiscardAllowed,
-      fileService,
       getRendererPorts,
       jumpToMarkdownFragment,
       openAssetPath,
-      refreshFolderForDocumentPath,
-      replaceDocument,
+      openWorkspaceDocumentAtPath,
       runFileAction,
       showToast,
     ],
@@ -1155,12 +1186,14 @@ export function useDesktopEditorController({
     [saveDocument, showToast, t],
   );
 
+  const prepareImageRefresh = useCallback(
+    (path: string) => prepareWorkspaceImageRefresh(fileService, path),
+    [fileService],
+  );
+
   // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
-    ensureDiscardAllowed,
-    fileService,
-    replaceDocument,
-    refreshFolderForDocumentPath,
+    openWorkspaceDocumentAtPath,
     getRendererPorts,
     getSnapshot: runtime.document.getSnapshot,
     arePathsEquivalent: areDocumentPathsEquivalent,
@@ -1178,6 +1211,7 @@ export function useDesktopEditorController({
     insertBlock,
     applyCjkTypography,
     refreshFolderForDocumentPath,
+    prepareWorkspaceImageRefresh: prepareImageRefresh,
     openAbout,
     resolveExternalConflict,
   };

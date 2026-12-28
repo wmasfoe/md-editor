@@ -35,21 +35,37 @@ const documentUiStoreSource = readFileSync(
 );
 
 describe("desktop document controller boundaries", () => {
-  it("routes open, recent, tree, folder, and linked Markdown through document replacement", () => {
-    expect(documentActionsSource).toMatch(
-      /const document = await fileService\.openDocument\(\);[\s\S]{0,160}replaceDocument\(document\)/u,
+  it("routes open, recent, tree, folder, and linked Markdown through guarded replacement", () => {
+    const part = (start: string, end: string) => {
+      const from = documentActionsSource.indexOf(start);
+      return documentActionsSource.slice(from, documentActionsSource.indexOf(end, from));
+    };
+    const open = part("const openDocument =", "const openRecentFile =");
+    expect(open).toContain("navigateWorkspace(");
+    expect(open).toContain("fileService.openDocument()");
+    const recent = part("const openRecentFile =", "const openRecentDocument =");
+    expect(recent).toContain("navigateWorkspace(");
+    expect(recent).toContain("fileService.openDocumentAtPath(filePath)");
+    const folder = part("const openFolder =", "const openWorkspaceDocumentAtPath =");
+    expect(folder).toContain("navigateWorkspace(");
+    expect(folder).toContain("fileService.openDocumentAtPath(firstMarkdownPath)");
+    const tree = part("const openDocumentFromTree =", "  return {");
+    expect(tree).toContain("openWorkspaceDocumentAtPath(filePath)");
+    expect(desktopControllerSource).toContain(
+      "openWorkspaceDocumentAtPath(linked.path, { intent })",
     );
-    expect(documentActionsSource).toMatch(
-      /const document = await fileService\.openDocumentAtPath\(filePath\);[\s\S]{0,160}replaceDocument\(document\)/u,
+    const commit = part(
+      "const committed = applicationWorkspaceOperations.commitNavigation",
+      "if (committed)",
     );
-    expect(documentActionsSource).toMatch(
-      /const firstDocument = firstMarkdownPath[\s\S]{0,280}replaceDocument\(firstDocument\)[\s\S]{0,80}startBlankDocument\(\)/u,
+    expect(commit).toMatch(
+      /commitNavigation\(\s*\(\) =>\s*canLand\(\) &&\s*commitWorkspaceNavigation\(/u,
     );
-    expect(desktopControllerSource).toMatch(
-      /const document = await fileService\.openDocumentAtPath\(linked\.path\);[\s\S]{0,160}replaceDocument\(document\)/u,
-    );
+    expect(commit).toContain("if (!loaded.document) return startBlankDocument()");
+    expect(commit).toContain("replaceDocument(loaded.document)");
+    expect(commit).toContain('result.status === "applied" || result.status === "noop"');
     expect(documentActionsSource).toMatch(
-      /if \(!document\) \{\s*return;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
+      /if \(!document \|\| windowOperations\.isSaving\(\)\) \{[\s\S]{0,120}return false;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
     );
   });
 
@@ -120,11 +136,11 @@ describe("desktop document controller boundaries", () => {
 
     // Admission precedes widget flushing, and the flushed draft enters the save checkpoint.
     const save = documentActionsSource.slice(
-      documentActionsSource.indexOf("const saveDocument = useCallback"),
+      documentActionsSource.indexOf("const runSave = useCallback"),
       documentActionsSource.indexOf("const ensureDiscardAllowed"),
     );
     expect(save).toMatch(
-      /if \(!release\)[\s\S]+access\.ports\.flushPendingEdits\?\.[\s\S]+executeDocumentSave/u,
+      /if \(!admission\)[\s\S]+access\.ports\.flushPendingEdits\?\.[\s\S]+executeDocumentSave/u,
     );
 
     // dispatchCommand must flush pending edits before dispatching runtime commands

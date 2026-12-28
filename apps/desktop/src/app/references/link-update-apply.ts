@@ -36,7 +36,9 @@ import {
 } from "./link-retry-settlement";
 import { createLinkWriteAdmission } from "./link-write-admission";
 import type {
+  AppliedWorkspaceTextEdit,
   WorkspaceTextEditFailure,
+  WorkspaceTextEditPayload,
   WorkspaceTextEditResult,
   WorkspaceTextEditRollback,
 } from "../../types";
@@ -47,6 +49,14 @@ import {
   type ReferenceOccurrence,
 } from "./reference-extraction";
 import type { LinkUpdateJournalEntry } from "./link-update-journal";
+import {
+  hasReceiptAnomaly,
+  linkRollbackIdentityChanges,
+  linkWriteRescanPaths,
+  matchConfirmedDiskWrites,
+  rollbackRestoredKeys,
+  type LinkWriteIdentityChange,
+} from "./link-write-receipts";
 import { linkUpdateEditKey, type LinkUpdateEdit, type LinkUpdatePlan } from "./link-update-plan";
 import type {
   LinkUpdateBufferApplyStatus,
@@ -63,6 +73,7 @@ export interface LinkUpdateJournalPort {
   readonly commit: (entries: readonly LinkUpdateJournalEntry[]) => void;
   /** 把追加条目并入最近提交的那一笔。 */
   readonly append: (entries: readonly LinkUpdateJournalEntry[]) => void;
+  readonly rebaseDiskIdentity?: (change: LinkWriteIdentityChange) => void;
 }
 
 /** 一次 apply 的统计。 */
@@ -82,6 +93,19 @@ export interface LinkUpdateApplyStats {
   readonly alreadyCompliant?: number;
 }
 
+/**
+ * Pre-write baseline captured when an ordinary apply leaves a source
+ * unrecovered or uncertain on disk. Subsequent ordinary applies must prove
+ * exact text and target ranges against this baseline instead of matching by
+ * `key + ordinal`.
+ */
+export interface LinkUpdateFrozenSource {
+  readonly sourcePath: string;
+  readonly path: string;
+  readonly before: string;
+  readonly matchedRanges: ReadonlyMap<string, MarkdownReference["targetRange"]>;
+}
+
 /** apply 结果：统计 + 失败详情（成功时 `failure`/`rollback` 均为 `null`）。 */
 export interface LinkUpdateApplyOutcome {
   readonly stats: LinkUpdateApplyStats;
@@ -91,6 +115,10 @@ export interface LinkUpdateApplyOutcome {
   readonly appliedEditIds?: ReadonlySet<string>;
   readonly retryStatuses?: ReadonlyMap<string, LinkRetryStatus>;
   readonly advancedEdits?: ReadonlyMap<LinkUpdateEdit, LinkUpdateEdit>;
+  /** Ordinary-apply sources left unrecovered or uncertain on disk. */
+  readonly unrecoveredSources?: readonly LinkUpdateFrozenSource[];
+  /** Frozen ordinary-apply sources that could not be proved unchanged. */
+  readonly reconfirmationRequired?: readonly string[];
   /** Called synchronously at publication, after the caller's await has completed. */
   readonly settleCompliance?: () => ReadonlyMap<string, LinkRetryStatus>;
 }
@@ -106,6 +134,7 @@ export interface ApplyLinkUpdatePlanInput {
   readonly requestOpenDocument?: LinkUpdateOpenDocument | null;
   readonly retry?: LinkRetryValidation;
   readonly retainedEdits?: readonly LinkUpdateEdit[];
+  readonly frozenSources?: ReadonlyMap<string, LinkUpdateFrozenSource>;
 }
 
 /** 一个文档的处理状态：当前内容、基线版本与匹配后的替换。 */
@@ -183,6 +212,7 @@ async function applyAdmittedLinkUpdate(
   let dropped = 0;
   const retryStatuses = retry ? new Map<string, LinkRetryStatus>() : undefined;
   const confirmations: PreparedSource[] = [];
+  const unverifiedFrozen: string[] = [];
   for (const [path, edits] of grouped) {
     const signal = admission.forSource(path);
     if (input.signal?.aborted) return { stats: EMPTY_STATS, failure: null, rollback: null };
@@ -193,6 +223,7 @@ async function applyAdmittedLinkUpdate(
     const wasOpen = open !== null && writePathKey(path) === writePathKey(open.path);
     let markdown: string;
     let version: string | null = null;
+    let identity: string | undefined;
     let writePath = path;
     let editSignal = signal;
     if (wasOpen) {
@@ -215,6 +246,7 @@ async function applyAdmittedLinkUpdate(
         }
         markdown = read.markdown;
         version = read.version;
+        identity = read.identity;
       } catch (error) {
         // 单个文档读不到（ENOENT / 被上一个计划挪走）：丢弃它的项并计数，不中止整批。
         dropped += edits.length;
@@ -232,14 +264,41 @@ async function applyAdmittedLinkUpdate(
       wasOpen,
       before: markdown,
       version,
+      ...(identity !== undefined ? { identity } : {}),
       editSignal,
       sourceSignal: signal,
       edits,
     };
+    const frozen = !retry
+      ? (input.frozenSources?.get(writePathKey(path)) ??
+        input.frozenSources?.get(writePathKey(writePath)))
+      : undefined;
+    if (frozen) {
+      const verified = verifyFrozenSource(source, frozen);
+      if (!verified) {
+        unverifiedFrozen.push(source.path);
+        continue;
+      }
+      if (verified.length) prepared.push({ ...source, matches: verified });
+      continue;
+    }
     const document = await matchDocument(source, retry, retryStatuses);
     if (document.compliant.length) confirmations.push({ ...source, edits: document.compliant });
     dropped += document.unmatched;
     if (document.matches.length) prepared.push({ ...source, matches: document.matches });
+  }
+
+  if (unverifiedFrozen.length > 0) {
+    return {
+      stats: { ...EMPTY_STATS, rolledBack: true },
+      failure: {
+        path: unverifiedFrozen[0]!,
+        phase: "reconfirm",
+        code: "unrecovered-source-requires-reconfirmation",
+      },
+      rollback: null,
+      reconfirmationRequired: unverifiedFrozen,
+    };
   }
 
   const closedSources = prepared.filter((document) => !document.wasOpen);
@@ -272,9 +331,10 @@ async function applyAdmittedLinkUpdate(
   });
   const buffers = prepared.filter((document) => document.wasOpen);
 
-  // 先写未打开文件。失败时停止后续 buffer 写入，磁盘账以返回的回执为准。
-  const writtenVersions = new Map<string, string>();
-  let pairedVersions: ReadonlySet<string> = new Set();
+  // 步骤 4：先写未打开文件。失败或回执异常时停止后续 buffer 写入与免写消费，
+  // 磁盘账只采信经规范路径与身份校验的唯一回执，绝不按位置兜底。
+  let writtenReceipts: ReadonlyMap<string, AppliedWorkspaceTextEdit> = new Map();
+  let diskRescanPaths: readonly string[] = [];
   if (input.signal?.aborted) return { stats: EMPTY_STATS, failure: null, rollback: null };
   const nowOpen = ports.getOpenDocument();
   const openedBeforeWrite = closed.find((document) => sourceIsOpen(document, nowOpen));
@@ -294,14 +354,17 @@ async function applyAdmittedLinkUpdate(
   let diskFailure: WorkspaceTextEditFailure | null = null;
   let diskRollback: WorkspaceTextEditRollback | null = null;
   if (closed.length > 0) {
+    const payloads: WorkspaceTextEditPayload[] = closed.map((document) => ({
+      path: document.path,
+      ...(document.sourcePath !== document.path ? { sourcePath: document.sourcePath } : {}),
+      ...(document.identity ? { expectedIdentity: document.identity } : {}),
+      expectedVersion: document.version,
+      markdown: document.after,
+    }));
     let result: WorkspaceTextEditResult;
     try {
       result = await ports.writeClosedDocuments(
-        closed.map((document) => ({
-          path: document.path,
-          expectedVersion: document.version,
-          markdown: document.after,
-        })),
+        payloads,
         new Map(
           closed.flatMap(({ path, sourcePath, editSignal, sourceSignal }) => [
             [sourcePath, sourceSignal] as const,
@@ -310,62 +373,85 @@ async function applyAdmittedLinkUpdate(
         ),
       );
     } catch (error) {
-      // 传输层失败：磁盘状态未知，按整批失败处理（不提交 journal，撤销不猜测）。
+      // 传输层失败：磁盘状态未知，重扫请求内路径，按整批失败处理（不提交 journal，撤销不猜测）。
       console.debug(`[link-update] 批量写入失败：${describeError(error)}`);
+      ports.markDocumentsChanged(closed.map(({ path }) => path));
+      if (retry) {
+        for (const document of closed) {
+          for (const { edit } of document.matches)
+            retryStatuses?.set(linkUpdateEditKey(edit), "temporary");
+        }
+      }
       return {
         stats: { ...EMPTY_STATS, dropped, rolledBack: true },
         failure: { path: closed[0]!.path, phase: "transport", code: describeError(error) },
         rollback: null,
+        ...(retryStatuses ? { retryStatuses } : {}),
+        unrecoveredSources: closed.map(toFrozenSource),
       };
     }
 
-    if (result.failure && !retry) {
-      // Failed application keeps its existing batch failure semantics. The index
-      // still has to reread the native receipt's unrecovered targets.
-      const unrecovered = result.rollback?.failed ?? [];
-      if (unrecovered.length) ports.markDocumentsChanged(unrecovered);
+    // 在普通失败提前返回和锁定重试分流之前，先用唯一且版本匹配的恢复回执衔接相邻旧历史。
+    for (const change of linkRollbackIdentityChanges(payloads, result.rollback, result.applied)) {
+      journal.rebaseDiskIdentity?.(change);
+    }
+
+    const confirmed = matchConfirmedDiskWrites(payloads, result);
+    const completeSuccess = !result.failure && !hasReceiptAnomaly(payloads, result, confirmed);
+    diskRescanPaths = linkWriteRescanPaths(payloads, result);
+
+    if (!retry && !completeSuccess) {
+      // Failed ordinary application keeps A6/A6b semantics (fixed=0, queue retained,
+      // no new undo batch, no open-buffer writes), rescans only request-scoped
+      // unrecovered/uncertain paths, and freezes those sources for exact re-verification.
+      if (diskRescanPaths.length) ports.markDocumentsChanged(diskRescanPaths);
+      const failure = result.failure ?? {
+        path:
+          closed.find((document) => !confirmed.has(writePathKey(document.path)))?.path ??
+          closed[0]!.path,
+        phase: "receipt",
+        code: "unconfirmed-workspace-write",
+      };
+      const unrecoveredSources = collectOrdinaryUnrecoveredSources(closed, result, !result.failure);
       console.debug(
-        `[link-update] 写入中断并回滚：${result.failure.path}（${result.failure.code}）；` +
-          `未恢复 ${unrecovered.length} 个文件`,
+        `[link-update] 写入中断并回滚：${failure.path}（${failure.code}）；` +
+          `未恢复或不确定 ${unrecoveredSources.length} 个文件`,
       );
       return {
         stats: { ...EMPTY_STATS, dropped, rolledBack: true },
-        failure: result.failure,
+        failure,
         rollback: result.rollback,
+        ...(unrecoveredSources.length ? { unrecoveredSources } : {}),
       };
     }
 
-    diskFailure = result.failure;
+    diskFailure =
+      result.failure ??
+      (completeSuccess
+        ? null
+        : {
+            path:
+              closed.find((document) => !confirmed.has(writePathKey(document.path)))?.path ??
+              closed[0]!.path,
+            phase: "receipt",
+            code: "unconfirmed-workspace-write",
+          });
     diskRollback = result.rollback;
-    const unpaired = new Set<string>();
-    for (const entry of result.applied) {
-      const key = writePathKey(entry.path);
-      if (!entry.version || writtenVersions.has(key)) unpaired.add(key);
-      else writtenVersions.set(key, entry.version);
-    }
-    for (const key of unpaired) writtenVersions.delete(key);
-    for (const path of diskRollback?.restored ?? []) writtenVersions.delete(writePathKey(path));
-    pairedVersions = new Set(writtenVersions.keys());
-    // 原生回报的是规范化路径（符号链接根/大小写在个别平台会与树路径不同形）。
-    // 成功时 `applied` 与写入顺序一一对应，路径没匹配上就按顺序兜底，绝不丢撤销基线。
-    if (!retry)
-      closed.forEach((document, index) => {
-        if (writtenVersions.has(writePathKey(document.path))) return;
-        const positional = result.applied[index];
-        if (positional) writtenVersions.set(writePathKey(document.path), positional.version);
-      });
+    writtenReceipts = confirmed;
   }
 
   // 步骤 5：磁盘成功后立即提交磁盘条目——即使下一步 buffer 抛错，磁盘改动也已可撤销。
   const diskWritten = retry
     ? closed.filter((document) => {
-        if (pairedVersions.has(writePathKey(document.path))) return true;
+        if (writtenReceipts.has(writePathKey(document.path))) return true;
         for (const { edit } of document.matches)
           retryStatuses?.set(linkUpdateEditKey(edit), "temporary");
         return false;
       })
     : closed;
-  const diskEntries = diskWritten.map((document) => buildJournalEntry(document, writtenVersions));
+  const diskEntries = diskWritten.map((document) =>
+    buildJournalEntry(document, writtenReceipts.get(writePathKey(document.path))),
+  );
   if (diskEntries.length > 0) journal.commit(diskEntries);
 
   // 步骤 6：再对打开文档走外部编辑协议；stale 则整篇跳过（磁盘改动保留）。
@@ -436,7 +522,7 @@ async function applyAdmittedLinkUpdate(
     fixed += document.matched;
     bufferWritten.push(document);
     bufferEntries.push({
-      ...buildJournalEntry(document, writtenVersions),
+      ...buildJournalEntry(document),
       openGeneration: current.generation,
     });
   }
@@ -446,10 +532,10 @@ async function applyAdmittedLinkUpdate(
   }
 
   // 步骤 7：不依赖文件监听间接触发，显式让索引重读这些文档。
-  // 只让真正写入的文档失效：stale 的打开文档内容没有变化，不需要重扫。
+  // 只让真正写入或结果不明/回滚失败的请求内文档失效：stale 的打开文档内容没有变化，不需要重扫。
   const changedPaths = [
     ...new Set([
-      ...(diskFailure ? (diskRollback?.failed ?? []) : closed.map(({ path }) => path)),
+      ...diskRescanPaths,
       ...diskWritten.map(({ path }) => path),
       ...bufferWritten.map(({ path }) => path),
     ]),
@@ -460,9 +546,7 @@ async function applyAdmittedLinkUpdate(
   const advancedEdits = new Map<LinkUpdateEdit, LinkUpdateEdit>();
   if (input.retainedEdits?.length) {
     for (const document of written) {
-      // An unpaired legacy disk response can still be journaled by its caller,
-      // but it cannot establish a retry baseline.
-      if (!document.wasOpen && !pairedVersions.has(writePathKey(document.path))) continue;
+      if (!document.wasOpen && !writtenReceipts.has(writePathKey(document.path))) continue;
       const edits = input.retainedEdits.filter(
         ({ sourcePath }) => sourcePath === document.sourcePath,
       );
@@ -484,7 +568,7 @@ async function applyAdmittedLinkUpdate(
           retry,
           open,
           written,
-          writtenVersions,
+          writtenReceipts,
           input.signal,
         )
       : undefined;
@@ -516,7 +600,7 @@ async function prepareCompliance(
   retry: LinkRetryValidation,
   open: LinkUpdateOpenDocument | null,
   written: readonly RewrittenDocument[],
-  versions: ReadonlyMap<string, string>,
+  writtenReceipts: ReadonlyMap<string, AppliedWorkspaceTextEdit>,
   signal: AbortSignal | undefined,
 ) {
   const receipts: {
@@ -540,13 +624,15 @@ async function prepareCompliance(
             ),
         )
       : source.edits;
+    const ownReceipt = ownWrite ? writtenReceipts.get(key) : undefined;
     const diskMatches =
       source.wasOpen ||
       (await matchesDiskRevision(
         ports,
         source,
         ownWrite?.after ?? source.before,
-        ownWrite ? (versions.get(writePathKey(source.path)) ?? null) : source.version,
+        ownWrite ? (ownReceipt?.version ?? null) : source.version,
+        ownWrite ? ownReceipt?.identity : source.identity,
       ));
     receipts.push({ source, ownWrite, safeEdits: new Set(safeEdits), diskMatches });
   }
@@ -706,24 +792,104 @@ function sameOccurrence(left: ReferenceOccurrence, right: ReferenceOccurrence): 
   return left.key === right.key && left.ordinal === right.ordinal;
 }
 
+function toFrozenSource(document: RewrittenDocument): LinkUpdateFrozenSource {
+  return {
+    sourcePath: document.sourcePath,
+    path: document.path,
+    before: document.before,
+    matchedRanges: new Map(
+      document.matches.map(({ edit, range }) => [linkUpdateEditKey(edit), range] as const),
+    ),
+  };
+}
+
+function collectOrdinaryUnrecoveredSources(
+  closed: readonly RewrittenDocument[],
+  result: WorkspaceTextEditResult,
+  receiptAnomaly: boolean,
+): readonly LinkUpdateFrozenSource[] {
+  if (
+    receiptAnomaly ||
+    (result.failure &&
+      !result.rollback &&
+      result.failure.phase !== "conflict" &&
+      result.failure.phase !== "admission")
+  ) {
+    return closed.map(toFrozenSource);
+  }
+  const failed = new Set((result.rollback?.failed ?? []).map(writePathKey));
+  const applied = new Set(result.applied.map((receipt) => writePathKey(receipt.path)));
+  const restored = new Set((result.rollback?.restored ?? []).map(writePathKey));
+  const restoredEdits = rollbackRestoredKeys(result.rollback);
+  return closed
+    .filter((document) => {
+      const key = writePathKey(document.path);
+      return failed.has(key) || applied.has(key) || (restoredEdits.has(key) && !restored.has(key));
+    })
+    .map(toFrozenSource);
+}
+
+/**
+ * Frozen ordinary-apply sources must prove exact pre-write text and exact
+ * target ranges; never fall back to `key + ordinal`.
+ */
+function verifyFrozenSource(
+  source: PreparedSource,
+  frozen: LinkUpdateFrozenSource,
+): readonly MatchedReference[] | null {
+  if (source.before !== frozen.before) return null;
+  const extraction = extractReferenceSource(source.before);
+  const matches: MatchedReference[] = [];
+  for (const edit of source.edits) {
+    const expectedRange = frozen.matchedRanges.get(linkUpdateEditKey(edit)) ?? edit.targetRange;
+    const reference = matchExactReferenceAtRange(extraction, edit, expectedRange);
+    if (!reference) return null;
+    matches.push({ edit, range: reference.targetRange });
+  }
+  return matches;
+}
+
+function matchExactReferenceAtRange(
+  extraction: ReferenceExtraction,
+  edit: LinkUpdateEdit,
+  expectedRange: MarkdownReference["targetRange"],
+): MarkdownReference | null {
+  let found: MarkdownReference | null = null;
+  for (const [index, reference] of extraction.references.entries()) {
+    if (reference.kind !== edit.kind) continue;
+    if (reference.rawTarget !== edit.rawTarget) continue;
+    if (
+      reference.targetRange.from !== expectedRange.from ||
+      reference.targetRange.to !== expectedRange.to
+    )
+      continue;
+    const occurrence = extraction.occurrences[index];
+    if (!occurrence || !sameOccurrence(occurrence, edit.occurrence)) continue;
+    if (found) return null;
+    found = reference;
+  }
+  return found;
+}
+
 /** 一条 journal 条目：写入前/后全文 + 版本令牌（撤销据此校验磁盘未被外部改动）。 */
 function buildJournalEntry(
   document: RewrittenDocument,
-  writtenVersions: ReadonlyMap<string, string>,
+  receipt?: AppliedWorkspaceTextEdit,
 ): LinkUpdateJournalEntry {
-  const afterVersion = writtenVersions.get(writePathKey(document.path));
-  if (!document.wasOpen && !afterVersion) {
-    // 没有基线就没有安全的撤销：journal 会拒绝恢复这条，留日志便于定位。
-    console.debug(`[link-update] 缺少写入后的版本令牌，撤销将跳过该文件：${document.path}`);
-  }
   return {
-    path: document.path,
+    path: receipt?.path ?? document.path,
     before: document.before,
     after: document.after,
     wasOpen: document.wasOpen,
     editCount: document.matched,
     ...(document.version ? { beforeVersion: document.version } : {}),
-    ...(afterVersion ? { afterVersion } : {}),
+    ...(document.identity ? { beforeIdentity: document.identity } : {}),
+    ...(receipt
+      ? {
+          afterVersion: receipt.version,
+          ...(receipt.identity ? { afterIdentity: receipt.identity } : {}),
+        }
+      : {}),
   };
 }
 

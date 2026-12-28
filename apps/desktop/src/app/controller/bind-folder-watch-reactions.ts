@@ -2,8 +2,8 @@ import { inspectAuthorizedWorkspaceRoot } from "../../desktop/workspace-root-pre
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { unwatchFolder } from "../../desktop/file-adapter";
 import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { getWorkspaceSession, windowOperations } from "../runtime/workspace-operations";
-import { useFileTreeStore } from "../stores/file-tree-store";
+import { windowOperations } from "../runtime/workspace-operations";
+import { deferWorkspaceMissing, useFileTreeStore } from "../stores/file-tree-store";
 import { createFolderWatchReactions, type FolderWatchPorts } from "./folder-watch-reactions";
 
 export function bindFolderWatchReactions(
@@ -12,15 +12,22 @@ export function bindFolderWatchReactions(
 ) {
   const reactions = createFolderWatchReactions({
     getScope: () => {
-      const folder = useFileTreeStore.getState().folder;
-      return folder ? { session: getWorkspaceSession(), rootPath: folder.rootPath } : null;
+      const { folder, workspaceSession } = useFileTreeStore.getState();
+      return folder ? { session: workspaceSession, rootPath: folder.rootPath } : null;
     },
-    async refreshFolder({ rootPath }) {
-      // Keep the success signal tied to a completed root scan, not a no-op.
-      await useFileTreeStore.getState().refreshOpenedFolder(fileService, rootPath);
+    async refreshFolder({ session }) {
+      await useFileTreeStore
+        .getState()
+        .refreshOpenedFolder(
+          fileService,
+          () => useFileTreeStore.getState().workspaceSession === session,
+        );
     },
     inspectRoot: ({ rootPath }) => inspectAuthorizedWorkspaceRoot(rootPath),
-    clearFolder: ({ session }) => useFileTreeStore.getState().clearFolder(session),
+    clearFolder: ({ session }) => {
+      if (deferWorkspaceMissing(session, () => reactions.onFolderMissing())) return "stale";
+      return useFileTreeStore.getState().clearFolder(session);
+    },
     whenWritesSettle: windowOperations.whenIdle,
     stopWatching: () => {
       void unwatchFolder();

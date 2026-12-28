@@ -8,7 +8,8 @@
  * 而不是走 260ms 的展开编排（`data-panel-motion` 永远停在 idle）。
  */
 import type { MarkdownFolder } from "@md-editor/file-system";
-import { describe, expect, it, beforeEach } from "vitest";
+import { beforeAll, describe, expect, it, beforeEach } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 import { useSidebarChromeStore } from "../../../src/app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../../src/app/stores/sidebar-motion-store";
@@ -24,6 +25,8 @@ const folder: MarkdownFolder = {
     children: [{ kind: "markdown", name: "open.md", path: "/docs/open.md" }],
   },
 };
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(() => {
   useFileTreeStore.setState({ folder: null });

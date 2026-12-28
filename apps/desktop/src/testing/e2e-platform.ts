@@ -4,11 +4,9 @@ import {
   isSameOrChildPath,
   joinPath,
   normalizePath,
-  type FileSaveSchedulerOptions,
   type FileServiceAdapter,
   type MarkdownDocumentFile,
   type MarkdownFolder,
-  type NativeFileSaveJob,
   type NativeSaveAdapter,
   type NativeSaveRuntimeRegistration,
   type RuntimeFileService,
@@ -17,6 +15,7 @@ import {
   setWorkspacePathsExistOverride,
   setWorkspaceTextEditsOverride,
 } from "../desktop/file-adapter";
+import { createOrderedDesktopSaveAdapter } from "../desktop/ordered-save-context";
 import type {
   AppliedWorkspaceTextEdit,
   WorkspaceTextEditPayload,
@@ -138,14 +137,12 @@ export function attachE2eSaveRuntime(): Promise<NativeSaveRuntimeRegistration> {
 
 export function createE2eRuntimeFileService(
   registration: NativeSaveRuntimeRegistration,
-  options?: FileSaveSchedulerOptions,
 ): RuntimeFileService {
   factoryCount += 1;
   return createRuntimeFileService(
     createE2eFileAdapter(),
     createE2eNativeSaveAdapter(),
     registration,
-    options,
   );
 }
 
@@ -368,77 +365,135 @@ function createE2eFileAdapter(): FileServiceAdapter {
 }
 
 function createE2eNativeSaveAdapter(): NativeSaveAdapter {
-  return {
-    async saveMarkdownJob(job: NativeFileSaveJob) {
-      activeNativeJobs += 1;
-      maxConcurrentNativeJobs = Math.max(maxConcurrentNativeJobs, activeNativeJobs);
-      nativeSaveCount += 1;
-      try {
-        const behavior = saveBehaviors.shift() ?? { status: "success" as const };
-        if (behavior.delayMs && behavior.delayMs > 0) {
-          await new Promise<void>((resolve) => window.setTimeout(resolve, behavior.delayMs));
-        }
-        const path =
-          behavior.actualPath ??
-          (job.destination.kind === "current-path"
-            ? job.destination.path
-            : (job.destination.suggestedPath ??
-              `/fixtures/saved-${job.orderingToken.runtimeSequence}.md`));
-        saveLog.push(
-          Object.freeze({
-            checkpointSequence: job.checkpointSequence,
-            filePath: behavior.status === "success" || behavior.status === "warning" ? path : null,
-            markdownLf: job.markdownLf,
-            runtimeSequence: job.orderingToken.runtimeSequence,
-            status: behavior.status,
-          }),
-        );
-
-        if (behavior.status === "failure") {
-          return {
-            status: "not-committed",
-            disposition: "failed",
-            runtimeSequence: job.orderingToken.runtimeSequence,
-            phase: "rename",
-            errorCode: "e2e-rename-failed",
-          };
-        }
-        if (behavior.status === "cancel") {
-          return {
-            status: "not-committed",
-            disposition: "cancelled",
-            runtimeSequence: job.orderingToken.runtimeSequence,
-            phase: "dialog",
-          };
-        }
-        if (behavior.status === "indeterminate") {
-          return {
-            status: "indeterminate",
-            runtimeSequence: job.orderingToken.runtimeSequence,
-            errorCode: "e2e-transport-unknown",
-          };
-        }
-
-        files.set(path, job.markdownLf);
-        return {
-          status: "committed",
-          runtimeSequence: job.orderingToken.runtimeSequence,
-          filePath: path,
-          warnings:
-            behavior.status === "warning"
-              ? [
-                  {
-                    code: "asset-directory-registration-failed",
-                    message: "E2E asset registration warning",
-                  },
-                ]
-              : [],
-        };
-      } finally {
-        activeNativeJobs -= 1;
+  let previous: { sequence: number; path: string; original?: string; version: string } | undefined;
+  return createOrderedDesktopSaveAdapter(async (job, protection) => {
+    activeNativeJobs += 1;
+    maxConcurrentNativeJobs = Math.max(maxConcurrentNativeJobs, activeNativeJobs);
+    nativeSaveCount += 1;
+    try {
+      const behavior = saveBehaviors.shift() ?? { status: "success" as const };
+      if (behavior.delayMs && behavior.delayMs > 0) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, behavior.delayMs));
       }
-    },
-  };
+      const selected =
+        behavior.actualPath ??
+        (job.destination.kind === "current-path"
+          ? job.destination.path
+          : (job.destination.suggestedPath ??
+            `/fixtures/saved-${job.orderingToken.runtimeSequence}.md`));
+      const name = basename(selected);
+      const extensionAdded = job.destination.kind === "prompt" && !name.slice(1).includes(".");
+      const path = extensionAdded ? `${selected}.md` : selected;
+      const earlier = previous;
+      previous = undefined;
+      saveLog.push(
+        Object.freeze({
+          checkpointSequence: job.checkpointSequence,
+          filePath: behavior.status === "success" || behavior.status === "warning" ? path : null,
+          markdownLf: job.markdownLf,
+          runtimeSequence: job.orderingToken.runtimeSequence,
+          status: behavior.status,
+        }),
+      );
+
+      if (behavior.status === "failure") {
+        return {
+          status: "not-committed",
+          disposition: "failed",
+          runtimeSequence: job.orderingToken.runtimeSequence,
+          phase: "rename",
+          errorCode: "e2e-rename-failed",
+        };
+      }
+      if (behavior.status === "cancel") {
+        return {
+          status: "not-committed",
+          disposition: "cancelled",
+          runtimeSequence: job.orderingToken.runtimeSequence,
+          phase: "dialog",
+        };
+      }
+      if (behavior.status === "indeterminate") {
+        return {
+          status: "indeterminate",
+          runtimeSequence: job.orderingToken.runtimeSequence,
+          errorCode: "e2e-transport-unknown",
+        };
+      }
+
+      if (protection.protectedPaths.includes(path)) {
+        return {
+          status: "not-committed",
+          disposition: "failed",
+          runtimeSequence: job.orderingToken.runtimeSequence,
+          phase: "validation",
+          errorCode: "save-target-locked",
+        };
+      }
+      if (extensionAdded && files.has(path)) {
+        return {
+          status: "not-committed",
+          disposition: "failed",
+          runtimeSequence: job.orderingToken.runtimeSequence,
+          phase: "validation",
+          errorCode: "save-target-extension-collision",
+        };
+      }
+      const original =
+        job.destination.kind === "current-path" ? job.destination.expectedVersion : undefined;
+      // Legacy fixtures can inject a different receipt path. The checkpoint's version
+      // still describes the requested file, while the fixture writes the selected path.
+      const versionPath = job.destination.kind === "current-path" ? job.destination.path : path;
+      const expected =
+        earlier &&
+        versionPath === path &&
+        earlier.path === versionPath &&
+        original !== undefined &&
+        (original === earlier.original || original === earlier.version) &&
+        earlier.sequence === protection.previousConfirmedSequence
+          ? earlier.version
+          : original;
+      const persisted = files.get(versionPath);
+      if (
+        expected !== undefined &&
+        (persisted === undefined || e2eContentVersion(persisted) !== expected)
+      ) {
+        return {
+          status: "conflict",
+          runtimeSequence: job.orderingToken.runtimeSequence,
+          filePath: versionPath,
+          reason: persisted === undefined ? "target-missing" : "target-changed",
+        };
+      }
+      files.set(path, job.markdownLf);
+      const version = e2eContentVersion(job.markdownLf);
+      if (versionPath === path) {
+        previous = {
+          sequence: job.orderingToken.runtimeSequence,
+          path,
+          version,
+          ...(original === undefined ? {} : { original }),
+        };
+      }
+      return {
+        status: "committed",
+        runtimeSequence: job.orderingToken.runtimeSequence,
+        filePath: path,
+        version,
+        warnings:
+          behavior.status === "warning"
+            ? [
+                {
+                  code: "asset-directory-registration-failed",
+                  message: "E2E asset registration warning",
+                },
+              ]
+            : [],
+      };
+    } finally {
+      activeNativeJobs -= 1;
+    }
+  });
 }
 
 function documentAt(path: string): MarkdownDocumentFile | null {

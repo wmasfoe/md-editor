@@ -15,7 +15,7 @@
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
 import type { FileService } from "@md-editor/file-system";
 import {
@@ -24,6 +24,7 @@ import {
   mergeLinkUpdatePlans,
   type LinkUpdatePlan,
 } from "../../src/app/references/link-update-plan";
+import { attachMainWindowWorkspaceSession } from "../../src/app/main-window-workspace";
 import { extractReferenceSource } from "../../src/app/references/reference-extraction";
 import type { ReferenceIndexDocument } from "../../src/app/references/reference-index";
 import { documentEditLock } from "../../src/app/runtime/editor-runtime";
@@ -155,6 +156,8 @@ function connect(workspace: MemoryWorkspace): void {
 
 let root: Root;
 let workspace: MemoryWorkspace;
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(() => {
   workspace = createWorkspace();
@@ -554,6 +557,89 @@ describe("LinkUpdateDialog 应用与放弃", () => {
     expect(workspace.files.get(`${ROOT}/docs/d.md`)).toBe(
       "# D\n\n[B](b.md)\n\n[Again](b.md?raw=1#sec)\n",
     );
+  });
+
+  it("未恢复留盘失败后冻结该源的旧勾选，要求重新确认且不误改未勾选的重复引用", async () => {
+    const duplicateA = "# A\n\n[B](b.md)\n\n[B](b.md)\n";
+    const pathA = `${ROOT}/notes/a.md`;
+    const pathD = `${ROOT}/docs/d.md`;
+    workspace.files.set(pathA, duplicateA);
+    disconnectLinkUpdate();
+    const writes: WorkspaceTextEditPayload[][] = [];
+    connectLinkUpdate({
+      indexStore: {
+        getState: () => ({
+          status: "ready",
+          scanGeneration: 1,
+          treeRevision: 0,
+          scanTreeRevision: 0,
+          workspaceRoot: ROOT,
+          documents: [],
+          start: () => Promise.resolve(),
+          waitForReadyAfter: () => Promise.resolve(true),
+        }),
+        subscribe: () => () => undefined,
+      },
+      fileService: {} as unknown as FileService,
+      getWorkspaceRoot: () => ROOT,
+      checkWorkspacePathsExist: async (_root, paths) => paths.map(() => true),
+      readClosedDocument: async (path) => {
+        const markdown = workspace.files.get(path);
+        if (markdown === undefined) throw new Error(`ENOENT: ${path}`);
+        return { path, markdown, version: version(markdown) };
+      },
+      writeClosedDocuments: async (edits): Promise<WorkspaceTextEditResult> => {
+        writes.push([...edits]);
+        const editA = edits.find(({ path }) => path === pathA)!;
+        workspace.files.set(pathA, editA.markdown);
+        return {
+          applied: [{ path: pathA, version: version(editA.markdown) }],
+          failure: { path: pathD, phase: "rename", code: "write-failed" },
+          rollback: { restored: [], failed: [pathA] },
+        };
+      },
+    });
+
+    const built = buildLinkUpdatePlan({
+      mapping: MOVE,
+      workspaceRoot: ROOT,
+      documents: [indexDocument(pathA, duplicateA), indexDocument(pathD, INITIAL_FILES[pathD]!)],
+      existingMappedPaths: new Set([`${ROOT}/docs/b.md`]),
+    });
+    await openDialog({ edits: built.edits, documentCount: built.documentCount });
+    // 取消 a.md 的第二处重复引用（行序最后一项）。
+    const inputs = checkboxes();
+    await act(async () => {
+      inputs.at(-1)!.click();
+    });
+    expect(checkboxes().at(-1)!.checked).toBe(false);
+
+    await act(async () => {
+      button("data-link-update-apply").click();
+    });
+    await settle();
+
+    expect(useLinkUpdateStore.getState().dialogOpen).toBe(true);
+    expect(workspace.files.get(pathA)).toBe("# A\n\n[B](../docs/b.md)\n\n[B](b.md)\n");
+    // a.md 的旧勾选已被冻结清空，且面板给出冻结与重新确认提示。
+    const groupA = panel().querySelector(`[data-link-update-group="${pathA}"]`)!;
+    expect([...groupA.querySelectorAll<HTMLInputElement>("input")].every((el) => !el.checked)).toBe(
+      true,
+    );
+    expect(groupA.textContent).toContain(t("linksRepair.unrecoveredFrozen"));
+    expect(panel().textContent).toContain(t("linksRepair.reconfirmUnrecovered"));
+
+    // 即使手工重新勾选 a.md 第一行再提交，也不能把未勾选的第二处 [B](b.md) 当成第 1 次出现改写。
+    await act(async () => {
+      groupA.querySelector<HTMLInputElement>("input")!.click();
+    });
+    await act(async () => {
+      button("data-link-update-apply").click();
+    });
+    await settle();
+
+    expect(writes).toHaveLength(1);
+    expect(workspace.files.get(pathA)).toBe("# A\n\n[B](../docs/b.md)\n\n[B](b.md)\n");
   });
 
   it("应用进行中禁用勾选与按钮，同一次计划不会写两遍", async () => {

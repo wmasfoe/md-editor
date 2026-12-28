@@ -1,6 +1,7 @@
 import { createDocumentState } from "@md-editor/core";
 import { describe, expect, it } from "vitest";
 import { createDocumentEditLock } from "../../../src/app/runtime/document-edit-lock";
+import { createWindowOperationCoordinator } from "../../../src/app/runtime/window-operation-coordinator";
 
 const open = { kind: "command", commandId: "file.open" } as const;
 const TYPE = { kind: "renderer", clientId: "test", sequence: 1 } as const;
@@ -121,4 +122,65 @@ it("releases unmodified transient admission records and fences lock cycles per t
   b.release();
   expect(lock.captureWrite("/ws/b.md").signal).not.toBe(b.signal);
   a.release();
+});
+
+it("blocks new locks while a save batch is active and reports protected locked targets accurately", () => {
+  const operations = createWindowOperationCoordinator(() => 0);
+  const lock = createDocumentEditLock(operations);
+  expect(lock.setLocked({ filePath: "/ws/current.md", documentGeneration: 1 }, true)).toBe(true);
+  expect(lock.setLocked({ filePath: "/ws/other.md", documentGeneration: 2 }, true)).toBe(true);
+  expect(lock.protectedSavePaths("/ws/current.md")).toEqual(["/ws/other.md"]);
+  expect(lock.protectedSavePaths(null)).toEqual(["/ws/current.md", "/ws/other.md"]);
+
+  const save = operations.tryAcquireSave(1)!;
+  expect(lock.setLocked({ filePath: null, documentGeneration: 3 }, true)).toBe(false);
+  expect(lock.setLocked({ filePath: "/ws/fresh.md", documentGeneration: 4 }, true)).toBe(false);
+  save.release();
+
+  expect(lock.setLocked({ filePath: null, documentGeneration: 3 }, true)).toBe(true);
+  expect(lock.setLocked({ filePath: "/ws/fresh.md", documentGeneration: 4 }, true)).toBe(true);
+});
+
+it("preserves lock handoff across an untitled first save under shared save admission", () => {
+  const operations = createWindowOperationCoordinator(() => 0);
+  const lock = createDocumentEditLock(operations);
+  const doc = createDocumentState({
+    filePath: null,
+    markdown: "draft\n",
+    getEditSignal: lock.documentSignal,
+  });
+  lock.track(doc);
+
+  const initial = doc.getSnapshot();
+  expect(lock.setLocked(initial, true)).toBe(true);
+  expect(doc.getEditSignal?.()?.aborted).toBe(true);
+
+  const save = operations.tryAcquireSave(initial.documentGeneration)!;
+  expect(operations.tryAcquireWrite(["/ws/first.md"])).toBeNull();
+  expect(operations.tryAcquireSettlement()).toBeNull();
+  expect(lock.setLocked({ filePath: "/ws/other.md", documentGeneration: 2 }, true)).toBe(false);
+
+  doc.setDocumentPath({
+    filePath: "/ws/first.md",
+    expectedGeneration: initial.documentGeneration,
+    expectedStateRevision: initial.stateRevision,
+    origin: open,
+  });
+  expect(doc.getEditSignal?.()?.aborted).toBe(true);
+  expect(lock.isFileLocked("/ws/first.md")).toBe(true);
+  expect(lock.protectedSavePaths("/ws/other.md")).toEqual(["/ws/first.md"]);
+  save.release();
+
+  expect(operations.isSaving()).toBe(false);
+  expect(lock.isFileLocked("/ws/first.md")).toBe(true);
+  expect(
+    lock.beginNativeWrite([{ path: "/ws/first.md", signal: lock.fileSignal("/ws/first.md") }]),
+  ).toBeNull();
+
+  expect(lock.setLocked(doc.getSnapshot(), false)).toBe(true);
+  const release = lock.beginNativeWrite([
+    { path: "/ws/first.md", signal: lock.fileSignal("/ws/first.md") },
+  ]);
+  expect(release).toBeTypeOf("function");
+  release?.();
 });

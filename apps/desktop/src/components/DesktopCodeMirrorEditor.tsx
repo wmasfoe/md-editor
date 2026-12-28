@@ -69,7 +69,7 @@ export function DesktopCodeMirrorEditor({
   const { t } = useTranslation();
   const { settings } = useAppSettings();
   const snapshot = useDocumentSnapshot();
-  const { openWysiwygLink, saveForImageInsertion, refreshFolderForDocumentPath } =
+  const { openWysiwygLink, saveForImageInsertion, prepareWorkspaceImageRefresh } =
     useDesktopEditorActions();
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
 
@@ -147,11 +147,7 @@ export function DesktopCodeMirrorEditor({
           : { status: "unavailable", reason: "stale" },
       assetsDirectory: settings.assetsDirectory,
       requestConfirmation: (state) => useConfirmationStore.getState().requestConfirmation(state),
-      afterSaveImage: async (documentPath) => {
-        if (documentPath) {
-          await refreshFolderForDocumentPath(documentPath);
-        }
-      },
+      prepareWorkspaceRefresh: prepareWorkspaceImageRefresh,
     };
 
     const cleanupDrop = bindDropImageListener(pasteRuntime);
@@ -165,7 +161,7 @@ export function DesktopCodeMirrorEditor({
     settings.assetsDirectory,
     saveForImageInsertion,
     ports,
-    refreshFolderForDocumentPath,
+    prepareWorkspaceImageRefresh,
     showToast,
   ]);
 

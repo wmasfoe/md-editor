@@ -41,6 +41,12 @@ export const linksRepairEn: TranslationSchema["linksRepair"] = {
   undoDirtyDraft: "{{documents}} documents have unsaved edits. Save or close them before retrying.",
   undoRemaining: "{{batches}} batches remain. The latest has {{documents}} documents to undo.",
   undoConflict: "{{conflicts}} document(s) changed since then and were not reverted",
+  unrecoveredDiskChanges:
+    "{{documents}} document(s) may still have unrecovered disk changes. Previous selections are frozen for reconfirmation.",
+  reconfirmUnrecovered:
+    "Some documents may still have unrecovered disk changes and cannot reuse previous selections. Review the files and reconfirm.",
+  unrecoveredFrozen:
+    "Unrecovered disk changes may remain; previous selection frozen for reconfirmation",
   indexUnavailable:
     "The reference index failed to refresh, so one link repair could not be calculated",
   indexTooSlow:

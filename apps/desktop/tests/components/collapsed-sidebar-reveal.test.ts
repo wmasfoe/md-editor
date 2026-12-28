@@ -269,16 +269,22 @@ describe("window 级指针追踪（不依赖 pointerenter）", () => {
 
 describe("显现 / 消失时序", () => {
   it("进入 120ms 前不出现，之后显现", async () => {
-    const ui = await render();
-    expect(ui.phase()).toBe("hidden");
-
-    await moveInside();
-    // 采样点取 60ms（120ms 延迟的一半）：CI 上 `sleep()` 可能被事件循环拖后，
-    // 贴着 120ms 采样会把「定时器抖动」误判成「延迟没生效」。
-    await act(async () => sleep(60));
-    expect(ui.phase()).toBe("hidden");
-
-    await waitForPhase(ui.phase, "reveal");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const ui = await render();
+      expect(ui.phase()).toBe("hidden");
+      await moveInside();
+      await act(async () => {
+        vi.advanceTimersByTime(119);
+      });
+      expect(ui.phase()).toBe("hidden");
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(ui.phase()).toBe("reveal");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("离开 240ms 后才消失，且消失只动 opacity（不位移回缩）", async () => {

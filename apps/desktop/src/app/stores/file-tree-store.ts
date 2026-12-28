@@ -14,9 +14,10 @@ import {
 } from "../files/file-tree-mutations";
 import { documentEditLock, runtime } from "../runtime/editor-runtime";
 import {
-  advanceWorkspaceSession,
+  applicationWorkspaceOperations,
   getWorkspaceSession,
   windowOperations,
+  type WorkspaceFolderPublication,
   type WorkspaceFolderRefreshProof,
 } from "../runtime/workspace-operations";
 import { recentFilesStore } from "../controller/recent-files-store";
@@ -49,12 +50,17 @@ function syncStyleLearningRenameForTree(
 
 export interface FileTreeStore {
   folder: MarkdownFolder | null;
+  workspaceSession: number;
   refreshFolderForDocumentPath: (
     fileService: RuntimeFileService,
     documentPath: string,
     proof?: WorkspaceFolderRefreshProof,
   ) => Promise<void>;
-  refreshOpenedFolder: (fileService: RuntimeFileService, documentPath?: string) => Promise<void>;
+  refreshOpenedFolder: (
+    fileService: RuntimeFileService,
+    stillOwned?: () => boolean,
+    onPublished?: PublishedFolder,
+  ) => Promise<void>;
   showOpenedFolder: (
     folder: MarkdownFolder,
     commitDocument?: () => void,
@@ -153,101 +159,315 @@ function assertDocumentMutationApplied(status: string, operation: string): void 
   }
 }
 
+export type WorkspaceNavigationIntent = Readonly<{ workspaceSession: number }>;
+type PublishedFolder = (folder: MarkdownFolder, session: number) => void;
+
+let activeNavigation: WorkspaceNavigationIntent | null = null;
+// Only synchronous publication blocks new intents. Async preparation can still be superseded.
+let synchronousWorkspaceCommit = false;
+let workspaceUserNavigationVersion = 0;
+let deferredMissing: (() => void) | undefined;
+let deferredDocumentRefresh: (() => void) | undefined;
+let latestRefresh = 0;
+
+/** Call at the user action, before confirmation or file reads. */
+export function beginWorkspaceNavigation(
+  kind: "user" | "refresh" = "user",
+): WorkspaceNavigationIntent {
+  const intent = { workspaceSession: useFileTreeStore.getState().workspaceSession };
+  if (synchronousWorkspaceCommit || runtime.document.isMutationBusy?.()) return intent;
+  if (kind === "user") workspaceUserNavigationVersion += 1;
+  activeNavigation = intent;
+  return intent;
+}
+
+/** Foreground navigation supersedes an earlier user action even in the same session. */
+export function getWorkspaceUserNavigationVersion(): number {
+  return workspaceUserNavigationVersion;
+}
+
+export function isWorkspaceUserNavigationCurrent(session: number, version: number): boolean {
+  return (
+    useFileTreeStore.getState().workspaceSession === session &&
+    workspaceUserNavigationVersion === version
+  );
+}
+
+export function ownsWorkspaceNavigation(intent: WorkspaceNavigationIntent): boolean {
+  return (
+    activeNavigation === intent &&
+    useFileTreeStore.getState().workspaceSession === intent.workspaceSession
+  );
+}
+
+export function endWorkspaceNavigation(intent: WorkspaceNavigationIntent): void {
+  if (activeNavigation !== intent) return;
+  activeNavigation = null;
+  const recheck = deferredMissing;
+  const refresh = deferredDocumentRefresh;
+  deferredMissing = undefined;
+  deferredDocumentRefresh = undefined;
+  refresh?.();
+  recheck?.();
+}
+
+/** Keep a single pending missing event while the current user navigation prepares its tree. */
+export function deferWorkspaceMissing(expectedSession: number, recheck: () => void): boolean {
+  if (activeNavigation?.workspaceSession !== expectedSession) return false;
+  deferredMissing = recheck;
+  return true;
+}
+
+function publishWorkspace(
+  folder: MarkdownFolder | null,
+  reveal = false,
+  onPublished?: PublishedFolder,
+): boolean {
+  const previousCommit = synchronousWorkspaceCommit;
+  synchronousWorkspaceCommit = true;
+  try {
+    const workspaceSession = useFileTreeStore.getState().workspaceSession + 1;
+    const current = () => useFileTreeStore.getState().workspaceSession === workspaceSession;
+    deferredMissing = undefined;
+    deferredDocumentRefresh = undefined;
+    const previous = useFileTreeStore.getState().folder;
+    publishLinkWorkspaceSession(
+      !!previous && !!folder && isSamePath(previous.rootPath, folder.rootPath),
+    );
+    useFileTreeStore.setState({ folder, workspaceSession });
+    if (!current()) return false;
+    if (!folder) {
+      useDocumentUiStore.getState().closeAssetPreview();
+    } else {
+      useSidebarStore.getState().setSidebarMode("files");
+      // Reuse the sidebar motion entry so an explicit folder open expands it normally.
+      if (reveal && current()) setSidebarVisible(true, "file-tree");
+      if (current()) void watchFolder(folder.rootPath);
+    }
+    if (!current()) return false;
+    if (folder && useFileTreeStore.getState().folder === folder)
+      onPublished?.(folder, workspaceSession);
+    return true;
+  } finally {
+    synchronousWorkspaceCommit = previousCommit;
+  }
+}
+
+function isExpectedRoot(folder: MarkdownFolder, rootPath: string): boolean {
+  return (
+    folder.tree.kind === "directory" &&
+    isSamePath(folder.rootPath, rootPath) &&
+    isSamePath(folder.tree.path, folder.rootPath)
+  );
+}
+
+/** Undefined keeps the latest same-root tree; a null prepared folder clears the workspace. */
+export async function prepareWorkspaceForDocument(
+  fileService: RuntimeFileService,
+  documentPath: string,
+): Promise<MarkdownFolder | undefined> {
+  const { folder } = useFileTreeStore.getState();
+  if (folder && isSameOrChildPath(documentPath, folder.rootPath)) return;
+  const rootPath = dirname(documentPath);
+  const prepared = await fileService.refreshFolder(rootPath);
+  if (!isExpectedRoot(prepared, rootPath) || !isSameOrChildPath(documentPath, prepared.rootPath)) {
+    throw new Error("The opened document's workspace directory changed.");
+  }
+  return prepared;
+}
+
+/** Capture the current tree before an image write and refresh only that workspace. */
+export function prepareWorkspaceImageRefresh(
+  fileService: RuntimeFileService,
+  documentPath: string,
+) {
+  const { folder, workspaceSession } = useFileTreeStore.getState();
+  if (!folder || !isSameOrChildPath(documentPath, folder.rootPath)) return;
+  return () =>
+    useFileTreeStore.getState().refreshOpenedFolder(fileService, () => {
+      const current = useFileTreeStore.getState();
+      return (
+        current.workspaceSession === workspaceSession &&
+        current.folder?.rootPath === folder.rootPath
+      );
+    });
+}
+
+/** The caller holds the window guard for this synchronous commit. */
+
+export function commitWorkspaceNavigation(
+  intent: WorkspaceNavigationIntent,
+  folder: MarkdownFolder | null | undefined,
+  replace: () => boolean,
+  reveal = false,
+  onPublished?: PublishedFolder,
+): boolean {
+  if (synchronousWorkspaceCommit || !ownsWorkspaceNavigation(intent)) return false;
+  synchronousWorkspaceCommit = true;
+  try {
+    if (!replace() || !ownsWorkspaceNavigation(intent)) return false;
+    return folder === undefined || publishWorkspace(folder, reveal, onPublished);
+  } finally {
+    synchronousWorkspaceCommit = false;
+  }
+}
+
 export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   folder: null,
+  workspaceSession: 0,
   refreshFolderForDocumentPath: async (fileService, documentPath, proof) => {
-    const session = getWorkspaceSession();
-    if (proof && proof.expectedSession !== session) return;
-    const folder = get().folder;
-    const nextRootPath =
-      folder && isSameOrChildPath(documentPath, folder.rootPath)
-        ? folder.rootPath
-        : dirname(documentPath);
+    const initial = runtime.document.getSnapshot();
+    if (initial.filePath !== documentPath) return;
+    const ownsDocument = () => {
+      const current = runtime.document.getSnapshot();
+      return (
+        current.documentGeneration === initial.documentGeneration &&
+        current.filePath === documentPath
+      );
+    };
+    const ownsSavedDocument = () => ownsDocument() && (proof?.stillOwned() ?? true);
+    const ownsOriginalSession = () => !proof || getWorkspaceSession() === proof.expectedSession;
+    if (!ownsOriginalSession() || !ownsSavedDocument()) return;
 
-    const nextFolder = await fileService.refreshFolder(nextRootPath);
-    if (
-      getWorkspaceSession() !== session ||
-      (proof && !isSamePath(nextFolder.rootPath, nextRootPath))
-    )
+    // Save and Continue can assign a path before the pending navigation lands or cancels.
+    if (activeNavigation) {
+      const { workspaceSession } = get();
+      deferredDocumentRefresh = () => {
+        if (get().workspaceSession === workspaceSession && ownsDocument()) {
+          // A deferred ordinary refresh cannot complete this image save's publication proof.
+          void get()
+            .refreshFolderForDocumentPath(fileService, documentPath)
+            .catch((error: unknown) => {
+              if (ownsDocument()) useFileActionStore.getState().showFileActionError(error);
+            });
+        }
+      };
       return;
-    let publishedSession = session;
-    if (folder && isSamePath(nextFolder.rootPath, folder.rootPath)) set({ folder: nextFolder });
-    else {
-      const release = windowOperations.tryAcquireNavigationCommit(session);
-      if (!release) return;
+    }
+    if (proof && windowOperations.busy()) return;
+    const refreshCurrentFolder = (ownsRequest: () => boolean) => {
+      if (!proof) return get().refreshOpenedFolder(fileService);
+      return get().refreshOpenedFolder(
+        fileService,
+        () =>
+          ownsRequest() && ownsOriginalSession() && ownsSavedDocument() && !windowOperations.busy(),
+        (folder, session) =>
+          proof.onPublished({
+            previousSession: proof.expectedSession,
+            session,
+            rootPath: folder.rootPath,
+          }),
+      );
+    };
+    const currentFolder = get().folder;
+    if (currentFolder && isSameOrChildPath(documentPath, currentFolder.rootPath)) {
+      if (ownsDocument()) await refreshCurrentFolder(() => activeNavigation === null);
+      return;
+    }
+    const intent = beginWorkspaceNavigation("refresh");
+    try {
+      let folder: MarkdownFolder | undefined;
       try {
-        publishedSession = advanceWorkspaceSession();
-        publishLinkWorkspaceSession(false);
-        set({ folder: nextFolder });
-      } finally {
-        release();
+        folder = await prepareWorkspaceForDocument(fileService, documentPath);
+      } catch (error) {
+        if (!ownsWorkspaceNavigation(intent) || !ownsOriginalSession() || !ownsSavedDocument())
+          return;
+        const root = get().folder?.rootPath;
+        if (!root || !isSameOrChildPath(documentPath, root)) {
+          applicationWorkspaceOperations.commitNavigation(() =>
+            commitWorkspaceNavigation(
+              intent,
+              null,
+              () => ownsOriginalSession() && ownsSavedDocument(),
+            ),
+          );
+        }
+        throw error;
       }
+      if (folder === undefined) {
+        if (ownsWorkspaceNavigation(intent) && ownsDocument())
+          await refreshCurrentFolder(() => ownsWorkspaceNavigation(intent));
+      } else {
+        const published: { receipt?: WorkspaceFolderPublication } = {};
+        const committed = applicationWorkspaceOperations.commitNavigation(() =>
+          commitWorkspaceNavigation(
+            intent,
+            folder,
+            () => ownsOriginalSession() && ownsSavedDocument(),
+            false,
+            proof
+              ? (actualFolder, session) => {
+                  published.receipt = {
+                    previousSession: intent.workspaceSession,
+                    session,
+                    rootPath: actualFolder.rootPath,
+                  };
+                }
+              : undefined,
+          ),
+        );
+        if (
+          proof &&
+          committed &&
+          published.receipt &&
+          activeNavigation === intent &&
+          get().folder === folder &&
+          getWorkspaceSession() === published.receipt.session &&
+          ownsSavedDocument()
+        ) {
+          proof.onPublished(published.receipt);
+        }
+      }
+    } finally {
+      endWorkspaceNavigation(intent);
     }
-    proof?.onPublished({
-      previousSession: session,
-      session: publishedSession,
-      rootPath: nextFolder.rootPath,
-    });
-    useSidebarStore.getState().setSidebarMode("files");
-    void watchFolder(nextFolder.rootPath);
   },
-  refreshOpenedFolder: async (fileService, documentPath) => {
-    const folder = get().folder;
-    const targetPath = documentPath ?? folder?.rootPath ?? runtime.document.getSnapshot().filePath;
-    if (!targetPath) {
-      return;
-    }
-
-    if (folder?.rootPath && (!documentPath || isSameOrChildPath(documentPath, folder.rootPath))) {
-      const session = getWorkspaceSession();
+  refreshOpenedFolder: async (fileService, stillOwned = () => true, onPublished) => {
+    const { folder, workspaceSession } = get();
+    if (!folder || !stillOwned()) return;
+    const request = ++latestRefresh;
+    const current = () =>
+      stillOwned() &&
+      get().workspaceSession === workspaceSession &&
+      get().folder === folder &&
+      request === latestRefresh;
+    try {
       const refreshed = await fileService.refreshFolder(folder.rootPath);
-      if (getWorkspaceSession() !== session || !isSamePath(folder.rootPath, refreshed.rootPath))
-        return;
+      if (!current()) return;
+      if (!isExpectedRoot(refreshed, folder.rootPath))
+        throw new Error("The refreshed workspace root changed.");
       set({ folder: refreshed });
-      void watchFolder(refreshed.rootPath);
-      return;
+      if (
+        get().folder === refreshed &&
+        get().workspaceSession === workspaceSession &&
+        request === latestRefresh &&
+        stillOwned()
+      ) {
+        onPublished?.(refreshed, workspaceSession);
+        void watchFolder(refreshed.rootPath);
+      }
+    } catch (error) {
+      if (current()) throw error;
     }
-
-    await get().refreshFolderForDocumentPath(fileService, targetPath);
   },
-  showOpenedFolder: (folder, commitDocument, expectedSession = getWorkspaceSession()) => {
-    const release = windowOperations.tryAcquireNavigationCommit(expectedSession);
-    if (!release) return false;
-    try {
-      const previous = get().folder;
-      advanceWorkspaceSession();
-      publishLinkWorkspaceSession(!!previous && isSamePath(previous.rootPath, folder.rootPath));
-      set({ folder });
+  showOpenedFolder: (folder, commitDocument, expectedSession = get().workspaceSession) =>
+    applicationWorkspaceOperations.commitNavigation(() => {
+      activeNavigation = null;
+      if (!publishWorkspace(folder, true)) return false;
       commitDocument?.();
-    } finally {
-      release();
-    }
-    useSidebarStore.getState().setSidebarMode("files");
-    // 必须走唯一入口：直接写 `setIsSidebarVisible` 会绕过 t0 几何快照与运动编排，
-    // 从折叠态打开文件夹时侧栏会瞬间跳开，没有 260ms 展开。
-    setSidebarVisible(true, "file-tree");
-    void watchFolder(folder.rootPath);
-    return true;
-  },
-  clearFolder: (expectedSession = getWorkspaceSession()) => {
-    if (!get().folder || expectedSession !== getWorkspaceSession()) return "stale";
-    const release = windowOperations.tryAcquireNavigationCommit(expectedSession);
-    if (!release) return "busy";
-    try {
-      advanceWorkspaceSession();
-      publishLinkWorkspaceSession(false);
-      set({ folder: null });
-    } finally {
-      release();
-    }
-    // 工作区根目录已消失：预览里的文件也随之不存在，与删除走同一处理，
-    // 不留一个指向空文件的预览面板。
-    useDocumentUiStore.getState().closeAssetPreview();
-    return "cleared";
+      return true;
+    }, expectedSession),
+  clearFolder: (expectedSession = get().workspaceSession) => {
+    if (get().workspaceSession !== expectedSession || !get().folder) return "stale";
+    const cleared = applicationWorkspaceOperations.commitNavigation(() => {
+      activeNavigation = null;
+      return publishWorkspace(null);
+    }, expectedSession);
+    return cleared ? "cleared" : "busy";
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
     const folder = get().folder;
-    const session = getWorkspaceSession();
+    const session = get().workspaceSession;
     if (!folder) {
       return;
     }
@@ -261,7 +481,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           name,
           kind,
         });
-        if (getWorkspaceSession() !== session) return;
+        if (get().workspaceSession !== session) return;
         set({ folder: result.folder });
         applyFileTreeMutation(result);
       });
@@ -370,7 +590,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   },
   deleteTreeItem: async (fileService, node) => {
     const folder = get().folder;
-    const session = getWorkspaceSession();
+    const session = get().workspaceSession;
     if (!folder) {
       return;
     }
@@ -387,7 +607,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     }
 
     await useFileActionStore.getState().runFileAction("正在删除", async () => {
-      if (getWorkspaceSession() !== session) return;
+      if (get().workspaceSession !== session) return;
       const release = windowOperations.tryAcquireExclusive();
       if (!release) throw new Error(t("documentEditLock.operationBusy"));
       try {

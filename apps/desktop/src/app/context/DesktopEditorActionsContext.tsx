@@ -31,6 +31,9 @@ export interface DesktopEditorActions {
    */
   readonly applyCjkTypography: () => void;
   readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
+  readonly prepareWorkspaceImageRefresh: (
+    documentPath: string,
+  ) => (() => Promise<void>) | undefined;
   readonly openAbout: () => Promise<void>;
   /**
    * 处理外部变更差异审阅窗口的三种选择。
