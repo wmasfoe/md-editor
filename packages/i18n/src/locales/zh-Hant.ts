@@ -637,6 +637,19 @@ export const zhHant: TranslationSchema = {
       },
     },
 
+    frontmatter: {
+      title: "屬性",
+      source: "編輯 YAML 原始碼",
+      viewSource: "檢視 YAML 原始碼",
+      empty: "沒有可直接編輯的簡單屬性。請檢視下方的 YAML 原始碼。",
+      emptyValue: "空值",
+      save: "儲存",
+      cancel: "取消",
+      invalid: "請輸入相同 YAML 類型的有效值。",
+      stale: "文件已變更，請重新開啟此屬性再編輯。",
+      unavailable: "目前無法編輯此屬性。",
+      loadError: "無法開啟屬性。請檢視下方的 YAML 原始碼。",
+    },
     codeBlock: {
       toolbarAria: "程式碼區塊操作",
       languageAria: "程式碼語言",

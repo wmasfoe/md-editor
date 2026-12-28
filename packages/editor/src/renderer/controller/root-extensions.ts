@@ -65,6 +65,7 @@ import type { MarkdownLintEngine } from "../../lint/engine.ts";
 import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "../types.ts";
 import { isolatedViewEditFacet, type IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
+import { propertyEditRevisionField } from "../../wysiwyg/editing/property-editing.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
@@ -127,6 +128,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     insertionHighlightExtension,
     suggestionExtension,
     isolatedViewEditFacet.of(context.commitIsolatedEdit),
+    propertyEditRevisionField,
     createWysiwygProjectionExtensions(
       [
         "inline-styles",

@@ -1,0 +1,95 @@
+import { expect, test } from "@playwright/test";
+
+const PATH = "/fixtures/frontmatter-properties.md";
+const LONG_KEY = "long-draft-property-".repeat(8);
+const MARKDOWN = `---\ntitle: 'draft'  # keep\n${LONG_KEY}: ${"value".repeat(32)}\ntags: [one, two]\n---\n\nBody\n`;
+
+function luminance(value: string): number {
+  const [r, g, b] = value
+    .match(/[\d.]+/gu)!
+    .slice(0, 3)
+    .map((channel) => {
+      const normalized = Number(channel) / 255;
+      return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+    });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+
+function contrast(color: string, background: string): number {
+  const first = luminance(color);
+  const second = luminance(background);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+for (const [colorScheme, theme] of [
+  ["light", "paper-light"],
+  ["dark", "charcoal-dark"],
+] as const) {
+  test(`properties stay readable and editable in ${theme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/");
+    await expect(page.locator("#welcome-title")).toBeVisible();
+    await page.evaluate(
+      ({ markdown, path }) => {
+        window.__MD_EDITOR_E2E__!.replaceDocument(markdown, path, "wysiwyg");
+      },
+      { markdown: MARKDOWN, path: PATH },
+    );
+    await expect(page.locator("html")).toHaveAttribute("data-theme-builtin", theme);
+    const panel = page.locator(".cm-md-frontmatter-properties");
+    const summary = panel.locator("summary");
+    await expect(panel).not.toHaveAttribute("open", "");
+    await summary.press("Enter");
+    const trigger = panel.getByRole("button", { name: "title: draft" });
+    await expect(trigger).toBeVisible();
+    await expect(panel.locator('[data-property-key="tags"]')).toHaveCount(0);
+    await expect(
+      page.locator(".cm-md-frontmatter-line--body", { hasText: "tags: [one, two]" }),
+    ).toBeVisible();
+
+    await page.setViewportSize({ width: 760, height: 520 });
+    await page.evaluate(() => {
+      document.querySelector("aside")?.style.setProperty("--app-sidebar-width", "220px");
+    });
+    await trigger.press("Enter");
+    const input = panel.getByRole("textbox", { name: "title" });
+    await expect(input).toBeFocused();
+    const measurements = await panel.evaluate((element) => {
+      const scroller = element.closest(".cm-scroller")!;
+      const canvas = getComputedStyle(document.body).backgroundColor;
+      const label = getComputedStyle(element.querySelector(".cm-md-property__key")!);
+      const field = getComputedStyle(element.querySelector("input")!);
+      return {
+        panelOverflow: element.scrollWidth - element.clientWidth,
+        editorOverflow: scroller.scrollWidth - scroller.clientWidth,
+        canvas,
+        labelColor: label.color,
+        inputColor: field.color,
+        inputBackground: field.backgroundColor,
+        focusOutline: field.outlineStyle,
+      };
+    });
+    expect(measurements.panelOverflow).toBeLessThanOrEqual(1);
+    expect(measurements.editorOverflow).toBeLessThanOrEqual(1);
+    expect(contrast(measurements.labelColor, measurements.canvas)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(measurements.inputColor, measurements.inputBackground)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(measurements.focusOutline).toBe("solid");
+    await panel.screenshot({ path: info.outputPath(`${theme}-properties.png`) });
+
+    await input.fill("discarded");
+    await input.press("Escape");
+    await expect(trigger).toBeFocused();
+    await trigger.press("Enter");
+    await input.fill("L'encre # 紙");
+    await input.press("Enter");
+    const state = () => page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer);
+    await expect
+      .poll(async () => (await state())?.markdown)
+      .toBe(MARKDOWN.replace("'draft'", "'L''encre # 紙'"));
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo());
+    await expect.poll(async () => (await state())?.markdown).toBe(MARKDOWN);
+  });
+}

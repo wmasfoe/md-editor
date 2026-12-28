@@ -656,6 +656,19 @@ export const en: TranslationSchema = {
       },
     },
 
+    frontmatter: {
+      title: "Properties",
+      source: "Edit YAML source",
+      viewSource: "View YAML source",
+      empty: "No simple properties to edit. See the YAML source below.",
+      emptyValue: "Empty",
+      save: "Save",
+      cancel: "Cancel",
+      invalid: "Enter a valid value of the same YAML type.",
+      stale: "The document changed. Reopen this property to edit it.",
+      unavailable: "This property cannot be edited right now.",
+      loadError: "Properties could not be opened. See the YAML source below.",
+    },
     codeBlock: {
       toolbarAria: "Code block actions",
       languageAria: "Code language",
