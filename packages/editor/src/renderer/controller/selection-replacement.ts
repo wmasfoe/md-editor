@@ -61,11 +61,17 @@ export interface EditorSelectionSnapshot {
   readonly text: string;
   readonly head: number;
   readonly anchor: number;
+  /**
+   * Host-owned edit-access signal observed when this snapshot was captured.
+   * Optional for hosts that do not provide document edit protection; when present,
+   * prepared edits derived from the snapshot stay invalid after lock/unlock transitions.
+   */
+  readonly editSignal?: AbortSignal;
 }
 
 export interface SelectionReplacementRequest extends Pick<
   EditorSelectionSnapshot,
-  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to"
+  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "editSignal"
 > {
   /** 授权时该范围里的原文；落地时逐字符比对。 */
   readonly originalText: string;

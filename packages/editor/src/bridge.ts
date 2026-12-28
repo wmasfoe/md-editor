@@ -471,11 +471,7 @@ export function createCodeMirrorEditorBridge(
   };
   const renderer = createCodeMirrorRenderer(rendererOptions);
   const protocol = controllerByRenderer.get(renderer)?.portContext();
-  const selectionSignals = new WeakMap<EditorSelectionSnapshot, AbortSignal>();
   const typographySignals = new WeakMap<CjkTypographyPlan, AbortSignal>();
-  // Track the edit signal observed when the latest selection snapshot was captured so
-  // spread copies passed to applySelectionReplacement also go stale across lock/unlock.
-  let latestSelectionSignal: AbortSignal | null | undefined;
   const editSignal = () => options.document.getEditSignal?.();
   const refreshEditPolicy = () => {
     if (protocol && refreshDocumentEditPolicy(protocol, editSignal())) renderer.dismissSuggestion();
@@ -568,12 +564,10 @@ export function createCodeMirrorEditorBridge(
     getSelectionSnapshot: () => {
       const selection = renderer.getSelectionSnapshot();
       const signal = editSignal();
-      if (signal) selectionSignals.set(selection, signal);
-      latestSelectionSignal = signal ?? null;
-      return selection;
+      return signal ? Object.freeze({ ...selection, editSignal: signal }) : selection;
     },
     insertBlock: (markdown: string, selection: EditorSelectionSnapshot) => {
-      const signal = selectionSignals.get(selection);
+      const signal = selection.editSignal;
       if (signal?.aborted || (signal && signal !== editSignal())) {
         return { status: "stale" as const, reason: "document" as const };
       }
@@ -586,14 +580,10 @@ export function createCodeMirrorEditorBridge(
       if (currentSignal?.aborted) {
         return { status: "stale" as const, reason: "document" as const };
       }
-      const directSignal = selectionSignals.get(request as unknown as EditorSelectionSnapshot);
-      if (directSignal && (directSignal.aborted || directSignal !== currentSignal)) {
-        return { status: "stale" as const, reason: "document" as const };
-      }
-      if (
-        latestSelectionSignal &&
-        (latestSelectionSignal.aborted || latestSelectionSignal !== currentSignal)
-      ) {
+      // Validate the edit-access signal carried by the request itself. Relying on a shared
+      // "latest snapshot" slot would let a post-unlock snapshot revive a pre-lock request.
+      const requestSignal = request.editSignal;
+      if (requestSignal && (requestSignal.aborted || requestSignal !== currentSignal)) {
         return { status: "stale" as const, reason: "document" as const };
       }
       return renderer.applySelectionReplacement(request);

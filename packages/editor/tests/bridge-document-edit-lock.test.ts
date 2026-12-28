@@ -139,6 +139,37 @@ describe("CodeMirrorEditorBridge document edit signal protection", () => {
     expect(documentState.getSnapshot().markdown).toBe("新文English,混排");
   });
 
+  it("keeps a pre-lock selection replacement stale after a post-unlock snapshot refresh", () => {
+    const initial = "中文English,混排";
+    const { documentState, ports, lock, unlock } = mountWithEditSignal(initial);
+    ports.setSelection(0, 2);
+    const beforeLock = ports.getSelectionSnapshot();
+
+    lock();
+    unlock();
+    // Refreshing the selection snapshot after unlock must not revive the old request.
+    const afterUnlock = ports.getSelectionSnapshot();
+    expect(afterUnlock.editSignal).toBeDefined();
+    expect(afterUnlock.editSignal).not.toBe(beforeLock.editSignal);
+    expect(
+      ports.applySelectionReplacement({
+        ...beforeLock,
+        originalText: beforeLock.text,
+        replacement: "旧请求",
+      }),
+    ).toEqual({ status: "stale", reason: "document" });
+    expect(documentState.getSnapshot().markdown).toBe(initial);
+
+    expect(
+      ports.applySelectionReplacement({
+        ...afterUnlock,
+        originalText: afterUnlock.text,
+        replacement: "新请求",
+      }),
+    ).toMatchObject({ status: "applied" });
+    expect(documentState.getSnapshot().markdown).toBe("新请求English,混排");
+  });
+
   it("suppresses new suggestions while read-only and dismisses active suggestions on lock", () => {
     const { ports, lock, unlock } = mountWithEditSignal("alpha");
     ports.showSuggestion({ items: [{ id: "s1", from: 5, to: 5, text: " beta" }] });
