@@ -542,7 +542,8 @@ test.describe("125% layout zoom", () => {
 test("A4 lock preserves source copy after footnote Tab, Shift+Tab and Escape", async ({ page }) => {
   test.skip(process.env.FOOTNOTE_A4 !== "1", "Requires the A4 + B3 integration checkout");
   const source = `First ${marker}\n\n${def}`;
-  await openDocument(page, source);
+  await page.goto("/?e2ePlatform=mac");
+  await page.waitForFunction(() => Boolean(window.__MD_EDITOR_E2E__?.replaceDocument));
   await page.evaluate(
     (markdown) =>
       window.__MD_EDITOR_E2E__!.replaceDocument(markdown, "/fixtures/locked-footnote.md"),
