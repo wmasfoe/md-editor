@@ -10,7 +10,6 @@ Each part of the project is released on its own, with its own version and change
 | Web | `apps/web` | `pnpm release:web`, `pnpm release:web:version`, `pnpm release:web:publish` | `web-v*` (a record only, no GitHub Release) | `apps/web/CHANGELOG.md` and `CHANGELOG_EN.md` | `.github/workflows/release-web.yml` |
 | uTools | `apps/utools` | `pnpm build:utools` | `utools-v*` | `apps/utools/CHANGELOG.md` and `CHANGELOG_EN.md` | `.github/workflows/release-utools.yml` |
 | Site | `apps/site` | `pnpm release:site` | none | reads the desktop and web changelogs | Vercel CLI |
-| Worker | `infra/distribution-worker` | `pnpm deploy:worker` | none | none | Wrangler |
 
 Mobile is not released any more. See [Mobile](#mobile).
 

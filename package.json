@@ -16,8 +16,6 @@
     "build:android": "node scripts/mobile/build-android-apk.mjs",
     "build:ios": "node scripts/mobile/build-ios-ipa.mjs",
     "tauri": "pnpm --filter @md-editor/desktop tauri",
-    "dev:worker": "pnpm --filter @md-editor/distribution-worker run dev",
-    "deploy:worker": "pnpm --filter @md-editor/distribution-worker run deploy",
     "build:web": "pnpm --filter @md-editor/web build",
     "build:mobile": "pnpm --filter @md-editor/mobile-core build && node scripts/mobile/sync-mobile-web.mjs",
     "build:utools": "pnpm --filter @md-editor/utools build",
