@@ -293,6 +293,54 @@ test("a suggestion and table cell keep their existing Tab behavior", async ({ pa
   await expect(page.locator(".cm-md-table-widget__cell--editing")).toContainText("body");
 });
 
+test("the first Escape cancels a table edit while the pointer previews a footnote", async ({
+  page,
+}) => {
+  const source = `Note ${marker}\n\n${def}\n\n| Heading |\n| --- |\n| Original |`;
+  await openDocument(page, source);
+  const cell = page.locator("tbody .cm-md-table-widget__cell-editor");
+  await cell.click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText(" draft");
+  await expect(cell).toHaveText("Original draft");
+  await page.locator(reference).hover();
+  await expect(page.locator(layer)).toBeVisible();
+  await expect(cell).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(cell).toHaveText("Original");
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await expect.poll(() => readDoc(page)).toBe(source);
+});
+
+test("the first Escape dismisses a replacement suggestion before the footnote preview", async ({
+  page,
+}) => {
+  const source = `Revise ${marker}\n\n${def}`;
+  await openDocument(page, source);
+  const from = source.indexOf(marker);
+  await select(page, from, from + marker.length);
+  const preview = page.locator(layer);
+  const action = preview.getByRole("button");
+  await expect(action).toHaveAttribute("aria-keyshortcuts", /Enter/u);
+  await page.evaluate(() =>
+    window.__MD_EDITOR_E2E__!.showSuggestion({
+      items: [{ id: "escape-owner", from: 0, to: 6, text: "Changed", originalText: "Revise" }],
+    }),
+  );
+  const replacement = page.locator(".cm-md-ai-diff-added");
+  await expect(replacement).toContainText("Changed");
+  await expect(replacement).toBeVisible();
+  await expect(action).not.toHaveAttribute("aria-keyshortcuts", /Enter/u);
+  await page.keyboard.press("Escape");
+  await expect(replacement).toHaveCount(0);
+  await expect(action).toBeVisible();
+  await expect(action).toHaveAttribute("aria-keyshortcuts", /Enter/u);
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  expect(await position(page)).toEqual([from, from + marker.length]);
+  expect(await readDoc(page)).toBe(source);
+});
+
 test("ordinary links, code and escapes never open the footnote preview", async ({ page }) => {
   const source = [
     "Escaped \\[^Ref] and `[^Ref]`",
@@ -601,10 +649,14 @@ test("MDX components in the desktop editor cannot supply footnote previews or de
   const preview = page.locator(layer);
   await page.locator(reference).first().click();
   await expect(preview.locator(".cm-md-footnote-layer__body")).toHaveText("Visible");
+  // Moving the selection programmatically does not move the pointer off the outside reference.
+  await page.mouse.move(300, 10);
+  await expect(preview).toBeVisible();
   const inside = source.indexOf("[^a]", source.indexOf("Inside"));
   await select(page, inside, inside + 4);
   await expect(preview).toBeHidden();
   await expect.poll(() => position(page)).toEqual([inside, inside + 4]);
+  expect(await readDoc(page)).toBe(source);
 });
 
 test.describe("125% layout zoom", () => {
