@@ -28,6 +28,7 @@ export function createPropertyInput(doc: Document, options: PropertyInputOptions
   edit.hidden = true;
   const input = doc.createElement("input");
   input.type = "text";
+  input.tabIndex = -1;
   input.spellcheck = false;
   input.setAttribute("aria-label", options.label);
   const save = propertyButton(doc, options.saveLabel);
@@ -96,8 +97,13 @@ export function createPropertyInput(doc: Document, options: PropertyInputOptions
     setError("invalid");
   });
   edit.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229 || composing) {
+      event.stopPropagation();
+      return;
+    }
+    // The enclosing property panel owns keyboard navigation between fields.
+    if (event.key === "Tab") return;
     event.stopPropagation();
-    if (event.isComposing || event.keyCode === 229 || composing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       close(true);
@@ -117,6 +123,7 @@ export function createPropertyInput(doc: Document, options: PropertyInputOptions
 export function propertyButton(doc: Document, label: string): HTMLButtonElement {
   const button = doc.createElement("button");
   button.type = "button";
+  button.tabIndex = -1;
   button.className = "cm-md-property-button";
   button.textContent = label;
   return button;

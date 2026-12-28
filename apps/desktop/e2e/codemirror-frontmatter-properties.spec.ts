@@ -40,9 +40,13 @@ for (const [colorScheme, theme] of [
     const panel = page.locator(".cm-md-frontmatter-properties");
     const summary = panel.locator("summary");
     await expect(panel).not.toHaveAttribute("open", "");
+    await page.locator(".cm-content").press("Alt+Enter");
+    await expect(summary).toBeFocused();
     await summary.press("Enter");
     const trigger = panel.getByRole("button", { name: "title: draft" });
     await expect(trigger).toBeVisible();
+    await summary.press("Tab");
+    await expect(trigger).toBeFocused();
     await expect(panel.locator('[data-property-key="tags"]')).toHaveCount(0);
     await expect(
       page.locator(".cm-md-frontmatter-line--body", { hasText: "tags: [one, two]" }),

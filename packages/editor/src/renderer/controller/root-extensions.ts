@@ -66,6 +66,7 @@ import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "..
 import { isolatedViewEditFacet, type IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
 import { propertyEditRevisionField } from "../../wysiwyg/editing/property-editing.ts";
+import { frontmatterPropertiesKeymap } from "../../wysiwyg/widgets/frontmatter-properties-widget.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
@@ -129,6 +130,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     suggestionExtension,
     isolatedViewEditFacet.of(context.commitIsolatedEdit),
     propertyEditRevisionField,
+    frontmatterPropertiesKeymap,
     createWysiwygProjectionExtensions(
       [
         "inline-styles",

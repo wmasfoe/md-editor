@@ -1,6 +1,7 @@
-import { WidgetType, type EditorView } from "@codemirror/view";
+import { keymap, WidgetType, type EditorView } from "@codemirror/view";
 import type { FrontmatterSourceRange } from "@md-editor/markdown-fidelity";
 import type { EditorMessageTranslator } from "@md-editor/plugin-sdk/syntax";
+import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 
 const DEFAULT_LABELS = {
   title: "Properties",
@@ -60,6 +61,8 @@ export class FrontmatterPropertiesWidget extends WidgetType {
     const details = doc.createElement("details");
     details.className = "cm-md-frontmatter-properties";
     const summary = doc.createElement("summary");
+    summary.tabIndex = -1;
+    summary.setAttribute("aria-keyshortcuts", "Alt+Enter");
     const body = doc.createElement("div");
     body.className = "cm-md-frontmatter-properties__body";
     details.append(summary, body);
@@ -108,13 +111,30 @@ export class FrontmatterPropertiesWidget extends WidgetType {
     summary.textContent = value.labels.title;
     details.addEventListener("toggle", () => void render());
     details.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || !details.open) {
-        return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Tab") {
+        // Property controls stay outside the editor's global Tab order. Once inside
+        // the panel, Tab walks its controls and returns to the editor at either end.
+        event.preventDefault();
+        event.stopPropagation();
+        const fields = details.open
+          ? [...body.querySelectorAll<HTMLElement>("button, input")].filter(
+              (field) => !field.closest("[hidden]"),
+            )
+          : [];
+        const controls = [summary, ...fields];
+        const index = controls.findIndex((control) => control === doc.activeElement);
+        const next = controls[index + (event.shiftKey ? -1 : 1)];
+        if (next) next.focus();
+        else view.focus();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (details.open) {
+          details.open = false;
+          summary.focus();
+        } else view.focus();
       }
-      event.preventDefault();
-      event.stopPropagation();
-      details.open = false;
-      summary.focus();
     });
     panels.set(details, (next) => {
       value = next;
@@ -130,3 +150,23 @@ export class FrontmatterPropertiesWidget extends WidgetType {
     return update !== undefined;
   }
 }
+
+export const frontmatterPropertiesKeymap = keymap.of([
+  {
+    key: "Alt-Enter",
+    run(view) {
+      if (view.compositionStarted) return false;
+      const { main } = view.state.selection;
+      const frontmatter = view.state
+        .field(markdownRangeIndexField, false)
+        ?.byKind("frontmatter")[0];
+      if (!main.empty || !frontmatter || main.head > frontmatter.fullRange.to) return false;
+      const summary = view.contentDOM.querySelector<HTMLElement>(
+        ".cm-md-frontmatter-properties > summary",
+      );
+      if (!summary) return false;
+      summary.focus();
+      return true;
+    },
+  },
+]);
