@@ -124,8 +124,12 @@ function sendImeEnter(content: Locator, input: { mod: Platform["mod"]; signal: I
 for (const platform of platforms) {
   const { os, mod } = platform;
   test.describe(os, () => {
-    test("footnote Tab actions preserve the uTools paste-back shortcut", async ({ page }, info) => {
-      const source = "First [^note]\n\nSecond [^note]\n\n[^note]: Local definition";
+    test("narrow footnote return stays reachable by Tab without taking over paste-back", async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 420, height: 520 });
+      const body = "Long definitions leave no spare room on the writing line. ".repeat(15);
+      const source = `First [^note]\n\nSecond [^note]\n\n[^before]: ${body}\n[^note]: Local definition ${body}\n[^after]: ${body}`;
       const content = await openSelection(page, platform, source);
       const references = content.locator(
         '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)',
@@ -139,16 +143,33 @@ for (const platform of platforms) {
       await expect(go.locator("kbd")).toHaveText("Tab");
       await page.keyboard.press("Tab");
       await expect(go).toBeFocused();
+      expect(await go.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
       await page.keyboard.press("Enter");
       await expect(back).toBeVisible();
       await page.keyboard.press("Tab");
       await expect(back).toBeFocused();
+      expect(await back.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+      await page.screenshot({ path: info.outputPath("footnote-narrow-return-focus.png") });
       await page.keyboard.press("Shift+Tab");
       await expect(content).toBeFocused();
       await page.keyboard.press("Tab");
       await page.keyboard.press("Space");
       await expect(references.nth(1)).toHaveAttribute("aria-selected", "true");
       await expect(references.first()).toHaveAttribute("aria-selected", "false");
+      await expect(preview).toBeVisible();
+      const gap = await preview.evaluate((card) => {
+        const anchor = document.querySelector(
+          '.cm-md-default-atom--selected[data-syntax-kind="footnote"]',
+        )!;
+        const rect = anchor.getBoundingClientRect();
+        const outline = getComputedStyle(anchor);
+        const outset = parseFloat(outline.outlineWidth) + parseFloat(outline.outlineOffset);
+        const bounds = card.getBoundingClientRect();
+        return card.getAttribute("data-side") === "above"
+          ? rect.top - outset - bounds.bottom
+          : bounds.top - rect.bottom - outset;
+      });
+      expect(gap).toBeGreaterThanOrEqual(3.9);
       expect(await page.evaluate(() => window.pasteBackTest.calls)).toEqual([]);
       await page.screenshot({ path: info.outputPath("footnote-returned.png") });
       await page.keyboard.press(mod + "+Enter");

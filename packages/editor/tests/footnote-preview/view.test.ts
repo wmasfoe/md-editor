@@ -23,11 +23,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function installGeometryStubs(parent: HTMLElement) {
+function installGeometryStubs(parent: HTMLElement, neighbors?: "short" | "full") {
   vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1280);
   vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(720);
-  const editorRect = new DOMRect(0, 0, 900, 700);
-  const defaultRect = new DOMRect(40, 120, 48, 20);
+  const editorRect = new DOMRect(0, 0, neighbors ? 320 : 900, 700);
+  const defaultRect = new DOMRect(40, neighbors === "full" ? 309 : 120, 48, 20);
   const blockRect = new DOMRect(40, 320, 600, 24);
   const secondaryRect = new DOMRect(40, 320, 160, 24);
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (
@@ -38,12 +38,24 @@ function installGeometryStubs(parent: HTMLElement) {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
+    if (neighbors === "full" && this.classList.contains("cm-scroller")) {
+      // The anchor is near the top edge, with no room to flip over the full line below it.
+      return new DOMRect(0, 305, 320, 395);
+    }
     if (
       this === parent ||
       this.classList.contains("cm-editor") ||
       this.classList.contains("cm-scroller")
     ) {
       return editorRect;
+    }
+    const block = this.closest(".cm-md-default-atom--block");
+    if (neighbors && block) {
+      const label = block.firstElementChild?.textContent;
+      const top = label === "before" ? 296 : label === "after" ? 344 : 320;
+      // Full-width flex rows have the same box even when their text is short.
+      if (this === block) return new DOMRect(40, top, 272, 24);
+      return new DOMRect(40, top, label === "note" || neighbors === "full" ? 272 : 60, 24);
     }
     if (this.classList.contains("cm-md-default-atom--block")) return blockRect;
     if (this.classList.contains("cm-md-default-atom__secondary")) return secondaryRect;
@@ -59,11 +71,12 @@ function setup(
     readonly footnoteNavigationShortcut?: boolean;
     readonly readOnly?: boolean;
     readonly mode?: "wysiwyg" | "source";
+    readonly neighbors?: "short" | "full";
   } = {},
 ) {
   const docState = createDocumentState({ mode: options.mode ?? "wysiwyg", markdown });
   const parent = document.body.appendChild(document.createElement("div"));
-  installGeometryStubs(parent);
+  installGeometryStubs(parent, options.neighbors);
   const openLinkTarget = vi.fn();
   const bridge = createCodeMirrorEditorBridge({
     document: docState,
@@ -115,6 +128,17 @@ function pressKey(
   return event;
 }
 
+function waitForLayer(view: EditorView, state: "dialog" | "group" | "hidden") {
+  return expect
+    .poll(() => {
+      const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
+      return layer.hidden || layer.style.visibility !== "visible"
+        ? "hidden"
+        : layer.getAttribute("role");
+    })
+    .toBe(state);
+}
+
 describe("footnote preview view & shortcut arbitration", () => {
   it("handles adjacent links on Mod-Enter without breaking prose paragraph insertion", async () => {
     const markdown = "Prose before [^Ref][link](#end)\n\n[^Ref]: **Literal** note\n\n# End";
@@ -125,7 +149,7 @@ describe("footnote preview view & shortcut arbitration", () => {
     const refFrom = markdown.indexOf("[^Ref]");
     const refTo = refFrom + "[^Ref]".length;
     ports.setSelection(refFrom, refTo);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "dialog");
     const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
     expect(layer.hidden).toBe(false);
     expect(layer.getAttribute("role")).toBe("dialog");
@@ -163,7 +187,7 @@ describe("footnote preview view & shortcut arbitration", () => {
     // 3. Caret inside [link](#end) opens the link instead of jumping to the footnote.
     const linkStart = markdown.indexOf("[link]");
     ports.setSelection(linkStart + 2, linkStart + 2);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "hidden");
     expect(layer.hidden).toBe(true);
     pressKey(view.contentDOM, "Enter", { ctrlKey: true });
     expect(openLinkTarget).toHaveBeenCalledWith("#end");
@@ -183,13 +207,12 @@ describe("footnote preview view & shortcut arbitration", () => {
     const { ports } = bridge;
     const from = markdown.indexOf("[^note]");
     ports.setSelection(from, from + "[^note]".length);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "dialog");
 
     ports.showSuggestion({
       activeIndex: 0,
       items: [{ id: "s1", from: 0, to: 6, text: "Revised", originalText: "Revise" }],
     });
-    await new Promise((r) => setTimeout(r, 20));
     const button = view.dom.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
     expect(button.tabIndex).toBe(-1);
 
@@ -208,8 +231,6 @@ describe("footnote preview view & shortcut arbitration", () => {
       activeIndex: 0,
       items: [{ id: "s1", from: 0, to: 6, text: "Revised", originalText: "Revise" }],
     });
-    await new Promise((r) => setTimeout(r, 20));
-
     pressKey(view.contentDOM, "Enter", { ctrlKey: true });
     // Footnote preview did not hijack Mod-Enter to jump to definition.
     expect(ports.getSelectionSnapshot().from).not.toBe(markdown.indexOf("[^note]:"));
@@ -221,7 +242,7 @@ describe("footnote preview view & shortcut arbitration", () => {
     const { ports } = bridge;
     const from = markdown.indexOf("[^note]");
     ports.setSelection(from, from + "[^note]".length);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "dialog");
 
     const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
     const button = layer.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
@@ -235,7 +256,7 @@ describe("footnote preview view & shortcut arbitration", () => {
 
     // Jump to definition, Tab to button, then Escape dismisses return bar & restores focus.
     button.click();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "group");
     expect(layer.getAttribute("role")).toBe("group");
     expect(runTabArbiter(view)).toBe(true);
     expect(document.activeElement).toBe(button);
@@ -253,7 +274,7 @@ describe("footnote preview view & shortcut arbitration", () => {
     const { ports } = bridge;
     const from = markdown.indexOf("[^a]");
     ports.setSelection(from, from + "[^a]".length);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "dialog");
 
     const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
     const button = layer.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
@@ -265,7 +286,7 @@ describe("footnote preview view & shortcut arbitration", () => {
     expect(document.activeElement).toBe(button);
 
     button.click();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "group");
     const defFrom = markdown.indexOf("[^a]:");
     expect(ports.getSelectionSnapshot().from).toBe(defFrom);
     expect(layer.getAttribute("role")).toBe("group");
@@ -277,7 +298,7 @@ describe("footnote preview view & shortcut arbitration", () => {
     // Non-editable DOM selections inside contentDOM are cleared when focusing the action button
     // so CodeMirror's blur/measure pass cannot collapse state.selection back onto the atom boundary.
     button.click();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "group");
     expect(view.state.facet(EditorView.editable)).toBe(false);
     const range = document.createRange();
     range.selectNodeContents(view.contentDOM);
@@ -302,7 +323,7 @@ describe("footnote preview view & shortcut arbitration", () => {
     const { ports } = bridge;
     const from = markdown.indexOf("[^a]");
     ports.setSelection(from, from + "[^a]".length);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "dialog");
 
     const button = view.dom.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
     expect(button.hasAttribute("aria-keyshortcuts")).toBe(false);
@@ -317,12 +338,132 @@ describe("footnote preview view & shortcut arbitration", () => {
     // Re-select reference after moving selection; button Tab + click still navigates and returns cleanly.
     ports.setSelection(0, 0);
     ports.setSelection(from, from + "[^a]".length);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "dialog");
     expect(runTabArbiter(view)).toBe(true);
     expect(document.activeElement).toBe(button);
     button.click();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForLayer(view, "group");
     expect(ports.getSelectionSnapshot().from).toBe(markdown.indexOf("[^a]:"));
+  });
+
+  it.each(["short", "full"] as const)(
+    "keeps the narrow return action available with %s adjacent definitions",
+    async (neighbors) => {
+      const markdown = "Note [^note]\n\n[^before]: Before\n[^note]: Target\n[^after]: After";
+      const { bridge, view } = setup(markdown, { neighbors, footnoteNavigationShortcut: false });
+      const from = markdown.indexOf("[^note]");
+      const to = from + "[^note]".length;
+      bridge.ports.setSelection(from, to);
+      await waitForLayer(view, "dialog");
+      const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
+      const button = layer.querySelector("button")!;
+      button.click();
+      await waitForLayer(view, "group");
+      expect(layer.dataset.side).toBe("below");
+      expect(layer.style.top).toBe("351px");
+      // Short ink leaves space on its right. Full ink needs the clamped fallback.
+      expect(layer.style.left).toBe(neighbors === "short" ? "108px" : "40px");
+      expect(runTabArbiter(view)).toBe(true);
+      expect(document.activeElement).toBe(button);
+      button.click();
+      expect(bridge.ports.getSelectionSnapshot()).toMatchObject({ from, to });
+    },
+  );
+
+  it("allows Tab on an exact backward footnote selection after emphasis", async () => {
+    const markdown = "*italic*[^note]\n\n[^note]: Body";
+    const { bridge, view } = setup(markdown);
+    const from = markdown.indexOf("[^note]");
+    const to = from + "[^note]".length;
+    bridge.ports.setSelection(to, from);
+    await waitForLayer(view, "dialog");
+    expect(runTabArbiter(view)).toBe(true);
+    expect(document.activeElement).toBe(view.dom.querySelector(".cm-md-footnote-layer button"));
+    expect(view.state.selection.main).toMatchObject({ anchor: to, head: from });
+    expect(view.state.doc.toString()).toBe(markdown);
+  });
+
+  it.each([
+    ["missing", "", "Footnote definition not found."],
+    [
+      "conflict",
+      "\n\n[^note]: One\n[^note]: Two",
+      "More than one definition matches this footnote.",
+    ],
+  ])("announces and replays a %s resolution on separate frames", async (kind, suffix, message) => {
+    const markdown = `First [^note]${suffix}`;
+    const { bridge, view } = setup(markdown);
+    const status = view.dom.querySelector('[role="status"]')!;
+    const from = markdown.indexOf("[^note]");
+    bridge.ports.setSelection(from, from + "[^note]".length);
+    const translated = `editor.footnote.${kind}:${message}`;
+    await expect.poll(() => status.textContent).toBe(translated);
+
+    expect(pressKey(view.contentDOM, "Enter", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(status.textContent).toBe("");
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(status.textContent).toBe(translated);
+    expect(view.state.doc.toString()).toBe(markdown);
+  });
+
+  it("announces a stale return point and resolves the original definition after undo", async () => {
+    const markdown = "First [^note]\n\n[^note]: Body";
+    const { bridge, view } = setup(markdown);
+    const status = view.dom.querySelector('[role="status"]')!;
+    const from = markdown.indexOf("[^note]");
+    const select = () => bridge.ports.setSelection(from, from + "[^note]".length);
+    select();
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    await waitForLayer(view, "group");
+    view.dispatch({ changes: { from: 0, insert: "Changed " } });
+    await waitForLayer(view, "hidden");
+    await expect
+      .poll(() => status.textContent)
+      .toBe("editor.footnote.stale:The footnote changed. Select its reference again.");
+    bridge.ports.undo();
+    select();
+    await waitForLayer(view, "dialog");
+    expect(view.dom.querySelector(".cm-md-footnote-layer__body")?.textContent).toBe("Body");
+  });
+
+  it.each(["keyup", "blur", "selection change"])(
+    "does not swallow repeated shortcuts after %s",
+    (reset) => {
+      const markdown = "First [^note]\n\n[^note]: Body";
+      const { bridge, view } = setup(markdown);
+      const from = markdown.indexOf("[^note]");
+      bridge.ports.setSelection(from, from + "[^note]".length);
+      pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+      const sawRepeat = vi.fn();
+      view.contentDOM.addEventListener("keydown", sawRepeat);
+      const repeat = () => pressKey(view.contentDOM, "Enter", { ctrlKey: true, repeat: true });
+      expect(repeat().defaultPrevented).toBe(true);
+      expect(sawRepeat).not.toHaveBeenCalled();
+
+      if (reset === "keyup") {
+        view.contentDOM.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+      } else if (reset === "blur") {
+        window.dispatchEvent(new FocusEvent("blur"));
+      } else {
+        bridge.ports.setSelection(2, 2);
+      }
+      repeat();
+      expect(sawRepeat).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps long unbroken definition labels within the row and allows wrapping", () => {
+    const label = "LongUnbrokenLabel".repeat(100);
+    const { view } = setup(`[^${label}]: Body`);
+    const primary = view.dom.querySelector<HTMLElement>(
+      ".cm-md-default-atom--footnote.cm-md-default-atom--block .cm-md-default-atom__primary",
+    )!;
+    expect(primary.textContent).toBe(label);
+    const style = getComputedStyle(primary);
+    expect(style.flexShrink).toBe("0");
+    expect(style.maxWidth).toBe("100%");
+    expect(style.overflowWrap).toBe("anywhere");
+    expect(getComputedStyle(primary.parentElement!).overflow).toBe("clip");
   });
 
   it("clears DOM overlays and listeners on destroy", () => {

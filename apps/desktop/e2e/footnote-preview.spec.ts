@@ -1,8 +1,9 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { loadDoc, readDoc } from "./editor-e2e-helpers";
 
 const atom = '.cm-md-default-atom[data-syntax-kind="footnote"]';
 const reference = `${atom}:not(.cm-md-default-atom--block)`;
+const definition = `${atom}.cm-md-default-atom--block`;
 const layer = ".cm-md-footnote-layer";
 const marker = "[^Ref]";
 const def = "[^Ref]: **Raw** <em>words</em>";
@@ -26,6 +27,47 @@ function select(page: Page, anchor: number, head = anchor) {
     ([from, to]) => window.__MD_EDITOR_E2E__!.setSelection(from, to),
     [anchor, head],
   );
+}
+
+async function expectKeyboardRing(button: Locator) {
+  await expect(button).toBeFocused();
+  await expect(button).toHaveCSS("outline-style", "solid");
+  expect(await button.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+}
+
+async function expectClearance(page: Page) {
+  const gap = await page.locator(layer).evaluate((card, selector) => {
+    const anchor = document.querySelector(`${selector}[aria-selected="true"]`)!;
+    const rect = anchor.getBoundingClientRect();
+    const style = getComputedStyle(anchor);
+    const outline = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+    const bounds = card.getBoundingClientRect();
+    return card.getAttribute("data-side") === "above"
+      ? rect.top - outline - bounds.bottom
+      : bounds.top - rect.bottom - outline;
+  }, atom);
+  expect(gap).toBeGreaterThanOrEqual(4 - 0.1);
+}
+
+async function expectMonospaceHint(button: Locator) {
+  const metrics = await button.locator("kbd").evaluate((element) => {
+    const style = getComputedStyle(element);
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const glyphs = range.getBoundingClientRect();
+    const kbd = element.getBoundingClientRect();
+    return {
+      family: style.fontFamily,
+      figures: style.fontVariantNumeric,
+      lines: range.getClientRects().length,
+      bottom:
+        glyphs.bottom - Math.min(kbd.bottom, element.parentElement!.getBoundingClientRect().bottom),
+      wraps: style.whiteSpace !== "nowrap" || element.scrollWidth > element.clientWidth,
+    };
+  });
+  expect(metrics.family).toMatch(/mono|menlo|consolas/iu);
+  expect(metrics).toMatchObject({ figures: "tabular-nums", lines: 1, wraps: false });
+  expect(metrics.bottom).toBeLessThanOrEqual(1);
 }
 
 test("keeps the pointer preview open across the gap and returns to the exact clicked reference", async ({
@@ -319,4 +361,216 @@ for (const theme of ["light", "dark"] as const) {
     await expect(preview).toHaveAttribute("role", "group");
     await page.screenshot({ path: info.outputPath("return.png") });
   });
+
+  for (const transparency of ["default", "reduce"] as const) {
+    test(`opaque ${theme} preview over different text (${transparency})`, async ({
+      page,
+      browserName,
+    }, info) => {
+      const source = [
+        `Top ${marker}`,
+        ...Array.from({ length: 4 }, () => "UNDERLAY Words different from the card foreground"),
+        "",
+        `[^Ref]: Foreground sample, with completely different text in the footnote card.`,
+      ].join("\n");
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.emulateMedia({ colorScheme: theme });
+      await openDocument(page, source);
+      if (transparency === "reduce") {
+        if (browserName === "chromium") {
+          const session = await page.context().newCDPSession(page);
+          await session.send("Emulation.setEmulatedMedia", {
+            features: [
+              { name: "prefers-color-scheme", value: theme },
+              { name: "prefers-reduced-transparency", value: "reduce" },
+            ],
+          });
+          expect(
+            await page.evaluate(() => matchMedia("(prefers-reduced-transparency: reduce)").matches),
+          ).toBe(true);
+        } else {
+          // Playwright exposes no WebKit setting for this OS preference. Activate the actual CSS rule.
+          const activated = await page.evaluate(() => {
+            for (const sheet of document.styleSheets) {
+              let rules: CSSRuleList;
+              try {
+                rules = sheet.cssRules;
+              } catch {
+                continue;
+              }
+              for (const rule of rules) {
+                if (
+                  rule instanceof CSSMediaRule &&
+                  rule.conditionText.includes("prefers-reduced-transparency: reduce") &&
+                  rule.cssText.includes(".cm-md-footnote-layer")
+                ) {
+                  rule.media.mediaText = "all";
+                  return true;
+                }
+              }
+            }
+            return false;
+          });
+          expect(activated).toBe(true);
+        }
+      }
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-theme-builtin",
+        theme === "light" ? "paper-light" : "charcoal-dark",
+      );
+      await page.locator(reference).hover();
+      const preview = page.locator(layer);
+      await expect(preview).toBeVisible();
+      // Wait for the natural end of the entrance animation before sampling pixels.
+      await preview.evaluate(async (element) => {
+        await Promise.all(element.getAnimations().map((animation) => animation.finished));
+        await document.fonts.ready;
+      });
+      const box = (await preview.boundingBox())!;
+      const clip = { x: box.x + 8, y: box.y + 8, width: box.width - 16, height: box.height - 16 };
+      await page.screenshot({ path: info.outputPath(`${theme}-${transparency}-preview.png`) });
+      const before = await page.screenshot({ clip, caret: "hide" });
+      const covered = await page.getByText(/^UNDERLAY/u).evaluateAll((lines, bounds) => {
+        let count = 0;
+        for (const line of lines) {
+          const glyphs = document.createRange();
+          glyphs.selectNodeContents(line);
+          const text = glyphs.getBoundingClientRect();
+          if (
+            text.left < bounds.x + bounds.width &&
+            text.right > bounds.x &&
+            text.top < bounds.y + bounds.height &&
+            text.bottom > bounds.y
+          ) {
+            (line as HTMLElement).style.color = "transparent";
+            count++;
+          }
+        }
+        return count;
+      }, clip);
+      expect(covered).toBeGreaterThan(0);
+      const after = await page.screenshot({ clip, caret: "hide" });
+      expect(after.equals(before)).toBe(true);
+    });
+  }
 }
+
+test("narrow consecutive definitions retain the return button and a long label wraps", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 760, height: 520 });
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+  const label = "LongUnbrokenLabel".repeat(100);
+  const body = "Full definition text without empty neighboring lines. ".repeat(18);
+  const source = `First ${marker}\n\n[^before]: ${body}\n[^Ref]: ${body}\n[^after]: ${body}\n\n[^${label}]: Long label`;
+  await openDocument(page, source);
+  await expect(page.locator("html")).toHaveAttribute("data-theme-builtin", "paper-light");
+  const origin = source.indexOf(marker);
+  await select(page, origin, origin + marker.length);
+  const button = page.locator(layer).getByRole("button");
+  await expect(button).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expectKeyboardRing(button);
+  await expectMonospaceHint(button);
+  await expectClearance(page);
+  await page.screenshot({ path: info.outputPath("narrow-light-preview-focus.png") });
+  await page.keyboard.press("Enter");
+  await expect(page.locator(`${definition}[aria-selected="true"]`)).toHaveCount(1);
+  await expect(page.locator(layer)).toHaveAttribute("role", "group");
+  await expect(button).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expectKeyboardRing(button);
+  await expectMonospaceHint(button);
+  await expectClearance(page);
+  await page.screenshot({ path: info.outputPath("narrow-light-return-focus.png") });
+  await page.keyboard.press("Enter");
+  await expect.poll(() => position(page)).toEqual([origin, origin + marker.length]);
+
+  const primary = page.locator(definition).last().locator(".cm-md-default-atom__primary");
+  await primary.scrollIntoViewIfNeeded();
+  await expect(primary).toHaveCSS("max-width", "100%");
+  expect(
+    await primary.evaluate(
+      (element) => element.clientHeight > parseFloat(getComputedStyle(element).lineHeight),
+    ),
+  ).toBe(true);
+  const scroller = page.locator(".cm-scroller");
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollWidth - element.clientWidth))
+    .toBe(0);
+});
+
+test.describe("125% layout zoom", () => {
+  // 760×520 physical pixels at 125%: a 608×416 CSS viewport and 1.25 device scale.
+  test.use({ viewport: { width: 608, height: 416 }, deviceScaleFactor: 1.25 });
+
+  test("flips at both viewport edges and leaves the selection outline clear", async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    const filler = "Different prose under a possible footnote card.\n\n".repeat(30);
+    const source = `${filler}Middle ${marker}\n\n${filler}${def}`;
+    await openDocument(page, source);
+    const ref = page.locator(reference);
+    await ref.scrollIntoViewIfNeeded();
+    const origin = source.indexOf(marker);
+    await select(page, origin, origin + marker.length);
+    const preview = page.locator(layer);
+    for (const side of ["below", "above"] as const) {
+      await ref.evaluate((element, placement) => {
+        const scroller = element.closest(".cm-scroller")!;
+        const view = scroller.getBoundingClientRect();
+        const rect = element.getBoundingClientRect();
+        const offset =
+          placement === "below" ? rect.top - view.top - 24 : rect.bottom - view.bottom + 24;
+        scroller.scrollTop += offset;
+      }, side);
+      await expect(preview).toBeVisible();
+      await expect(preview).toHaveAttribute("data-side", side);
+      await expectClearance(page);
+      await expectMonospaceHint(preview.getByRole("button"));
+      await page.screenshot({ path: info.outputPath(`zoom-125-${side}.png`) });
+    }
+  });
+});
+
+test("A4 lock preserves source copy after footnote Tab, Shift+Tab and Escape", async ({ page }) => {
+  test.skip(process.env.FOOTNOTE_A4 !== "1", "Requires the A4 + B3 integration checkout");
+  const source = `First ${marker}\n\n${def}`;
+  await openDocument(page, source);
+  await page.evaluate(
+    (markdown) =>
+      window.__MD_EDITOR_E2E__!.replaceDocument(markdown, "/fixtures/locked-footnote.md"),
+    source,
+  );
+  await page.getByRole("button", { name: "更多操作" }).click();
+  await page.getByRole("menuitem", { name: "锁定编辑" }).click();
+  const content = page.locator(".cm-content");
+  await expect(content).toHaveAttribute("aria-readonly", "true");
+  await expect(content).toHaveAttribute("contenteditable", "false");
+  const origin = source.indexOf(marker);
+  await select(page, origin + marker.length, origin);
+  const action = page.locator(layer).getByRole("button");
+  await expect(action).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expectKeyboardRing(action);
+  await page.keyboard.press("Shift+Tab");
+  await expect(content).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(action).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(content).toBeFocused();
+  expect(await position(page)).toEqual([origin + marker.length, origin]);
+  await page.evaluate(() =>
+    document.addEventListener(
+      "copy",
+      (event) => {
+        document.body.dataset.footnoteCopied = event.clipboardData?.getData("text/plain");
+      },
+      { once: true },
+    ),
+  );
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect(page.locator("body")).toHaveAttribute("data-footnote-copied", marker);
+  expect(await readDoc(page)).toBe(source);
+});

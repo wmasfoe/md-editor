@@ -13,7 +13,7 @@ import { wysiwygProjectionField } from "../wysiwyg/state/projection-field.ts";
 import { selectWysiwygAtomEffect } from "../wysiwyg/state/types.ts";
 import { suggestionField } from "../wysiwyg/view/suggestion.ts";
 import { definitionText, footnoteById, resolveFootnote, selectedFootnote } from "./model.ts";
-import { measureFootnoteLayer, placeFootnoteLayer } from "./placement.ts";
+import { measureFootnoteLayer, measureReturnLayer, placeFootnoteLayer } from "./placement.ts";
 import { footnoteTabEscapeFacet } from "./tab-escape.ts";
 
 const referenceSelector =
@@ -53,6 +53,8 @@ class FootnotePreview {
   #pressingLayer = false;
   #exitTimer = 0;
   #shortcutHeld = false;
+  #announcementFrame = 0;
+  #returnSize: ReturnType<typeof measureReturnLayer> | null = null;
 
   constructor(
     readonly view: EditorView,
@@ -62,7 +64,7 @@ class FootnotePreview {
     this.#win = doc.defaultView ?? window;
     this.#mac = /Mac|iPhone|iPad|iPod/u.test(this.#win.navigator.platform);
     this.#layer = doc.createElement("div");
-    this.#layer.className = "cm-md-footnote-layer ink-glass-surface";
+    this.#layer.className = "cm-md-footnote-layer";
     this.#layer.hidden = true;
     this.#body = doc.createElement("div");
     this.#body.className = "cm-md-footnote-layer__body";
@@ -93,7 +95,10 @@ class FootnotePreview {
     this.#button.addEventListener("click", this.#activate, options);
     this.#win.addEventListener("pointerup", this.#releaseLayerPress, options);
     this.#win.addEventListener("pointercancel", this.#releaseLayerPress, options);
+    this.#win.addEventListener("keyup", this.#releaseShortcut, capture);
+    this.#win.addEventListener("blur", this.#releaseShortcut, options);
     this.#win.addEventListener("scroll", this.measure, { ...capture, passive: true });
+    view.scrollDOM.addEventListener("scroll", this.measure, { ...options, passive: true });
     this.#win.addEventListener("resize", this.measure, options);
     if (typeof ResizeObserver !== "undefined") {
       this.#resize = new ResizeObserver(this.measure);
@@ -142,6 +147,7 @@ class FootnotePreview {
 
   destroy(): void {
     this.#lifetime.abort();
+    this.#win.cancelAnimationFrame(this.#announcementFrame);
     this.#resize?.disconnect();
     this.#cancelExit();
     this.#layer.remove();
@@ -250,7 +256,10 @@ class FootnotePreview {
     // focusout fires before the next element receives focus, including a button in this layer.
     queueMicrotask(() => {
       if (this.#lifetime.signal.aborted) return;
-      if (!this.#inEditorFocus() && !this.#pressingLayer) this.#hovered = null;
+      if (!this.#inEditorFocus()) {
+        this.#releaseShortcut();
+        if (!this.#pressingLayer) this.#hovered = null;
+      }
       this.#sync();
     });
   };
@@ -289,12 +298,18 @@ class FootnotePreview {
     }
   };
 
+  #releaseShortcut = (): void => {
+    this.#shortcutHeld = false;
+  };
+
   #runShortcut(repeat: boolean): boolean {
     if (this.view.state.field(suggestionField, false)) {
       this.#shortcutHeld = false;
       return false;
     }
-    if (repeat) return this.#shortcutHeld;
+    if (repeat) {
+      return this.#shortcutHeld && (this.#atReturnPoint() || !!selectedFootnote(this.view.state));
+    }
     this.#shortcutHeld = false;
     if (this.#atReturnPoint()) {
       this.#shortcutHeld = true;
@@ -328,9 +343,12 @@ class FootnotePreview {
   }
 
   #announceStatus(message: string): void {
-    // 先清空再写入，确保连续命中同一错误提示时读屏也会重新播报。
-    if (this.#status.textContent === message) this.#status.textContent = "";
-    this.#status.textContent = message;
+    // Give the accessibility tree a chance to observe the cleared live region before replaying it.
+    this.#win.cancelAnimationFrame(this.#announcementFrame);
+    this.#status.textContent = "";
+    this.#announcementFrame = this.#win.requestAnimationFrame(() => {
+      if (!this.#lifetime.signal.aborted) this.#status.textContent = message;
+    });
   }
 
   #announceStale(): void {
@@ -533,7 +551,7 @@ class FootnotePreview {
       this.#layer.hidden || this.#anchorId !== id || (this.#previewId === null) !== returning;
     this.#anchorId = id;
     this.#previewId = returning ? null : id;
-    this.#layer.classList.toggle("ink-pop-in", !returning && !shortcut);
+    this.#layer.classList.toggle("cm-md-footnote-layer--hover", !returning && !shortcut);
     this.#layer.classList.toggle("cm-md-footnote-layer--return", returning);
     this.#layer.setAttribute("role", returning ? "group" : "dialog");
     this.#layer.setAttribute(
@@ -550,23 +568,24 @@ class FootnotePreview {
     if (returning) this.#button.removeAttribute("aria-describedby");
     else this.#button.setAttribute("aria-describedby", this.#body.id);
     this.#button.tabIndex = tab ? 0 : -1;
-    this.#buttonLabel.textContent = returning
+    const label = returning
       ? this.#text("back", "Back to reference")
       : this.#text("jump", "Go to definition");
     const modHint = this.modEnter && shortcut;
     const hints = [];
     if (tab) hints.push("Tab");
     if (modHint) hints.push(this.#mac ? "⌘ Enter" : "Ctrl+Enter");
-    this.#keyHint.textContent = hints.join(" · ");
+    const hint = hints.join(" · ");
+    if (opening || this.#buttonLabel.textContent !== label || this.#keyHint.textContent !== hint) {
+      this.#returnSize = null;
+      this.#buttonLabel.textContent = label;
+      this.#keyHint.textContent = hint;
+    }
     this.#keyHint.hidden = !hints.length;
     if (modHint)
       this.#button.setAttribute("aria-keyshortcuts", this.#mac ? "Meta+Enter" : "Control+Enter");
     else this.#button.removeAttribute("aria-keyshortcuts");
-    if (opening) {
-      this.#layer.style.visibility = "hidden";
-      this.#layer.style.maxWidth = "";
-      this.#layer.style.maxHeight = "";
-    }
+    if (opening) this.#layer.style.visibility = "hidden";
     this.#layer.hidden = false;
     this.measure();
   }
@@ -580,12 +599,18 @@ class FootnotePreview {
         if (!anchorId || !this.#inWysiwyg()) return null;
         // The internal ID contains only the kind, source offsets and fingerprint.
         const anchor = view.contentDOM.querySelector<HTMLElement>(`[data-record-id="${anchorId}"]`);
-        return anchor && measureFootnoteLayer(view, anchor, this.#layer, this.#previewId === null);
+        return (
+          anchor && measureFootnoteLayer(view, anchor, this.#previewId === null, this.#returnSize)
+        );
       },
       write: (placement) => {
         if (this.#layer.hidden) return;
-        if (placement) placeFootnoteLayer(this.#layer, placement);
-        else if (this.#previewId) this.#dismissPreview();
+        if (placement) {
+          if ("availableWidth" in placement) {
+            this.#returnSize = measureReturnLayer(this.#layer, placement.availableWidth);
+            this.measure();
+          } else placeFootnoteLayer(this.#layer, placement);
+        } else if (this.#previewId) this.#dismissPreview();
         else {
           if (this.#inLayer(this.view.root.activeElement)) this.view.focus();
           this.#layer.style.visibility = "hidden";

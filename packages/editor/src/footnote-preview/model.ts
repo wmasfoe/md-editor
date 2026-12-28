@@ -32,6 +32,27 @@ function labelOf(state: EditorState, record: MarkdownRangeRecord): string {
     : "";
 }
 
+function blockedByContainer(index: MarkdownRangeIndex, record: MarkdownRangeRecord): boolean {
+  const { from, to } = record.fullRange;
+  return index.overlapping(from, to).some(({ kind }) => {
+    switch (kind) {
+      case "mdx-jsx":
+      case "table":
+      case "html":
+      case "deferred-code":
+        return true;
+      case "link":
+      case "reference-link":
+      case "image":
+      case "reference-image":
+      case "autolink":
+        return record.nodeName === "Footnote";
+      default:
+        return false;
+    }
+  });
+}
+
 export function footnoteById(
   state: EditorState,
   id: string,
@@ -39,23 +60,10 @@ export function footnoteById(
 ): MarkdownRangeRecord | null {
   const index = currentIndex(state);
   const record = index?.get(id) ?? null;
-  if (!index || !isFootnote(record, node)) return null;
+  if (!index || !isFootnote(record, node) || blockedByContainer(index, record)) return null;
   if (node === "FootnoteDefinition") return record;
 
   const { from, to } = record.fullRange;
-  if (
-    index
-      .overlapping(from, to)
-      .some(
-        ({ kind }) =>
-          kind === "link" ||
-          kind === "reference-link" ||
-          kind === "image" ||
-          kind === "reference-image" ||
-          kind === "autolink",
-      )
-  )
-    return null;
   // The footnote extension runs before the inline-link parser. Ask the standard parser
   // about this ambiguous form without changing the existing syntax or atom projection.
   if (state.sliceDoc(to, to + 1) === "(") {
@@ -101,8 +109,9 @@ export function resolveFootnote(
     const grouped = new Map<string, MarkdownRangeRecord[]>();
     // Only visit definitions. The existing Markdown index owns incremental syntax parsing.
     for (const record of index.footnoteDefinitions) {
+      if (!isFootnote(record, "FootnoteDefinition") || blockedByContainer(index, record)) continue;
       const label = labelOf(state, record);
-      if (!label || !isFootnote(record, "FootnoteDefinition")) continue;
+      if (!label) continue;
       const matches = grouped.get(label);
       if (matches) matches.push(record);
       else grouped.set(label, [record]);

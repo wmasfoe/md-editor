@@ -343,8 +343,13 @@ export const codeBlockCss = String.raw`
   border-left: 2px solid var(--theme-border, currentColor);
   padding-left: 0.6em;
 }
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote.cm-md-default-atom--block {
+  /* A wrapped label can use the full row width; clip the leftover flex gap and body. */
+  overflow: clip;
+}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote.cm-md-default-atom--block .cm-md-default-atom__primary {
   flex-shrink: 0;
+  max-width: 100%;
 }
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote:not(.cm-md-default-atom--block) {
   position: relative;

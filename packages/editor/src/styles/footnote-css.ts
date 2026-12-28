@@ -1,11 +1,5 @@
-/** Local geometry and controls for the editor's shared Paper & Ink popover. */
+/** The editor owns this Paper & Ink popover in every host. */
 export const footnoteCss = `
-:where(.cm-md-editor .cm-md-footnote-layer) {
-  background: var(--theme-surface-glass, var(--theme-surface, Canvas));
-  box-shadow:
-    var(--theme-shadow, 0 12px 32px -10px rgba(28, 24, 20, 0.16)),
-    0 0 0 0.5px var(--theme-glass-border, var(--theme-hairline, transparent));
-}
 .cm-md-editor .cm-md-footnote-layer {
   position: absolute;
   z-index: 20;
@@ -18,6 +12,11 @@ export const footnoteCss = `
   padding: 8px;
   overflow: hidden;
   border-radius: 12px;
+  /* Use a solid surface so underlying document text never shows through the card. */
+  background: var(--theme-surface, Canvas);
+  box-shadow:
+    0 0 0 0.5px var(--theme-glass-border, var(--theme-hairline, transparent)),
+    var(--theme-shadow, 0 12px 32px -10px color-mix(in srgb, CanvasText 16%, transparent));
   color: var(--theme-text, CanvasText);
   font: 400 13px/1.45 var(--theme-ui-font, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
   transform-origin: top left;
@@ -27,6 +26,13 @@ export const footnoteCss = `
 }
 .cm-md-editor .cm-md-footnote-layer[data-side="right"] {
   transform-origin: center left;
+}
+.cm-md-editor .cm-md-footnote-layer--hover {
+  animation: cm-md-footnote-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes cm-md-footnote-pop-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
 }
 .cm-md-editor .cm-md-footnote-layer[hidden],
 .cm-md-editor .cm-md-footnote-layer [hidden] {
@@ -84,7 +90,7 @@ export const footnoteCss = `
 }
 .cm-md-editor .cm-md-footnote-layer__button kbd {
   color: var(--theme-muted, CanvasText);
-  font: 400 11px/1.2 var(--theme-ui-font, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+  font: 400 11px/1.4 var(--theme-mono-font, ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -96,11 +102,16 @@ export const footnoteCss = `
   clip-path: inset(50%);
 }
 @media (prefers-reduced-transparency: reduce) {
-  :where(.cm-md-editor .cm-md-footnote-layer) {
-    background: var(--theme-surface, Canvas);
+  .cm-md-editor .cm-md-footnote-layer {
+    box-shadow:
+      0 0 0 0.5px var(--theme-hairline, transparent),
+      var(--theme-shadow, 0 12px 32px -10px color-mix(in srgb, CanvasText 16%, transparent));
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .cm-md-editor .cm-md-footnote-layer--hover {
+    animation: none;
+  }
   .cm-md-editor .cm-md-footnote-layer__button {
     transition: background-color 120ms ease-out;
   }

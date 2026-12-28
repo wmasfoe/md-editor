@@ -29,6 +29,20 @@ test("the shared Web editor previews and navigates without changing its local dr
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(refs.nth(1)).toHaveAttribute("aria-selected", "true");
   await expect(refs.first()).toHaveAttribute("aria-selected", "false");
+  await expect(preview).toBeVisible();
+  const gap = await preview.evaluate((card) => {
+    const anchor = document.querySelector(
+      '.cm-md-default-atom--selected[data-syntax-kind="footnote"]',
+    )!;
+    const rect = anchor.getBoundingClientRect();
+    const outline = getComputedStyle(anchor);
+    const outset = parseFloat(outline.outlineWidth) + parseFloat(outline.outlineOffset);
+    const bounds = card.getBoundingClientRect();
+    return card.getAttribute("data-side") === "above"
+      ? rect.top - outset - bounds.bottom
+      : bounds.top - rect.bottom - outset;
+  });
+  expect(gap).toBeGreaterThanOrEqual(3.9);
   expect(await page.evaluate(() => localStorage.getItem("md-editor:web:draft"))).toBe(source);
   await page.screenshot({ path: info.outputPath("web-returned.png") });
 });

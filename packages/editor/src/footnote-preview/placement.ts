@@ -1,6 +1,8 @@
 import type { EditorView } from "@codemirror/view";
 
 const inset = 8;
+// The selected atom's 2px outline and 1px offset sit outside its layout box.
+const anchorGap = 3 + 4;
 const maximumWidth = 336;
 const maximumHeight = 240;
 const returnHeight = 28;
@@ -11,6 +13,18 @@ interface Placement {
   readonly width: number;
   readonly height: number;
   readonly side: "above" | "below" | "right";
+}
+
+interface ReturnLayerSize {
+  readonly availableWidth: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+function atomTextRight(atom: Element, fallback: number): number {
+  const text =
+    atom.querySelector(".cm-md-default-atom__secondary:not([hidden])") ?? atom.firstElementChild;
+  return text?.getBoundingClientRect().right ?? fallback;
 }
 
 /** The nearest rows can contain prose even when there is room above/below the definition itself. */
@@ -27,13 +41,16 @@ function rightmostInk(view: EditorView, anchor: HTMLElement, y: number, rowHeigh
       if (forward ? rect.top >= y + rowHeight : rect.bottom <= y) break;
       if (rect.bottom <= y || rect.top >= y + rowHeight) continue;
       if (candidate.contains(anchor) || !candidate.textContent?.trim()) continue;
-      if (!candidate.classList.contains("cm-line")) {
+      if (candidate.classList.contains("cm-md-default-atom--block")) {
+        right = Math.max(right, atomTextRight(candidate, rect.right));
+      } else if (!candidate.classList.contains("cm-line")) {
         right = Math.max(right, rect.right);
-        continue;
-      }
-      range.selectNodeContents(candidate);
-      for (const glyphs of range.getClientRects()) {
-        if (glyphs.bottom > y && glyphs.top < y + rowHeight) right = Math.max(right, glyphs.right);
+      } else {
+        range.selectNodeContents(candidate);
+        for (const glyphs of range.getClientRects()) {
+          if (glyphs.bottom > y && glyphs.top < y + rowHeight)
+            right = Math.max(right, glyphs.right);
+        }
       }
     }
   };
@@ -45,9 +62,9 @@ function rightmostInk(view: EditorView, anchor: HTMLElement, y: number, rowHeigh
 export function measureFootnoteLayer(
   view: EditorView,
   anchor: HTMLElement,
-  layer: HTMLElement,
   returning: boolean,
-): Placement | null {
+  returnSize: ReturnLayerSize | null,
+): Placement | { readonly availableWidth: number } | null {
   const root = view.dom.getBoundingClientRect();
   const scroller = view.scrollDOM.getBoundingClientRect();
   const doc = view.dom.ownerDocument.documentElement;
@@ -67,37 +84,25 @@ export function measureFootnoteLayer(
   )
     return null;
 
-  const left = viewport.left + inset;
-  const right = viewport.right - inset;
-  const top = viewport.top + inset;
-  const bottom = viewport.bottom - inset;
-  layer.style.maxWidth = "";
-  layer.style.maxHeight = "";
-  // +1px avoids subpixel flex-wrap on integer scrollWidth vs fractional layout widths (notably WebKit).
-  const naturalWidth = returning
-    ? Math.max(layer.scrollWidth, Math.ceil(layer.getBoundingClientRect().width)) + 1
-    : maximumWidth;
-  const width = Math.min(right - left, naturalWidth);
-  if (width <= 0) return null;
+  const horizontalInset = Math.min(inset, (viewport.right - viewport.left) / 4);
+  const verticalInset = Math.min(inset, (viewport.bottom - viewport.top) / 4);
+  const left = viewport.left + horizontalInset;
+  const right = viewport.right - horizontalInset;
+  const top = viewport.top + verticalInset;
+  const bottom = viewport.bottom - verticalInset;
+  const availableWidth = right - left;
+  if (availableWidth <= 0 || bottom <= top) return null;
+  const below = rect.bottom + anchorGap;
+  const above = rect.top - anchorGap;
   if (returning) {
-    if (width < naturalWidth) {
-      layer.style.maxWidth = `${width}px`;
-    }
-    const rowHeight = Math.max(
-      returnHeight,
-      layer.scrollHeight,
-      Math.ceil(layer.getBoundingClientRect().height),
-    );
+    if (returnSize?.availableWidth !== availableWidth) return { availableWidth };
+    const { width, height: rowHeight } = returnSize;
     // The definition widget fills its line. Place the button after its actual text when
     // that row has room, including any blank right margin outside the writing column.
-    const last =
-      anchor.querySelector(".cm-md-default-atom__secondary:not([hidden])") ??
-      anchor.firstElementChild;
-    const textRight = last?.getBoundingClientRect().right ?? rect.right;
     const rooms = [
-      { side: "right", y: rect.top, x: textRight + inset },
-      { side: "below", y: rect.bottom, x: rect.left },
-      { side: "above", y: rect.top - rowHeight, x: rect.left },
+      { side: "right", y: rect.top, x: atomTextRight(anchor, rect.right) + inset },
+      { side: "below", y: below, x: rect.left },
+      { side: "above", y: above - rowHeight, x: rect.left },
     ] as const;
     for (const room of rooms) {
       if (room.y < top || room.y + rowHeight > bottom) continue;
@@ -105,24 +110,53 @@ export function measureFootnoteLayer(
       if (x + width > right) continue;
       return {
         x: x - root.left,
-        y: room.side === "above" ? root.bottom - rect.top : room.y - root.top,
+        y: room.side === "above" ? root.bottom - above : room.y - root.top,
         width,
         height: rowHeight,
         side: room.side,
       };
     }
-    return null;
+    // Keep the only return action reachable even when the neighboring lines are full.
+    const side = bottom - below >= rowHeight || bottom - below >= above - top ? "below" : "above";
+    const height = Math.min(rowHeight, bottom - top);
+    const preferredTop = side === "below" ? below : above - height;
+    const y = Math.max(top, Math.min(preferredTop, bottom - height));
+    return {
+      x: Math.max(left, Math.min(rect.left, right - width)) - root.left,
+      y: side === "above" ? root.bottom - (y + height) : y - root.top,
+      width,
+      height,
+      side,
+    };
   }
 
-  const below = bottom - rect.bottom;
-  const above = rect.top - top;
-  const side = below >= maximumHeight || below >= above ? "below" : "above";
-  const height = Math.min(side === "below" ? below : above, maximumHeight);
+  const roomBelow = bottom - below;
+  const roomAbove = above - top;
+  const side = roomBelow >= maximumHeight || roomBelow >= roomAbove ? "below" : "above";
+  const height = Math.min(side === "below" ? roomBelow : roomAbove, maximumHeight);
   if (height < 64) return null;
+  const width = Math.min(availableWidth, maximumWidth);
   const x = Math.max(left, Math.min(rect.left, right - width)) - root.left;
   // Anchor the upper card by its bottom edge so its natural height can shrink with content.
-  const y = side === "below" ? rect.bottom - root.top : root.bottom - rect.top;
+  const y = side === "below" ? below - root.top : root.bottom - above;
   return { x, y, width, height, side };
+}
+
+/** Measure intrinsic size in the write phase, only when the cache is invalidated. */
+export function measureReturnLayer(layer: HTMLElement, availableWidth: number): ReturnLayerSize {
+  layer.style.maxWidth = "";
+  layer.style.maxHeight = "";
+  // +1px avoids flex wrapping from fractional layout widths in WebKit.
+  const naturalWidth =
+    Math.max(layer.scrollWidth, Math.ceil(layer.getBoundingClientRect().width)) + 1;
+  const width = Math.min(availableWidth, naturalWidth);
+  if (width < naturalWidth) layer.style.maxWidth = `${width}px`;
+  const height = Math.max(
+    returnHeight,
+    layer.scrollHeight,
+    Math.ceil(layer.getBoundingClientRect().height),
+  );
+  return { availableWidth, width, height };
 }
 
 export function placeFootnoteLayer(layer: HTMLElement, placement: Placement): void {
