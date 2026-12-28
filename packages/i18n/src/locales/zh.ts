@@ -752,6 +752,16 @@ export const zh = {
       unsafeSource: "此更改包含无法安全编辑的 Mermaid 语法",
       unsupportedChange: "此更改不支持图形编辑",
     },
+    footnote: {
+      preview: "脚注预览",
+      navigation: "脚注导航",
+      jump: "跳转到定义",
+      back: "返回引用",
+      missing: "未找到脚注定义。",
+      conflict: "此脚注有多个匹配的定义。",
+      empty: "此脚注没有正文。",
+      stale: "脚注已变更，请重新选择引用。",
+    },
     suggestion: {
       originalTextAria: "建议替换的原文",
       accept: "接受",

@@ -31,6 +31,7 @@ import { codeBlockCss } from "./code-block-css.ts";
 import { canInjectInto, createDocumentStylePort, ensureStyleElement } from "./create-style-tag.ts";
 import { coreEditorCss } from "./core-css.ts";
 import { directiveCss } from "./directive-css.ts";
+import { footnoteCss } from "./footnote-css.ts";
 import { lintCss } from "./lint-css.ts";
 import { graphicalCodeEditorCss } from "./graphical-code-editor-css.ts";
 import { mathCss } from "./math-css.ts";
@@ -60,6 +61,7 @@ export const EDITOR_STYLE_CSS = [
   mermaidCss,
   lintCss,
   graphicalCodeEditorCss,
+  footnoteCss,
 ].join("\n");
 
 interface InjectEditorStylesOptions {

@@ -753,6 +753,16 @@ export const zhHant: TranslationSchema = {
       unsafeSource: "此變更包含需用原始碼編輯的 Mermaid 語法。",
       unsupportedChange: "此變更需使用原始碼編輯。",
     },
+    footnote: {
+      preview: "註腳預覽",
+      navigation: "註腳導覽",
+      jump: "前往定義",
+      back: "返回引用",
+      missing: "找不到註腳定義。",
+      conflict: "此註腳有多個符合的定義。",
+      empty: "此註腳沒有內文。",
+      stale: "註腳已變更，請重新選取引用。",
+    },
     suggestion: {
       originalTextAria: "建議替換的原文",
       accept: "接受",

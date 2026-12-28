@@ -72,7 +72,6 @@ const UNSUPPORTED_BLOCK_RECORD_KINDS: ReadonlySet<string> = new Set([
   "mdx-jsx",
   "heading-setext",
   "thematic-break",
-  "footnote",
   "reference-definition",
 ]);
 
@@ -143,6 +142,11 @@ function isProjectedAtxHeading(state: EditorState, record: MarkdownRangeRecord):
 
 /** 块级记录是否属于本命令不触碰的特殊块。 */
 function isUnsupportedBlockRecord(record: MarkdownRangeRecord): boolean {
+  // 行内脚注引用（Footnote）依附在正文/容器内，不阻止所在段落插入新段；
+  // 只有整行脚注定义（FootnoteDefinition）属于块级原子。
+  if (record.kind === "footnote") {
+    return record.nodeName === "FootnoteDefinition";
+  }
   if (UNSUPPORTED_BLOCK_RECORD_KINDS.has(record.kind)) {
     return true;
   }

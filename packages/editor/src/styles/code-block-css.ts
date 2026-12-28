@@ -343,6 +343,9 @@ export const codeBlockCss = String.raw`
   border-left: 2px solid var(--theme-border, currentColor);
   padding-left: 0.6em;
 }
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote.cm-md-default-atom--block .cm-md-default-atom__primary {
+  flex-shrink: 0;
+}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote:not(.cm-md-default-atom--block) {
   position: relative;
   top: -0.28em;

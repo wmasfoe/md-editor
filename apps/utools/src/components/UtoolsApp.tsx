@@ -460,6 +460,7 @@ export function UtoolsApp() {
               ariaLabel="Inkpoint Markdown 编辑器"
               onRendererPortsChange={setRendererPorts}
               suggestionLabels={suggestionLabels}
+              footnoteNavigationShortcut={false}
             />
           </EditorUiProvider>
         </main>

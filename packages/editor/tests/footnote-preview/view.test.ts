@@ -1,0 +1,336 @@
+// @vitest-environment jsdom
+import { undoDepth } from "@codemirror/commands";
+import { Compartment, EditorState, Prec, StateEffect } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { createDocumentState } from "@md-editor/core";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createCodeMirrorEditorBridge } from "../../src/bridge.ts";
+import { runTabArbiter } from "../../src/wysiwyg/input/tab-arbiter-command.ts";
+
+beforeAll(() => {
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () => [new DOMRect(40, 120, 80, 18)] as unknown as DOMRectList;
+  }
+  if (!Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () => new DOMRect(40, 120, 80, 18);
+  }
+});
+
+const cleanup: Array<() => void> = [];
+
+afterEach(() => {
+  for (const close of cleanup.splice(0)) close();
+  vi.restoreAllMocks();
+});
+
+function installGeometryStubs(parent: HTMLElement) {
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1280);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(720);
+  const editorRect = new DOMRect(0, 0, 900, 700);
+  const defaultRect = new DOMRect(40, 120, 48, 20);
+  const blockRect = new DOMRect(40, 320, 600, 24);
+  const secondaryRect = new DOMRect(40, 320, 160, 24);
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.classList.contains("cm-md-footnote-layer") ? 140 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    if (
+      this === parent ||
+      this.classList.contains("cm-editor") ||
+      this.classList.contains("cm-scroller")
+    ) {
+      return editorRect;
+    }
+    if (this.classList.contains("cm-md-default-atom--block")) return blockRect;
+    if (this.classList.contains("cm-md-default-atom__secondary")) return secondaryRect;
+    if (this.classList.contains("cm-md-default-atom")) return defaultRect;
+    if (this.classList.contains("cm-line")) return new DOMRect(40, 120, 600, 24);
+    return new DOMRect(0, 0, 120, 24);
+  });
+}
+
+function setup(
+  markdown: string,
+  options: {
+    readonly footnoteNavigationShortcut?: boolean;
+    readonly readOnly?: boolean;
+    readonly mode?: "wysiwyg" | "source";
+  } = {},
+) {
+  const docState = createDocumentState({ mode: options.mode ?? "wysiwyg", markdown });
+  const parent = document.body.appendChild(document.createElement("div"));
+  installGeometryStubs(parent);
+  const openLinkTarget = vi.fn();
+  const bridge = createCodeMirrorEditorBridge({
+    document: docState,
+    parent,
+    openLinkTarget,
+    footnoteNavigationShortcut: options.footnoteNavigationShortcut,
+    translateEditorMessage: (key, fallback) => `${key}:${fallback}`,
+    onSyncError: vi.fn(),
+    onQueuedExternalEditResult: vi.fn(),
+  });
+  const view = EditorView.findFromDOM(parent.querySelector<HTMLElement>(".cm-editor")!)!;
+  const readOnlyLock = new Compartment();
+  view.dispatch({
+    effects: StateEffect.appendConfig.of(
+      readOnlyLock.of(
+        options.readOnly
+          ? [
+              Prec.highest(EditorState.readOnly.of(true)),
+              Prec.highest(EditorView.editable.of(false)),
+            ]
+          : EditorState.readOnly.of(false),
+      ),
+    ),
+  });
+
+  cleanup.push(() => {
+    bridge.destroy();
+    parent.remove();
+  });
+
+  view.focus();
+  return { docState, parent, bridge, view, openLinkTarget, readOnlyLock };
+}
+
+function pressKey(
+  target: Element,
+  key: string,
+  init: { readonly ctrlKey?: boolean; readonly shiftKey?: boolean; readonly repeat?: boolean } = {},
+): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    ctrlKey: init.ctrlKey ?? false,
+    shiftKey: init.shiftKey ?? false,
+    repeat: init.repeat ?? false,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe("footnote preview view & shortcut arbitration", () => {
+  it("handles adjacent links on Mod-Enter without breaking prose paragraph insertion", async () => {
+    const markdown = "Prose before [^Ref][link](#end)\n\n[^Ref]: **Literal** note\n\n# End";
+    const { bridge, view, openLinkTarget } = setup(markdown);
+    const { ports } = bridge;
+
+    // 1. Exact selection on [^Ref] (forward, ending right at [link]) jumps to definition.
+    const refFrom = markdown.indexOf("[^Ref]");
+    const refTo = refFrom + "[^Ref]".length;
+    ports.setSelection(refFrom, refTo);
+    await new Promise((r) => setTimeout(r, 20));
+    const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
+    expect(layer.hidden).toBe(false);
+    expect(layer.getAttribute("role")).toBe("dialog");
+    expect(layer.querySelector(".cm-md-footnote-layer__body")!.textContent).toBe(
+      "**Literal** note",
+    );
+
+    const jumpEvent = pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    expect(jumpEvent.defaultPrevented).toBe(true);
+    expect(openLinkTarget).not.toHaveBeenCalled();
+    const defFrom = markdown.indexOf("[^Ref]:");
+    expect(ports.getSelectionSnapshot()).toMatchObject({
+      from: defFrom,
+      to: defFrom + "[^Ref]: **Literal** note".length,
+    });
+    expect(
+      view.dom
+        .querySelector('.cm-md-default-atom--block[data-syntax-kind="footnote"]')
+        ?.getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(view.state.doc.toString()).toBe(markdown);
+
+    // 2. Pressing Mod-Enter again at the definition returns to the exact reference.
+    const returnEvent = pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    expect(returnEvent.defaultPrevented).toBe(true);
+    expect(ports.getSelectionSnapshot()).toMatchObject({ from: refFrom, to: refTo });
+    expect(
+      view.dom
+        .querySelector(
+          '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)',
+        )
+        ?.getAttribute("aria-selected"),
+    ).toBe("true");
+
+    // 3. Caret inside [link](#end) opens the link instead of jumping to the footnote.
+    const linkStart = markdown.indexOf("[link]");
+    ports.setSelection(linkStart + 2, linkStart + 2);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(layer.hidden).toBe(true);
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    expect(openLinkTarget).toHaveBeenCalledWith("#end");
+    expect(view.state.doc.toString()).toBe(markdown);
+
+    // 4. Caret in normal prose on the same line as [^Ref] still inserts a paragraph below.
+    ports.setSelection(3, 3);
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(
+      "Prose before [^Ref][link](#end)\n\n\n\n[^Ref]: **Literal** note\n\n# End",
+    );
+  });
+
+  it("yields Mod-Enter and Tab to an active AI suggestion", async () => {
+    const markdown = "Revise [^note]\n\n[^note]: definition";
+    const { bridge, view } = setup(markdown);
+    const { ports } = bridge;
+    const from = markdown.indexOf("[^note]");
+    ports.setSelection(from, from + "[^note]".length);
+    await new Promise((r) => setTimeout(r, 20));
+
+    ports.showSuggestion({
+      activeIndex: 0,
+      items: [{ id: "s1", from: 0, to: 6, text: "Revised", originalText: "Revise" }],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const button = view.dom.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
+    expect(button.tabIndex).toBe(-1);
+
+    // Tab accepts the suggestion rather than focusing the footnote button.
+    expect(runTabArbiter(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("Revised [^note]\n\n[^note]: definition");
+  });
+
+  it("yields Mod-Enter to active AI suggestion even when footnote is selected", async () => {
+    const markdown = "Revise [^note]\n\n[^note]: definition";
+    const { bridge, view } = setup(markdown);
+    const { ports } = bridge;
+    const from = markdown.indexOf("[^note]");
+    ports.setSelection(from, from + "[^note]".length);
+    ports.showSuggestion({
+      activeIndex: 0,
+      items: [{ id: "s1", from: 0, to: 6, text: "Revised", originalText: "Revise" }],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    // Footnote preview did not hijack Mod-Enter to jump to definition.
+    expect(ports.getSelectionSnapshot().from).not.toBe(markdown.indexOf("[^note]:"));
+  });
+
+  it("restores focus and closes return bar on Escape, and handles Shift+Tab", async () => {
+    const markdown = "First [^note]\n\n[^note]: definition";
+    const { bridge, view } = setup(markdown);
+    const { ports } = bridge;
+    const from = markdown.indexOf("[^note]");
+    ports.setSelection(from, from + "[^note]".length);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
+    const button = layer.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
+    expect(button.tabIndex).toBe(0);
+    expect(runTabArbiter(view)).toBe(true);
+    expect(document.activeElement).toBe(button);
+
+    // Shift+Tab from button returns focus to editor without moving selection.
+    pressKey(button, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(view.contentDOM);
+
+    // Jump to definition, Tab to button, then Escape dismisses return bar & restores focus.
+    button.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(layer.getAttribute("role")).toBe("group");
+    expect(runTabArbiter(view)).toBe(true);
+    expect(document.activeElement).toBe(button);
+
+    const esc = pressKey(button, "Escape");
+    expect(esc.defaultPrevented).toBe(true);
+    expect(layer.hidden).toBe(true);
+    await Promise.resolve();
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it("supports read-only preview, jump, Tab and return with zero document or history edits", async () => {
+    const markdown = "Note [^a]\n\n![img](pic.png)\n\n[^a]: Read-only body";
+    const { bridge, view } = setup(markdown, { readOnly: true });
+    const { ports } = bridge;
+    const from = markdown.indexOf("[^a]");
+    ports.setSelection(from, from + "[^a]".length);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
+    const button = layer.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
+    expect(layer.hidden).toBe(false);
+    expect(button.tabIndex).toBe(0);
+
+    // In read-only mode, Tab deterministically focuses the footnote button instead of the image below.
+    expect(runTabArbiter(view)).toBe(true);
+    expect(document.activeElement).toBe(button);
+
+    button.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const defFrom = markdown.indexOf("[^a]:");
+    expect(ports.getSelectionSnapshot().from).toBe(defFrom);
+    expect(layer.getAttribute("role")).toBe("group");
+    expect(button.tabIndex).toBe(0);
+
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    expect(ports.getSelectionSnapshot()).toMatchObject({ from, to: from + "[^a]".length });
+
+    // Non-editable DOM selections inside contentDOM are cleared when focusing the action button
+    // so CodeMirror's blur/measure pass cannot collapse state.selection back onto the atom boundary.
+    button.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(view.state.facet(EditorView.editable)).toBe(false);
+    const range = document.createRange();
+    range.selectNodeContents(view.contentDOM);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    expect(view.contentDOM.contains(window.getSelection()!.anchorNode)).toBe(true);
+    button.blur();
+    const removeSpy = vi.spyOn(window.getSelection()!, "removeAllRanges");
+    expect(runTabArbiter(view)).toBe(true);
+    expect(removeSpy).toHaveBeenCalled();
+    expect(document.activeElement).toBe(button);
+    expect(view.contentDOM.contains(window.getSelection()?.anchorNode ?? null)).toBe(false);
+    expect(ports.getSelectionSnapshot().from).toBe(defFrom);
+
+    expect(view.state.doc.toString()).toBe(markdown);
+    expect(undoDepth(view.state)).toBe(0);
+  });
+
+  it("disables Mod-Enter shortcut when footnoteNavigationShortcut is false (uTools mode)", async () => {
+    const markdown = "Note [^a]\n\n[^a]: Body";
+    const { bridge, view } = setup(markdown, { footnoteNavigationShortcut: false });
+    const { ports } = bridge;
+    const from = markdown.indexOf("[^a]");
+    ports.setSelection(from, from + "[^a]".length);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const button = view.dom.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
+    expect(button.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(button.tabIndex).toBe(0);
+
+    // Mod-Enter does NOT trigger footnote navigation when disabled; normal paragraph insertion runs instead.
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    expect(view.state.doc.toString()).toBe("Note [^a]\n\n\n\n[^a]: Body");
+    ports.undo();
+    expect(view.state.doc.toString()).toBe(markdown);
+
+    // Re-select reference after moving selection; button Tab + click still navigates and returns cleanly.
+    ports.setSelection(0, 0);
+    ports.setSelection(from, from + "[^a]".length);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runTabArbiter(view)).toBe(true);
+    expect(document.activeElement).toBe(button);
+    button.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ports.getSelectionSnapshot().from).toBe(markdown.indexOf("[^a]:"));
+  });
+
+  it("clears DOM overlays and listeners on destroy", () => {
+    const { bridge, view } = setup("Note [^a]\n\n[^a]: Body");
+    expect(view.dom.querySelector(".cm-md-footnote-layer")).not.toBeNull();
+    expect(view.dom.querySelector(".cm-md-footnote-status")).not.toBeNull();
+    bridge.destroy();
+    expect(view.dom.querySelector(".cm-md-footnote-layer")).toBeNull();
+    expect(view.dom.querySelector(".cm-md-footnote-status")).toBeNull();
+  });
+});
