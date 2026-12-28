@@ -437,7 +437,7 @@ export function buildMarkdownRangeIndex(
     options.includeRanges ?? null,
     { from: 0, to: Math.min(tree.length, source.length) },
     records,
-    mdxSkipRanges,
+    { active: mdxModeActive, skipRanges: mdxSkipRanges },
     pass,
     options.pluginRegistry,
   );

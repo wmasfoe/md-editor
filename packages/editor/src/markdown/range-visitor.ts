@@ -38,8 +38,13 @@ import {
  * 由合法换行标签引导的 HTMLBlock（独占一行的 `<br>`，或 `<br>\n普通正文`）。
  * 混合 HTML 块（后续还含其它标签）保持原 HTML 投影语义。
  */
-function isLineBreakHtmlBlockSource(source: string, range: SourceRange): boolean {
-  return matchLineBreakLedHtmlBlock(source.slice(range.from, range.to)) !== null;
+function isSourceOnlyHtmlBlock(source: string, range: SourceRange, mdxActive: boolean): boolean {
+  const raw = source.slice(range.from, range.to);
+  // An MDX Callout that did not produce a component record must stay in source view.
+  // Letting the HTML widget claim it would hide its attributes after sanitization.
+  return (
+    (mdxActive && /^\s*<Callout(?=[\s/>]|$)/u.test(raw)) || matchLineBreakLedHtmlBlock(raw) !== null
+  );
 }
 
 /**
@@ -53,7 +58,7 @@ export function visitParserNode(
   includeRanges: readonly SourceRange[] | null,
   blockRange: SourceRange,
   output: MarkdownRangeRecord[],
-  mdxSkipRanges: readonly SourceRange[],
+  mdx: { readonly active: boolean; readonly skipRanges: readonly SourceRange[] },
   pass: reference.ReferenceBuildPass,
   pluginRegistry?: SyntaxPluginRegistry,
 ): void {
@@ -66,13 +71,15 @@ export function visitParserNode(
     // 若与 mdx-jsx 元素区间重叠,跳过(不产生 html record,避免双重投影)。
     if (child.name === "HTMLBlock" || child.name === "HTMLTag" || child.name === "CommentBlock") {
       const childRange = nodeRange(child);
-      if (mdxSkipRanges.some((range) => childRange.from < range.to && range.from < childRange.to)) {
+      if (
+        mdx.skipRanges.some((range) => childRange.from < range.to && range.from < childRange.to)
+      ) {
         continue;
       }
     }
     if (!frontmatter || !sourceRangesOverlap(nodeRange(child), frontmatter.fullRange)) {
       const policy =
-        child.name === "HTMLBlock" && isLineBreakHtmlBlockSource(source, nodeRange(child))
+        child.name === "HTMLBlock" && isSourceOnlyHtmlBlock(source, nodeRange(child), mdx.active)
           ? LINE_BREAK_HTML_BLOCK_POLICY
           : pass.policyFor(child, source, childBlockRange, pluginRegistry);
       if (policy) {
@@ -104,7 +111,7 @@ export function visitParserNode(
       includeRanges,
       childBlockRange,
       output,
-      mdxSkipRanges,
+      mdx,
       pass,
       pluginRegistry,
     );

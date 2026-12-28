@@ -32,6 +32,14 @@ export interface MdxJsxAttribute {
   readonly value: string;
 }
 
+export interface MdxCalloutLiteral {
+  readonly name: "title" | "type";
+  readonly value: string;
+  readonly from: number;
+  readonly to: number;
+  readonly quote: '"' | "'";
+}
+
 export interface MdxJsxElement {
   /** 组件名(不含命名空间/泛型部分;无 acorn 模式只出现纯标识符) */
   readonly name: string;
@@ -40,6 +48,8 @@ export interface MdxJsxElement {
   readonly to: number;
   readonly selfClosing: boolean;
   readonly attributes: readonly MdxJsxAttribute[];
+  /** Exact value spans in the original source, excluding their quotes. */
+  readonly calloutLiterals?: readonly MdxCalloutLiteral[];
   /** children 源码范围(开标签之后、闭标签之前);无 children 时为 -1 */
   readonly childrenFrom: number;
   readonly childrenTo: number;
@@ -49,17 +59,20 @@ export interface MdxJsxElement {
   readonly estree?: unknown;
 }
 
+interface MdxAstPosition {
+  start?: { offset?: number };
+  end?: { offset?: number };
+}
+
 interface MdxAstNode {
   type?: string;
   name?: string;
-  position?: {
-    start?: { offset?: number };
-    end?: { offset?: number };
-  };
+  position?: MdxAstPosition;
   attributes?: readonly {
     type?: string;
     name?: string;
     value?: unknown;
+    position?: MdxAstPosition;
   }[];
   children?: readonly MdxAstNode[];
   data?: { estree?: unknown };
@@ -77,6 +90,55 @@ const COMPONENT_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
 function isWholeExpressionText(text: string): boolean {
   const trimmed = text.trim();
   return trimmed.length >= 2 && trimmed.startsWith("{") && trimmed.endsWith("}");
+}
+
+function readCalloutLiteral(
+  source: string,
+  position: MdxAstPosition | undefined,
+  name: MdxCalloutLiteral["name"],
+  value: string,
+): MdxCalloutLiteral | null {
+  const start = position?.start?.offset;
+  const end = position?.end?.offset;
+  if (start === undefined || end === undefined) return null;
+  const quote = source[end - 1];
+  if (quote !== '"' && quote !== "'") return null;
+  // mdast already validated the attribute grammar. Its span ends at the closing quote;
+  // locate the first matching quote inside that same span, including multiline tags.
+  const opening = source.indexOf(quote, start + name.length);
+  if (opening < 0 || opening >= end - 1) return null;
+  const from = opening + 1;
+  const to = end - 1;
+  // A physical newline can contain Markdown container prefixes inside the span.
+  // Leave those literals in source view so an edit can never consume such prefixes.
+  if (/[\r\n]/u.test(source.slice(from, to))) return null;
+  return { name, value, from, to, quote };
+}
+
+function hasDynamicCalloutContent(node: MdxAstNode, source: string): boolean {
+  if (node.type === "mdxFlowExpression" || node.type === "mdxTextExpression") return true;
+  if (
+    node.attributes?.some(
+      (attribute) =>
+        attribute.type !== "mdxJsxAttribute" ||
+        (attribute.value !== null && typeof attribute.value !== "string"),
+    )
+  )
+    return true;
+  if (node.type === "text") {
+    const from = node.position?.start?.offset;
+    const to = node.position?.end?.offset;
+    // Without the expression grammar, MDX leaves expression bodies in text nodes.
+    // Check raw text so escaped or entity-encoded braces remain ordinary prose.
+    if (
+      from !== undefined &&
+      to !== undefined &&
+      /(?:^|[^\\])(?:\\\\)*\{/u.test(source.slice(from, to))
+    ) {
+      return true;
+    }
+  }
+  return node.children?.some((child) => hasDynamicCalloutContent(child, source)) ?? false;
 }
 
 /** 源码中的 JSX 组件元素列表(深度优先,块级 + 行内)。解析失败返回空数组。 */
@@ -136,6 +198,9 @@ function collect(node: MdxAstNode, out: MdxJsxElement[], source: string): void {
     const element = toElement(node, source);
     if (element) {
       out.push(element);
+    } else if (node.name === "Callout") {
+      // A source-only Callout must not have an inner component projected over its source.
+      return;
     }
   }
   for (const child of node.children ?? []) {
@@ -156,15 +221,34 @@ function toElement(node: MdxAstNode, source: string): MdxJsxElement | null {
   if (isLineBreakHtmlTag(source.slice(from, to))) {
     return null;
   }
+  const callout =
+    name === "Callout"
+      ? { literals: new Array<MdxCalloutLiteral>(), names: new Set<string>() }
+      : null;
   const attributes: MdxJsxAttribute[] = [];
   for (const attribute of node.attributes ?? []) {
     if (attribute.type !== "mdxJsxAttribute" || typeof attribute.name !== "string") {
+      if (callout) return null;
       continue;
     }
     // 无 acorn 模式下字符串字面量是唯一可确定的值。表达式属性(值为
     // mdxJsxAttributeValueExpression 对象)无法求值——按 fail-closed 丢弃元素。
     if (typeof attribute.value !== "string") {
       return null;
+    }
+    if (callout) {
+      if (callout.names.has(attribute.name)) return null;
+      callout.names.add(attribute.name);
+      if (attribute.name === "title" || attribute.name === "type") {
+        const literal = readCalloutLiteral(
+          source,
+          attribute.position,
+          attribute.name,
+          attribute.value,
+        );
+        if (!literal) return null;
+        callout.literals.push(literal);
+      }
     }
     attributes.push({ name: attribute.name, value: attribute.value });
   }
@@ -174,7 +258,13 @@ function toElement(node: MdxAstNode, source: string): MdxJsxElement | null {
   );
   // children 整体是表达式(<Callout>{expr}</Callout>)→ 无 acorn 下降级为
   // 字面文本,渲染无意义,按 fail-closed 丢弃元素保持源码。
-  if (children.some((child) => child.type === "text" && isWholeExpressionText(child.value ?? ""))) {
+  if (
+    children.some((child) =>
+      callout
+        ? hasDynamicCalloutContent(child, source)
+        : child.type === "text" && isWholeExpressionText(child.value ?? ""),
+    )
+  ) {
     return null;
   }
   const childrenFrom = children[0]?.position?.start?.offset ?? -1;
@@ -190,6 +280,7 @@ function toElement(node: MdxAstNode, source: string): MdxJsxElement | null {
     to,
     selfClosing: children.length === 0,
     attributes,
+    ...(callout ? { calloutLiterals: callout.literals } : {}),
     childrenFrom,
     childrenTo,
     children: childElements,
