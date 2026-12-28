@@ -1,5 +1,9 @@
-import type { ImageInsertionInput } from "@md-editor/editor";
-import { describe, expect, it, vi } from "vitest";
+import type {
+  CodeMirrorEditorExternalEditSettlement,
+  ImageInsertionInput,
+} from "@md-editor/editor";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../src/app/main-window-workspace";
 import {
   getDroppedImage,
   getPastedImage,
@@ -7,6 +11,36 @@ import {
   type PasteImageRuntime,
 } from "../src/lib/paste-image";
 import { runtime } from "../src/app/runtime/editor-runtime";
+
+beforeAll(attachMainWindowWorkspaceSession);
+
+function prepareInsertion(
+  onInsert?: (image: ImageInsertionInput) => CodeMirrorEditorExternalEditSettlement | void,
+): PasteImageRuntime["prepareImageInsertion"] {
+  return ({ alt }) => ({
+    status: "ready",
+    acceptFirstSave: () => false,
+    isCurrent: () => true,
+    insert: (src) => {
+      const result = onInsert?.({ src, alt });
+      if (result) return result;
+      const { documentGeneration, contentRevision, stateRevision } = runtime.document.getSnapshot();
+      const operationId = "fixture:image";
+      return {
+        status: "applied",
+        operationId,
+        receipt: {
+          status: "finalized",
+          operationId,
+          documentGeneration,
+          previousContentRevision: contentRevision,
+          contentRevision,
+          stateRevision,
+        },
+      };
+    },
+  });
+}
 
 describe("paste-image helpers", () => {
   it("detects image files from paste DataTransfer", () => {
@@ -54,14 +88,13 @@ describe("paste-image helpers", () => {
     const fakeFile = new File(["dummy bytes"], "logo.png", { type: "image/png" });
 
     const pasteRuntime: PasteImageRuntime = {
-      ensureDocumentSaved: async () => true,
+      ensureDocumentSaved: async () => ({ status: "did-not-save" }),
       runFileAction: async (_label, action) => {
         await action();
       },
-      prepareImageInsertion: () => (image) => {
+      prepareImageInsertion: prepareInsertion((image) => {
         insertedImage = image;
-        return { status: "noop" };
-      },
+      }),
       checkDirectoryExists: async () => true,
       assetsDirectory: "assets",
       storageProvider: {
@@ -99,11 +132,11 @@ describe("paste-image helpers", () => {
     const fakeFile = new File(["dummy bytes"], "logo.png", { type: "image/png" });
 
     const pasteRuntime: PasteImageRuntime = {
-      ensureDocumentSaved: async () => true,
+      ensureDocumentSaved: async () => ({ status: "did-not-save" }),
       runFileAction: async (_label, action) => {
         await action();
       },
-      prepareImageInsertion: () => () => ({ status: "noop" }),
+      prepareImageInsertion: prepareInsertion(),
       assetsDirectory: "./imgs",
       checkDirectoryExists: async () => false,
       requestConfirmation: async (options) => {
@@ -148,14 +181,13 @@ describe("paste-image helpers", () => {
     const fakeFile = new File(["dummy bytes"], "logo.png", { type: "image/png" });
 
     const pasteRuntime: PasteImageRuntime = {
-      ensureDocumentSaved: async () => true,
+      ensureDocumentSaved: async () => ({ status: "did-not-save" }),
       runFileAction: async (_label, action) => {
         await action();
       },
-      prepareImageInsertion: () => (image) => {
+      prepareImageInsertion: prepareInsertion((image) => {
         insertedImage = image;
-        return { status: "noop" };
-      },
+      }),
       assetsDirectory: "./imgs",
       checkDirectoryExists: async () => false,
       requestConfirmation: async () => "confirm",
@@ -180,7 +212,7 @@ describe("paste-image helpers", () => {
     expect(insertedImage).toEqual({ src: "./imgs/logo.png", alt: "logo" });
   });
 
-  it("calls afterSaveImage callback with document path after image is saved", async () => {
+  it("prepares a workspace refresh for the source and invokes it after writing", async () => {
     runtime.document.replaceDocument(
       {
         markdown: "Content",
@@ -194,14 +226,14 @@ describe("paste-image helpers", () => {
     const fakeFile = new File(["dummy bytes"], "logo.png", { type: "image/png" });
 
     const pasteRuntime: PasteImageRuntime = {
-      ensureDocumentSaved: async () => true,
+      ensureDocumentSaved: async () => ({ status: "did-not-save" }),
       runFileAction: async (_label, action) => {
         await action();
       },
-      prepareImageInsertion: () => () => ({ status: "noop" }),
+      prepareImageInsertion: prepareInsertion(),
       assetsDirectory: "assets",
       checkDirectoryExists: async () => true,
-      afterSaveImage: async (filePath) => {
+      prepareWorkspaceRefresh: (filePath) => async () => {
         afterSaveDocumentPath = filePath;
       },
       storageProvider: {
@@ -231,14 +263,19 @@ describe("paste-image helpers", () => {
     const calls: string[] = [];
     const replace = vi.spyOn(runtime.document, "replaceDocument");
     const actions: PasteImageRuntime = {
-      ensureDocumentSaved: async () => true,
+      ensureDocumentSaved: async () => ({ status: "did-not-save" }),
       runFileAction: async (_label, action) => {
         await action();
       },
       checkDirectoryExists: async () => true,
       prepareImageInsertion: () => {
         calls.push("prepare");
-        return () => ({ status: "stale", actualGeneration: 2, actualContentRevision: 0 });
+        return prepareInsertion(() => ({
+          status: "stale",
+          operationId: "fixture:image",
+          actualGeneration: 2,
+          actualContentRevision: 0,
+        }))({ alt: "a" });
       },
       storageProvider: {
         save: async () => {
@@ -249,7 +286,7 @@ describe("paste-image helpers", () => {
     };
     await expect(
       pasteImageInput({ file: new File(["bytes"], "a.png"), mimeType: "image/png" }, actions),
-    ).rejects.toThrow("文档已变化");
+    ).rejects.toThrow("未能插入图片。文件已保存为 a.png");
     expect(calls).toEqual(["prepare", "store"]);
     expect(replace).not.toHaveBeenCalled();
     replace.mockRestore();

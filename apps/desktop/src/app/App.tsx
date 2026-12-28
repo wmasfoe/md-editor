@@ -107,6 +107,7 @@ import { useFileTreeStore } from "./stores/file-tree-store";
 import { connectLinkUpdate, disconnectLinkUpdate } from "./stores/link-update-store";
 import { useWorkspaceReferenceIndex } from "./references/use-reference-index";
 import { runtime } from "./runtime/editor-runtime";
+import { requireWorkspaceSessionReader } from "./runtime/workspace-operations";
 import type { ReferenceLocation } from "./references/reference-index";
 
 export interface AppProps {
@@ -127,6 +128,7 @@ export interface AppProps {
  * 4. MainApp: 组装侧边栏（AppSidebar）、侧栏调宽手柄（SidebarResizer）、主编辑器工作区与全局模态弹窗（DesktopModals）。
  */
 export function App({ fileService, onDesktopActionsChange, onRendererPortsChange }: AppProps) {
+  requireWorkspaceSessionReader();
   const { toast, showToast } = useToast();
   return (
     <AppSettingsProvider showToast={showToast} surface="main">

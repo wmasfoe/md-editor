@@ -1,7 +1,56 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWindowOperationCoordinator } from "../../../src/app/runtime/window-operation-coordinator";
+import {
+  applicationWorkspaceOperations,
+  bindWorkspaceSessionReader,
+  getWorkspaceSession,
+  requireWorkspaceSessionReader,
+  windowOperations,
+} from "../../../src/app/runtime/workspace-operations";
+import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 
 describe("window operation admission", () => {
+  it("distinguishes an unbound window from a bound session at zero", () => {
+    const commit = vi.fn(() => true);
+    const { showOpenedFolder, workspaceSession } = useFileTreeStore.getState();
+    expect(workspaceSession).toBe(0);
+    expect(getWorkspaceSession()).toBeUndefined();
+    expect(requireWorkspaceSessionReader).toThrow("workspace session reader is missing");
+    expect(windowOperations.tryAcquireNavigationCommit(0)).toBeNull();
+    expect(applicationWorkspaceOperations.commitNavigation(commit)).toBe(false);
+    expect(
+      showOpenedFolder(
+        {
+          rootPath: "/work",
+          rootName: "work",
+          tree: { path: "/work", name: "work", kind: "directory" },
+        },
+        commit,
+      ),
+    ).toBe(false);
+    expect(commit).not.toHaveBeenCalled();
+
+    const read = vi.fn(() => useFileTreeStore.getState().workspaceSession);
+    bindWorkspaceSessionReader(read);
+    requireWorkspaceSessionReader();
+    expect(read).not.toHaveBeenCalled();
+    expect(applicationWorkspaceOperations.commitNavigation(commit)).toBe(true);
+    expect(commit).toHaveBeenCalledOnce();
+    const release = windowOperations.tryAcquireNavigationCommit(0);
+    expect(release).not.toBeNull();
+    release?.();
+    expect(
+      showOpenedFolder({
+        rootPath: "/work",
+        rootName: "work",
+        tree: { path: "/work", name: "work", kind: "directory" },
+      }),
+    ).toBe(true);
+    expect(getWorkspaceSession()).toBe(1);
+    expect(applicationWorkspaceOperations.commitNavigation(commit, 0)).toBe(false);
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
   it("rejects stale sessions and reentry, then releases after a thrown commit", () => {
     let session = 2;
     const admission = createWindowOperationCoordinator(() => session);

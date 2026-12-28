@@ -16,7 +16,6 @@ export function requireWorkspaceSessionReader(): void {
 
 export const getWorkspaceSession = () => readWorkspaceSession?.();
 export const windowOperations = createWindowOperationCoordinator(getWorkspaceSession);
-export const tryAcquireNavigationCommit = windowOperations.tryAcquireNavigationCommit;
 
 export const applicationWorkspaceOperations = {
   whenIdle: windowOperations.whenIdle,

@@ -154,7 +154,6 @@ export function useDesktopEditorController({
     openRecentDocument,
     openRecentFile,
     openWorkspaceDocumentAtPath,
-    replaceDocument,
     saveDocument,
     saveForImageInsertion,
     switchMode: switchDocumentMode,
