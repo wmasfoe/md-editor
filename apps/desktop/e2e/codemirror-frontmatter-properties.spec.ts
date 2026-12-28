@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const PATH = "/fixtures/frontmatter-properties.md";
 const LONG_KEY = "long-draft-property-".repeat(8);
-const MARKDOWN = `---\ntitle: 'draft'  # keep\n${LONG_KEY}: ${"value".repeat(32)}\ntags: [one, two]\n---\n\nBody\n`;
+const MARKDOWN = `---\ntitle: 'draft'  # keep\ncount: 2 # count\n${LONG_KEY}: ${"value".repeat(32)}\ntags: [one, two]\n---\n\nBody\n`;
 
 function luminance(value: string): number {
   const [r, g, b] = value
@@ -104,5 +104,30 @@ for (const [colorScheme, theme] of [
       .toBe(MARKDOWN.replace("'draft'", "'L''encre # 紙'"));
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo());
     await expect.poll(async () => (await state())?.markdown).toBe(MARKDOWN);
+
+    await panel.getByRole("button", { name: "count: 2" }).press("Enter");
+    const count = panel.getByRole("textbox", { name: "count" });
+    await count.fill("2.5");
+    await count.press("Enter");
+    await expect(count).toHaveAttribute("aria-invalid", "true");
+    expect((await state())?.markdown).toBe(MARKDOWN);
+    await count.fill("3");
+    await count.press("Enter");
+    await expect
+      .poll(async () => (await state())?.markdown)
+      .toBe(MARKDOWN.replace("count: 2", "count: 3"));
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo());
+    await expect.poll(async () => (await state())?.markdown).toBe(MARKDOWN);
+
+    const invalidYaml = "---\ntitle: draft\nother: a\u0000b\n---\n\nBody\n";
+    await page.evaluate((source) => {
+      window.__MD_EDITOR_E2E__!.replaceDocument(source, "/fixtures/malformed-properties.md");
+    }, invalidYaml);
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole("status", { name: "YAML error" })).toBeVisible();
+    await expect(
+      page.locator(".cm-md-frontmatter-line--body", { hasText: "title:" }),
+    ).toBeVisible();
+    expect((await state())?.markdown).toBe(invalidYaml);
   });
 }

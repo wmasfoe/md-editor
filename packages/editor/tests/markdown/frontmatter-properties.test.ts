@@ -82,6 +82,7 @@ describe("frontmatter properties", () => {
     ["title: 'draft'", "", "''"],
     ['title: "draft"', "", '""'],
     ["title: draft", "new-title", "new-title"],
+    ["title: draft\t# keep", "new-title", "new-title"],
     ["published: TRUE", "False", "False"],
     ["count: 0xA", "90071992547409931235", "90071992547409931235"],
     ["rating: 2.0", "10.0", "10.0"],
@@ -102,6 +103,50 @@ describe("frontmatter properties", () => {
     expect(validateFrontmatterPropertyEdit(frontmatter, property, "ab")).toEqual({
       status: "unchanged",
     });
+  });
+
+  it("preserves the source and scalar classification of the original property parser", () => {
+    const lines = [
+      '"quoted\\u0020key": "ink\\x21 \\U0001F63A" # note',
+      "literal: 'It''s \"paper\"'",
+      "bool: False",
+      "ambiguous: YES",
+      "decimal: -42",
+      "float: 2e3",
+      "hex: 0xF",
+      "zero: 03",
+      "nil: NULL",
+      "implicit:",
+      "date: 2024-07-01",
+      "anchor: &keep 'old'",
+      "alias: *keep",
+      "wrapped: first",
+      "  second",
+      "folded: >-",
+      "  detail",
+      "flow: [one, {two: 2}]",
+    ];
+    const frontmatter = enclosed(lines.join("\n"));
+    const properties = readFrontmatterProperties(frontmatter);
+    // Expected values and eligibility captured from the yaml@2.9.1 implementation.
+    expect(properties.map(({ key, kind, value }) => [key, kind, value])).toEqual([
+      ["quoted key", "string", "ink! 😺"],
+      ["literal", "string", 'It\'s "paper"'],
+      ["bool", "boolean", "False"],
+      ["decimal", "number", "-42"],
+      ["float", "number", "2e3"],
+      ["hex", "number", "0xF"],
+      ["zero", "number", "03"],
+      ["nil", "null", "NULL"],
+    ]);
+    const [quoted] = properties;
+    const result = validateFrontmatterPropertyEdit(frontmatter, quoted, 'new "ink" # 紙');
+    if (result.status !== "change") throw new Error("Expected a scalar edit");
+    const { from, to, insert } = result.change;
+    const source = frontmatter.raw + "\nBody";
+    expect(source.slice(0, from) + insert + source.slice(to)).toBe(
+      source.replace('"ink\\x21 \\U0001F63A"', '"new \\"ink\\" # 紙"'),
+    );
   });
 
   it.each([
@@ -139,6 +184,7 @@ describe("frontmatter properties", () => {
 
   it.each([
     'title: one\n"title": duplicate',
+    'title: one\n"ti\\u0074le": duplicate',
     "title: draft\nitems: [unterminated",
     "{title: draft}",
     "- title: draft",
@@ -147,11 +193,20 @@ describe("frontmatter properties", () => {
     "title: draft\n<<: {title: merged}",
     "title: draft\nother: *missing",
     "title: draft\nother: *later\nlast: &later value",
+    "title: draft\nmeta: { a: one, a: two }",
+    "title: draft\nmeta:\n  a: one\n  a: two",
+    "title: draft\nneighbor:\nnot-indented",
+    "title: draft\nother: a\u0000b",
     'title: &self draft\nother: draft\n"other": duplicate',
     "? title\n: draft",
     "title:\n  draft",
   ])("leaves ambiguous or unsupported YAML in source", (source) => {
     expect(readFrontmatterProperties(enclosed(source))).toEqual([]);
+  });
+
+  it("keeps differently typed nested keys distinct without exposing them as properties", () => {
+    const frontmatter = enclosed('title: draft\nmeta: { true: yes, "true": no, 7: a, "7": b }');
+    expect(readFrontmatterProperties(frontmatter).map(({ key }) => key)).toEqual(["title"]);
   });
 
   it("refuses an expired source token, including when the key occupies the same offset", () => {
