@@ -228,7 +228,7 @@ export function transformGitHubReleases(
   const iosMap = new Map();
 
   // 1. 载入历史清单里的移动端条目。
-  // 移动端已停止发版，这些条目是已发布安装包的唯一记录，只能从线上清单原样带过去。
+  // 移动端已停止发版，已发布安装包的条目由历史清单原样带入。
   // 只接受形如 `0.10.2` / `0.4.2-beta.sha…` 的版本号：历史清单里曾混入过
   // `utools-v0.1.1` 这类非桌面 tag（脚本早期缺 tag 过滤），合并时必须清洗掉。
   if (Array.isArray(options.existingReleases)) {
@@ -447,7 +447,7 @@ export async function runCli() {
   }
 
   // 读取现有 fallback-releases.json 中的历史记录
-  const fallbackPath = path.resolve("infra/distribution-worker/src/fallback-releases.json");
+  const fallbackPath = fileURLToPath(new URL("./fallback-releases.json", import.meta.url));
   let existingReleases = [];
   if (fs.existsSync(fallbackPath)) {
     try {
@@ -458,7 +458,7 @@ export async function runCli() {
     } catch {}
   }
 
-  // 线上清单历史：比仓库内 fallback 更新，优先级更高（同样的版本以线上条目为准）
+  // 保持合并顺序：已有桌面版本取首条，移动端重复版本取末条。
   const remoteReleases = await fetchRemoteReleases();
   console.log(`✓ Fetched ${remoteReleases.length} releases from live manifest.`);
 
@@ -490,7 +490,7 @@ export async function runCli() {
     return;
   }
 
-  // 1. 保存到本地快照（作为 Worker 的安全 fallback）
+  // 1. 保存本地历史快照，供下次同步时回退。
   fs.writeFileSync(fallbackPath, JSON.stringify(manifest, null, 2));
   console.log(`✓ Saved fallback manifest to: ${fallbackPath}`);
 

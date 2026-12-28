@@ -27,17 +27,16 @@
 - **移动端（Android / iOS）不再发版**：
   - 已删除 `release-mobile.yml`、`build-ios-ipa.yml`、`mobile-ci.yml`，以及 `release:android*` / `release:ios*` 命令和对应的版本脚本；
   - 已发布的最后一个版本（Android 0.2.1、iOS 0.2.1）仍保留在 R2，`/inkpoint/android/...`、`/inkpoint/ios/<version>/...` 的直链继续可用，官网下载面板指向这两个版本；
-  - 历史条目只靠线上 `releases.json` 保留：`sync-r2-releases-manifest.mjs` 不再从 git tag 或环境变量生成移动端条目，只把线上清单里已有的移动端条目原样带过去；
+  - `sync-r2-releases-manifest.mjs` 从线上清单与仓库历史快照保留已有移动端条目。
   - 需要新的安装包时在本机编译：`pnpm build:android`、`pnpm build:ios`（见 `scripts/mobile/`）。
 - **官网部署**：
   - 唯一入口为 `pnpm release:site`（`scripts/site/deploy-site.mjs`）；
   - `apps/site/vercel.json` 显式设置 `"git": { "deploymentEnabled": false }`；
   - 承载主站首页、Next.js ISR 全平台版本分发中心（`/releases`）、更新日志（`/changelog`）等；
   - 对应主域名：`editor.jiaqi.im`（历史域名 `editor.justdev.cn` 自动重定向至此）。
-- **全球边缘分发网关与 R2 存储（Cloudflare Worker）**：
-  - 唯一入口为 `pnpm deploy:worker`（`infra/distribution-worker`）；
-  - 负责各平台安装包大文件直连（`/inkpoint/desktop/...`、`/inkpoint/android/...`）、版本清单 API（`/api/inkpoint/releases`）、应用内自动更新清单（`/inkpoint/desktop/updater.json`）与静态目录预渲染；
-  - 对应主域名：`download.jiaqi.im`（历史域名 `download.justdev.cn` 自动重定向至此）。
+- **全球边缘分发与 R2 存储**：
+  - [downloads 服务](https://github.com/wmasfoe/downloads)接管 `download.jiaqi.im` 与 `downloads.jiaqi.im`，提供安装包直链、版本清单和目录。历史域 `download.justdev.cn` 按原路径重定向到 `download.jiaqi.im`。
+  - 桌面发布使用 [SDK 或 legacy R2 直写模式](./desktop_downloads_sdk.md)。AI Runtime 独立发布到共享 R2，并从 `download.jiaqi.im` 读取签名清单和归档。
 
 ## 核心发版与部署命令速查
 
@@ -51,26 +50,19 @@
 | `pnpm release:web:version` | `scripts/release/version-web.mjs` | 仅更新 Web 端版本文件与 `apps/web/CHANGELOG.md` |
 | `pnpm deploy:web` | `scripts/web/deploy-web.mjs` | Web 端部署别名入口 |
 | `pnpm release:site` | `scripts/site/deploy-site.mjs` | 官网 Vercel CLI 预构建发布入口（发布至 `editor.jiaqi.im`） |
-| `pnpm deploy:worker` | `infra/distribution-worker` | Cloudflare Worker 边缘分发网关发布入口（发布至 `download.jiaqi.im`） |
 | `pnpm dev:site` | `site` | 本地启动官网 Next.js 开发环境（端口 3000） |
-| `pnpm dev:worker` | `infra/distribution-worker` | 本地启动 Cloudflare Worker 边缘网关调试环境（Wrangler） |
 
 ## 下载中心历史版本清单（`inkpoint/releases.json`）契约
 
-下载中心的版本列表**不是**扫 R2 目录得到的，而是读 R2 里的预构建清单 `inkpoint/releases.json`；
-Worker 优先用该清单，只有清单缺失/为空时才回退到 GitHub Releases API，最后才用仓库内置的
-`infra/distribution-worker/src/fallback-releases.json`。清单由
-`scripts/release/sync-r2-releases-manifest.mjs` 生成并在发版时 `--upload` 覆盖。
-
-内置的 `fallback-releases.json` 只在**本机**跑上面的脚本时更新，发版 CI 不会把它写回仓库，
-所以每次发版后它都会落后一版。它同时是 R2 与 GitHub 都不可用时 Worker 唯一的数据来源，
-也是桌面端兜底版本号的来源（`releases/manifest.ts` 的 `latestFallbackDesktopVersion`）。
-桌面发版后在本机执行一次 `node scripts/release/sync-r2-releases-manifest.mjs`，把更新后的文件随下一个 PR 提交。
+legacy R2 发布路径由 `scripts/release/sync-r2-releases-manifest.mjs` 生成 `inkpoint/releases.json` 并在发版时以 `--upload` 上传。
+同步脚本合并 GitHub Releases、线上 `/api/inkpoint/releases` 与仓库历史快照 `scripts/release/fallback-releases.json`。
+脚本在通过历史护栏后写回快照。发版 CI 不会把写回的快照提交到仓库，本地更新可随下一个 PR 提交。
+SDK 写入由下载中心服务处理，详见 [SDK 切换手册](./desktop_downloads_sdk.md)。
 
 因此有两个必须守住的契约：
 
 1. **生成清单必须能读到 GitHub Releases**（桌面端条目唯一来源）：
-   - CI 里必须把 `GITHUB_TOKEN` / `GH_TOKEN` 传给同步步骤（三个 workflow 的 R2 上传步骤已显式传入）。
+   - 桌面 legacy R2 上传步骤必须把 `GITHUB_TOKEN` / `GH_TOKEN` 传给同步脚本。
      不带 token 时匿名调用 `api.github.com` 会被 **403 限流**；
    - 本地运行时脚本会用 `gh auth token` 兜底，未登录时同样会降级。
 2. **任何降级都不得缩小历史**：
@@ -228,7 +220,7 @@ node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts 
 - 桌面 App 侧已移除随包 runtime：`apps/desktop/src-tauri/tauri.conf.json` 无 `externalBin`，
   `tauri.macos.conf.json` 仅保留 QuickLook appex 映射与 entitlements；`apps/desktop/src-tauri/binaries/` 不再提交 llama 文件，
   `prepare-llama-runtime.mjs` 已删除，`release-desktop.yml` / `build-desktop.yml` / `release-beta.yml` 均不再准备 llama sidecar 或设置相关 `LD_LIBRARY_PATH`。
-- Worker 侧新增路由（`infra/distribution-worker/src/router/routes/local-ai-runtime.ts`，注册早于旧目录/下载路由）：
+- [downloads 服务](https://github.com/wmasfoe/downloads)在 `download.jiaqi.im` 提供 AI Runtime 兼容路由：
   `GET /inkpoint/ai/runtime/manifest.json` 与 `.sig` 读固定 R2 key 并短缓存（`max-age=60`，发版后 purge）；
   `GET /inkpoint/ai/runtime/<version>/<archive>` 严格校验版本与已知平台归档名，只读 R2 同路径，返回 `application/gzip`、
   不可变长缓存并支持 Range 206/416，缺失返回 404 JSON，不回源 GitHub、不代理任意 URL、不计入桌面下载统计；
@@ -292,18 +284,12 @@ node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts 
 1. **若修改了 `apps/site/` 目录**（如官网文案、Next.js ISR 版本中心 `/releases`、更新日志 UI、样式等）：
    - 执行：`pnpm release:site`
    - 验证：检查 `https://editor.jiaqi.im/` 是否正常生效。
-2. **若修改了 `infra/distribution-worker/` 目录**（如分发网关路由、R2 代理策略、静态目录模板等）：
-   - 执行：`pnpm deploy:worker`
-   - 验证：检查 `https://download.jiaqi.im/` 是否正常生效。
-3. **若同时修改了 `apps/site/` 和 `infra/distribution-worker/`**：
-   - 先执行：`pnpm release:site`
-   - 再执行：`pnpm deploy:worker`
-4. **若修改了 `apps/web/` 目录**（Web 在线 Playground）：
+2. **若修改了 `apps/web/` 目录**（Web 在线 Playground）：
    - 执行：`pnpm release:web`
    - 验证：检查 `https://editor.jiaqi.im/playground` 是否正常生效。
-5. **若是桌面端客户端版本发布**：
-   - 走标准客户端发布命令：`pnpm release:desktop`（由 GitHub Actions 构建多端二进制并自动同步至 R2 与公开 Tap）。
-6. **移动端**：不再发版，也没有 CI。需要安装包时在本机执行 `pnpm build:android` / `pnpm build:ios`。
+3. **若是桌面端客户端版本发布**：
+   - 走标准客户端发布命令：`pnpm release:desktop`（由 GitHub Actions 构建多端二进制并同步到下载中心及公开 Tap）。
+4. **移动端**：不再发版，也没有 CI。需要安装包时在本机执行 `pnpm build:android` / `pnpm build:ios`。
 
 ## Linux 双架构分发契约（amd64 / arm64）
 
