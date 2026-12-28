@@ -163,10 +163,19 @@ export function useFileTreeFocus({
     setFocusNonce((nonce) => nonce + 1);
   }, []);
 
-  const focusTabStop = useCallback(() => {
-    const path = tabStop.current;
-    return path !== null && moveFocusTo(path);
-  }, [moveFocusTo]);
+  const focusFirstAvailableRow = useCallback(
+    (candidates: readonly string[]) => {
+      for (const path of [...candidates, tabStop.current]) {
+        const element = path ? rowElements.current.get(path) : undefined;
+        if (path && element?.isConnected && !element.closest("[inert]")) {
+          // A focus handler may synchronously take over. The selected row gets one attempt.
+          moveFocusTo(path);
+          return;
+        }
+      }
+    },
+    [moveFocusTo],
+  );
 
   useLayoutEffect(() => {
     committedWorkspace.current = workspaceKey;
@@ -285,7 +294,7 @@ export function useFileTreeFocus({
     registerRow,
     registerFocus,
     moveFocusTo,
-    focusTabStop,
+    focusFirstAvailableRow,
     requestFocus,
   };
 }

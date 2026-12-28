@@ -161,7 +161,6 @@ export function FileTreeNodeView({
         ?.closest("[data-file-tree-node]")
         ?.getAttribute("data-file-tree-node");
       if (target !== currentTarget && ownRowPath !== node.path) return;
-      currentTarget.focus({ preventScroll: true });
       onOpenContextMenu(event, node);
     },
     [node, onOpenContextMenu],

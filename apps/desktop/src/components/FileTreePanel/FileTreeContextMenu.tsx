@@ -24,9 +24,10 @@ function resolveMenuOffset(anchor: number, size: number, viewportSize: number): 
 
 export interface FileTreeContextMenuProps {
   readonly menu: FileTreeContextMenuState;
-  readonly onClose: (restoreTrigger?: boolean) => void;
+  readonly onClose: (menu: FileTreeContextMenuState, restoreTrigger?: boolean) => void;
   readonly onRunAction: (menu: FileTreeContextMenuState, action: FileTreeContextMenuAction) => void;
-  readonly onFocusWithin?: (menu: FileTreeContextMenuState, element: HTMLElement) => void;
+  readonly onBindElement?: (menu: FileTreeContextMenuState, element: HTMLElement | null) => void;
+  readonly isCurrent?: (menu: FileTreeContextMenuState) => boolean;
 }
 
 /**
@@ -36,11 +37,14 @@ export function FileTreeContextMenu({
   menu,
   onClose,
   onRunAction,
-  onFocusWithin,
+  onBindElement,
+  isCurrent,
 }: FileTreeContextMenuProps) {
   const { t } = useTranslation();
   const menuRef = useRef<HTMLDivElement>(null);
-  const spaceTarget = useRef<HTMLButtonElement | null>(null);
+  const spaceTarget = useRef<{ menu: FileTreeContextMenuState; item: HTMLButtonElement } | null>(
+    null,
+  );
   const enabledItems = useCallback(
     () =>
       Array.from(
@@ -50,29 +54,37 @@ export function FileTreeContextMenu({
       ),
     [],
   );
-  const focusItem = useCallback((item: HTMLButtonElement | undefined) => {
-    const menuElement = menuRef.current;
-    if (!item || !menuElement) return;
-    item.focus({ preventScroll: true });
-    if (menuElement.scrollHeight <= menuElement.clientHeight) return;
+  const focusItem = useCallback(
+    (item: HTMLButtonElement | undefined) => {
+      const menuElement = menuRef.current;
+      if (!item || !menuElement || isCurrent?.(menu) === false) return;
+      item.focus({ preventScroll: true });
+      if (
+        item.ownerDocument.activeElement !== item ||
+        isCurrent?.(menu) === false ||
+        menuElement.scrollHeight <= menuElement.clientHeight
+      )
+        return;
 
-    // The scrollport and items share the pop-in transform, so measure in layout pixels.
-    const menuRect = menuElement.getBoundingClientRect();
-    const scale = menuRect.height / menuElement.offsetHeight;
-    if (!scale) return;
-    const top = menuRect.top + menuElement.clientTop * scale;
-    const bottom = top + menuElement.clientHeight * scale;
-    const itemRect = item.getBoundingClientRect();
-    if (itemRect.top < top) {
-      menuElement.scrollTop -= Math.ceil((top - itemRect.top) / scale);
-    } else if (itemRect.bottom > bottom) {
-      menuElement.scrollTop += Math.ceil((itemRect.bottom - bottom) / scale);
-    }
-  }, []);
+      // The scrollport and items share the pop-in transform, so measure in layout pixels.
+      const menuRect = menuElement.getBoundingClientRect();
+      const scale = menuRect.height / menuElement.offsetHeight;
+      if (!scale) return;
+      const top = menuRect.top + menuElement.clientTop * scale;
+      const bottom = top + menuElement.clientHeight * scale;
+      const itemRect = item.getBoundingClientRect();
+      if (itemRect.top < top) {
+        menuElement.scrollTop -= Math.ceil((top - itemRect.top) / scale);
+      } else if (itemRect.bottom > bottom) {
+        menuElement.scrollTop += Math.ceil((itemRect.bottom - bottom) / scale);
+      }
+    },
+    [isCurrent, menu],
+  );
 
   useEffect(() => {
     const dismissOutside = (event: PointerEvent | FocusEvent) => {
-      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose();
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose(menu);
     };
     document.addEventListener("pointerdown", dismissOutside, true);
     document.addEventListener("focusin", dismissOutside, true);
@@ -80,7 +92,7 @@ export function FileTreeContextMenu({
       document.removeEventListener("pointerdown", dismissOutside, true);
       document.removeEventListener("focusin", dismissOutside, true);
     };
-  }, [onClose]);
+  }, [menu, onClose]);
 
   const run = useCallback(
     (action: FileTreeContextMenuAction) => {
@@ -117,8 +129,10 @@ export function FileTreeContextMenu({
   }, [menu.x, menu.y]);
 
   useLayoutEffect(() => {
+    onBindElement?.(menu, menuRef.current);
     focusItem(enabledItems()[0]);
-  }, [enabledItems, focusItem, menu]);
+    return () => onBindElement?.(menu, null);
+  }, [enabledItems, focusItem, menu, onBindElement]);
 
   const isMac =
     typeof navigator !== "undefined" &&
@@ -135,10 +149,14 @@ export function FileTreeContextMenu({
       ref={menuRef}
       {...SIDEBAR_FOCUS_VACATES_ATTRS}
       role="menu"
-      onFocus={(event) => onFocusWithin?.(menu, event.currentTarget)}
       aria-label={menu.node?.name ?? t("sidebar.fileTreeAria")}
       onKeyDown={(event) => {
-        if (event.defaultPrevented || isComposingKeyboardEvent(event.nativeEvent)) return;
+        if (
+          event.defaultPrevented ||
+          isCurrent?.(menu) === false ||
+          isComposingKeyboardEvent(event.nativeEvent)
+        )
+          return;
         if (
           event.key !== "Tab" &&
           (event.ctrlKey || event.metaKey || event.altKey || event.getModifierState("AltGraph"))
@@ -152,12 +170,12 @@ export function FileTreeContextMenu({
         switch (event.key) {
           case "Tab":
             // Let native sequential navigation start at the original trigger.
-            onClose(true);
+            onClose(menu, true);
             return;
           case "Escape":
             event.preventDefault();
             event.stopPropagation();
-            if (!event.repeat) onClose(true);
+            if (!event.repeat) onClose(menu, true);
             return;
           case "ArrowDown":
           case "ArrowUp":
@@ -180,7 +198,7 @@ export function FileTreeContextMenu({
             event.stopPropagation();
             if (!event.repeat) {
               if (event.key === "Enter") item.click();
-              else spaceTarget.current = item;
+              else spaceTarget.current = { menu, item };
             }
             return;
           default:
@@ -190,12 +208,13 @@ export function FileTreeContextMenu({
       }}
       onKeyUp={(event) => {
         if (event.key !== " " || !spaceTarget.current) return;
-        const item = spaceTarget.current;
+        const armed = spaceTarget.current;
         spaceTarget.current = null;
+        if (armed.menu !== menu || isCurrent?.(menu) === false) return;
         event.preventDefault();
         event.stopPropagation();
-        if (item === document.activeElement && !isComposingKeyboardEvent(event.nativeEvent))
-          item.click();
+        if (armed.item === document.activeElement && !isComposingKeyboardEvent(event.nativeEvent))
+          armed.item.click();
       }}
       className="ink-glass-surface ink-pop-in fixed z-50 w-max overflow-x-hidden overflow-y-auto rounded-xl border-0 p-1.5"
       style={{

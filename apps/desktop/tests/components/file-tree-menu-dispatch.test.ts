@@ -55,9 +55,11 @@ async function mount(nativeMenu = false) {
   const restoreSearchFocus = vi.fn(() => area.querySelector<HTMLElement>("#search")?.focus());
   let searchCurrent = true;
   let searchVersion = 0;
+  let renderedController: ReturnType<typeof useFileTreeContextMenu>;
 
   function Host() {
     const controller = useFileTreeContextMenu();
+    renderedController = controller;
     const trigger = (name: string, rename: typeof treeRename, isCurrent: () => boolean) =>
       createElement(
         "button",
@@ -84,9 +86,10 @@ async function mount(nativeMenu = false) {
       controller.contextMenu
         ? createElement(FileTreeContextMenu, {
             menu: controller.contextMenu,
-            onClose: controller.closeContextMenu,
+            onClose: controller.dismissContextMenu,
             onRunAction: controller.runContextMenuAction,
-            onFocusWithin: controller.bindContextMenuFocus,
+            onBindElement: controller.bindContextMenuFocus,
+            isCurrent: controller.isContextMenuCurrent,
           })
         : null,
     );
@@ -103,6 +106,10 @@ async function mount(nativeMenu = false) {
     area,
     open,
     renameItem,
+    rememberDismiss: () => {
+      const model = renderedController.contextMenu!;
+      return () => renderedController.dismissContextMenu(model, true);
+    },
     treeRename,
     searchRename,
     restoreSearchFocus,
@@ -122,6 +129,21 @@ async function mount(nativeMenu = false) {
 }
 
 describe("file tree menu command origin", () => {
+  it("an obsolete dismiss callback cannot close a replacement menu", async () => {
+    const host = await mount();
+    try {
+      host.open("tree");
+      const dismiss = host.rememberDismiss();
+      host.open("search");
+      act(dismiss);
+      act(() => host.renameItem().click());
+      expect(host.treeRename).not.toHaveBeenCalled();
+      expect(host.searchRename).toHaveBeenCalledTimes(1);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("dispatches once to the originating view and Escape returns to its actual trigger", async () => {
     const host = await mount();
     try {

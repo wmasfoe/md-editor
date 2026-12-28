@@ -55,11 +55,12 @@ export type OpenFileTreeContextMenu = (
 
 interface BoundMenu {
   readonly id: string;
+  readonly generation: number;
   readonly model: FileTreeContextMenuState;
   readonly source: FileTreeMenuSource;
   readonly workspace: FileTreeWorkspace;
   readonly nativeLease?: ReturnType<typeof captureSidebarFocusOwner>;
-  pageElement?: HTMLElement;
+  pageElement?: HTMLElement | null;
 }
 
 function isMenuSourceCurrent({ source, workspace, model }: BoundMenu): boolean {
@@ -75,17 +76,28 @@ export function useFileTreeContextMenu() {
   const [contextMenu, setContextMenu] = useState<FileTreeContextMenuState | null>(null);
   const activeMenu = useRef<BoundMenu | null>(null);
   const contextMenuOpenRef = useRef(false);
+  const generation = useRef(0);
 
-  const closeContextMenu = useCallback((restoreTrigger = false) => {
-    const menu = activeMenu.current;
+  const isContextMenuCurrent = useCallback(
+    (model: FileTreeContextMenuState) => activeMenu.current?.model === model,
+    [],
+  );
+
+  const detachMenu = useCallback((menu: BoundMenu): boolean => {
+    if (activeMenu.current !== menu) return false;
     activeMenu.current = null;
     contextMenuOpenRef.current = false;
-    menu?.nativeLease?.release();
+    menu.nativeLease?.release();
     setContextMenu(null);
-    if (restoreTrigger && menu && isMenuSourceCurrent(menu)) {
-      menu.source.trigger.focus({ preventScroll: true });
-    }
+    return true;
   }, []);
+
+  const closeContextMenu = useCallback(() => {
+    // A panel dismissal also invalidates a menu still being opened.
+    generation.current += 1;
+    const menu = activeMenu.current;
+    if (menu) detachMenu(menu);
+  }, [detachMenu]);
 
   const closeInvalidMenu = useCallback(
     (menu: BoundMenu) => {
@@ -93,10 +105,22 @@ export function useFileTreeContextMenu() {
         menu.pageElement?.contains(document.activeElement) &&
         isCurrentFileTreeWorkspace(menu.workspace) &&
         menu.source.isCurrent();
-      closeContextMenu();
-      if (restore) menu.source.onRestoreFocus?.();
+      if (detachMenu(menu) && restore) menu.source.onRestoreFocus?.();
     },
-    [closeContextMenu],
+    [detachMenu],
+  );
+
+  const dismissContextMenu = useCallback(
+    (model: FileTreeContextMenuState, restoreTrigger = false) => {
+      const menu = activeMenu.current;
+      if (menu?.model !== model) return;
+      if (restoreTrigger && !isMenuSourceCurrent(menu)) {
+        closeInvalidMenu(menu);
+      } else if (detachMenu(menu) && restoreTrigger) {
+        menu.source.trigger.focus({ preventScroll: true });
+      }
+    },
+    [closeInvalidMenu, detachMenu],
   );
 
   const dispatch = useCallback(
@@ -104,17 +128,35 @@ export function useFileTreeContextMenu() {
       if (
         activeMenu.current !== menu ||
         !isMenuSourceCurrent(menu) ||
-        menu.nativeLease?.ownsFocus() === false
+        (menu.nativeLease
+          ? !menu.nativeLease.ownsFocus()
+          : !menu.pageElement?.contains(menu.source.trigger.ownerDocument.activeElement))
       ) {
         if (activeMenu.current === menu) closeInvalidMenu(menu);
         return;
       }
 
-      closeContextMenu(true);
       const { model, source, workspace } = menu;
       const { node } = model;
+      const { trigger } = source;
       const rootPath = workspace.rootPath;
-      if (!rootPath || !isMenuSourceCurrent(menu)) return;
+      if (!rootPath) return;
+
+      // Focus can run application code, including another open and close on this trigger.
+      const restoreLease = captureSidebarFocusOwner(trigger, (target) => target === trigger);
+      try {
+        if (!detachMenu(menu)) return;
+        trigger.focus({ preventScroll: true });
+        if (
+          generation.current !== menu.generation ||
+          !isMenuSourceCurrent(menu) ||
+          !restoreLease.ownsFocus() ||
+          trigger.ownerDocument.activeElement !== trigger
+        )
+          return;
+      } finally {
+        restoreLease.release();
+      }
 
       const parentPath = node?.kind === "directory" ? node.path : rootPath;
       const run = async () => {
@@ -131,7 +173,7 @@ export function useFileTreeContextMenu() {
               );
             return;
           case ACTION.rename:
-            if (node && model.canRename && document.activeElement === source.trigger) {
+            if (node && model.canRename) {
               await source.onRequestRename?.({
                 workspaceSession: workspace.workspaceSession,
                 sourcePath: node.path,
@@ -172,10 +214,11 @@ export function useFileTreeContextMenu() {
       };
 
       void run().catch((error: unknown) => {
-        if (isMenuSourceCurrent(menu)) useFileActionStore.getState().showFileActionError(error);
+        if (generation.current === menu.generation && isMenuSourceCurrent(menu))
+          useFileActionStore.getState().showFileActionError(error);
       });
     },
-    [closeContextMenu, closeInvalidMenu],
+    [closeInvalidMenu, detachMenu],
   );
 
   useEffect(
@@ -193,8 +236,10 @@ export function useFileTreeContextMenu() {
   });
   useLayoutEffect(
     () => () => {
+      generation.current += 1;
       activeMenu.current?.nativeLease?.release();
       activeMenu.current = null;
+      contextMenuOpenRef.current = false;
     },
     [],
   );
@@ -203,7 +248,9 @@ export function useFileTreeContextMenu() {
     (event, source) => {
       event.preventDefault();
       event.stopPropagation();
-      closeContextMenu();
+      const menuGeneration = ++generation.current;
+      const previous = activeMenu.current;
+      if (previous) detachMenu(previous);
 
       const workspace = getFileTreeWorkspace();
       if (
@@ -227,31 +274,45 @@ export function useFileTreeContextMenu() {
         renameLabel: source.renameLabel,
         styleLearning: source.styleLearning?.itemFor(node),
       };
-      if (!node && !model.canCreate) return;
+      if ((!node && !model.canCreate) || generation.current !== menuGeneration) return;
 
-      source.trigger.focus({ preventScroll: true });
       const id = crypto.randomUUID();
+      const menu = { id, generation: menuGeneration, model, source, workspace };
+      const { trigger } = source;
+      const openingLease = captureSidebarFocusOwner(trigger, (target) => target === trigger);
+      try {
+        trigger.focus({ preventScroll: true });
+        if (
+          generation.current !== menuGeneration ||
+          !isMenuSourceCurrent(menu) ||
+          !openingLease.ownsFocus() ||
+          trigger.ownerDocument.activeElement !== trigger
+        )
+          return;
+      } finally {
+        openingLease.release();
+      }
       if (isDesktopNativeFileTreeContextMenuAvailable()) {
-        const lease = captureSidebarFocusOwner(source.trigger);
-        activeMenu.current = { id, model, source, workspace, nativeLease: lease };
+        const lease = captureSidebarFocusOwner(trigger);
+        activeMenu.current = { ...menu, nativeLease: lease };
         void showNativeFileTreeContextMenu({
           ...model,
           menuInstance: id,
           hasNode: Boolean(node),
         }).catch((error: unknown) => {
-          const menu = activeMenu.current;
-          if (menu?.id !== id) return;
-          closeContextMenu();
-          if (isMenuSourceCurrent(menu)) useFileActionStore.getState().showFileActionError(error);
+          const active = activeMenu.current;
+          if (active?.id !== id) return;
+          detachMenu(active);
+          if (isMenuSourceCurrent(active)) useFileActionStore.getState().showFileActionError(error);
         });
         return;
       }
 
-      activeMenu.current = { id, model, source, workspace };
+      activeMenu.current = menu;
       contextMenuOpenRef.current = true;
       setContextMenu(model);
     },
-    [closeContextMenu],
+    [detachMenu],
   );
 
   const runContextMenuAction = useCallback(
@@ -263,7 +324,7 @@ export function useFileTreeContextMenu() {
   );
 
   const bindContextMenuFocus = useCallback(
-    (model: FileTreeContextMenuState, element: HTMLElement) => {
+    (model: FileTreeContextMenuState, element: HTMLElement | null) => {
       const menu = activeMenu.current;
       if (menu?.model === model) menu.pageElement = element;
     },
@@ -275,6 +336,8 @@ export function useFileTreeContextMenu() {
     contextMenuOpenRef,
     openContextMenu,
     closeContextMenu,
+    dismissContextMenu,
+    isContextMenuCurrent,
     runContextMenuAction,
     bindContextMenuFocus,
   };

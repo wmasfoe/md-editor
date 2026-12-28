@@ -117,11 +117,21 @@ export function FileTreePanel({
   } | null>(null);
   const removalFocus = useRef<FileTreeFocusLease | null>(null);
   const searchResultsRef = useRef<HTMLDivElement>(null);
+  const pendingSearchRemoval = useRef<{
+    results: HTMLDivElement;
+    candidates: readonly string[];
+    fallbackToQuery: boolean;
+    lease: FileTreeFocusLease;
+  } | null>(null);
+  const [searchFocusVersion, setSearchFocusVersion] = useState(0);
   const viewLifetime = useRef({});
   useLayoutEffect(
     () => () => {
       viewLifetime.current = {};
       submittingEditRef.current?.releaseFocus();
+      removalFocus.current?.release();
+      pendingSearchRemoval.current?.lease.release();
+      pendingSearchRemoval.current = null;
     },
     [searchQuery],
   );
@@ -161,7 +171,7 @@ export function FileTreePanel({
     registerRow,
     registerFocus,
     moveFocusTo,
-    focusTabStop,
+    focusFirstAvailableRow,
     requestFocus,
   } = useFileTreeFocus({
     visibleRows,
@@ -664,10 +674,38 @@ export function FileTreePanel({
     [contextMenuOpenRef, isNarrowDrawer, returnFocusToEditor],
   );
 
+  const focusSearchResult = useCallback(
+    (candidates: readonly string[], fallbackToQuery: boolean) => {
+      const buttons = getSearchResultButtons(searchResultsRef.current);
+      const next = candidates.map((path) => buttons.get(path)).find(Boolean);
+      if (next) next.focus();
+      else if (fallbackToQuery) searchInputRef.current?.focus({ preventScroll: true });
+    },
+    [searchInputRef],
+  );
+
+  useLayoutEffect(() => {
+    const pending = pendingSearchRemoval.current;
+    if (!pending) return;
+    pendingSearchRemoval.current = null;
+    try {
+      if (searchResultsRef.current === pending.results && pending.lease.ownsFocus()) {
+        focusSearchResult(pending.candidates, pending.fallbackToQuery);
+      }
+    } finally {
+      pending.lease.release();
+    }
+  }, [focusSearchResult, searchFocusVersion]);
+
   const handleDeleteTreeItem = useCallback(
     async (node: MarkdownFileTreeNode, workspace = getFileTreeWorkspace()) => {
-      const candidatesAfter = resolveFocusCandidatesAfterRemoval(visibleRows, node.path);
+      const results = searchResultsRef.current;
       const origin = document.activeElement;
+      const searchButtons = results ? getSearchResultButtons(results) : null;
+      if (searchButtons && searchButtons.get(node.path) !== origin) return;
+      const candidatesAfter = searchButtons
+        ? searchFocusCandidates([...searchButtons.keys()], node.path, false)
+        : resolveFocusCandidatesAfterRemoval(visibleRows, node.path);
       let confirmation: ReturnType<typeof useConfirmationStore.getState>["confirmation"] = null;
       let dialog: Element | null = null;
       const lease = captureTreeFocus(workspace, origin, (target) => {
@@ -690,17 +728,27 @@ export function FileTreePanel({
         const result = deleteTreeItem(fileService, node, workspace);
         confirmation = useConfirmationStore.getState().confirmation;
         if (confirmation && confirmation !== before) removalFocus.current = lease;
-        const { kind } = await result;
+        const { kind, workspaceSession: resultSession } = await result;
         if (
-          containerRef.current &&
-          (kind === "applied" || kind === "cancelled" || kind === "failed") &&
-          lease.ownsFocus()
-        ) {
-          requestFocus({
-            kind: "rows",
-            candidates: kind === "applied" ? candidatesAfter : [node.path],
+          resultSession !== workspace.workspaceSession ||
+          (kind !== "applied" && kind !== "cancelled" && kind !== "failed") ||
+          !lease.ownsFocus()
+        )
+          return;
+        const candidates = kind === "applied" ? candidatesAfter : [node.path];
+        if (results && results === searchResultsRef.current) {
+          // Select the target from the committed results after the deleted row detaches.
+          pendingSearchRemoval.current?.lease.release();
+          pendingSearchRemoval.current = {
+            results,
+            candidates,
+            fallbackToQuery: kind === "applied",
             lease,
-          });
+          };
+          setSearchFocusVersion((version) => version + 1);
+          handedOff = true;
+        } else if (!results && containerRef.current) {
+          requestFocus({ kind: "rows", candidates, lease });
           handedOff = true;
         }
       } finally {
@@ -714,32 +762,27 @@ export function FileTreePanel({
   const restoreMenuSourceFocus = useCallback(
     (path: string | undefined) => {
       if (!normalizedSearchQuery) {
+        const candidates: string[] = [];
         for (let candidate = path; candidate;) {
-          if (moveFocusTo(candidate)) return;
+          candidates.push(candidate);
           const parent = dirname(candidate);
           if (parent === candidate) break;
           candidate = parent;
         }
-        focusTabStop();
+        focusFirstAvailableRow(candidates);
         return;
       }
 
-      const buttons = new Map(
-        Array.from(
-          searchResultsRef.current?.querySelectorAll<HTMLButtonElement>("button[title]") ?? [],
-          (button) => [button.title, button] as const,
+      focusSearchResult(
+        searchFocusCandidates(
+          searchResults.map((node) => node.path),
+          path,
+          true,
         ),
+        true,
       );
-      const index = searchResults.findIndex((node) => node.path === path);
-      const order =
-        index < 0
-          ? []
-          : [...searchResults.slice(index), ...searchResults.slice(0, index).toReversed()];
-      const fallback = order.map((node) => buttons.get(node.path)).find(Boolean);
-      if (fallback) fallback.focus();
-      else searchInputRef.current?.focus({ preventScroll: true });
     },
-    [focusTabStop, moveFocusTo, normalizedSearchQuery, searchInputRef, searchResults],
+    [focusFirstAvailableRow, focusSearchResult, normalizedSearchQuery, searchResults],
   );
 
   const openContextMenu = useCallback(
@@ -946,6 +989,25 @@ export function FileTreePanel({
       ) : null}
     </div>
   );
+}
+
+function getSearchResultButtons(results: HTMLDivElement | null) {
+  return new Map(
+    Array.from(
+      results?.querySelectorAll<HTMLButtonElement>("button[title]") ?? [],
+      (button) => [button.title, button] as const,
+    ),
+  );
+}
+
+function searchFocusCandidates(
+  paths: readonly string[],
+  sourcePath: string | undefined,
+  includeSource: boolean,
+): readonly string[] {
+  const index = paths.findIndex((path) => path === sourcePath);
+  if (index < 0) return [];
+  return [...paths.slice(includeSource ? index : index + 1), ...paths.slice(0, index).toReversed()];
 }
 
 function hasEditMember(editing: EditingState): boolean {

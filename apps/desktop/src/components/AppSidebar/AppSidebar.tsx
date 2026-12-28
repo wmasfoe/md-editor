@@ -94,6 +94,8 @@ export function AppSidebar({
     closeContextMenu,
     runContextMenuAction,
     bindContextMenuFocus,
+    dismissContextMenu,
+    isContextMenuCurrent,
   } = useFileTreeContextMenu();
   useLayoutEffect(() => {
     if (!isSidebarVisible || sidebarMode !== "files") closeContextMenu();
@@ -319,9 +321,10 @@ export function AppSidebar({
             {isSidebarVisible && sidebarMode === "files" && contextMenu ? (
               <FileTreeContextMenu
                 menu={contextMenu}
-                onClose={closeContextMenu}
+                onClose={dismissContextMenu}
                 onRunAction={runContextMenuAction}
-                onFocusWithin={bindContextMenuFocus}
+                onBindElement={bindContextMenuFocus}
+                isCurrent={isContextMenuCurrent}
               />
             ) : null}
             <div

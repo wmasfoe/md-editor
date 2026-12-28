@@ -1,6 +1,8 @@
 import { Description, Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/react";
+import { useState, type KeyboardEvent } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { isComposingKeyboardEvent } from "../keyboard";
+import { guardConfirmationEnterReturn } from "./confirmation-enter-guard";
 
 export type ConfirmationChoice = "confirm" | "secondary" | "cancel";
 
@@ -23,12 +25,33 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
     ? destructiveDialogButtonClassName
     : primaryDialogButtonClassName;
 
+  const open = confirmation !== null;
+  const [opening, setOpening] = useState(() => snapshotOpeningFocus(open));
+  // Capture the opener before the dialog inerts its original focus tree.
+  if (open !== opening.open) setOpening(snapshotOpeningFocus(open));
+
+  const resolveWithEnter = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    choice: ConfirmationChoice,
+  ) => {
+    if (
+      !opening.opener ||
+      event.defaultPrevented ||
+      event.key !== "Enter" ||
+      event.repeat ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      isComposingKeyboardEvent(event.nativeEvent)
+    )
+      return;
+    event.preventDefault();
+    guardConfirmationEnterReturn(event.currentTarget, opening.opener, event.nativeEvent);
+    onResolve(choice);
+  };
+
   return (
-    <Dialog
-      open={confirmation !== null}
-      onClose={() => onResolve("cancel")}
-      className="relative z-[60]"
-    >
+    <Dialog open={open} onClose={() => onResolve("cancel")} className="relative z-[60]">
       <DialogBackdrop className="fixed inset-0 bg-[rgba(18,16,14,0.18)]" />
       <div className="fixed inset-0 grid place-items-center p-6">
         <DialogPanel
@@ -56,6 +79,7 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
               type="button"
               className={dialogButtonClassName}
               onClick={() => onResolve("cancel")}
+              onKeyDown={(event) => resolveWithEnter(event, "cancel")}
               autoFocus={confirmation?.destructive === true}
             >
               {t("common.cancel")}
@@ -65,6 +89,7 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
                 type="button"
                 className={dialogButtonClassName}
                 onClick={() => onResolve("secondary")}
+                onKeyDown={(event) => resolveWithEnter(event, "secondary")}
               >
                 {confirmation.secondaryLabel}
               </button>
@@ -73,6 +98,7 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
               type="button"
               className={confirmButtonClass}
               onClick={() => onResolve("confirm")}
+              onKeyDown={(event) => resolveWithEnter(event, "confirm")}
               autoFocus={confirmation?.destructive !== true}
             >
               {confirmation?.confirmLabel}
@@ -82,6 +108,16 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
       </div>
     </Dialog>
   );
+}
+
+function snapshotOpeningFocus(open: boolean) {
+  const active = open && typeof document !== "undefined" ? document.activeElement : null;
+  const opener = active?.matches(
+    'button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"]',
+  )
+    ? active
+    : null;
+  return { open, opener };
 }
 
 export const dialogButtonClassName =
