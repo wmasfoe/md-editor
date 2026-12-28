@@ -20,6 +20,7 @@ import {
 } from "./write-r2-updater-manifest.mjs";
 
 const production = "https://downloads.jiaqi.im";
+const productionPublish = "https://downloads-publish.lijq1103.workers.dev";
 const legacy = "https://download.jiaqi.im";
 const staging = "https://downloads-staging.lijq1103.workers.dev";
 const github = "https://api.github.com";
@@ -28,6 +29,7 @@ const token = "dct_synthetic-test-token";
 const version = "0.0.7";
 const betaVersion = "0.0.8-beta.1";
 const generation = "rel_0123456789abcdef01234567.gen_abcdef0123456789abcdef01";
+const productionPreflight = "/api/publish/inkpoint/desktop-preflight";
 const requiredWindowsArm64 = {
   REQUIRED_UPDATER_PLATFORMS: "windows-aarch64,windows-aarch64-nsis",
 };
@@ -92,28 +94,51 @@ async function centerMock(t, settings = {}) {
   let firstPutFailed = false;
   let servingStable = "0.0.6";
   const app = settings.app ?? "inkpoint";
-  const bucket = app === "inkpoint" ? "inkpoint-releases" : "downloads-staging-releases";
+  const isProduction = app === "inkpoint";
+  const publishOrigin = isProduction ? productionPublish : staging;
+  const bucket = isProduction ? "inkpoint-releases" : "downloads-staging-releases";
   const releases = `/api/publish/${app}/releases`;
+  const attempts = new Map();
+  const catalog = (origin) => {
+    const entries = settings.catalog?.[origin] ?? [];
+    return { app, total: entries.length, releases: entries };
+  };
   const server = http.createServer(async (req, res) => {
     try {
       const origin = req.headers["x-test-origin"];
       const requestUrl = new URL(req.url, origin);
       const pathname = requestUrl.pathname;
-      calls.push({ origin, method: req.method, pathname });
+      const call = { origin, method: req.method, pathname };
+      calls.push(call);
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = Buffer.concat(chunks);
+      if (req.method === "POST") call.body = body.toString();
       const reply = (status, json) => {
         res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(json));
       };
 
-      if (req.method === "GET" && pathname === `/api/publish/${app}/preflight`) {
-        assert.equal(origin, app === "inkpoint" ? production : staging);
+      if (
+        isProduction
+          ? req.method === "POST" && pathname === productionPreflight
+          : req.method === "GET" && pathname === `/api/publish/${app}/preflight`
+      ) {
+        assert.equal(origin, publishOrigin);
         assert.equal(req.headers.authorization, `Bearer ${token}`);
         assert.equal(req.headers["cache-control"], "no-store");
-        assert.equal(requestUrl.searchParams.get("category"), "desktop");
-        const channel = requestUrl.searchParams.get("channel");
-        const candidate = requestUrl.searchParams.get("version");
+        let params;
+        if (isProduction) {
+          assert.equal(requestUrl.search, "");
+          assert.equal(req.headers["content-type"], "application/json");
+          params = JSON.parse(call.body);
+          assert.deepEqual(Object.keys(params).toSorted(), ["channel", "probes", "version"]);
+          assert.ok(params.probes.every((name) => /^[A-Za-z0-9_.+-]+$/u.test(name)));
+          assert.equal(new Set(params.probes).size, params.probes.length);
+        } else {
+          assert.equal(requestUrl.searchParams.get("category"), "desktop");
+          params = Object.fromEntries(requestUrl.searchParams);
+        }
+        const { version: candidate, channel, probes } = params;
         assert.equal(channel, candidate.includes("-") ? "beta" : "stable");
         if (settings.redirectPreflight) {
           res.writeHead(302, { location: github }).end();
@@ -122,6 +147,7 @@ async function centerMock(t, settings = {}) {
         if (settings.preflightStatus || registered?.status === "published") {
           return reply(settings.preflightStatus ?? 409, {});
         }
+        if (settings.publicReadFailure) return reply(502, {});
         const state = registered ? "draft" : "available";
         states.push(state);
         return reply(200, {
@@ -130,6 +156,17 @@ async function centerMock(t, settings = {}) {
           version: candidate,
           channel,
           state,
+          ...(isProduction && {
+            catalog: catalog(production),
+            legacyCatalog: catalog(legacy),
+            updater: {
+              version: settings.liveVersion ?? servingStable,
+              platforms: {
+                "darwin-aarch64": { url: `${legacy}/example.tar.gz`, signature: "mock" },
+              },
+            },
+            visibleFiles: probes.filter((name) => settings.visibleFiles?.includes(name)),
+          }),
           ...settings.preflightBody,
         });
       }
@@ -139,37 +176,31 @@ async function centerMock(t, settings = {}) {
         return reply(settings.githubStatus ?? 200, settings.githubRelease);
       }
       if (req.method === "GET" && pathname === `/api/${app}/releases`) {
+        assert.equal(isProduction, false);
+        assert.equal(origin, staging);
         assert.equal(req.headers.authorization, undefined);
-        if (settings.redirectCatalog) {
-          res.writeHead(302, { location: "https://should-not-be-contacted.invalid" }).end();
+        return reply(200, catalog(staging));
+      }
+      if (
+        req.method === "POST" &&
+        (pathname === releases || pathname === `${releases}/${generation}/complete`)
+      ) {
+        assert.equal(origin, publishOrigin);
+        assert.equal(requestUrl.search, "");
+        assert.equal(req.headers.authorization, `Bearer ${token}`);
+        if (settings.redirectPublish === pathname) {
+          res.writeHead(307, { location: legacy }).end();
           return;
         }
-        if (settings.invalidCatalog) return reply(200, { app, total: 0 });
-        const catalog = settings.catalog?.[origin] ?? [];
-        return reply(200, { app, total: catalog.length, releases: catalog });
-      }
-      if (req.method === "GET" && pathname === "/inkpoint/desktop/updater.json") {
-        assert.equal(origin, legacy);
-        return reply(200, {
-          version: settings.liveVersion ?? servingStable,
-          platforms: settings.invalidUpdater
-            ? []
-            : { "darwin-aarch64": { url: `${legacy}/example.tar.gz`, signature: "mock" } },
-        });
-      }
-      if (req.method === "HEAD") {
-        assert.equal(origin, legacy);
-        assert.equal(req.headers.authorization, undefined);
-        const name = decodeURIComponent(path.posix.basename(pathname));
-        res
-          .writeHead(settings.visibleFiles?.includes(name) ? 200 : (settings.probeStatus ?? 404))
-          .end();
-        return;
+        if (settings.retryPublish && !attempts.has(pathname)) {
+          attempts.set(pathname, call.body);
+          return reply(503, {});
+        }
+        if (attempts.has(pathname)) assert.equal(call.body, attempts.get(pathname));
       }
       if (req.method === "POST" && pathname === releases) {
-        assert.equal(origin, app === "inkpoint" ? production : staging);
-        assert.equal(req.headers.authorization, `Bearer ${token}`);
-        const request = JSON.parse(body.toString());
+        assert.equal(req.headers["content-type"], "application/json");
+        const request = JSON.parse(call.body);
         const draft = { ...request, id: generation, app, status: "draft" };
         const existing = Boolean(registered);
         if (registered) assert.deepEqual(draft, registered);
@@ -216,7 +247,8 @@ async function centerMock(t, settings = {}) {
         return reply(200);
       }
       if (req.method === "POST" && pathname === `${releases}/${generation}/complete`) {
-        assert.equal(req.headers.authorization, `Bearer ${token}`);
+        assert.equal(req.headers["content-type"], undefined);
+        assert.equal(call.body, "");
         assert.equal(uploads.size, registered.assets.length);
         if (registered.channel === "stable") servingStable = registered.version;
         registered.status = "published";
@@ -236,7 +268,7 @@ async function centerMock(t, settings = {}) {
   const fetchImpl = (url, init) => {
     const logical = new URL(url);
     assert.equal(init.redirect, "error");
-    assert.ok([production, legacy, staging, storage, github].includes(logical.origin));
+    assert.ok([publishOrigin, storage, github].includes(logical.origin));
     const headers = new Headers(init.headers);
     headers.set("x-test-origin", logical.origin);
     return fetch(`http://127.0.0.1:${server.address().port}${logical.pathname}${logical.search}`, {
@@ -263,7 +295,11 @@ async function run(t, mock, options = {}) {
       publicKey: fixture.publicKey,
       ...(options.environment === "staging"
         ? {}
-        : { repository: "example/editor", tagName: `v${options.version ?? version}` }),
+        : {
+            repository: "example/editor",
+            tagName: `v${options.version ?? version}`,
+            releaseNotesUrl: `https://github.com/example/editor/releases/tag/v${options.version ?? version}`,
+          }),
     },
     artifactsDir: fixture.artifactsDir,
     outputDir,
@@ -338,15 +374,51 @@ test("publishes the existing stable artifact names and six Tauri payloads throug
   assert.equal(mock.currentStable(), version);
   const writes = mock.calls.filter(({ method }) => method === "POST");
   assert.deepEqual(
-    writes.map(({ pathname }) => pathname),
-    ["/api/publish/inkpoint/releases", `/api/publish/inkpoint/releases/${generation}/complete`],
+    writes.map(({ origin, pathname }) => [origin, pathname]),
+    [
+      [productionPublish, productionPreflight],
+      [productionPublish, "/api/publish/inkpoint/releases"],
+      [productionPublish, `/api/publish/inkpoint/releases/${generation}/complete`],
+    ],
   );
+  assert.equal(mock.calls[0], writes[0]);
+  assert.equal(mock.calls[1], writes[1]);
+  assert.equal(mock.calls.at(-1), writes[2]);
+  assert.deepEqual(JSON.parse(writes[0].body), {
+    version,
+    channel: "stable",
+    probes: [
+      `Inkpoint_${version}_aarch64.dmg`,
+      `Inkpoint_${version}_x64-setup.exe`,
+      "Inkpoint.app.tar.gz",
+      `Inkpoint_${version}_amd64.AppImage`,
+      `Inkpoint_${version}_aarch64.AppImage`,
+      `Inkpoint_${version}_amd64.deb`,
+      `Inkpoint_${version}_arm64.deb`,
+    ],
+  });
+  const { assets, ...registration } = JSON.parse(writes[1].body);
+  assert.deepEqual(registration, {
+    version,
+    category: "desktop",
+    channel: "stable",
+    notes: "Desktop release test",
+    releaseNotesUrl: `https://github.com/example/editor/releases/tag/v${version}`,
+    tagName: `v${version}`,
+  });
   assert.deepEqual(
-    mock.calls.slice(0, 4).map(({ origin }) => origin),
-    [production, production, legacy, legacy],
+    assets.find(({ fileName }) => fileName === `Inkpoint_${version}_x64-setup.exe`),
+    {
+      fileName: `Inkpoint_${version}_x64-setup.exe`,
+      platform: "windows-x64",
+      arch: "x64",
+      contentType: "application/x-msdownload",
+      sha256: sum(mock.uploads.get(`Inkpoint_${version}_x64-setup.exe`)),
+    },
   );
+  assert.equal(writes[2].body, "");
   assert.ok(
-    mock.calls.slice(4, mock.calls.indexOf(writes[0])).every(({ method }) => method === "HEAD"),
+    mock.calls.slice(2, -1).every(({ method, origin }) => method === "PUT" && origin === storage),
   );
   await assertUploadedFiles(mock, stableFixture, version, legacy, "inkpoint");
   const previousManifest = generateUpdaterManifest({
@@ -557,15 +629,34 @@ test("SDK updater URLs encode literal plus signs while publishing the original s
   const renamed = path.join(path.dirname(original), fileName);
   await fs.rename(original, renamed);
   await fs.rename(`${original}.sig`, `${renamed}.sig`);
-  const mock = await centerMock(t);
+  const bytes = await fs.readFile(renamed);
+  const mock = await centerMock(t, {
+    visibleFiles: [fileName],
+    githubRelease: {
+      tag_name: `v${version}`,
+      draft: false,
+      prerelease: false,
+      assets: [{ name: fileName, state: "uploaded", digest: `sha256:${sum(bytes)}` }],
+    },
+  });
   await run(t, mock, { fixture: { ...stableFixture, artifactsDir } });
+  assert.ok(JSON.parse(mock.calls[0].body).probes.includes(fileName));
+  assert.ok(mock.calls[0].body.includes('"Inkpoint_stage+arm64.app.tar.gz"'));
+  assert.ok(
+    mock.calls.some(
+      ({ method, pathname }) =>
+        method === "PUT" &&
+        pathname ===
+          `/inkpoint-releases/release-staging/inkpoint/desktop/stable/${version}/${generation}/Inkpoint_stage%2Barm64.app.tar.gz`,
+    ),
+  );
   const { platforms } = JSON.parse(mock.uploads.get("updater.json").toString());
   assert.equal(
     platforms["darwin-aarch64"].url,
     `${legacy}/inkpoint/desktop/${version}/Inkpoint_stage%2Barm64.app.tar.gz`,
   );
   assert.deepEqual(platforms["darwin-aarch64-app"], platforms["darwin-aarch64"]);
-  assert.deepEqual(mock.uploads.get(fileName), await fs.readFile(renamed));
+  assert.deepEqual(mock.uploads.get(fileName), bytes);
   assert.deepEqual(mock.uploads.get(`${fileName}.sig`), await fs.readFile(`${renamed}.sig`));
 });
 
@@ -594,6 +685,13 @@ test("staging uses a separate application, origin, paths and download links", as
   });
   assert.equal(release.app, "inkpoint-staging");
   assert.ok(mock.calls.every(({ origin }) => [staging, storage].includes(origin)));
+  assert.deepEqual(
+    mock.calls.slice(0, 2).map(({ method, pathname }) => [method, pathname]),
+    [
+      ["GET", "/api/publish/inkpoint-staging/preflight"],
+      ["GET", "/api/inkpoint-staging/releases"],
+    ],
+  );
   await assertUploadedFiles(mock, dualWindowsFixture, version, staging, "inkpoint-staging");
 });
 
@@ -602,6 +700,10 @@ test("missing credentials and cross-environment or untrusted origins fail before
   await assert.rejects(run(t, mock, { env: { DOWNLOAD_CENTER_TOKEN: "" } }), /TOKEN is required/u);
   await assert.rejects(
     run(t, mock, { env: { DOWNLOAD_CENTER_URL: staging } }),
+    /approved production/u,
+  );
+  await assert.rejects(
+    run(t, mock, { env: { DOWNLOAD_CENTER_URL: productionPublish } }),
     /approved production/u,
   );
   await assert.rejects(run(t, mock, { environment: "staging" }), /approved staging/u);
@@ -668,15 +770,25 @@ test("production preflight rejects historical, current and orphaned assets and f
       /different GitHub release tag/u,
     ],
     [{ liveVersion: version }, /already live/u],
-    [{ probeStatus: 200, githubStatus: 404 }, /HTTP 404/u],
-    [{ probeStatus: 503 }, /Preflight could not check/u],
-    [{ invalidCatalog: true }, /Invalid release catalog/u],
-    [{ invalidUpdater: true }, /Invalid updater manifest/u],
-    [{ redirectCatalog: true }, /fetch failed/u],
+    [{ visibleFiles: [`Inkpoint_${version}_aarch64.dmg`], githubStatus: 404 }, /HTTP 404/u],
+    [{ publicReadFailure: true }, /HTTP 502/u],
+    [{ preflightBody: { catalog: { app: "inkpoint", total: 0 } } }, /Invalid release catalog/u],
+    [{ preflightBody: { legacyCatalog: null } }, /Invalid release catalog/u],
+    [{ preflightBody: { updater: null } }, /Invalid updater manifest/u],
+    [{ preflightBody: { visibleFiles: null } }, /Invalid visible files/u],
+    [
+      { preflightBody: { visibleFiles: [`Inkpoint_${version}_aarch64.dmg.sig`] } },
+      /Invalid visible files/u,
+    ],
+    [
+      { preflightBody: { visibleFiles: ["Inkpoint.app.tar.gz", "Inkpoint.app.tar.gz"] } },
+      /Invalid visible files/u,
+    ],
   ]) {
     const mock = await centerMock(t, settings);
     await assert.rejects(run(t, mock), message);
-    assert.ok(mock.calls.every(({ method }) => method === "GET" || method === "HEAD"));
+    assert.equal(mock.calls[0].pathname, productionPreflight);
+    assert.ok(mock.calls.slice(1).every(({ origin }) => origin === github));
   }
 });
 
@@ -712,9 +824,12 @@ test("resumes an interrupted upload for the same GitHub release without republis
   assert.deepEqual(
     mock.calls.filter(({ method }) => method === "POST").map(({ pathname }) => pathname),
     [
+      productionPreflight,
       "/api/publish/inkpoint/releases",
+      productionPreflight,
       "/api/publish/inkpoint/releases",
       `/api/publish/inkpoint/releases/${generation}/complete`,
+      productionPreflight,
     ],
   );
   assert.equal(mock.calls.filter(({ origin }) => origin === github).length, 2);
@@ -730,7 +845,41 @@ test("server conflict wins over a matching GitHub mirror and mismatched bytes ne
   mirror.githubRelease.assets[0].digest = `sha256:${"0".repeat(64)}`;
   const changed = await centerMock(t, mirror);
   await assert.rejects(run(t, changed), /GitHub asset SHA-256 does not match/u);
-  assert.ok(changed.calls.every(({ method }) => ["GET", "HEAD"].includes(method)));
+  assert.equal(changed.calls[0].pathname, productionPreflight);
+  assert.ok(changed.calls.slice(1).every(({ origin }) => origin === github));
+});
+
+test("the SDK retries registration and completion on the production publish origin", async (t) => {
+  const mock = await centerMock(t, { retryPublish: true });
+  assert.equal((await run(t, mock)).id, generation);
+  assert.deepEqual(
+    mock.calls
+      .filter(({ method }) => method === "POST")
+      .map(({ origin, pathname }) => [origin, pathname]),
+    [
+      [productionPublish, productionPreflight],
+      [productionPublish, "/api/publish/inkpoint/releases"],
+      [productionPublish, "/api/publish/inkpoint/releases"],
+      [productionPublish, `/api/publish/inkpoint/releases/${generation}/complete`],
+      [productionPublish, `/api/publish/inkpoint/releases/${generation}/complete`],
+    ],
+  );
+  await assertUploadedFiles(mock, stableFixture, version, legacy, "inkpoint");
+});
+
+test("the SDK refuses redirects on both production publish routes", async (t) => {
+  for (const redirectPublish of [
+    "/api/publish/inkpoint/releases",
+    `/api/publish/inkpoint/releases/${generation}/complete`,
+  ]) {
+    const mock = await centerMock(t, { redirectPublish });
+    await assert.rejects(run(t, mock), {
+      message: `POST ${redirectPublish} request failed`,
+    });
+    assert.equal(mock.calls.at(-1).pathname, redirectPublish);
+    assert.ok(mock.calls.every(({ origin }) => [productionPublish, storage].includes(origin)));
+    assert.equal(mock.currentStable(), "0.0.6");
+  }
 });
 
 test("beta resumes the same staging generation without changing stable", async (t) => {
@@ -777,7 +926,7 @@ test("SDK rejects an unexpected upload destination, registration conflict and fa
     if (!settings.failUpload) assert.ok(mock.calls.every(({ method }) => method !== "PUT"));
     assert.deepEqual(
       mock.calls.filter(({ method }) => method === "POST").map(({ pathname }) => pathname),
-      ["/api/publish/inkpoint/releases"],
+      [productionPreflight, "/api/publish/inkpoint/releases"],
     );
   }
 });
