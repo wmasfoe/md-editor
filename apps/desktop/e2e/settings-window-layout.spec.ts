@@ -18,6 +18,13 @@ import { expect, test, type Page } from "@playwright/test";
 
 const SETTINGS_URL = "/?window=settings";
 
+async function saveSettingsAndWaitForSuccess(page: Page): Promise<void> {
+  const savedToast = page.locator("[data-toast]").filter({ hasText: /^设置已保存。$/u });
+  await expect(savedToast).toHaveCount(0);
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(savedToast.first()).toBeVisible();
+}
+
 const TAB_HEADINGS: readonly (readonly [string, string])[] = [
   ["编辑器", "排版"],
   ["外观", "主题模式"],
@@ -418,7 +425,7 @@ test.describe("settings window: font size control", () => {
     // 保存一个与非默认值不同的字号，重开设置窗口后仍是它。
     await spin.fill("19");
     await page.keyboard.press("Enter");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await saveSettingsAndWaitForSuccess(page);
 
     await page.reload();
     await expect(page.getByRole("tablist", { name: "设置" })).toBeVisible();
@@ -435,14 +442,14 @@ test.describe("settings window: font size draft vs save", () => {
 
     // 越界草稿（未按 Enter、未失焦）→ 直接点保存：夹取到 22 后落盘。
     await spin.fill("99");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await saveSettingsAndWaitForSuccess(page);
     await page.reload();
     await expect(page.getByRole("spinbutton", { name: "字号" })).toHaveValue("22");
 
     // 空草稿 → 直接点保存：回退到最近一次有效值，不会写入空值。
     const reopened = page.getByRole("spinbutton", { name: "字号" });
     await reopened.fill("");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await saveSettingsAndWaitForSuccess(page);
     await page.reload();
     await expect(page.getByRole("spinbutton", { name: "字号" })).toHaveValue("22");
   });

@@ -72,5 +72,7 @@ export async function prepareSettingsSave({
     mcpBridge: draft.mcpBridgeDraft,
     // Dictation keeps the last authorized draft value while permission is pending.
     dictation: draft.dictationDraft,
+    // The storage transaction preserves the on-disk pins even when this baseline is stale.
+    commandPalette: baseline().commandPalette,
   };
 }

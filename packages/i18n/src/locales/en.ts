@@ -947,6 +947,9 @@ export const en: TranslationSchema = {
     navigate: "↑↓ Navigate",
     run: "Enter Run",
     commandCount: "{{count}} commands",
+    pinned: "Pinned",
+    pinCommand: "Pin command: {{title}}",
+    pinSaveFailed: "Couldn't save pinned commands. Restored the previous state.",
   },
   dialogs: {
     unsavedTitle: "Unsaved Changes",

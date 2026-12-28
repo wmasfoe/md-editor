@@ -226,8 +226,14 @@ for (const [columns, rows] of [
 const readOnlyNotice = "文档处于只读状态，无法插入内容。";
 for (const mode of ["source", "wysiwyg"] as const) {
   for (const insertion of [
-    { name: "插入表格", hotkey: "Alt+t", confirm: "确定", inserted: /^\|/u },
-    { name: "插入 MDX 组件", hotkey: "Shift+m", confirm: "Callout", inserted: /^<Callout /u },
+    { id: "table.insert", name: "插入表格", hotkey: "Alt+t", confirm: "确定", inserted: /^\|/u },
+    {
+      id: "mdx.openComponentMenu",
+      name: "插入 MDX 组件",
+      hotkey: "Shift+m",
+      confirm: "Callout",
+      inserted: /^<Callout /u,
+    },
   ]) {
     for (const entry of ["menu", "hotkey"] as const) {
       test(`${entry} blocks read-only ${insertion.name} in ${mode}`, async ({ page }) => {
@@ -241,8 +247,9 @@ for (const mode of ["source", "wysiwyg"] as const) {
             await page.keyboard.press(`${MOD_KEY}+${insertion.hotkey}`);
           } else {
             await page.keyboard.press(`${MOD_KEY}+k`);
-            await page.getByRole("textbox", { name: "命令搜索" }).fill(insertion.name);
-            await page.getByRole("button", { name: new RegExp(insertion.name) }).click();
+            const palette = page.getByRole("dialog");
+            await palette.getByRole("textbox", { name: "命令搜索" }).fill(insertion.name);
+            await palette.locator(`button[data-command-id="${insertion.id}"]`).click();
           }
         };
         await dispatch();

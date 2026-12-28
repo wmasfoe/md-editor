@@ -8,16 +8,18 @@ import {
   listenToAppThemePreviewChanged,
   listenToAppEditorPreviewChanged,
   listenToAppLanguagePreviewChanged,
+  commandPalettePins,
   type AppSettings,
   type UpdateStatus,
 } from "./settings/app-settings";
+import { createCommandPinWriter } from "./settings/command-palette/write-queue";
 import { applyCustomThemeCss } from "./settings/theme-css";
 import type { UpdatePromptState } from "./updates/prompt-state";
 import type { UpdateNoticeChoice } from "./updates/presentation";
 import { useAppUpdates, type UpdateNotice } from "./updates/use-app-updates";
 import { openSettingsWindow, syncNativeWindowTheme } from "../desktop/settings-window";
 import { mergeLocalAiModelStatus, readLocalAiModelStatus } from "./ai/local-ai-model";
-import { changeLanguage, configureI18n } from "@md-editor/i18n";
+import { changeLanguage, configureI18n, t as translate } from "@md-editor/i18n";
 import { syncSentryWithSettings } from "./error-reporting/sentry";
 
 // Markdown lint 的诊断文案按 `document.documentElement.lang` 选择语言，
@@ -45,6 +47,11 @@ export interface AppSettingsContextValue {
   readonly updatePromptState: UpdatePromptState;
   /** 最近一次检查完成时间（ISO 字符串，展示时再按语言格式化）；从未检查为 null */
   readonly lastCheckedAt: string | null;
+  /**
+   * 固定或取消固定命令面板命令：先乐观更新界面，再串行写入本地持久化设置。
+   * 写入失败回滚到上次成功保存的列表并提示。
+   */
+  readonly togglePinnedCommand: (commandId: string) => void;
 }
 
 const AppSettingsContext = createContext<AppSettingsContextValue | null>(null);
@@ -75,6 +82,8 @@ export function AppSettingsProvider({
   const [previewEditor, setPreviewEditor] = useState<AppSettings["editor"] | null>(null);
   const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
 
+  const [pinWriter] = useState(() => createCommandPinWriter(commandPalettePins));
+
   // 加载设置：读取完成后立即解锁页面挂载与首帧显示，本地模型磁盘状态在后台异步水合避免阻塞。
   useEffect(() => {
     let cancelled = false;
@@ -82,6 +91,7 @@ export function AppSettingsProvider({
       .then((loaded) => {
         if (cancelled) return;
         setSettings(loaded);
+        pinWriter.hydrate(loaded.commandPalette.pinnedCommandIds);
         setHasLoadedSettings(true);
 
         void readLocalAiModelStatus(loaded.ai.localModel.modelId)
@@ -105,10 +115,16 @@ export function AppSettingsProvider({
     return () => {
       cancelled = true;
     };
-  }, [showToast]);
+  }, [pinWriter, showToast]);
 
-  // 跨窗口设置同步（另一窗口保存后广播）
-  useEffect(() => listenToAppSettingsChanged(setSettings), []);
+  // 常规设置广播可能在固定回执之后到达，固定列表由主窗口的写入队列管理。
+  useEffect(
+    () =>
+      listenToAppSettingsChanged((next) => {
+        setSettings((current) => ({ ...next, commandPalette: current.commandPalette }));
+      }),
+    [],
+  );
 
   // 语言环境与持久化设置同步
   useEffect(() => {
@@ -177,6 +193,22 @@ export function AppSettingsProvider({
     return applyCustomThemeCss(previewTheme ?? settings.theme);
   }, [hasLoadedSettings, isSettingsOpen, previewTheme, settings.theme, surface]);
 
+  const togglePinnedCommand = useCallback(
+    (commandId: string) => {
+      if (!hasLoadedSettings) return;
+      pinWriter.toggle(
+        commandId,
+        (pinnedCommandIds) =>
+          setSettings((current) => ({
+            ...current,
+            commandPalette: { pinnedCommandIds },
+          })),
+        () => showToast(translate("commandPalette.pinSaveFailed")),
+      );
+    },
+    [hasLoadedSettings, pinWriter, showToast],
+  );
+
   const openSettings = useCallback(() => {
     void openSettingsWindow()
       .then((opened) => {
@@ -215,6 +247,7 @@ export function AppSettingsProvider({
     isSettingsOpen,
     openSettings,
     closeSettings,
+    togglePinnedCommand,
   };
 
   return <AppSettingsContext.Provider value={value}>{children}</AppSettingsContext.Provider>;
