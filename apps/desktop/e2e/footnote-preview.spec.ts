@@ -104,9 +104,7 @@ test("keeps the pointer preview open across the gap and returns to the exact cli
   expect(await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo())).toBe(false);
 });
 
-test("copies selected preview text and dismisses after an outside click", async ({
-  page,
-}, info) => {
+test("copies selected preview text and dismisses after an outside click", async ({ page }) => {
   const text = "Selectable footnote text";
   const previous = "Previous clipboard contents";
   const source = `First ${marker}\n\n${marker}: ${text}`;
@@ -117,52 +115,6 @@ test("copies selected preview text and dismisses after an outside click", async 
     destination.setAttribute("aria-label", "Clipboard check");
     destination.style.cssText = "position: fixed; top: 0; left: 0; z-index: 9999";
     document.body.append(destination);
-
-    // Keep routing evidence independent of the selected text and the native clipboard contents.
-    const route: object[] = [];
-    function describe(target: EventTarget | null | undefined) {
-      if (target === document) return "document";
-      if (target === window) return "window";
-      const element = target instanceof Element ? target : (target as Node | null)?.parentElement;
-      if (!element) return null;
-      if (element === destination) return "clipboard-check";
-      if (element.closest(".cm-md-footnote-layer__body")) return "preview-body";
-      if (element.closest(".cm-md-footnote-layer")) return "preview";
-      if (element.closest(".cm-content")) return "editor-content";
-      return element.tagName;
-    }
-    function record(phase: string, event: Event) {
-      const selection = document.getSelection();
-      route.push({
-        phase,
-        target: describe(event.target),
-        active: describe(document.activeElement),
-        anchor: describe(selection?.anchorNode),
-        focus: describe(selection?.focusNode),
-        collapsed: selection?.isCollapsed,
-        trusted: event.isTrusted,
-        defaultPrevented: event.defaultPrevented,
-      });
-      destination.dataset.copyRoute = JSON.stringify(route);
-    }
-    window.addEventListener(
-      "keydown",
-      (event) => {
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
-          record("copy-keydown", event);
-        }
-      },
-      true,
-    );
-    window.addEventListener(
-      "copy",
-      (event) => {
-        record("copy-capture", event);
-        setTimeout(() => record("copy-after-dispatch", event), 0);
-      },
-      true,
-    );
-    window.addEventListener("copy", (event) => record("copy-bubble", event));
   });
   const destination = page.getByRole("textbox", { name: "Clipboard check" });
   const pasted = (expected: string) =>
@@ -197,19 +149,21 @@ test("copies selected preview text and dismisses after an outside click", async 
   await page.mouse.up();
   await expect(preview).toBeVisible();
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe(text);
+  await page.evaluate(() => {
+    document.addEventListener(
+      "copy",
+      (event) => document.body.toggleAttribute("data-footnote-native-copy", event.isTrusted),
+      { capture: true, once: true },
+    );
+  });
   await page.keyboard.press("ControlOrMeta+c");
+  await expect(page.locator("body")).toHaveAttribute("data-footnote-native-copy", "");
   await destination.click();
   await expect(preview).toBeHidden();
   await page.keyboard.press("ControlOrMeta+v");
-  try {
-    await expect
-      .poll(() => pasted(text), { message: "Clipboard has the selected preview text" })
-      .toBe(true);
-  } finally {
-    const route = (await destination.getAttribute("data-copy-route")) ?? "[]";
-    await info.attach("footnote copy routing", { body: route, contentType: "application/json" });
-    if (!(await pasted(text))) console.log("Footnote copy routing:", route);
-  }
+  await expect
+    .poll(() => pasted(text), { message: "Clipboard has the selected preview text" })
+    .toBe(true);
   expect(await readDoc(page)).toBe(source);
 });
 
