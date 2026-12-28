@@ -13,7 +13,7 @@ test("desktop command palette opens and cancels the two graphical creation comma
     const search = page.getByLabel(/命令搜索|Command search/);
     await search.fill(`insert.mermaid.${kind}`);
     const palette = page.getByRole("dialog").filter({ has: search });
-    await expect(palette.getByRole("button")).toHaveCount(1);
+    await expect(palette.locator("button[data-command-id]")).toHaveCount(1);
     await search.press("Enter");
     const diagram = page.getByRole("dialog", { name: "新建图表" });
     await expect(

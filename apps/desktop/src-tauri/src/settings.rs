@@ -1,9 +1,13 @@
-use std::{fs, path::Path};
+use std::{collections::HashSet, fs, io::ErrorKind, path::Path, sync::Mutex};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::file_commands::document::write_atomically;
+
 const SETTINGS_FILE_NAME: &str = "settings.json";
+const COMMAND_PALETTE_KEY: &str = "commandPalette";
+static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +32,10 @@ pub(crate) struct AppSettings {
     /// 这里原样保留，否则保存一次设置就会把用户的开关复位成「关闭」。
     #[serde(default, deserialize_with = "deserialize_object_settings")]
     pub(crate) dictation: Option<Value>,
+    /// 命令面板固定命令与顺序偏好。结构由前端 `settings/command-palette` 定义并规范化，
+    /// 这里原样保留对象，避免保存其它设置时把用户的固定列表清空。
+    #[serde(default, deserialize_with = "deserialize_object_settings")]
+    pub(crate) command_palette: Option<Value>,
     pub(crate) language: Option<String>,
 }
 
@@ -163,10 +171,8 @@ pub(crate) fn load_app_settings() -> AppSettings {
 }
 
 #[tauri::command]
-pub(crate) fn save_app_settings(settings: AppSettings) -> Result<(), String> {
+pub(crate) fn save_app_settings(settings: AppSettings) -> Result<Vec<String>, String> {
     let data_dir = app_data_dir().ok_or_else(|| "Cannot resolve app data directory".to_string())?;
-    fs::create_dir_all(&data_dir)
-        .map_err(|error| format!("Failed to create app data directory: {error}"))?;
     let settings_path = data_dir.join(SETTINGS_FILE_NAME);
     if let Some(ai) = &settings.ai {
         let has_endpoints = ai.endpoints.is_some();
@@ -190,7 +196,112 @@ pub(crate) fn save_app_settings(settings: AppSettings) -> Result<(), String> {
             settings_path
         );
     }
-    write_settings(&settings_path, &settings)
+    save_settings_preserving_pins(&settings_path, settings)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CommandPinChange {
+    command_id: String,
+    pinned: bool,
+}
+
+#[tauri::command]
+pub(crate) fn command_palette_pins(
+    change: Option<CommandPinChange>,
+) -> Result<Vec<String>, String> {
+    let data_dir = app_data_dir().ok_or_else(|| "Cannot resolve app data directory".to_string())?;
+    let path = data_dir.join(SETTINGS_FILE_NAME);
+    match change {
+        Some(change) => write_command_palette_pin(&path, &change.command_id, change.pinned),
+        None => read_settings_object(&path).map(|settings| pinned_command_ids(&settings)),
+    }
+}
+
+fn save_settings_preserving_pins(
+    path: &Path,
+    settings: AppSettings,
+) -> Result<Vec<String>, String> {
+    let Value::Object(mut incoming) = serde_json::to_value(settings)
+        .map_err(|error| format!("Failed to serialize settings: {error}"))?
+    else {
+        return Err("Settings must be an object".into());
+    };
+    // A settings window may have prepared its draft before the last pin write.
+    incoming.remove(COMMAND_PALETTE_KEY);
+    update_settings_file(path, |latest| {
+        latest.extend(incoming);
+        pinned_command_ids(latest)
+    })
+}
+
+fn write_command_palette_pin(
+    path: &Path,
+    command_id: &str,
+    pinned: bool,
+) -> Result<Vec<String>, String> {
+    let command_id = command_id.trim();
+    if command_id.is_empty() {
+        return Err("Command ID cannot be empty".into());
+    }
+    update_settings_file(path, |latest| {
+        let mut ids = pinned_command_ids(latest);
+        if pinned {
+            if !ids.iter().any(|id| id == command_id) {
+                ids.push(command_id.to_owned());
+            }
+        } else {
+            ids.retain(|id| id != command_id);
+        }
+        let palette = latest
+            .entry(COMMAND_PALETTE_KEY)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !palette.is_object() {
+            *palette = Value::Object(Map::new());
+        }
+        palette["pinnedCommandIds"] = serde_json::json!(ids);
+        ids
+    })
+}
+
+fn pinned_command_ids(settings: &Map<String, Value>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    settings
+        .get(COMMAND_PALETTE_KEY)
+        .and_then(|palette| palette.get("pinnedCommandIds"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn update_settings_file(
+    path: &Path,
+    update: impl FnOnce(&mut Map<String, Value>) -> Vec<String>,
+) -> Result<Vec<String>, String> {
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .map_err(|_| "Settings write lock is unavailable".to_string())?;
+    let mut latest = read_settings_object(path)?;
+    let ids = update(&mut latest);
+    let json = serde_json::to_vec_pretty(&latest)
+        .map_err(|error| format!("Failed to serialize settings: {error}"))?;
+    // Both writers use the same read/merge/replace boundary. Menu refresh runs after it.
+    write_atomically(path, &json)?;
+    Ok(ids)
+}
+
+fn read_settings_object(path: &Path) -> Result<Map<String, Value>, String> {
+    match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str(&contents)
+            .map_err(|error| format!("Failed to parse existing settings: {error}")),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Map::new()),
+        Err(error) => Err(format!("Failed to read existing settings: {error}")),
+    }
 }
 
 /// 将主题模式字符串（`"light"` / `"dark"` / `"system"`）映射为 Tauri 窗口原生主题覆盖值。
@@ -249,6 +360,7 @@ fn default_settings() -> AppSettings {
         error_reporting: None,
         mcp_bridge: None,
         dictation: None,
+        command_palette: None,
         language: None,
     }
 }
@@ -262,10 +374,11 @@ fn read_settings(path: &Path) -> Option<AppSettings> {
     serde_json::from_str::<AppSettings>(&content).ok()
 }
 
+#[cfg(test)]
 fn write_settings(path: &Path, settings: &AppSettings) -> Result<(), String> {
     let json = serde_json::to_string_pretty(settings)
         .map_err(|error| format!("Failed to serialize settings: {error}"))?;
-    fs::write(path, json).map_err(|error| format!("Failed to write settings: {error}"))
+    write_atomically(path, json.as_bytes())
 }
 
 fn deserialize_theme_settings<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
@@ -374,6 +487,9 @@ mod tests {
                 "enabled": true,
                 "locale": "zh-CN",
                 "hapticFeedback": true
+            })),
+            command_palette: Some(serde_json::json!({
+                "pinnedCommandIds": ["file.save", "view.toggleSource"]
             })),
             language: Some("zh".to_string()),
         };
@@ -629,6 +745,7 @@ mod tests {
             error_reporting: None,
             mcp_bridge: None,
             dictation: None,
+            command_palette: None,
             language: None,
         };
 
@@ -693,5 +810,99 @@ mod tests {
             Some(tauri::window::Color(25, 23, 21, 255))
         );
         assert_eq!(initial_window_background(None), None);
+    }
+
+    #[test]
+    fn command_palette_pins_survive_rust_round_trip() {
+        let raw = r#"{"commandPalette":{"pinnedCommandIds":["file.save","view.toggleSource","file.save"],"futureField":true}}"#;
+        let settings: AppSettings = serde_json::from_str(raw).unwrap();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            json["commandPalette"]["pinnedCommandIds"],
+            serde_json::json!(["file.save", "view.toggleSource", "file.save"])
+        );
+        // 前端新增字段也原样保留，避免保存设置时静默丢失。
+        assert_eq!(json["commandPalette"]["futureField"], true);
+
+        let again: AppSettings = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&again).unwrap(), json);
+
+        // 旧配置没有该字段时保存为 null，前端 normalize 后回落为空列表。
+        let legacy: AppSettings = serde_json::from_str(r#"{"language":"zh"}"#).unwrap();
+        let legacy_json = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_json["commandPalette"].is_null());
+
+        // 损坏的非对象值不应让整个设置读取失败；序列化时回落为 null。
+        let corrupt: AppSettings =
+            serde_json::from_str(r#"{"commandPalette":["file.save"]}"#).unwrap();
+        let corrupt_json = serde_json::to_value(&corrupt).unwrap();
+        assert!(corrupt_json["commandPalette"].is_null());
+    }
+
+    #[test]
+    fn command_pin_writes_and_settings_drafts_merge_in_either_order() {
+        let directory =
+            std::env::temp_dir().join(format!("inkpoint-pin-merge-{}", std::process::id()));
+        for pins_first in [false, true] {
+            let path = directory.join(format!("{pins_first}/settings.json"));
+            write_atomically(
+                &path,
+                br#"{"language":"zh","assetsDirectory":"fixtures","futureGlobal":true,
+                    "commandPalette":{"pinnedCommandIds":["plugin.gone","file.save",null,"plugin.gone"],"future":true}}"#,
+            ).unwrap();
+            let mut draft = read_settings(&path).unwrap();
+            draft.language = Some("ja".into());
+            let write_pins = || {
+                write_command_palette_pin(&path, "view.toggleSource", true).unwrap();
+                write_command_palette_pin(&path, "file.save", false).unwrap();
+                write_command_palette_pin(&path, "plugin.gone", true).unwrap();
+            };
+            if pins_first {
+                write_pins();
+            }
+            let receipt = save_settings_preserving_pins(&path, draft).unwrap();
+            assert_eq!(
+                receipt,
+                if pins_first {
+                    vec!["plugin.gone", "view.toggleSource"]
+                } else {
+                    vec!["plugin.gone", "file.save"]
+                }
+            );
+            if !pins_first {
+                write_pins();
+            }
+            let restarted = read_settings(&path).unwrap();
+            assert_eq!(restarted.language.as_deref(), Some("ja"));
+            assert_eq!(restarted.assets_directory.as_deref(), Some("fixtures"));
+            assert_eq!(
+                restarted.command_palette.unwrap(),
+                serde_json::json!({"pinnedCommandIds":["plugin.gone", "view.toggleSource"],"future":true})
+            );
+            assert_eq!(read_settings_object(&path).unwrap()["futureGlobal"], true);
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn command_pin_write_refuses_broken_files_without_replacing_them() {
+        let directory =
+            std::env::temp_dir().join(format!("inkpoint-pin-corrupt-{}", std::process::id()));
+        let path = directory.join("settings.json");
+        let mut stale = default_settings();
+        stale.command_palette = Some(serde_json::json!({"pinnedCommandIds":["file.save"]}));
+        assert!(save_settings_preserving_pins(&path, stale.clone())
+            .unwrap()
+            .is_empty());
+        assert!(read_settings(&path).unwrap().command_palette.is_none());
+
+        for data in [b"{bad JSON".as_slice(), b"[]"] {
+            fs::write(&path, data).unwrap();
+            assert!(write_command_palette_pin(&path, "file.save", true).is_err());
+            assert!(save_settings_preserving_pins(&path, stale.clone()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), data);
+        }
+        assert!(write_command_palette_pin(&directory, "file.save", true).is_err());
+        fs::remove_dir_all(directory).unwrap();
     }
 }

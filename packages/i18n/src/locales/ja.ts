@@ -943,6 +943,9 @@ export const ja: TranslationSchema = {
     navigate: "↑↓ 移動",
     run: "Enter 実行",
     commandCount: "{{count}} 個のコマンド",
+    pinned: "固定済み",
+    pinCommand: "コマンドを固定: {{title}}",
+    pinSaveFailed: "固定コマンドを保存できませんでした。元の状態に戻しました。",
   },
   dialogs: {
     unsavedTitle: "未保存の変更",
