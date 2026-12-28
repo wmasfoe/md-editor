@@ -500,7 +500,6 @@ mod tests {
     fn workspace_search_keeps_missing_or_unreadable_live_document_eligible_without_relaxing_symlinks(
     ) {
         let root = Fixture::new("live-missing");
-        let outside = Fixture::new("live-outside");
         let live = root.0.join("active.md");
         let live_stripped = strip_verbatim_prefix(&live);
         let live_string = path_to_string(&live_stripped);
@@ -546,6 +545,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let outside = Fixture::new("live-outside");
 
             // 底层文件不可读（chmod 000）时仍允许前端回退搜索实时内存稿。
             fs::write(&live, b"unreadable").unwrap();
