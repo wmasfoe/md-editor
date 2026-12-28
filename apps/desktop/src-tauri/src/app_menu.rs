@@ -528,23 +528,38 @@ pub(crate) fn update_recent_files_menu(app: tauri::AppHandle) -> Result<(), Stri
 }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum SaveSettingsOutcome {
-    WriteFailed { message: String },
-    MenuRefreshFailed { message: String },
-    Saved,
+    WriteFailed {
+        message: String,
+    },
+    MenuRefreshFailed {
+        message: String,
+        pinned_command_ids: Vec<String>,
+    },
+    Saved {
+        pinned_command_ids: Vec<String>,
+    },
 }
 
 fn save_settings_then_refresh_menu(
-    write: impl FnOnce() -> Result<(), String>,
+    write: impl FnOnce() -> Result<Vec<String>, String>,
     refresh: impl FnOnce() -> Result<(), String>,
 ) -> SaveSettingsOutcome {
-    if let Err(message) = write() {
-        return SaveSettingsOutcome::WriteFailed { message };
-    }
+    let pinned_command_ids = match write() {
+        Ok(ids) => ids,
+        Err(message) => return SaveSettingsOutcome::WriteFailed { message },
+    };
     match refresh() {
-        Ok(()) => SaveSettingsOutcome::Saved,
-        Err(message) => SaveSettingsOutcome::MenuRefreshFailed { message },
+        Ok(()) => SaveSettingsOutcome::Saved { pinned_command_ids },
+        Err(message) => SaveSettingsOutcome::MenuRefreshFailed {
+            message,
+            pinned_command_ids,
+        },
     }
 }
 
@@ -581,7 +596,7 @@ mod settings_save_outcome_tests {
         let outcome = save_settings_then_refresh_menu(
             || {
                 written.set(true);
-                Ok(())
+                Ok(vec!["file.save".into()])
             },
             || {
                 assert!(written.get());
@@ -590,11 +605,15 @@ mod settings_save_outcome_tests {
         );
         assert_eq!(
             serde_json::to_value(outcome).unwrap(),
-            serde_json::json!({ "status": "menuRefreshFailed", "message": "menu unavailable" }),
+            serde_json::json!({
+                "status": "menuRefreshFailed", "message": "menu unavailable",
+                "pinnedCommandIds": ["file.save"]
+            }),
         );
         assert_eq!(
-            serde_json::to_value(save_settings_then_refresh_menu(|| Ok(()), || Ok(()))).unwrap(),
-            serde_json::json!({ "status": "saved" }),
+            serde_json::to_value(save_settings_then_refresh_menu(|| Ok(vec![]), || Ok(())))
+                .unwrap(),
+            serde_json::json!({ "status": "saved", "pinnedCommandIds": [] }),
         );
     }
 }

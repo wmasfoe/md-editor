@@ -27,4 +27,5 @@ export * from "./editor/index.ts";
 export * from "./error-reporting/index.ts";
 export * from "./mcp/index.ts";
 export * from "./dictation/index.ts";
+export * from "./command-palette/index.ts";
 export * from "./persistence/index.ts";
