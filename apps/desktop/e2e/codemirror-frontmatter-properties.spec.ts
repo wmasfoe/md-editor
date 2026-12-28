@@ -124,7 +124,10 @@ for (const [colorScheme, theme] of [
     await expect.poll(state).toMatchObject({ markdown: edited, undoDepth: 1, ...editedSelection });
 
     await editedTrigger.press("Enter");
-    await input.press("End");
+    // On macOS, native End scrolls instead of collapsing a preselected <input> (always in WebKit,
+    // and in Chromium whenever an ancestor is scrollable, verified on a bare HTML <input>).
+    // ArrowRight collapses the selection to its end across engines and platforms.
+    await input.press("ArrowRight");
     await input.pressSequentially("x");
     await expect(input).toHaveValue("L'encre # 紙x");
     await page.keyboard.press(`${MOD_KEY}+z`);
