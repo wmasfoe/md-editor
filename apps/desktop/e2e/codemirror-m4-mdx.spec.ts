@@ -127,8 +127,18 @@ test.describe("CodeMirror M4 MDX projection", () => {
     const type = page.locator(
       '.cm-md-mdx-widget [data-property-key="type"] .cm-md-property__value',
     );
+    const editor = page.locator(".cm-content");
     await expect(type).toHaveAttribute("tabindex", "-1");
     await page.evaluate(() => window.__CODEMIRROR_EDITOR_E2E__!.setSelection(0, 0));
+    await page.keyboard.press("Alt+Enter");
+    await expect(type).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("Alt+Enter");
+    await page.keyboard.press("Tab");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(editor).toBeFocused();
     await page.keyboard.press("Alt+Enter");
     await expect(type).toBeFocused();
     await page.keyboard.press("Tab");
@@ -170,21 +180,35 @@ test.describe("CodeMirror M4 MDX projection", () => {
     expect((await diagnostics(page)).renderer?.markdown).toBe(edited);
   });
 
-  test("saves a pointer-edited property without cancelling its draft on focusout", async ({
-    page,
-  }) => {
+  test("saves and cancels drafts with pointer activation and outside focus", async ({ page }) => {
     await openHarness(page);
-    await replaceDocument(page, CALLOUT_MARKDOWN);
+    const source = `${CALLOUT_MARKDOWN}\nOutside paragraph`;
+    await replaceDocument(page, source);
     const property = page.locator('.cm-md-mdx-widget [data-property-key="title"]');
     const trigger = property.locator(".cm-md-property__value");
-    await trigger.click();
     const input = property.getByRole("textbox");
+    await trigger.click();
     await expect(input).toBeFocused();
+    await input.fill("Discard with Cancel");
+    await property.getByRole("button", { name: /^(Cancel|取消)$/u }).click();
+    await expect(trigger).toBeFocused();
+    await expect(input).toBeHidden();
+    expect((await diagnostics(page)).renderer?.markdown).toBe(source);
+
+    await trigger.click();
+    await expect(input).toHaveValue("提示");
+    await input.fill("Discard on blur");
+    await page.locator(".cm-content").getByText("Outside paragraph", { exact: true }).click();
+    await expect(input).toBeHidden();
+    expect((await diagnostics(page)).renderer?.markdown).toBe(source);
+
+    await trigger.click();
+    await expect(input).toHaveValue("提示");
     await input.fill('A "pointer" draft');
-    await property.locator(".cm-md-property__edit button").first().click();
+    await property.getByRole("button", { name: /^(Save|保存)$/u }).click();
     await expect
       .poll(async () => (await diagnostics(page)).renderer?.markdown)
-      .toBe(CALLOUT_MARKDOWN.replace("提示", "A &quot;pointer&quot; draft"));
+      .toBe(source.replace("提示", "A &quot;pointer&quot; draft"));
     await expect(trigger).toBeFocused();
   });
 

@@ -6,6 +6,10 @@ import { createDocumentState } from "@md-editor/core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCodeMirrorEditorBridge } from "../../src/bridge.ts";
 import { preloadOptionalModules } from "../../src/module-loader.ts";
+import {
+  refreshWysiwygProjectionEffect,
+  setWysiwygVisibleRangesEffect,
+} from "../../src/wysiwyg/state/types.ts";
 
 const SOURCE = `Before
 
@@ -97,8 +101,67 @@ describe("Callout property controls", () => {
     expect(document.activeElement).toBe(type);
     key(type, "Tab", { shiftKey: true });
     expect(document.activeElement).toBe(title);
+    key(title, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(view.contentDOM);
+    expect(runScopeHandlers(view, shortcut, "editor")).toBe(true);
+    key(title, "Tab");
+    key(type, "Tab");
+    expect(document.activeElement).toBe(view.contentDOM);
+    expect(runScopeHandlers(view, shortcut, "editor")).toBe(true);
     key(title, "Escape");
     expect(document.activeElement).toBe(view.contentDOM);
+    expect(state.getSnapshot().markdown).toBe(SOURCE);
+  });
+
+  it("keeps the focused draft through projection and visible-range refreshes", () => {
+    const { view, open, state } = setup();
+    const { input, row } = open("title");
+    input.value = "In progress";
+    input.setSelectionRange(2, 6);
+    const refreshes = [
+      refreshWysiwygProjectionEffect.of(null),
+      setWysiwygVisibleRangesEffect.of([{ from: 0, to: view.state.doc.length }]),
+    ];
+    for (const effect of refreshes) {
+      view.dispatch({ effects: effect });
+      expect(row.querySelector("input")).toBe(input);
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("In progress");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 6]);
+    }
+    key(input, "Enter");
+    expect(state.getSnapshot().markdown).toBe(
+      SOURCE.replace("First &amp; foremost", "In progress"),
+    );
+  });
+
+  it.each(["Save", "Cancel"])("preserves the draft until the %s pointer click", (label) => {
+    const { open, parent, state } = setup();
+    const { row, input } = open("title");
+    input.value = "Pointer draft";
+    const button = [...row.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === label,
+    )!;
+    const mousedown = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    if (button.dispatchEvent(mousedown)) input.blur();
+    // WebKit does not normally focus click-activated buttons, so its blur can precede click.
+    expect(document.activeElement).toBe(input);
+    button.click();
+    expect(document.activeElement).toBe(
+      parent.querySelector('[data-property-key="title"] .cm-md-property__value'),
+    );
+    expect(state.getSnapshot().markdown).toBe(
+      label === "Save" ? SOURCE.replace("First &amp; foremost", "Pointer draft") : SOURCE,
+    );
+  });
+
+  it("discards the pointer draft on focus outside the property panel", () => {
+    const { open, state, view } = setup();
+    const { input, row } = open("title");
+    input.value = "Outside click draft";
+    view.focus();
+    expect(row.querySelector<HTMLElement>(".cm-md-property__edit")?.hidden).toBe(true);
+    expect(open("title").input.value).toBe("First & foremost");
     expect(state.getSnapshot().markdown).toBe(SOURCE);
   });
 

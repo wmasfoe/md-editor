@@ -1,3 +1,4 @@
+import type { Parser } from "@lezer/common";
 import type { fromMarkdown as FromMarkdownFn } from "mdast-util-from-markdown";
 import type { mdxJsxFromMarkdown as MdxJsxFromMarkdownFn } from "mdast-util-mdx-jsx";
 import type { mdxMd as MdxMdFn } from "micromark-extension-mdx-md";
@@ -8,6 +9,7 @@ import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { getOptionalModule } from "../module-loader.ts";
 import { findMdxExpressionEnd } from "./mdx-expression-ranges.ts";
+import { findMdxModuleEnd, hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import { collectVoidLineBreakRanges, neutralizeVoidLineBreaks } from "./mdx-void-break.ts";
 import { sourceRangesOverlap } from "./range-types.ts";
 
@@ -21,6 +23,7 @@ export interface MdxParserBundle {
   readonly mdxJsxFromMarkdown: typeof MdxJsxFromMarkdownFn;
   readonly mdxJsxMicromark: typeof MdxJsxMicromarkFn;
   readonly mdxMd: typeof MdxMdFn;
+  readonly jsxParser: Parser;
 }
 
 export const MDX_PARSER_KEY = "mdx-parser";
@@ -87,6 +90,10 @@ interface MdxAstNode {
   value?: string;
 }
 
+interface MdxCodeRange extends SourceRange {
+  readonly kind: "expression" | "module";
+}
+
 /**
  * MDX 组件名判定:只接受大写开头的标识符。
  * 小写标签(<script>/<div>)是 HTML 元素,走 M4 HTML 路径,
@@ -136,13 +143,28 @@ function hasDynamicCalloutContent(node: MdxAstNode): boolean {
   return node.children?.some(hasDynamicCalloutContent) ?? false;
 }
 
-function collectMdxBodyExpressions(root: MdxAstNode, source: string): readonly SourceRange[] {
-  const expressions: SourceRange[] = [];
+function collectMdxCodeRanges(
+  root: MdxAstNode,
+  source: string,
+  jsxParser: Parser,
+): readonly MdxCodeRange[] {
+  const ranges: MdxCodeRange[] = [];
   let coveredTo = findFrontmatterSourceRange(source)?.fullRange.to ?? 0;
-  function visit(node: MdxAstNode): void {
+  function visit(node: MdxAstNode, topLevel = false): void {
     const to = node.position?.end?.offset;
     if (to !== undefined && to <= coveredTo) return;
     const from = node.position?.start?.offset;
+    if (
+      topLevel &&
+      node.type === "paragraph" &&
+      from !== undefined &&
+      from >= coveredTo &&
+      to !== undefined &&
+      hasMdxModuleStart(source.slice(from, to))
+    ) {
+      coveredTo = findMdxModuleEnd(jsxParser, source, from, to);
+      ranges.push({ from, to: coveredTo, kind: "module" });
+    }
     if (node.type === "text" && from !== undefined && to !== undefined) {
       // The provisional tree finds prose, skipping code and quoted attributes.
       // A real expression can continue past the end of that text node.
@@ -156,13 +178,13 @@ function collectMdxBodyExpressions(root: MdxAstNode, source: string): readonly S
         if ((start - escapeStart) % 2 !== 0) continue;
         const end = findMdxExpressionEnd(source, start, true);
         coveredTo = end === -1 ? source.length : end;
-        expressions.push({ from: start, to: coveredTo });
+        ranges.push({ from: start, to: coveredTo, kind: "expression" });
       }
     }
-    for (const child of node.children ?? []) visit(child);
+    for (const child of node.children ?? []) visit(child, node === root);
   }
   visit(root);
-  return expressions;
+  return ranges;
 }
 
 /** 源码中的 JSX 组件元素列表(深度优先,块级 + 行内)。解析失败返回空数组。 */
@@ -175,41 +197,73 @@ export function parseMdxDocument(source: string): MdxDocumentProjection | null {
   const parser = getOptionalModule<MdxParserBundle>(MDX_PARSER_KEY);
   // 解析器按需加载中：该块保持 partial（源码可见），就绪后重解析。
   if (!parser) return null;
-  const root = parseMdxRoot(parser, source) ?? parseMdxRootAfterVoidBreakRetry(parser, source);
+  const hasModule = hasMdxModuleStart(source, true);
+  const initial = parseMdxRoot(parser, source);
+  const sourceOnlyCallouts =
+    !initial && hasModule ? collectModuleCalloutRanges(parser, source) : [];
+  const root = initial ?? retryMdxRoot(parser, source, sourceOnlyCallouts);
   if (!root) return null;
-  const expressions = source.includes("{") ? collectMdxBodyExpressions(root, source) : [];
+  const codeRanges =
+    source.includes("{") || hasModule ? collectMdxCodeRanges(root, source, parser.jsxParser) : [];
   const elements: MdxJsxElement[] = [];
-  const sourceOnlyCallouts: SourceRange[] = [];
-  collect(root, elements, source, expressions, sourceOnlyCallouts);
+  collect(root, elements, source, codeRanges, sourceOnlyCallouts);
   return { elements, sourceOnlyCallouts };
 }
 
 /** 单次 MDX 解析；失败(抛错)返回 `null`，由调用方决定是否重试或降级。 */
-function parseMdxRoot(parser: MdxParserBundle, source: string): MdxAstNode | null {
+function parseMdxRoot(parser: MdxParserBundle, source: string, jsx = true): MdxAstNode | null {
   try {
-    return parser.fromMarkdown(source, {
-      extensions: [parser.mdxJsxMicromark(), parser.mdxMd()],
-      mdastExtensions: [parser.mdxJsxFromMarkdown()],
-    }) as MdxAstNode;
+    return parser.fromMarkdown(
+      source,
+      jsx
+        ? {
+            extensions: [parser.mdxJsxMicromark(), parser.mdxMd()],
+            mdastExtensions: [parser.mdxJsxFromMarkdown()],
+          }
+        : undefined,
+    ) as MdxAstNode;
   } catch {
     return null;
   }
 }
 
+function collectModuleCalloutRanges(parser: MdxParserBundle, source: string): SourceRange[] {
+  // An incomplete tag inside JavaScript text may abort the provisional MDX tree.
+  // Use a plain Markdown tree to recover module starts outside fences and containers.
+  const markdown = parseMdxRoot(parser, source, false);
+  return markdown
+    ? collectMdxCodeRanges(markdown, source, parser.jsxParser)
+        .filter(
+          ({ kind, from, to }) =>
+            kind === "module" && /<\/?Callout(?=[\s/>]|$)/u.test(source.slice(from, to)),
+        )
+        .map(({ from, to }) => ({ from, to }))
+    : [];
+}
+
 /**
- * 有界重试：把已确认的合法非自闭合换行标签等长中和后**只再解析一次**。
+ * 有界重试：把已确认的模块内伪标签及合法非自闭合换行标签等长中和，**只再解析一次**。
  *
  * 重试文本与原文字节长度、行结构、UTF-16 偏移完全一致，因此解析产物里的 position
  * 可以按原坐标直接回填；提取内容时仍从**原始** source 取值，占位字符不会外泄。
  * 中和范围为空时不做第二次解析，保持「无证据不重试」。
  */
-function parseMdxRootAfterVoidBreakRetry(
+function retryMdxRoot(
   parser: MdxParserBundle,
   source: string,
+  moduleRanges: readonly SourceRange[],
 ): MdxAstNode | null {
-  const ranges = collectVoidLineBreakRanges(source);
-  if (ranges.length === 0) return null;
-  const neutralized = neutralizeVoidLineBreaks(source, ranges);
+  let withoutModuleTags = "";
+  let end = 0;
+  for (const { from, to } of moduleRanges) {
+    withoutModuleTags += source.slice(end, from) + source.slice(from, to).replaceAll("<", "x");
+    end = to;
+  }
+  withoutModuleTags += source.slice(end);
+  const neutralized = neutralizeVoidLineBreaks(
+    withoutModuleTags,
+    collectVoidLineBreakRanges(withoutModuleTags),
+  );
   if (neutralized === source) return null;
   return parseMdxRoot(parser, neutralized);
 }
@@ -218,11 +272,11 @@ function collect(
   node: MdxAstNode,
   out: MdxJsxElement[],
   source: string,
-  expressions: readonly SourceRange[],
+  codeRanges: readonly SourceRange[],
   sourceOnlyCallouts?: SourceRange[],
 ): void {
   if (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") {
-    const element = toElement(node, source, expressions);
+    const element = toElement(node, source, codeRanges);
     if (element) {
       out.push(element);
     } else if (node.name === "Callout") {
@@ -230,25 +284,23 @@ function collect(
       const from = node.position?.start?.offset;
       const to = node.position?.end?.offset;
       if (sourceOnlyCallouts && from !== undefined && to !== undefined) {
-        const expression = expressions.find((range) => sourceRangesOverlap(range, { from, to }));
+        const code = codeRanges.find((range) => sourceRangesOverlap(range, { from, to }));
         sourceOnlyCallouts.push(
-          expression
-            ? { from: Math.min(from, expression.from), to: Math.max(to, expression.to) }
-            : { from, to },
+          code ? { from: Math.min(from, code.from), to: Math.max(to, code.to) } : { from, to },
         );
       }
       return;
     }
   }
   for (const child of node.children ?? []) {
-    collect(child, out, source, expressions, sourceOnlyCallouts);
+    collect(child, out, source, codeRanges, sourceOnlyCallouts);
   }
 }
 
 function toElement(
   node: MdxAstNode,
   source: string,
-  expressions: readonly SourceRange[],
+  codeRanges: readonly SourceRange[],
 ): MdxJsxElement | null {
   const name = node.name;
   const from = node.position?.start?.offset;
@@ -266,7 +318,7 @@ function toElement(
     name === "Callout"
       ? { literals: new Array<MdxCalloutLiteral>(), names: new Set<string>() }
       : null;
-  if (callout && expressions.some((expression) => sourceRangesOverlap(expression, { from, to }))) {
+  if (callout && codeRanges.some((range) => sourceRangesOverlap(range, { from, to }))) {
     return null;
   }
   const attributes: MdxJsxAttribute[] = [];
@@ -316,7 +368,7 @@ function toElement(
   const childrenTo = lastChild?.position?.end?.offset ?? -1;
   const childElements: MdxJsxElement[] = [];
   for (const child of children) {
-    collect(child, childElements, source, expressions);
+    collect(child, childElements, source, codeRanges);
   }
   return {
     name,

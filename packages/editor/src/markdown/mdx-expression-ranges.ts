@@ -32,7 +32,7 @@ export function collectMdxExpressionRanges(source: string): readonly SourceRange
 }
 
 /**
- * 返回配对右括号之后的位置。结构化编辑对无法区分的正则/除法和模板内插返回
+ * 返回配对右括号之后的位置。结构化编辑对无法区分的 JSX、正则/除法和模板内插返回
  * -1，由调用方保持源码；排版沿用已有的宽松保护范围。
  */
 export function findMdxExpressionEnd(source: string, start: number, strict = false): number {
@@ -53,11 +53,13 @@ export function findMdxExpressionEnd(source: string, start: number, strict = fal
       quote = character;
       continue;
     }
+    if (strict && character === "<") return -1;
     if (strict && character === "/") {
       if (source.startsWith("//", index)) {
-        const end = source.indexOf("\n", index + 2);
-        if (end === -1) return -1;
-        index = end;
+        const lineTerminator = /[\r\n\u2028\u2029]/gu;
+        lineTerminator.lastIndex = index + 2;
+        if (!lineTerminator.test(source)) return -1;
+        index = lineTerminator.lastIndex - 1;
         continue;
       }
       if (source.startsWith("/*", index)) {

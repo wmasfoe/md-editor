@@ -192,14 +192,42 @@ export class MdxComponentWidget extends WidgetType {
   }
 
   override eq(other: MdxComponentWidget): boolean {
+    const left = this.value;
+    const right = other.value;
+    const leftProps = left.descriptor?.props ?? [];
+    const rightProps = right.descriptor?.props ?? [];
+    const leftLabels = left.editableCallout;
+    const rightLabels = right.editableCallout;
+    // A projection rebuild can allocate new inputs for the same widget. Keep its
+    // DOM, including the active draft, unless the rendered values actually change.
     return (
-      other.value.recordId === this.value.recordId &&
-      other.value.descriptor === this.value.descriptor &&
-      other.value.componentName === this.value.componentName &&
-      other.value.attributes === this.value.attributes &&
-      other.value.editableCallout === this.value.editableCallout &&
-      other.value.childrenSource === this.value.childrenSource &&
-      other.value.selected === this.value.selected
+      left.recordId === right.recordId &&
+      left.componentName === right.componentName &&
+      left.childrenSource === right.childrenSource &&
+      left.selected === right.selected &&
+      left.descriptor?.displayName === right.descriptor?.displayName &&
+      leftProps.length === rightProps.length &&
+      leftProps.every(({ name, type, values = [] }, index) => {
+        const prop = rightProps[index];
+        const otherValues = prop?.values ?? [];
+        return (
+          prop?.name === name &&
+          prop.type === type &&
+          values.length === otherValues.length &&
+          values.every((value, valueIndex) => value === otherValues[valueIndex])
+        );
+      }) &&
+      left.attributes.length === right.attributes.length &&
+      left.attributes.every(({ name, value }, index) => {
+        const attribute = right.attributes[index];
+        return attribute?.name === name && attribute.value === value;
+      }) &&
+      (leftLabels === rightLabels ||
+        (leftLabels !== null &&
+          rightLabels !== null &&
+          (Object.keys(leftLabels) as (keyof CalloutPropertyLabels)[]).every(
+            (label) => leftLabels[label] === rightLabels[label],
+          )))
     );
   }
 

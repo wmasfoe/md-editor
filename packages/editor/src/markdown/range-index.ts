@@ -54,6 +54,7 @@ import {
   updateMdxContextRanges,
   type MdxContextRange,
 } from "./mdx-context.ts";
+import { hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import {
   mdxRecordsAlignWithElements,
   mdxRecordsIntersectChangedRanges,
@@ -576,7 +577,8 @@ function updateMarkdownRangeIndex(
   const parsedCompletely = requiresCompleteTreeParse(
     transaction,
     previous,
-    preliminaryMdxPlan.requiresCompleteParse,
+    preliminaryMdxPlan.requiresCompleteParse ||
+      (!preliminaryMdxPlan.active && previous.mdxSourceOnlyCallouts.length > 0),
   );
   // 全量解析时**必须拿 ensureSyntaxTree 的返回值**建索引：
   // `syntaxTree(transaction.state)` 是 update 期 takeTree() 截下的快照，
@@ -592,18 +594,34 @@ function updateMarkdownRangeIndex(
   const finalMdx = parsedCompletely ? planForTree(tree, newDirty, true) : preliminaryMdx;
   const mdxPlan = finalMdx.plan;
   const mdxContextRanges = finalMdx.contextRanges;
-  const expressionBoundariesChanged =
+  const codeBoundariesChanged =
     mdxPlan.active &&
-    changedRanges.some(({ oldRange, newRange }) =>
-      /[{}"'$`\\/*\r\n]/u.test(
-        oldSource.slice(oldRange.from, oldRange.to) + newSource.slice(newRange.from, newRange.to),
-      ),
-    ) &&
     (oldSource.includes("<Callout") || newSource.includes("<Callout")) &&
-    (oldSource.includes("{") || newSource.includes("{"));
+    changedRanges.some(({ oldRange, newRange }) => {
+      const oldDoc = transaction.startState.doc;
+      const newDoc = transaction.newDoc;
+      const oldLines = oldSource.slice(
+        oldDoc.lineAt(oldRange.from).from,
+        oldDoc.lineAt(oldRange.to).to,
+      );
+      const newLines = newSource.slice(
+        newDoc.lineAt(newRange.from).from,
+        newDoc.lineAt(newRange.to).to,
+      );
+      if (hasMdxModuleStart(oldLines, true) || hasMdxModuleStart(newLines, true)) return true;
+      return (
+        /[{}<"'$`\\/*\r\n\u2028\u2029]/u.test(
+          oldSource.slice(oldRange.from, oldRange.to) + newSource.slice(newRange.from, newRange.to),
+        ) &&
+        (oldSource.includes("{") ||
+          newSource.includes("{") ||
+          hasMdxModuleStart(oldSource, true) ||
+          hasMdxModuleStart(newSource, true))
+      );
+    });
   let mdxExtractionNeeded =
     mdxPlan.extractElements ||
-    expressionBoundariesChanged ||
+    codeBoundariesChanged ||
     previous.mdxSourceOnlyCallouts.some((range) => touchesAny(range, oldChangedRanges));
   if (
     !mdxExtractionNeeded &&
@@ -638,8 +656,9 @@ function updateMarkdownRangeIndex(
         return oldRange?.from !== range.from || oldRange.to !== range.to;
       }));
   const fullMdxRebuild =
-    allMdxElements !== null &&
-    (rejectedRangesChanged ||
+    (!mdxPlan.active && previous.mdxSourceOnlyCallouts.length > 0) ||
+    rejectedRangesChanged ||
+    (allMdxElements !== null &&
       !mdxRecordsAlignWithElements({
         records: previous.records,
         changes: transaction.changes,

@@ -144,6 +144,13 @@ export function createPropertyInput(doc: Document, options: PropertyInputOptions
   row.addEventListener("focusout", (event) => {
     if (submit && !row.contains(event.relatedTarget as Node | null)) close(false);
   });
+  // WebKit can blur the input before a click on an unfocusable-by-pointer button.
+  // Keep focus inside the row until Save or Cancel runs. Keyboard focus stays native.
+  edit.addEventListener("mousedown", (event) => {
+    if (event.button === 0 && (event.target === save || event.target === cancel)) {
+      event.preventDefault();
+    }
+  });
   save.addEventListener("click", commit);
   cancel.addEventListener("click", () => close(true));
   return row;

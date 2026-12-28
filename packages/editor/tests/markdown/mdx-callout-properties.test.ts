@@ -11,6 +11,7 @@ import { parseMdxJsxElements } from "../../src/markdown/mdx-parse.ts";
 import {
   buildMarkdownRangeIndex,
   markdownRangeIndexField,
+  mdxAutoModeFacet,
   mdxModeFacet,
 } from "../../src/markdown/range-index.ts";
 import { preloadOptionalModules } from "../../src/module-loader.ts";
@@ -18,6 +19,13 @@ import { preloadOptionalModules } from "../../src/module-loader.ts";
 beforeAll(async () => {
   await preloadOptionalModules();
 });
+
+function projectedCallouts(state: EditorState): string[] {
+  return state
+    .field(markdownRangeIndexField)
+    .byKind("mdx-jsx")
+    .map(({ fullRange }) => state.sliceDoc(fullRange.from, fullRange.to));
+}
 
 describe("static MDX Callout properties", () => {
   it("replaces just the selected values in a mixed-quote tag in a CRLF container", () => {
@@ -198,6 +206,112 @@ describe("static MDX Callout properties", () => {
     const fake = "<Callout title='old' />";
     const source = `{/}/.test("${fake}")}`;
     expect(parseMdxJsxElements(source)).toEqual([]);
+  });
+
+  const expressionDecoy = "<Callout title='old' />";
+  it.each([
+    ["a JSX apostrophe", `{<span>It's</span> && fn("' }") && fn("${expressionDecoy}")}`],
+    ...["\r", "\u2028", "\u2029"].map((lineEnd) => [
+      `a line comment ending in U+${lineEnd.charCodeAt(0).toString(16).toUpperCase()}`,
+      `{// comment${lineEnd}\`\n}\n${expressionDecoy}\n\`}`,
+    ]),
+  ])("rejects a decoy inside an expression with %s", (_description, source) => {
+    const from = source.indexOf(expressionDecoy);
+    const range = { from, to: from + expressionDecoy.length };
+    const [literal] = readMdxCalloutProperties(expressionDecoy, {
+      from: 0,
+      to: expressionDecoy.length,
+    });
+    expect(readMdxCalloutProperties(source, range)).toEqual([]);
+    expect(
+      validateMdxCalloutPropertyEdit(
+        source,
+        range,
+        { ...literal!, from: from + literal!.from, to: from + literal!.to },
+        'cannot insert "here"',
+      ),
+    ).toBe("invalid");
+  });
+
+  it("restores distant HTML after the last Callout is removed in automatic MDX mode", () => {
+    const html = "<div>ordinary HTML</div>";
+    const before = `{\n\n${html}\n\n# Heading\n\nSeparate paragraph\n\n`;
+    const state = EditorState.create({
+      doc: before + expressionDecoy,
+      extensions: [markdown(), mdxAutoModeFacet.of(true), markdownRangeIndexField],
+    });
+    const initial = state.field(markdownRangeIndexField);
+    expect(initial.mdxModeActive).toBe(true);
+    expect(
+      initial.at(before.indexOf(html)).some(({ renderPolicy }) => renderPolicy === "deferred-raw"),
+    ).toBe(true);
+    const newState = state.update({ changes: { from: before.length, to: state.doc.length } }).state;
+    const updated = newState.field(markdownRangeIndexField);
+    expect(updated.mdxModeActive).toBe(false);
+    expect(
+      updated
+        .byKind("html")
+        .map(({ fullRange }) => newState.sliceDoc(fullRange.from, fullRange.to)),
+    ).toEqual([html]);
+  });
+
+  const moduleDecoy = "<Callout title='decoy' />";
+  const realCallout = "<Callout title='real' />";
+  it.each([
+    ["single-line export with a blank line", `export const sample = "${moduleDecoy}"\n\n`],
+    ["single-line export without a blank line", `export const sample = "${moduleDecoy}"\n`],
+    ["export with a same-line semicolon boundary", `export const sample = "${moduleDecoy}"; `],
+    ["multiline export", `export const sample = (\n  "${moduleDecoy}"\n)\n`],
+    ["multiline export template", `export const sample = \`before\n\n${moduleDecoy}\n\nend\`\n`],
+    ["single-line import", `import sample from "${moduleDecoy}"\n\n`],
+    ["multiline import", `import sample from\n  "${moduleDecoy}"\n`],
+    ["import with a continued string", `import sample from "before\\\n${moduleDecoy}"\n`],
+  ])("rejects a decoy in a %s and keeps the following Callout", (_description, moduleSource) => {
+    const source = moduleSource + realCallout;
+    const decoyFrom = source.indexOf(moduleDecoy);
+    const elements = parseMdxJsxElements(source);
+    expect(elements.map(({ from, to }) => source.slice(from, to))).toEqual([realCallout]);
+    expect(
+      readMdxCalloutProperties(source, { from: decoyFrom, to: decoyFrom + moduleDecoy.length }),
+    ).toEqual([]);
+    expect(
+      readMdxCalloutProperties(source, { from: moduleSource.length, to: source.length })[0]?.value,
+    ).toBe("real");
+  });
+
+  it("recognizes a paired Callout tight to a multiline module declaration", () => {
+    const paired = "<Callout>\n\nbody\n\n</Callout>";
+    const source = `export const sample = \`before\n\n${moduleDecoy}\n\nend\`\n${paired}`;
+    expect(parseMdxJsxElements(source).map(({ from, to }) => source.slice(from, to))).toEqual([
+      paired,
+    ]);
+  });
+
+  it("keeps the next Callout editable when a complete module string contains an unmatched tag", () => {
+    const decoy = "<Callout title='unclosed'>";
+    const module = `export const sample = \`before\n\n${decoy}\n\nend\`\n`;
+    const source = module + realCallout;
+    expect(
+      readMdxCalloutProperties(source, { from: module.length, to: source.length })[0]?.value,
+    ).toBe("real");
+    const projected = buildMarkdownRangeIndex(source, parser.parse(source), { mdxMode: true });
+    expect(projected.byKind("mdx-jsx")).toHaveLength(1);
+    expect(projected.at(source.indexOf(decoy)).map(({ renderPolicy }) => renderPolicy)).toContain(
+      "deferred-raw",
+    );
+  });
+
+  it("updates distant Callout source fallback when a module declaration is added and removed", () => {
+    const source = `fxport const sample = \`before\n\n${moduleDecoy}\n\nend\`\n\n${realCallout}`;
+    const state = EditorState.create({
+      doc: source,
+      extensions: [markdown(), mdxModeFacet.of(true), markdownRangeIndexField],
+    });
+    expect(projectedCallouts(state)).toEqual([moduleDecoy, realCallout]);
+    const guarded = state.update({ changes: { from: 0, to: 1, insert: "e" } }).state;
+    expect(projectedCallouts(guarded)).toEqual([realCallout]);
+    const restored = guarded.update({ changes: { from: 0, to: 1, insert: "f" } }).state;
+    expect(projectedCallouts(restored)).toEqual([moduleDecoy, realCallout]);
   });
 
   it("updates Callout source fallback across edits that add and remove an enclosing expression", () => {
