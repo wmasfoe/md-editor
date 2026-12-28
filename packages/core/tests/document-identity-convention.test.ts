@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -82,7 +82,10 @@ describe("文档身份声明约定（源码级结构护栏）", () => {
   it("每个非测试 replaceDocument 调用都必须声明 replaceIntent，或在白名单内", () => {
     const offenders: string[] = [];
     for (const dir of ["apps", "packages", "infra"]) {
-      for (const file of sourceFiles(join(REPO_ROOT, dir))) {
+      const sourceRoot = join(REPO_ROOT, dir);
+      // 基础设施迁出后，仓库可以没有 infra 源码目录。
+      if (dir === "infra" && !existsSync(sourceRoot)) continue;
+      for (const file of sourceFiles(sourceRoot)) {
         const source = readFileSync(file, "utf-8");
         if (!source.includes(".replaceDocument(")) {
           continue;

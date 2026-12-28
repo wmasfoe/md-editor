@@ -141,7 +141,6 @@ For multi-platform releases, version bumps, changelog maintenance, and productio
 | **Desktop** | `pnpm release:desktop` | `v*` | `.github/workflows/release-desktop.yml` |
 | **Web** | `pnpm release:web` | `web-v*` | `.github/workflows/release-web.yml` |
 | **Site** | `pnpm release:site` | N/A | Vercel CLI Prebuilt Deploy |
-| **Worker** | `pnpm deploy:worker` | N/A | Cloudflare Worker CLI |
 
 ---
 
