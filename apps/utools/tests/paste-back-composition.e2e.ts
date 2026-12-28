@@ -124,6 +124,40 @@ function sendImeEnter(content: Locator, input: { mod: Platform["mod"]; signal: I
 for (const platform of platforms) {
   const { os, mod } = platform;
   test.describe(os, () => {
+    for (const prefix of ["- Item", "> Quote"]) {
+      test(`footnote focus mode preserves editing and paste-back in ${prefix}`, async ({
+        page,
+      }) => {
+        const source = `First [^note]\n\n${prefix} [^note]\n\n[^note]: Local definition`;
+        const content = await openSelection(page, platform, source);
+        const refs = content.locator(
+          '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)',
+        );
+        const go = page.getByRole("button", { name: "跳转到定义" });
+        const back = page.getByRole("button", { name: "返回引用" });
+        await refs.nth(1).click();
+        await expect(go.locator("kbd")).toHaveText("Esc → Tab");
+        await page.keyboard.press("Tab");
+        await expect(content).toBeFocused();
+        await page.keyboard.press(mod + "+z");
+        await refs.nth(1).click();
+        await expect(go).toBeVisible();
+        await page.keyboard.press("Escape");
+        await page.keyboard.press("Tab");
+        await expect(go).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(back).toBeVisible();
+        await page.keyboard.press("Tab");
+        await expect(back).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(content).toBeFocused();
+        await expect(refs.nth(1)).toHaveAttribute("aria-selected", "true");
+        await expect(refs.first()).toHaveAttribute("aria-selected", "false");
+        await page.keyboard.press(mod + "+Enter");
+        expect(await page.evaluate(() => window.pasteBackTest.calls)).toEqual([["paste", source]]);
+      });
+    }
+
     test("narrow footnote return stays reachable by Tab without taking over paste-back", async ({
       page,
     }, info) => {

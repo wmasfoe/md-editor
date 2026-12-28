@@ -73,6 +73,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   let pressingLayer = false;
   let exitTimer = 0;
   let shortcutHeld = false;
+  let focusModeArmed = false;
   let announcementFrame = 0;
   let returnSize: ReturnType<typeof measureReturnLayer> | null = null;
 
@@ -92,10 +93,27 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   win.addEventListener("keyup", releaseShortcut, capture);
   win.addEventListener("blur", releaseShortcut, options);
   win.addEventListener("scroll", measure, { ...capture, passive: true });
+  // Native scroll events stay within their own shadow tree.
+  let root = view.dom.getRootNode();
+  while (root.nodeType === 11 && "host" in root) {
+    root.addEventListener("scroll", measure, { ...capture, passive: true });
+    root = (root as ShadowRoot).host.getRootNode();
+  }
   view.scrollDOM.addEventListener("scroll", measure, { ...options, passive: true });
   win.addEventListener("resize", measure, options);
-  const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+  doc.fonts?.addEventListener("loadingdone", invalidateReturnSize, options);
+  doc.fonts?.addEventListener("loadingerror", invalidateReturnSize, options);
+  const resize =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver((entries) => {
+          // A theme can switch to an already loaded UI font without a FontFaceSet event.
+          if (entries.some(({ target }) => target !== view.scrollDOM)) invalidateReturnSize();
+          else measure();
+        });
   resize?.observe(view.scrollDOM);
+  resize?.observe(buttonLabel);
+  resize?.observe(keyHint);
 
   function update(change: ViewUpdate): void {
     const modeChanged =
@@ -133,7 +151,8 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
       change.transactions.some(syntaxPluginProjectionInputsChanged)
     )
       sync();
-    if (change.geometryChanged || change.viewportChanged) measure();
+    if (change.geometryChanged) invalidateReturnSize();
+    else if (change.viewportChanged) measure();
   }
 
   function destroy(): void {
@@ -187,7 +206,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     cancelExit();
     hovered = id;
     if (dismissed === id) dismissed = null;
-    sync();
+    if (view.root.activeElement !== button) sync();
   }
 
   function pointerOut(event: PointerEvent): void {
@@ -204,7 +223,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     // Keep the layer across the pointer's trip between the reference and the popup.
     exitTimer = win.setTimeout(() => {
       hovered = null;
-      sync();
+      if (view.root.activeElement !== button) sync();
     }, pointerExitDelay);
   }
 
@@ -229,13 +248,23 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     });
   }
 
-  function focusChanged(): void {
+  function focusChanged(event: FocusEvent): void {
+    if (event.type === "focusin" && event.target === button) {
+      // The temporary traversal has done its job. Normal editing Tab resumes on return.
+      endFocusMode();
+    } else if (
+      event.type === "focusout" &&
+      event.target === view.contentDOM &&
+      event.relatedTarget !== button
+    ) {
+      endFocusMode();
+    }
     // focusout fires before the next element receives focus, including a button in this layer.
     queueMicrotask(() => {
       if (lifetime.signal.aborted) return;
       if (!inEditorFocus()) {
         releaseShortcut();
-        if (!pressingLayer) hovered = null;
+        if (!pressingLayer && event.target !== button) hovered = null;
       }
       sync();
     });
@@ -248,25 +277,41 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   function keyDown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing(view))
       return;
-    const layerTarget = inLayer(event.target);
-    if (event.key === "Escape" && (dismissPreview() || (layerTarget && dismissReturn()))) {
+    const layerTarget = event.target === button;
+    const contentTarget = event.target === view.contentDOM;
+    if (event.key === "Escape") {
+      // Table cells, inputs and the suggestion keymap keep their own Escape handling.
+      if (!layerTarget && (!contentTarget || view.state.field(suggestionField, false))) return;
+      if (
+        contentTarget &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        canUseFocusMode(selectedFootnote(view.state)?.id)
+      ) {
+        // Keep the exact selection while using CodeMirror's normal Escape → Tab traversal.
+        focusModeArmed = true;
+        view.setTabFocusMode(2000);
+      } else if (!(dismissPreview() || (layerTarget && dismissReturn()))) return;
       event.preventDefault();
       event.stopPropagation();
     } else if (layerTarget && event.key === "Tab" && event.shiftKey) {
       event.preventDefault();
       view.focus();
     } else if (
-      modEnter &&
-      (event.target === view.contentDOM || layerTarget) &&
+      (contentTarget || layerTarget) &&
       event.key === "Enter" &&
       !event.altKey &&
       !event.shiftKey &&
       (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
-      inWysiwyg() &&
-      runShortcut(event.repeat)
+      runShortcut(event.repeat, layerTarget)
     ) {
       event.preventDefault();
       event.stopPropagation();
+    } else if (layerTarget && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      // An unavailable modified shortcut must not become native plain-Enter activation.
+      event.preventDefault();
     }
   }
 
@@ -274,24 +319,27 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     shortcutHeld = false;
   }
 
-  function runShortcut(repeat: boolean): boolean {
-    if (view.state.field(suggestionField, false)) {
+  function shortcutAvailable(): boolean {
+    return modEnter && inWysiwyg() && !composing(view) && !view.state.field(suggestionField, false);
+  }
+
+  function runShortcut(repeat: boolean, layerTarget: boolean): boolean {
+    if (!shortcutAvailable()) {
       shortcutHeld = false;
       return false;
     }
-    if (repeat) {
-      return shortcutHeld && (atReturnPoint() || !!selectedFootnote(view.state));
-    }
+    const returning = atReturnPoint() && (!layerTarget || previewId === null);
+    const id = layerTarget ? previewId : selectedFootnote(view.state)?.id;
+    if (repeat) return shortcutHeld && (returning || !!id);
     shortcutHeld = false;
-    if (atReturnPoint()) {
+    if (returning) {
       shortcutHeld = true;
       returnToReference();
       return true;
     }
-    const reference = selectedFootnote(view.state);
-    if (!reference) return false;
+    if (!id) return false;
     shortcutHeld = true;
-    jump(reference.id);
+    jump(id);
     return true;
   }
 
@@ -413,9 +461,12 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   function hide(): void {
     const heldFocus = inLayer(view.root.activeElement);
     cancelExit();
+    endFocusMode();
     previewId = null;
     anchorId = null;
     layer.hidden = true;
+    button.tabIndex = -1;
+    button.removeAttribute("aria-keyshortcuts");
     body.textContent = "";
     if (heldFocus) {
       // A view update cannot call focus until CodeMirror has finished painting its selection.
@@ -430,6 +481,12 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     }
   }
 
+  function endFocusMode(): void {
+    if (!focusModeArmed) return;
+    focusModeArmed = false;
+    view.setTabFocusMode(false);
+  }
+
   function tabAvailable(): boolean {
     const { state } = view;
     if (composing(view) || state.field(suggestionField, false)) return false;
@@ -439,13 +496,25 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     );
   }
 
+  function canUseFocusMode(selectedId: string | undefined): boolean {
+    return (
+      !modEnter &&
+      !!selectedId &&
+      selectedId === previewId &&
+      !button.hidden &&
+      layer.style.visibility === "visible" &&
+      !tabAvailable()
+    );
+  }
+
   function focusAction(): boolean {
     // The existing Tab arbiter has already refused every structural action and text edit.
     const selected = selectedFootnote(view.state)?.id;
     if (
       !inWysiwyg() ||
       composing(view) ||
-      !(atReturnPoint() || (selected && selected === previewId)) ||
+      !(previewId === null ? atReturnPoint() : selected === previewId) ||
+      !tabAvailable() ||
       layer.hidden ||
       layer.style.visibility !== "visible" ||
       button.hidden ||
@@ -470,26 +539,31 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     }
     const { state } = view;
     const selected = selectedFootnote(state);
+    const focused = view.root.activeElement === button;
     const hover = hovered && hovered !== dismissed ? footnoteById(state, hovered) : null;
-    if (
-      returnPoint &&
-      atReturnPoint() &&
-      (!hover || (previewId === null && view.root.activeElement === button))
-    ) {
-      render(returnPoint.definitionId, null, true, tabAvailable(), true);
+    if (returnPoint && atReturnPoint() && (!hover || (previewId === null && focused))) {
+      render(returnPoint.definitionId, null, true, true, focused);
       return;
     }
     const focusId = inEditorFocus()
       ? (refElement(view.root.activeElement)?.dataset.recordId ?? selected?.id)
       : null;
-    const reference =
-      hover ?? (focusId && focusId !== dismissed ? footnoteById(state, focusId) : null);
+    // The same native button is reused for different notes. Keep its action and description
+    // bound to the current target until focus leaves, even if the pointer previews another note.
+    const reference = focused
+      ? previewId && footnoteById(state, previewId)
+      : (hover ?? (focusId && focusId !== dismissed ? footnoteById(state, focusId) : null));
     if (!reference) {
       hide();
       return;
     }
     const resolved = resolveFootnote(state, reference);
     const ready = resolved.status === "ready";
+    if (focused && !ready) {
+      hide();
+      announceStale();
+      return;
+    }
     const message =
       resolved.status === "ready"
         ? definitionText(state, resolved.definition) || text("empty", "This footnote is empty.")
@@ -498,21 +572,21 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     if (selectedHere && !ready && reference.id !== previewId) {
       announceStatus(message);
     }
-    render(reference.id, message, ready, selectedHere && ready && tabAvailable(), selectedHere);
+    render(reference.id, message, ready, selectedHere, focused);
   }
 
   function render(
     id: string,
     message: string | null,
     available: boolean,
-    tab: boolean,
-    shortcut: boolean,
+    selected: boolean,
+    focused: boolean,
   ): void {
     const returning = message === null;
     const opening = layer.hidden || anchorId !== id || (previewId === null) !== returning;
     anchorId = id;
     previewId = returning ? null : id;
-    layer.classList.toggle("cm-md-footnote-layer--hover", !returning && !shortcut);
+    layer.classList.toggle("cm-md-footnote-layer--hover", !returning && !selected && !focused);
     layer.classList.toggle("cm-md-footnote-layer--return", returning);
     layer.setAttribute("role", returning ? "group" : "dialog");
     layer.setAttribute(
@@ -526,11 +600,20 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     button.hidden = !available;
     if (returning) button.removeAttribute("aria-describedby");
     else button.setAttribute("aria-describedby", body.id);
-    button.tabIndex = tab ? 0 : -1;
+    const tab = available && selected && tabAvailable();
+    const escapeTab =
+      available &&
+      selected &&
+      !returning &&
+      !modEnter &&
+      !tab &&
+      !view.state.field(suggestionField, false);
+    button.tabIndex = tab || escapeTab ? 0 : -1;
     const label = returning ? text("back", "Back to reference") : text("jump", "Go to definition");
-    const modHint = modEnter && shortcut;
+    const modHint = available && (selected || focused) && shortcutAvailable();
     const hints = [];
     if (tab) hints.push("Tab");
+    if (escapeTab) hints.push("Esc → Tab");
     if (modHint) hints.push(mac ? "⌘ Enter" : "Ctrl+Enter");
     const hint = hints.join(" · ");
     if (opening || buttonLabel.textContent !== label || keyHint.textContent !== hint) {
@@ -543,6 +626,11 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     else button.removeAttribute("aria-keyshortcuts");
     if (opening) layer.style.visibility = "hidden";
     layer.hidden = false;
+    measure();
+  }
+
+  function invalidateReturnSize(): void {
+    returnSize = null;
     measure();
   }
 

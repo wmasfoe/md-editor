@@ -22,9 +22,10 @@ interface ReturnLayerSize {
 }
 
 function atomTextRight(atom: Element, fallback: number): number {
-  const text =
-    atom.querySelector(".cm-md-default-atom__secondary:not([hidden])") ?? atom.firstElementChild;
-  return text?.getBoundingClientRect().right ?? fallback;
+  const primary = atom.firstElementChild?.getBoundingClientRect().right;
+  const secondary = atom.querySelector(".cm-md-default-atom__secondary:not([hidden])");
+  // A wrapped footnote can have a wider label above a short body.
+  return Math.max(primary ?? fallback, secondary?.getBoundingClientRect().right ?? 0);
 }
 
 /** The nearest rows can contain prose even when there is room above/below the definition itself. */
@@ -75,6 +76,33 @@ export function measureFootnoteLayer(
     top: Math.max(0, root.top, scroller.top),
     bottom: Math.min(doc.clientHeight, root.bottom, scroller.bottom),
   };
+  // A viewport can be clipped by a scroll container outside the editor's shadow root.
+  let ancestor: Element | null = view.dom;
+  while (ancestor) {
+    const parent: Element | null =
+      ancestor.assignedSlot ??
+      ancestor.parentElement ??
+      (ancestor.getRootNode() as ShadowRoot).host ??
+      null;
+    if (!parent || parent === doc) break;
+    const style = doc.ownerDocument.defaultView?.getComputedStyle(parent);
+    const clipX = style && clipsOverflow(style.overflowX || style.overflow);
+    const clipY = style && clipsOverflow(style.overflowY || style.overflow);
+    if (clipX || clipY) {
+      const clip = parent.getBoundingClientRect();
+      if (clipX) {
+        const start = clip.left + parent.clientLeft;
+        viewport.left = Math.max(viewport.left, start);
+        viewport.right = Math.min(viewport.right, start + parent.clientWidth);
+      }
+      if (clipY) {
+        const start = clip.top + parent.clientTop;
+        viewport.top = Math.max(viewport.top, start);
+        viewport.bottom = Math.min(viewport.bottom, start + parent.clientHeight);
+      }
+    }
+    ancestor = parent;
+  }
   if (
     rect.bottom <= viewport.top ||
     rect.top >= viewport.bottom ||
@@ -140,6 +168,10 @@ export function measureFootnoteLayer(
   // Anchor the upper card by its bottom edge so its natural height can shrink with content.
   const y = side === "below" ? below - root.top : root.bottom - above;
   return { x, y, width, height, side };
+}
+
+function clipsOverflow(value: string): boolean {
+  return /^(?:auto|scroll|hidden|clip|overlay)$/u.test(value);
 }
 
 /** Measure intrinsic size in the write phase, only when the cache is invalidated. */

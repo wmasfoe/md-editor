@@ -5,7 +5,10 @@ import { EditorView } from "@codemirror/view";
 import { createDocumentState } from "@md-editor/core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCodeMirrorEditorBridge } from "../../src/bridge.ts";
+import { preloadOptionalModules } from "../../src/module-loader.ts";
+import { markdownRangeIndexField } from "../../src/markdown/range-index.ts";
 import { runTabArbiter } from "../../src/wysiwyg/input/tab-arbiter-command.ts";
+import { suggestionField } from "../../src/wysiwyg/view/suggestion.ts";
 
 beforeAll(() => {
   if (!Range.prototype.getClientRects) {
@@ -72,10 +75,12 @@ function setup(
     readonly readOnly?: boolean;
     readonly mode?: "wysiwyg" | "source";
     readonly neighbors?: "short" | "full";
+    readonly parent?: HTMLElement;
+    readonly mdxMode?: boolean;
   } = {},
 ) {
   const docState = createDocumentState({ mode: options.mode ?? "wysiwyg", markdown });
-  const parent = document.body.appendChild(document.createElement("div"));
+  const parent = options.parent ?? document.body.appendChild(document.createElement("div"));
   installGeometryStubs(parent, options.neighbors);
   const openLinkTarget = vi.fn();
   const bridge = createCodeMirrorEditorBridge({
@@ -83,6 +88,7 @@ function setup(
     parent,
     openLinkTarget,
     footnoteNavigationShortcut: options.footnoteNavigationShortcut,
+    mdxMode: options.mdxMode,
     translateEditorMessage: (key, fallback) => `${key}:${fallback}`,
     onSyncError: vi.fn(),
     onQueuedExternalEditResult: vi.fn(),
@@ -116,8 +122,10 @@ function pressKey(
   key: string,
   init: { readonly ctrlKey?: boolean; readonly shiftKey?: boolean; readonly repeat?: boolean } = {},
 ): KeyboardEvent {
+  const keyCodes: Record<string, number> = { Escape: 27, Tab: 9, Enter: 13 };
   const event = new KeyboardEvent("keydown", {
     key,
+    keyCode: keyCodes[key] ?? 0,
     ctrlKey: init.ctrlKey ?? false,
     shiftKey: init.shiftKey ?? false,
     repeat: init.repeat ?? false,
@@ -312,6 +320,11 @@ describe("footnote preview view & shortcut arbitration", () => {
     expect(document.activeElement).toBe(button);
     expect(view.contentDOM.contains(window.getSelection()?.anchorNode ?? null)).toBe(false);
     expect(ports.getSelectionSnapshot().from).toBe(defFrom);
+    const definitionSelection = view.state.selection.main;
+    pressKey(button, "Escape");
+    await waitForLayer(view, "hidden");
+    expect(document.activeElement).toBe(view.contentDOM);
+    expect(view.state.selection.main.eq(definitionSelection)).toBe(true);
 
     expect(view.state.doc.toString()).toBe(markdown);
     expect(undoDepth(view.state)).toBe(0);
@@ -463,7 +476,8 @@ describe("footnote preview view & shortcut arbitration", () => {
     expect(style.flexShrink).toBe("0");
     expect(style.maxWidth).toBe("100%");
     expect(style.overflowWrap).toBe("anywhere");
-    expect(getComputedStyle(primary.parentElement!).overflow).toBe("clip");
+    expect(getComputedStyle(primary.parentElement!).flexWrap).toBe("wrap");
+    expect(parseFloat(getComputedStyle(primary.nextElementSibling!).flexBasis)).toBeGreaterThan(0);
   });
 
   it("clears DOM overlays and listeners on destroy", () => {
@@ -473,5 +487,240 @@ describe("footnote preview view & shortcut arbitration", () => {
     bridge.destroy();
     expect(view.dom.querySelector(".cm-md-footnote-layer")).toBeNull();
     expect(view.dom.querySelector(".cm-md-footnote-status")).toBeNull();
+  });
+});
+
+function footnoteButton(view: EditorView) {
+  return view.dom.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
+}
+
+function selectReference(
+  markdown: string,
+  marker: string,
+  ports: ReturnType<typeof setup>["bridge"]["ports"],
+) {
+  const from = markdown.indexOf(marker);
+  ports.setSelection(from, from + marker.length);
+}
+
+function hoverReference(view: EditorView, label: string) {
+  const target = [...view.dom.querySelectorAll('[data-syntax-kind="footnote"]')].find(
+    (node) => node.textContent === label,
+  )!;
+  target.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+}
+
+describe("footnote interaction boundaries", () => {
+  it("leaves the first Escape to the focused table cell and restores its original text", async () => {
+    const markdown = "Note [^a]\n\n[^a]: Body\n\n| Header |\n| ------ |\n| Original |";
+    const { view } = setup(markdown);
+    const cell = view.dom.querySelector<HTMLElement>("tbody .cm-md-table-widget__cell-editor")!;
+    cell.focus();
+    await Promise.resolve();
+    cell.textContent = "Unsaved";
+    hoverReference(view, "a");
+    await waitForLayer(view, "dialog");
+    pressKey(cell, "Escape");
+    expect(cell.textContent).toBe("Original");
+    expect(view.state.doc.toString()).toBe(markdown);
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it("leaves the first editor Escape to the AI suggestion and synchronizes Mod-Enter metadata", async () => {
+    const markdown = "Note [^a]\n\n[^a]: Body";
+    const { view, bridge } = setup(markdown);
+    selectReference(markdown, "[^a]", bridge.ports);
+    await waitForLayer(view, "dialog");
+    const button = footnoteButton(view);
+    bridge.ports.showSuggestion({
+      activeIndex: 0,
+      items: [{ id: "s1", from: 0, to: 4, text: "Change", originalText: "Note" }],
+    });
+    expect(button.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(button.querySelector("kbd")?.textContent).not.toContain("Enter");
+    pressKey(view.contentDOM, "Escape");
+    expect(view.state.field(suggestionField, false)).toBeNull();
+    expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+Enter");
+  });
+
+  it("closes the focused preview with Escape while leaving an AI suggestion pending", async () => {
+    const markdown = "Note [^a]\n\n[^a]: Body";
+    const { view, bridge } = setup(markdown);
+    selectReference(markdown, "[^a]", bridge.ports);
+    await waitForLayer(view, "dialog");
+    expect(runTabArbiter(view)).toBe(true);
+    bridge.ports.showSuggestion({
+      activeIndex: 0,
+      items: [{ id: "s1", from: 0, to: 4, text: "Change", originalText: "Note" }],
+    });
+    const button = footnoteButton(view);
+    expect(button.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(pressKey(button, "Enter", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(view.state.selection.main.from).toBe(markdown.indexOf("[^a]"));
+    pressKey(button, "Escape");
+    await waitForLayer(view, "hidden");
+    expect(view.state.field(suggestionField, false)).not.toBeNull();
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it.each([true, false])(
+    "keeps the focused preview bound to A when B is hovered (B resolves: %s)",
+    async (resolveB) => {
+      const markdown =
+        "First [^a] second [^b]\n\n[^a]: Body A" + (resolveB ? "\n\n[^b]: Body B" : "");
+      const { view, bridge } = setup(markdown);
+      selectReference(markdown, "[^a]", bridge.ports);
+      await waitForLayer(view, "dialog");
+      const button = footnoteButton(view);
+      expect(runTabArbiter(view)).toBe(true);
+      const description = () => document.getElementById(button.getAttribute("aria-describedby")!);
+      hoverReference(view, "b");
+      expect(document.activeElement).toBe(button);
+      expect(button.hidden).toBe(false);
+      expect(description()?.textContent).toBe("Body A");
+      button.click(); // DOM activation. Real Enter and Space are covered by the browser spec.
+      expect(bridge.ports.getSelectionSnapshot().from).toBe(markdown.indexOf("[^a]:"));
+    },
+  );
+
+  it("keeps the focused return target and restores hover after leaving its button", async () => {
+    const markdown = "First [^a] second [^b]\n\n[^a]: Body A\n\n[^b]: Body B";
+    const { view, bridge } = setup(markdown);
+    selectReference(markdown, "[^a]", bridge.ports);
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    await waitForLayer(view, "group");
+    const button = footnoteButton(view);
+    expect(runTabArbiter(view)).toBe(true);
+    hoverReference(view, "b");
+    expect(button.textContent).toContain("Back to reference");
+    pressKey(button, "Tab", { shiftKey: true });
+    await waitForLayer(view, "dialog");
+    expect(view.dom.querySelector(".cm-md-footnote-layer__body")?.textContent).toBe("Body B");
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it("restores the editor when the focused preview becomes unavailable", async () => {
+    const markdown = "First [^a] second [^b]\n\n[^a]: Body A\n\n[^b]: Body B";
+    const { view, bridge } = setup(markdown);
+    selectReference(markdown, "[^a]", bridge.ports);
+    await waitForLayer(view, "dialog");
+    expect(runTabArbiter(view)).toBe(true);
+    hoverReference(view, "b");
+    view.dispatch({ changes: { from: 0, to: 5, insert: "Edited" } });
+    await waitForLayer(view, "hidden");
+    expect(document.activeElement).toBe(view.contentDOM);
+    expect(view.state.doc.toString()).toContain("Edited");
+  });
+
+  it.each(["- Item", "> Quote"])(
+    "exposes CodeMirror's Escape then Tab route in a uTools container (%s)",
+    async (prefix) => {
+      const markdown = prefix + " [^a]\n\n[^a]: Body";
+      const { view, bridge } = setup(markdown, { footnoteNavigationShortcut: false });
+      selectReference(markdown, "[^a]", bridge.ports);
+      await waitForLayer(view, "dialog");
+      const button = footnoteButton(view);
+      expect(button.textContent).toContain("Esc → Tab");
+      expect(runTabArbiter(view)).toBe(true);
+      expect(view.state.doc.toString()).not.toBe(markdown);
+      bridge.ports.undo();
+      bridge.ports.setSelection(0, 0);
+      selectReference(markdown, "[^a]", bridge.ports);
+      await waitForLayer(view, "dialog");
+      const prepare = vi.spyOn(view, "setTabFocusMode");
+      pressKey(view.contentDOM, "Escape");
+      expect(prepare).toHaveBeenCalledWith(2000);
+      expect(pressKey(view.contentDOM, "Tab").defaultPrevented).toBe(false);
+      expect(button.tabIndex).toBe(0);
+      expect(view.state.doc.toString()).toBe(markdown);
+      expect(bridge.ports.getSelectionSnapshot().from).toBe(markdown.indexOf("[^a]"));
+      button.focus(); // jsdom leaves the browser's default Tab focus transition to the E2E test.
+      expect(prepare).toHaveBeenLastCalledWith(false);
+    },
+  );
+
+  it("never offers MDX children as a reference or definition in the editor UI", async () => {
+    await preloadOptionalModules();
+    const markdown =
+      "Outside [^a]\n\n<Callout>\n\nInside [^a]\n\n[^a]: Hidden\n\n</Callout>\n\n[^a]: Visible";
+    const { view, bridge } = setup(markdown, { mdxMode: true });
+    expect(view.state.field(markdownRangeIndexField).byKind("mdx-jsx")).toHaveLength(1);
+    selectReference(markdown, "[^a]", bridge.ports);
+    await waitForLayer(view, "dialog");
+    expect(view.dom.querySelector(".cm-md-footnote-layer__body")?.textContent).toBe("Visible");
+    const from = markdown.indexOf("[^a]", markdown.indexOf("Inside"));
+    bridge.ports.setSelection(from, from + 4);
+    await waitForLayer(view, "hidden");
+    expect(footnoteButton(view).tabIndex).not.toBe(0);
+  });
+
+  it("remeasures the return button after a font load at the same available width", async () => {
+    const fonts = new EventTarget();
+    const descriptor = Object.getOwnPropertyDescriptor(document, "fonts");
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+    cleanup.push(() => {
+      if (descriptor) Object.defineProperty(document, "fonts", descriptor);
+      else Reflect.deleteProperty(document, "fonts");
+    });
+    const markdown = "First [^a]\n\n[^a]: Body";
+    const { view, bridge } = setup(markdown);
+    selectReference(markdown, "[^a]", bridge.ports);
+    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+    await waitForLayer(view, "group");
+    const layer = footnoteButton(view).parentElement!;
+    const previous = layer.style.maxWidth;
+    Object.defineProperty(layer, "scrollWidth", { value: 185 });
+    fonts.dispatchEvent(new Event("loadingdone"));
+    await expect.poll(() => layer.style.maxWidth).not.toBe(previous);
+    expect(layer.style.maxWidth).toBe("186px");
+  });
+
+  it("uses clipping and non-composed scroll from an outer ShadowRoot ancestor", async () => {
+    // jsdom reports Safari and lacks the execCommand used by CodeMirror's shadow selection probe.
+    const execCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+    cleanup.push(() => {
+      if (execCommand) Object.defineProperty(document, "execCommand", execCommand);
+      else Reflect.deleteProperty(document, "execCommand");
+    });
+    const host = document.body.appendChild(document.createElement("div"));
+    cleanup.push(() => host.remove());
+    const root = host.attachShadow({ mode: "open" });
+    const clip = root.appendChild(document.createElement("div"));
+    clip.style.overflowY = "auto";
+    Object.defineProperty(clip, "clientHeight", { get: () => height });
+    let height = 500;
+    clip.getBoundingClientRect = () => new DOMRect(0, 0, 900, height);
+    const markdown = "First [^a]\n\n[^a]: Body";
+    const { view, bridge } = setup(markdown, {
+      parent: clip.appendChild(document.createElement("div")),
+    });
+    expect(view.root).toBe(root);
+    selectReference(markdown, "[^a]", bridge.ports);
+    await waitForLayer(view, "dialog");
+    height = 90;
+    clip.dispatchEvent(new Event("scroll", { composed: false }));
+    await waitForLayer(view, "hidden");
+  });
+
+  it("keeps distinct description targets and destroys only the owning editor", async () => {
+    const markdown = "First [^a]\n\n[^a]: Body";
+    const first = setup(markdown);
+    const second = setup(markdown);
+    for (const { view, bridge } of [first, second]) {
+      view.focus();
+      selectReference(markdown, "[^a]", bridge.ports);
+      await waitForLayer(view, "dialog");
+    }
+    const button = footnoteButton(second.view);
+    const firstId = first.view.dom.querySelector(".cm-md-footnote-layer__body")?.id;
+    expect(button.getAttribute("aria-describedby")).not.toBe(firstId);
+    first.bridge.destroy();
+    expect(document.getElementById(firstId!)).toBeNull();
+    expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "Body",
+    );
+    expect(runTabArbiter(second.view)).toBe(true);
+    expect(document.activeElement).toBe(button);
   });
 });

@@ -496,10 +496,115 @@ test("narrow consecutive definitions retain the return button and a long label w
       (element) => element.clientHeight > parseFloat(getComputedStyle(element).lineHeight),
     ),
   ).toBe(true);
+  const secondary = page.locator(definition).last().locator(".cm-md-default-atom__secondary");
+  await secondary.scrollIntoViewIfNeeded();
+  expect(
+    await secondary.evaluate((element) => {
+      const range = document.createRange();
+      range.setStart(element.firstChild!, 0);
+      range.setEnd(element.firstChild!, 1);
+      const glyph = range.getBoundingClientRect();
+      const bodyBox = element.getBoundingClientRect();
+      const row = element.parentElement!.getBoundingClientRect();
+      const viewport = element.closest(".cm-scroller")!.getBoundingClientRect();
+      return (
+        glyph.width > 0 &&
+        glyph.height > 0 &&
+        bodyBox.width < row.width &&
+        glyph.left >= Math.max(bodyBox.left, row.left, viewport.left) &&
+        glyph.right <= Math.min(bodyBox.right, row.right, viewport.right) &&
+        glyph.top >= Math.max(row.top, viewport.top) &&
+        glyph.bottom <= Math.min(row.bottom, viewport.bottom)
+      );
+    }),
+  ).toBe(true);
   const scroller = page.locator(".cm-scroller");
   await expect
     .poll(() => scroller.evaluate((element) => element.scrollWidth - element.clientWidth))
     .toBe(0);
+});
+
+for (const key of ["Enter", "Space"] as const) {
+  for (const available of [true, false]) {
+    test(`focused preview activates A with ${key} while hovering ${available ? "resolved" : "missing"} B`, async ({
+      page,
+    }) => {
+      const source = "First [^a] then [^b]\n\n[^a]: Body A" + (available ? "\n\n[^b]: Body B" : "");
+      await openDocument(page, source);
+      const refs = page.locator(reference);
+      await refs.first().click();
+      const preview = page.locator(layer);
+      const action = preview.getByRole("button");
+      await expect(action).toBeVisible();
+      await page.keyboard.press("Tab");
+      await expectKeyboardRing(action);
+      await refs.nth(1).hover();
+      await expect(action).toBeFocused();
+      await expect(action).toHaveAccessibleDescription("Body A");
+      await page.keyboard.press(key);
+      await expect(page.locator(definition).first()).toHaveAttribute("aria-selected", "true");
+      await expect(preview).toHaveAttribute("role", "group");
+    });
+  }
+}
+
+test("an outer ShadowRoot scroll container clips the footnote preview", async ({ page }) => {
+  await page.goto("/e2e/fixtures/footnote-shadow.html");
+  await page.locator(reference).click();
+  const preview = page.locator(layer);
+  await expect(preview.getByRole("button")).toBeVisible();
+  await page.locator("#clip").evaluate((clip) => {
+    clip.scrollTop = 160;
+  });
+  await expect
+    .poll(() =>
+      page.locator(reference).evaluate((ref) => {
+        const bottom = ref.getBoundingClientRect().bottom;
+        return bottom > 0 && bottom < ref.closest("#clip")!.getBoundingClientRect().top;
+      }),
+    )
+    .toBe(true);
+  await expect(preview).toBeHidden();
+});
+
+test("a font change remeasures the return bar at a fixed editor width", async ({ page }) => {
+  await openDocument(page, `First ${marker}\n\n${def}`);
+  await page.locator(reference).click();
+  const popup = page.locator(layer);
+  await popup.getByRole("button").click();
+  await expect(popup).toHaveAttribute("role", "group");
+  await expect(popup).toBeVisible();
+  const width = await popup.evaluate((element) =>
+    parseFloat((element as HTMLElement).style.maxWidth),
+  );
+  await popup
+    .getByRole("button")
+    .locator("span")
+    .evaluate((label) => {
+      label.style.fontSize = "26px";
+    });
+  await expect
+    .poll(() => popup.evaluate((element) => parseFloat((element as HTMLElement).style.maxWidth)))
+    .toBeGreaterThan(width);
+});
+
+test("MDX components in the desktop editor cannot supply footnote previews or definitions", async ({
+  page,
+}) => {
+  const source =
+    "Outside [^a]\n\n<Callout>\n\nInside [^a]\n\n[^a]: Hidden\n\n</Callout>\n\n[^a]: Visible";
+  await openDocument(page, source);
+  await page.evaluate(
+    (markdown) => window.__MD_EDITOR_E2E__!.replaceDocument(markdown, "/fixtures/footnotes.mdx"),
+    source,
+  );
+  const preview = page.locator(layer);
+  await page.locator(reference).first().click();
+  await expect(preview.locator(".cm-md-footnote-layer__body")).toHaveText("Visible");
+  const inside = source.indexOf("[^a]", source.indexOf("Inside"));
+  await select(page, inside, inside + 4);
+  await expect(preview).toBeHidden();
+  await expect.poll(() => position(page)).toEqual([inside, inside + 4]);
 });
 
 test.describe("125% layout zoom", () => {
