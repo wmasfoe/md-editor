@@ -80,9 +80,8 @@ export function FileTreePanel({
 }: FileTreePanelProps) {
   const { t } = useTranslation();
   const { getRendererPorts } = useEditorUiActions();
-  const fileTree = useFileTreeStore();
-  const { folder, createTreeItem, renameTreeItem, moveTreeItem, deleteTreeItem } = fileTree;
-  const { workspaceSession } = getFileTreeWorkspace(fileTree);
+  const { folder, workspaceSession, createTreeItem, renameTreeItem, moveTreeItem, deleteTreeItem } =
+    useFileTreeStore();
   const { openAssetFromTree } = useDocumentUiStore();
   const { dispatchCommand, openDocumentFromTree } = useDesktopEditorActions();
   const { showFileActionError } = useFileActionStore();
@@ -137,7 +136,7 @@ export function FileTreePanel({
   );
 
   const visibleRows = useMemo(
-    () => (folder ? collectVisibleFileTreeRows(folder.tree, collapsedPaths, folder.rootPath) : []),
+    () => (folder ? collectVisibleFileTreeRows(folder.tree, collapsedPaths) : []),
     [collapsedPaths, folder],
   );
   const indexByPath = useMemo(() => indexVisibleFileTreeRows(visibleRows), [visibleRows]);
@@ -567,7 +566,6 @@ export function FileTreePanel({
         ctrlKey: event.ctrlKey,
         altKey: event.altKey,
         shiftKey: event.shiftKey,
-        repeat: event.repeat,
         isComposing: isComposingKeyboardEvent(event.nativeEvent),
         platform: getOperatingSystem(),
         isRenamable: node.path !== folder.rootPath,
@@ -608,20 +606,15 @@ export function FileTreePanel({
         if (!navigation) return;
         if (navigation.kind === "focus") {
           moveFocusTo(navigation.path);
-        } else if (navigation.kind === "expand") {
-          setFolderCollapsed(navigation.path, false);
-          requestFocus({ kind: "rows", candidates: [navigation.path] });
         } else {
-          setFolderCollapsed(navigation.path, true);
+          setFolderCollapsed(navigation.path, navigation.kind === "collapse");
           requestFocus({ kind: "rows", candidates: [navigation.path] });
         }
         return;
       }
 
       if (resolution.action === "rename") {
-        if (node.path !== folder.rootPath) {
-          startRename(node);
-        }
+        startRename(node);
         return;
       }
 

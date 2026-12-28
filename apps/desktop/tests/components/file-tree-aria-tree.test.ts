@@ -68,7 +68,7 @@ interface HarnessProps {
 }
 
 const collapsedPaths = new Set<string>();
-const visibleRows = collectVisibleFileTreeRows(tree, collapsedPaths, ROOT);
+const visibleRows = collectVisibleFileTreeRows(tree, collapsedPaths);
 const indexByPath = indexVisibleFileTreeRows(visibleRows);
 
 function TreeHarness(props: HarnessProps) {

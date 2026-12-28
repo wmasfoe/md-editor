@@ -14,7 +14,6 @@ import {
   resolveFileTreeNavigation,
   resolveFileTreeRowKey,
   resolveFocusCandidatesAfterRemoval,
-  resolveInitialFileTreeTabPath,
   type FileTreeRowKeyInput,
   type VisibleFileTreeRow,
 } from "../../src/components/FileTreePanel/file-tree-keyboard";
@@ -50,7 +49,7 @@ const tree: MarkdownFileTreeNode = {
   ],
 };
 
-const ALL_ROWS = collectVisibleFileTreeRows(tree, new Set(), ROOT);
+const ALL_ROWS = collectVisibleFileTreeRows(tree, new Set());
 const LONG_FILE = `${ROOT}/notes/非常长的中文文件名-very-long-english-file-name.md`;
 
 function rowByPath(path: string): VisibleFileTreeRow {
@@ -63,8 +62,8 @@ describe("collectVisibleFileTreeRows", () => {
   it("keeps disclosure available when a directory's children are unknown", () => {
     const pending = { kind: "directory", name: "pending", path: `${ROOT}/pending` } as const;
     const root = { ...tree, children: [pending] };
-    const collapsed = collectVisibleFileTreeRows(root, new Set([pending.path]), ROOT);
-    const expanded = collectVisibleFileTreeRows(root, new Set(), ROOT);
+    const collapsed = collectVisibleFileTreeRows(root, new Set([pending.path]));
+    const expanded = collectVisibleFileTreeRows(root, new Set());
     expect(
       resolveFileTreeNavigation(
         collapsed,
@@ -84,7 +83,7 @@ describe("collectVisibleFileTreeRows", () => {
     });
   });
 
-  it("flattens the expanded tree in visual depth-first order with parent/depth metadata", () => {
+  it("flattens the expanded tree in visual depth-first order and records parent paths", () => {
     expect(ALL_ROWS.map((row) => row.path)).toEqual([
       ROOT,
       `${ROOT}/readme.md`,
@@ -98,26 +97,20 @@ describe("collectVisibleFileTreeRows", () => {
 
     expect(rowByPath(ROOT)).toMatchObject({
       parentPath: null,
-      depth: 0,
-      isRenamable: false,
-      isDirectory: true,
       isExpanded: true,
     });
     expect(rowByPath(LONG_FILE)).toMatchObject({
       parentPath: `${ROOT}/notes`,
-      depth: 2,
-      isRenamable: true,
-      isDirectory: false,
+      isExpandable: false,
     });
     expect(rowByPath(`${ROOT}/empty`)).toMatchObject({
-      depth: 1,
+      parentPath: ROOT,
       isExpandable: false,
-      isDirectory: true,
     });
   });
 
   it("omits descendants of collapsed directories", () => {
-    const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
+    const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
     expect(rows.map((row) => row.path)).toEqual([
       ROOT,
       `${ROOT}/readme.md`,
@@ -129,7 +122,7 @@ describe("collectVisibleFileTreeRows", () => {
   });
 
   it("collapsing the root leaves only the root row visible", () => {
-    const rows = collectVisibleFileTreeRows(tree, new Set([ROOT]), ROOT);
+    const rows = collectVisibleFileTreeRows(tree, new Set([ROOT]));
     expect(rows.map((row) => row.path)).toEqual([ROOT]);
   });
 });
@@ -157,7 +150,7 @@ describe("resolveFileTreeNavigation", () => {
   });
 
   it("skips hidden descendants when navigating down from a collapsed folder", () => {
-    const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
+    const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
     expect(navigate(rows, `${ROOT}/notes`, "down")).toEqual({
       kind: "focus",
       path: `${ROOT}/empty`,
@@ -165,7 +158,7 @@ describe("resolveFileTreeNavigation", () => {
   });
 
   it("Right expands a collapsed folder, enters first child when expanded, and does nothing on leaves", () => {
-    const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
+    const rows = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
     expect(navigate(rows, `${ROOT}/notes`, "right")).toEqual({
       kind: "expand",
       path: `${ROOT}/notes`,
@@ -195,7 +188,7 @@ describe("resolveFileTreeNavigation", () => {
       kind: "collapse",
       path: ROOT,
     });
-    const collapsedRoot = collectVisibleFileTreeRows(tree, new Set([ROOT]), ROOT);
+    const collapsedRoot = collectVisibleFileTreeRows(tree, new Set([ROOT]));
     expect(navigate(collapsedRoot, ROOT, "left")).toBeNull();
   });
 
@@ -217,7 +210,6 @@ const baseKey: FileTreeRowKeyInput = {
   ctrlKey: false,
   altKey: false,
   shiftKey: false,
-  repeat: false,
   isComposing: false,
   platform: "mac",
   isRenamable: true,
@@ -321,25 +313,33 @@ describe("resolveFileTreeRowKey", () => {
   });
 
   it("returns repeat markers for one-shot actions so key repeat cannot duplicate activation", () => {
-    expect(
-      resolveFileTreeRowKey({ ...baseKey, key: "Enter", repeat: true, platform: "mac" }),
-    ).toMatchObject({ action: "rename", ignoreRepeat: true });
-    expect(
-      resolveFileTreeRowKey({ ...baseKey, key: " ", repeat: true, platform: "windows" }),
-    ).toMatchObject({ action: "activate", ignoreRepeat: true });
+    expect(resolveFileTreeRowKey({ ...baseKey, key: "Enter", platform: "mac" })).toMatchObject({
+      action: "rename",
+      ignoreRepeat: true,
+    });
+    expect(resolveFileTreeRowKey({ ...baseKey, key: " ", platform: "windows" })).toMatchObject({
+      action: "activate",
+      ignoreRepeat: true,
+    });
   });
 });
 
 describe("focus restoration helpers", () => {
   it("initial tab stop prefers the visible current file, otherwise root", () => {
-    expect(resolveInitialFileTreeTabPath(ALL_ROWS, LONG_FILE)).toBe(LONG_FILE);
-    expect(resolveInitialFileTreeTabPath(ALL_ROWS, "/elsewhere/hidden.md")).toBe(ROOT);
-    const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
-    expect(resolveInitialFileTreeTabPath(collapsed, LONG_FILE)).toBe(ROOT);
+    const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
+    for (const [rows, activeFilePath, expected] of [
+      [ALL_ROWS, LONG_FILE, LONG_FILE],
+      [ALL_ROWS, "/elsewhere/hidden.md", ROOT],
+      [collapsed, LONG_FILE, ROOT],
+    ] as const) {
+      expect(
+        resolveFileTreeFocusFallback({ rows, previousRows: [], lostPath: null, activeFilePath }),
+      ).toBe(expected);
+    }
   });
 
   it("falls back to nearest visible ancestor when the focused descendant is hidden/removed", () => {
-    const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
+    const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
     expect(
       resolveFileTreeFocusFallback({
         rows: collapsed,
@@ -355,7 +355,6 @@ describe("focus restoration helpers", () => {
         children: tree.children?.filter((child) => child.path !== `${ROOT}/notes`),
       },
       new Set(),
-      ROOT,
     );
     expect(
       resolveFileTreeFocusFallback({
@@ -368,7 +367,7 @@ describe("focus restoration helpers", () => {
   });
 
   it("honors explicit preferred candidates first", () => {
-    const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]), ROOT);
+    const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
     expect(
       resolveFileTreeFocusFallback({
         rows: collapsed,

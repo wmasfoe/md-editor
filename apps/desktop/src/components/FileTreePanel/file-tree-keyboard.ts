@@ -25,43 +25,32 @@ export function isUnmodifiedEditingDefault(event: KeyboardEvent): boolean {
 }
 
 export interface VisibleFileTreeRow {
-  readonly node: MarkdownFileTreeNode;
   readonly path: string;
   readonly parentPath: string | null;
-  readonly depth: number;
-  readonly isDirectory: boolean;
   readonly isExpandable: boolean;
   readonly isExpanded: boolean;
-  readonly isRenamable: boolean;
 }
 
 /**
  * 按当前折叠集合展平树：只包含可见行，父目录折叠后子树整段不出现。
  *
- * 深度优先顺序与视觉行序一致；`parentPath` 用于方向键左右回退到父行，
- * `isRenamable` 由根路径决定（工作区根目录不可改名，其余沿用现有能力）。
+ * 深度优先顺序与视觉行序一致，`parentPath` 用于方向键在父项和直属子项之间切换。
  */
 export function collectVisibleFileTreeRows(
   root: MarkdownFileTreeNode,
   collapsedPaths: ReadonlySet<string>,
-  rootPath: string,
 ): VisibleFileTreeRow[] {
   const rows: VisibleFileTreeRow[] = [];
 
-  const visit = (node: MarkdownFileTreeNode, parentPath: string | null, depth: number): void => {
-    const isDirectory = node.kind === "directory";
+  const visit = (node: MarkdownFileTreeNode, parentPath: string | null): void => {
     const isExpandable = canExpandFileTreeNode(node);
     const isExpanded = isExpandable && !collapsedPaths.has(node.path);
 
     rows.push({
-      node,
       path: node.path,
       parentPath,
-      depth,
-      isDirectory,
       isExpandable,
       isExpanded,
-      isRenamable: node.path !== rootPath,
     });
 
     if (!isExpanded) {
@@ -69,11 +58,11 @@ export function collectVisibleFileTreeRows(
     }
 
     for (const child of node.children ?? []) {
-      visit(child, node.path, depth + 1);
+      visit(child, node.path);
     }
   };
 
-  visit(root, null, 0);
+  visit(root, null);
   return rows;
 }
 
@@ -109,27 +98,17 @@ export function resolveFileTreeNavigation(
     return null;
   }
 
-  if (direction === "first") {
-    const first = rows[0];
-    return first ? { kind: "focus", path: first.path } : null;
+  if (direction === "first" || direction === "last") {
+    const target = direction === "first" ? rows[0] : rows.at(-1);
+    return target ? { kind: "focus", path: target.path } : null;
   }
-  if (direction === "last") {
-    const last = rows.at(-1);
-    return last ? { kind: "focus", path: last.path } : null;
+
+  if (direction === "up" || direction === "down") {
+    const target = rows[index + (direction === "up" ? -1 : 1)];
+    return target ? { kind: "focus", path: target.path } : null;
   }
 
   const row = rows[index]!;
-
-  if (direction === "up") {
-    const previous = rows[index - 1];
-    return previous ? { kind: "focus", path: previous.path } : null;
-  }
-
-  if (direction === "down") {
-    const next = rows[index + 1];
-    return next ? { kind: "focus", path: next.path } : null;
-  }
-
   if (direction === "right") {
     if (!row.isExpandable) {
       return null;
@@ -156,7 +135,6 @@ export interface FileTreeRowKeyInput {
   readonly ctrlKey: boolean;
   readonly altKey: boolean;
   readonly shiftKey: boolean;
-  readonly repeat: boolean;
   readonly isComposing: boolean;
   readonly platform: OperatingSystem;
   readonly isRenamable: boolean;
@@ -196,36 +174,28 @@ export function resolveFileTreeRowKey(input: FileTreeRowKeyInput): FileTreeRowKe
     if (input.key === "Escape") {
       return { action: "escape", preventDefault: false, ignoreRepeat: true };
     }
-    if (input.key === " ") {
-      return { action: "activate", preventDefault: true, ignoreRepeat: true };
+    if (input.key === " " || input.key === "Enter") {
+      const rename = input.key === "Enter" && input.platform === "mac" && input.isRenamable;
+      return { action: rename ? "rename" : "activate", preventDefault: true, ignoreRepeat: true };
     }
   }
 
-  if (input.platform === "mac") {
-    if (noModifiers && input.key === "Enter") {
-      return input.isRenamable
-        ? { action: "rename", preventDefault: true, ignoreRepeat: true }
-        : { action: "activate", preventDefault: true, ignoreRepeat: true };
-    }
-    if (
-      input.key === "ArrowDown" &&
-      input.metaKey &&
-      !input.ctrlKey &&
-      !input.altKey &&
-      !input.shiftKey
-    ) {
-      return { action: "activate", preventDefault: true, ignoreRepeat: true };
-    }
-    return null;
-  }
-
-  if (noModifiers && input.key === "Enter") {
+  if (
+    input.platform === "mac" &&
+    input.key === "ArrowDown" &&
+    input.metaKey &&
+    !input.ctrlKey &&
+    !input.altKey &&
+    !input.shiftKey
+  ) {
     return { action: "activate", preventDefault: true, ignoreRepeat: true };
   }
-  if (noModifiers && input.key === "F2") {
-    return input.isRenamable
-      ? { action: "rename", preventDefault: true, ignoreRepeat: true }
-      : { action: "none", preventDefault: true, ignoreRepeat: true };
+  if (input.platform !== "mac" && noModifiers && input.key === "F2") {
+    return {
+      action: input.isRenamable ? "rename" : "none",
+      preventDefault: true,
+      ignoreRepeat: true,
+    };
   }
   return null;
 }
@@ -247,17 +217,6 @@ function resolveMoveDirection(key: string): FileTreeMoveDirection | null {
     default:
       return null;
   }
-}
-
-/** 首次进入文件树：优先当前可见文件，否则根行（可见行首行）。 */
-export function resolveInitialFileTreeTabPath(
-  rows: readonly VisibleFileTreeRow[],
-  activeFilePath: string | null,
-): string | null {
-  if (activeFilePath && rows.some((row) => row.path === activeFilePath)) {
-    return activeFilePath;
-  }
-  return rows[0]?.path ?? null;
 }
 
 export interface FileTreeFocusFallbackInput {
