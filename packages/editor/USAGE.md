@@ -298,6 +298,13 @@ if (result.status === "applied") ports.focus();
 The editor normalizes replacement text to LF before calculating the caret and groups a
 committed replacement into one undo step. An unchanged replacement returns `noop`.
 
+When the host supplies `getEditSignal` on `DocumentState`, `ports.getSelectionSnapshot()`
+includes an opaque, serializable `editAccessToken?: string` that survives `structuredClone`,
+`postMessage`, and IPC boundaries. Spread the captured snapshot (or explicitly forward
+`editAccessToken`) into `applySelectionReplacement` and `insertBlock`: while `getEditSignal`
+is enabled, a missing or mismatched `editAccessToken` (including across lock/unlock
+transitions) fails closed with `{ status: "stale", reason: "document" }`.
+
 Give each `applyExternalEdit` submission a unique `operationId`. If it returns
 `queued-composition`, await `result.settled` before treating the edit as applied. The
 bridge also calls `onQueuedExternalEditResult` once with the same final result and ID.
@@ -309,7 +316,9 @@ both source and WYSIWYG modes. `EditorView.editable.of(false)` alone controls DO
 and still permits programmatic commands.
 
 - If the document becomes read-only before confirmation, an otherwise valid `insertBlock`,
-  `applySelectionReplacement` or `applyCjkTypographyPlan` write returns `{ status: "rejected" }`.
+  `applySelectionReplacement` or `applyCjkTypographyPlan` write returns `{ status: "rejected" }`
+  when only CodeMirror’s `EditorState.readOnly` is toggled, or `{ status: "stale", reason: "document" }`
+  when the host-owned `getEditSignal` aborts or rotates across lock/unlock transitions.
   Existing validation results such as `stale`, `invalid-block`, `composing` and `noop` still apply.
   The refused write leaves the selection and undo/redo history intact.
 - `acceptSuggestion()` returns `false` and keeps the queue. The acceptance callback stays

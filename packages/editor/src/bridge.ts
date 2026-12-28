@@ -307,6 +307,12 @@ function releaseReservation(
   document.releaseExternalEdit(reservation, reason);
 }
 
+/**
+ * Module-scoped counter for opaque edit-access tokens so snapshots stay serializable
+ * (`structuredClone` / `postMessage` / IPC) and never collide across bridge instances.
+ */
+let nextEditAccessTokenId = 0;
+
 export function createCodeMirrorEditorBridge(
   options: CodeMirrorEditorBridgeOptions,
 ): CodeMirrorEditorBridge {
@@ -471,8 +477,26 @@ export function createCodeMirrorEditorBridge(
   };
   const renderer = createCodeMirrorRenderer(rendererOptions);
   const protocol = controllerByRenderer.get(renderer)?.portContext();
+  const editAccessTokens = new WeakMap<AbortSignal, string>();
   const typographySignals = new WeakMap<CjkTypographyPlan, AbortSignal>();
   const editSignal = () => options.document.getEditSignal?.();
+  const editAccessTokenFor = (signal: AbortSignal | undefined): string | undefined => {
+    if (!signal) return undefined;
+    let token = editAccessTokens.get(signal);
+    if (!token) {
+      token = `edit-access-${++nextEditAccessTokenId}`;
+      editAccessTokens.set(signal, token);
+    }
+    return token;
+  };
+  const isEditAccessStale = (token: string | undefined): boolean => {
+    const currentSignal = editSignal();
+    if (!currentSignal) return false;
+    if (currentSignal.aborted) return true;
+    // Fail closed when the host enables document edit protection: missing or mismatched
+    // tokens cannot bypass lock/unlock invalidation via manual field-by-field requests.
+    return token !== editAccessTokenFor(currentSignal);
+  };
   const refreshEditPolicy = () => {
     if (protocol && refreshDocumentEditPolicy(protocol, editSignal())) renderer.dismissSuggestion();
   };
@@ -563,12 +587,11 @@ export function createCodeMirrorEditorBridge(
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
     getSelectionSnapshot: () => {
       const selection = renderer.getSelectionSnapshot();
-      const signal = editSignal();
-      return signal ? Object.freeze({ ...selection, editSignal: signal }) : selection;
+      const token = editAccessTokenFor(editSignal());
+      return token ? Object.freeze({ ...selection, editAccessToken: token }) : selection;
     },
     insertBlock: (markdown: string, selection: EditorSelectionSnapshot) => {
-      const signal = selection.editSignal;
-      if (signal?.aborted || (signal && signal !== editSignal())) {
+      if (isEditAccessStale(selection.editAccessToken)) {
         return { status: "stale" as const, reason: "document" as const };
       }
       return renderer.insertBlock(markdown, selection);
@@ -576,14 +599,7 @@ export function createCodeMirrorEditorBridge(
     getSelectionRangeCount: () => renderer.getSelectionRangeCount?.() ?? 1,
     getSelectionClientRect: () => renderer.getSelectionClientRect?.() ?? null,
     applySelectionReplacement: (request: SelectionReplacementRequest) => {
-      const currentSignal = editSignal();
-      if (currentSignal?.aborted) {
-        return { status: "stale" as const, reason: "document" as const };
-      }
-      // Validate the edit-access signal carried by the request itself. Relying on a shared
-      // "latest snapshot" slot would let a post-unlock snapshot revive a pre-lock request.
-      const requestSignal = request.editSignal;
-      if (requestSignal && (requestSignal.aborted || requestSignal !== currentSignal)) {
+      if (isEditAccessStale(request.editAccessToken)) {
         return { status: "stale" as const, reason: "document" as const };
       }
       return renderer.applySelectionReplacement(request);

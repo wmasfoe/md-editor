@@ -18,6 +18,7 @@ export interface DictationSelectionSnapshot {
   readonly text: string;
   readonly head: number;
   readonly anchor: number;
+  readonly editAccessToken?: string | undefined;
 }
 
 export interface DictationSelectionReplacementResult {
@@ -39,6 +40,7 @@ export interface DictationEditorPorts {
     readonly originalText: string;
     readonly replacement: string;
     readonly highlightInserted?: boolean;
+    readonly editAccessToken?: string | undefined;
   }) => DictationSelectionReplacementResult;
   readonly focus: () => void;
 }
@@ -47,6 +49,7 @@ export interface DictationEditorTarget {
   /** Identity of the editor instance that captured the range. */
   readonly token: object;
   readonly editSignal?: AbortSignal | undefined;
+  readonly editAccessToken?: string | undefined;
   readonly clientId: string;
   readonly documentGeneration: number;
   readonly contentRevision: number;
@@ -146,14 +149,18 @@ function selectionClientRect(ports: DictationEditorPorts): SelectionClientRect |
 
 function selectionMatches(
   selection: DictationSelectionSnapshot,
-  target: Pick<DictationEditorTarget, "from" | "to" | "originalText" | "head" | "anchor">,
+  target: Pick<
+    DictationEditorTarget,
+    "from" | "to" | "originalText" | "head" | "anchor" | "editAccessToken"
+  >,
 ): boolean {
   return (
     selection.from === target.from &&
     selection.to === target.to &&
     selection.text === target.originalText &&
     selection.head === target.head &&
-    selection.anchor === target.anchor
+    selection.anchor === target.anchor &&
+    selection.editAccessToken === target.editAccessToken
   );
 }
 
@@ -223,6 +230,9 @@ export function createDesktopDictationEditor(
       target: {
         token: ports,
         editSignal: options.getEditSignal?.(),
+        ...(selection.editAccessToken !== undefined
+          ? { editAccessToken: selection.editAccessToken }
+          : {}),
         clientId: selection.clientId,
         documentGeneration: snapshot.documentGeneration,
         contentRevision: snapshot.contentRevision,
@@ -280,6 +290,9 @@ export function createDesktopDictationEditor(
         originalText: target.originalText,
         replacement: formatted,
         highlightInserted: true,
+        ...(target.editAccessToken !== undefined
+          ? { editAccessToken: target.editAccessToken }
+          : {}),
       });
       switch (result.status) {
         case "applied":

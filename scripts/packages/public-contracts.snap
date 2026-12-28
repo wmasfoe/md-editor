@@ -858,7 +858,7 @@ export interface EditorSelectionSnapshot {
     readonly clientId: string;
     readonly contentRevision: number;
     readonly documentGeneration: number;
-    readonly editSignal?: AbortSignal;
+    readonly editAccessToken?: string;
     readonly from: number;
     readonly head: number;
     readonly text: string;
@@ -1042,7 +1042,7 @@ export interface SelectionClientRect {
     readonly top: number;
 }
 
-export interface SelectionReplacementRequest extends Pick<EditorSelectionSnapshot, "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "editSignal"> {
+export interface SelectionReplacementRequest extends Pick<EditorSelectionSnapshot, "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "editAccessToken"> {
     readonly highlightInserted?: boolean;
     readonly originalText: string;
     readonly replacement: string;

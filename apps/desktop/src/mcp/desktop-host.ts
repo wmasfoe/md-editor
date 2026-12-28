@@ -205,6 +205,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
   const decisionTimeoutMs = deps.decisionTimeoutMs ?? HUMAN_DECISION_TIMEOUT_MS;
   const documentIdentities = deps.documentIdentities ?? createDocumentIdentities();
   const authorizationSignals = new WeakMap<SelectionAuthorization, AbortSignal>();
+  const authorizationEditTokens = new WeakMap<SelectionAuthorization, string>();
 
   function canWrite(signal: AbortSignal | undefined): boolean {
     return !signal?.aborted && signal === deps.getEditSignal?.();
@@ -245,6 +246,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
     if (access.status !== "available" || !access.ports) {
       return editorUnavailable();
     }
+    const editAccessToken = authorizationEditTokens.get(authorization);
     const result = access.ports.applySelectionReplacement({
       clientId: authorization.clientId,
       documentGeneration: authorization.documentGeneration,
@@ -253,6 +255,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       to: authorization.to,
       originalText: authorization.originalText,
       replacement,
+      ...(editAccessToken !== undefined ? { editAccessToken } : {}),
     });
     switch (result.status) {
       case "applied":
@@ -346,7 +349,11 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       const approvedSnapshot = deps.getSnapshot();
       const approvedSelection = approvedAccess.ports.getSelectionSnapshot();
       const approvedScope = buildScope(documentIdFor(approvedSnapshot), approvedSelection);
-      if (!sameScope(requestedScope, approvedScope) || approvedSelection.text.length === 0) {
+      if (
+        !sameScope(requestedScope, approvedScope) ||
+        selection.editAccessToken !== approvedSelection.editAccessToken ||
+        approvedSelection.text.length === 0
+      ) {
         return staleAfterApproval();
       }
 
@@ -356,6 +363,9 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
         now: now(),
       });
       if (editSignal) authorizationSignals.set(authorization, editSignal);
+      if (approvedSelection.editAccessToken !== undefined) {
+        authorizationEditTokens.set(authorization, approvedSelection.editAccessToken);
+      }
       const context: InkpointSelectionContext = {
         documentId: approvedScope.documentId,
         documentTitle: documentTitle(approvedSnapshot),

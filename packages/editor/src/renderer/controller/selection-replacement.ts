@@ -62,16 +62,18 @@ export interface EditorSelectionSnapshot {
   readonly head: number;
   readonly anchor: number;
   /**
-   * Host-owned edit-access signal observed when this snapshot was captured.
-   * Optional for hosts that do not provide document edit protection; when present,
-   * prepared edits derived from the snapshot stay invalid after lock/unlock transitions.
+   * Opaque, serializable edit-access token bound to the host-owned document edit signal
+   * observed when this snapshot was captured. Optional for hosts without document edit
+   * protection; safe to pass through `structuredClone`, `postMessage`, and IPC. When the
+   * host provides `getEditSignal`, prepared edits must carry the current token or they
+   * fail closed as stale across lock/unlock transitions.
    */
-  readonly editSignal?: AbortSignal;
+  readonly editAccessToken?: string;
 }
 
 export interface SelectionReplacementRequest extends Pick<
   EditorSelectionSnapshot,
-  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "editSignal"
+  "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "editAccessToken"
 > {
   /** 授权时该范围里的原文；落地时逐字符比对。 */
   readonly originalText: string;

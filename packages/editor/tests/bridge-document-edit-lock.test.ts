@@ -139,35 +139,98 @@ describe("CodeMirrorEditorBridge document edit signal protection", () => {
     expect(documentState.getSnapshot().markdown).toBe("新文English,混排");
   });
 
-  it("keeps a pre-lock selection replacement stale after a post-unlock snapshot refresh", () => {
+  it("keeps a pre-lock selection replacement stale after a post-unlock snapshot refresh and across structuredClone", () => {
     const initial = "中文English,混排";
     const { documentState, ports, lock, unlock } = mountWithEditSignal(initial);
     ports.setSelection(0, 2);
     const beforeLock = ports.getSelectionSnapshot();
+    expect(typeof beforeLock.editAccessToken).toBe("string");
+    const clonedBeforeLock = structuredClone(beforeLock);
+    expect(clonedBeforeLock.editAccessToken).toBe(beforeLock.editAccessToken);
 
     lock();
     unlock();
     // Refreshing the selection snapshot after unlock must not revive the old request.
     const afterUnlock = ports.getSelectionSnapshot();
-    expect(afterUnlock.editSignal).toBeDefined();
-    expect(afterUnlock.editSignal).not.toBe(beforeLock.editSignal);
+    expect(typeof afterUnlock.editAccessToken).toBe("string");
+    expect(afterUnlock.editAccessToken).not.toBe(beforeLock.editAccessToken);
+    const clonedAfterUnlock = structuredClone(afterUnlock);
+
     expect(
       ports.applySelectionReplacement({
-        ...beforeLock,
-        originalText: beforeLock.text,
+        ...clonedBeforeLock,
+        originalText: clonedBeforeLock.text,
         replacement: "旧请求",
       }),
     ).toEqual({ status: "stale", reason: "document" });
+    expect(ports.insertBlock("| A |\n| --- |\n| 1 |", clonedBeforeLock)).toEqual({
+      status: "stale",
+      reason: "document",
+    });
     expect(documentState.getSnapshot().markdown).toBe(initial);
 
     expect(
       ports.applySelectionReplacement({
-        ...afterUnlock,
-        originalText: afterUnlock.text,
+        ...clonedAfterUnlock,
+        originalText: clonedAfterUnlock.text,
         replacement: "新请求",
       }),
     ).toMatchObject({ status: "applied" });
     expect(documentState.getSnapshot().markdown).toBe("新请求English,混排");
+
+    const clonedInsertTarget = structuredClone(ports.getSelectionSnapshot());
+    expect(ports.insertBlock("| A |\n| --- |\n| 1 |", clonedInsertTarget)).toMatchObject({
+      status: "applied",
+    });
+  });
+
+  it("fails closed when editAccessToken is omitted under getEditSignal, but allows omission without getEditSignal", () => {
+    const { documentState, ports } = mountWithEditSignal("alpha beta");
+    ports.setSelection(0, 5);
+    const snap = ports.getSelectionSnapshot();
+    const { editAccessToken: _dropped, ...withoutToken } = snap;
+
+    expect(
+      ports.applySelectionReplacement({
+        ...withoutToken,
+        originalText: withoutToken.text,
+        replacement: "ALPHA",
+      }),
+    ).toEqual({ status: "stale", reason: "document" });
+    expect(ports.insertBlock("> quote", withoutToken)).toEqual({
+      status: "stale",
+      reason: "document",
+    });
+    expect(documentState.getSnapshot().markdown).toBe("alpha beta");
+
+    // Hosts without document edit protection omit editAccessToken and keep working unchanged.
+    const unprotectedDoc = createDocumentState({ markdown: "alpha beta" });
+    const parent = document.body.appendChild(document.createElement("div"));
+    const unprotectedBridge = createCodeMirrorEditorBridge({
+      parent,
+      document: unprotectedDoc,
+      onSyncError: vi.fn(),
+      onQueuedExternalEditResult: vi.fn(),
+    });
+    cleanup.push(() => {
+      unprotectedBridge.destroy();
+      parent.remove();
+    });
+    unprotectedBridge.ports.setSelection(0, 5);
+    const unprotectedSnap = unprotectedBridge.ports.getSelectionSnapshot();
+    expect(unprotectedSnap.editAccessToken).toBeUndefined();
+    expect(
+      unprotectedBridge.ports.applySelectionReplacement({
+        clientId: unprotectedSnap.clientId,
+        documentGeneration: unprotectedSnap.documentGeneration,
+        contentRevision: unprotectedSnap.contentRevision,
+        from: unprotectedSnap.from,
+        to: unprotectedSnap.to,
+        originalText: unprotectedSnap.text,
+        replacement: "ALPHA",
+      }),
+    ).toMatchObject({ status: "applied" });
+    expect(unprotectedDoc.getSnapshot().markdown).toBe("ALPHA beta");
   });
 
   it("suppresses new suggestions while read-only and dismisses active suggestions on lock", () => {
