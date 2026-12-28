@@ -48,36 +48,45 @@ for (const [colorScheme, theme] of [
       page.locator(".cm-md-frontmatter-line--body", { hasText: "tags: [one, two]" }),
     ).toBeVisible();
 
-    await page.setViewportSize({ width: 760, height: 520 });
     await page.evaluate(() => {
       document.querySelector("aside")?.style.setProperty("--app-sidebar-width", "220px");
     });
     await trigger.press("Enter");
     const input = panel.getByRole("textbox", { name: "title" });
     await expect(input).toBeFocused();
-    const measurements = await panel.evaluate((element) => {
-      const scroller = element.closest(".cm-scroller")!;
-      const canvas = getComputedStyle(document.body).backgroundColor;
-      const label = getComputedStyle(element.querySelector(".cm-md-property__key")!);
-      const field = getComputedStyle(element.querySelector("input")!);
-      return {
-        panelOverflow: element.scrollWidth - element.clientWidth,
-        editorOverflow: scroller.scrollWidth - scroller.clientWidth,
-        canvas,
-        labelColor: label.color,
-        inputColor: field.color,
-        inputBackground: field.backgroundColor,
-        focusOutline: field.outlineStyle,
-      };
-    });
-    expect(measurements.panelOverflow).toBeLessThanOrEqual(1);
-    expect(measurements.editorOverflow).toBeLessThanOrEqual(1);
-    expect(contrast(measurements.labelColor, measurements.canvas)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(measurements.inputColor, measurements.inputBackground)).toBeGreaterThanOrEqual(
-      4.5,
-    );
-    expect(measurements.focusOutline).toBe("solid");
-    await panel.screenshot({ path: info.outputPath(`${theme}-properties.png`) });
+    for (const viewport of [
+      { width: 1280, height: 720 },
+      { width: 760, height: 520 },
+    ]) {
+      await page.setViewportSize(viewport);
+      // Sampling after the responsive sidebar stops covering the editor also checks hit testing.
+      await summary.click({ trial: true });
+      const measurements = await panel.evaluate((element) => {
+        const scroller = element.closest(".cm-scroller")!;
+        const canvas = getComputedStyle(document.body).backgroundColor;
+        const label = getComputedStyle(element.querySelector(".cm-md-property__key")!);
+        const field = getComputedStyle(element.querySelector("input")!);
+        return {
+          panelOverflow: element.scrollWidth - element.clientWidth,
+          editorOverflow: scroller.scrollWidth - scroller.clientWidth,
+          canvas,
+          labelColor: label.color,
+          inputColor: field.color,
+          inputBackground: field.backgroundColor,
+          focusOutline: field.outlineStyle,
+        };
+      });
+      expect(measurements.panelOverflow).toBeLessThanOrEqual(1);
+      expect(measurements.editorOverflow).toBeLessThanOrEqual(1);
+      expect(contrast(measurements.labelColor, measurements.canvas)).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(measurements.inputColor, measurements.inputBackground),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(measurements.focusOutline).toBe("solid");
+      await panel.screenshot({
+        path: info.outputPath(`${theme}-properties-${viewport.width}.png`),
+      });
+    }
 
     await input.fill("discarded");
     await input.press("Escape");

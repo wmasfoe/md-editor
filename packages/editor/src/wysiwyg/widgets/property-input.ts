@@ -73,11 +73,13 @@ export function createPropertyInput(doc: Document, options: PropertyInputOptions
       return;
     }
     setError();
-    trigger.hidden = true;
     edit.hidden = false;
     input.value = options.value;
+    // Move focus within the row before hiding the trigger. Hiding a focused button
+    // first fires a focusout with no destination and would cancel the new draft.
     input.focus();
     input.select();
+    trigger.hidden = true;
   });
   input.addEventListener("compositionstart", () => (composing = true));
   input.addEventListener("compositionend", () => (composing = false));

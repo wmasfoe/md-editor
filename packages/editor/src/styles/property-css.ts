@@ -41,7 +41,7 @@ export const propertyCss = String.raw`
   align-items: center;
   gap: 0.25rem;
 }
-.cm-md-editor .cm-md-property__edit[hidden] {
+.cm-md-editor :is(.cm-md-property__edit, .cm-md-property-button)[hidden] {
   display: none;
 }
 .cm-md-editor .cm-md-property__edit > input {
