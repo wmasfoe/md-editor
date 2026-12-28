@@ -18,6 +18,7 @@
 - 本地 MCP 桥（Inkpoint MCP Server：Codex → 运行中的桌面端，只读授权选区 + 评审式替换）：[local_mcp_bridge.md](./local_mcp_bridge.md)
   记录传输/协议/宿主三层边界、授权范围与过期、竞争矩阵、最小连接步骤与验证记录（含真实 Codex 客户端联调与未验证项）。
 - Desktop Store 与 Controller 边界规范： [desktop_store_controller_boundary.md](./desktop_store_controller_boundary.md)
+- 桌面工作区正文搜索的范围、增量结果与跳转复核契约见 [desktop_workspace_text_search.md](./desktop_workspace_text_search.md)。
 - Hooks 迁移到 React-facing 层与 core 平台依赖清理手册： [hooks-migration-to-core.md](./hooks-migration-to-core.md)
 - macOS 窗口 Chrome 规范： [macos_window_chrome_guidelines.md](./macos_window_chrome_guidelines.md)
 - 设置窗口信息结构与字号契约（标题归属、分区/分组顺序、字号跨模式生效与数值步进控件）： [settings_window_information_architecture.md](./settings_window_information_architecture.md)

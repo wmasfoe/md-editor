@@ -78,7 +78,7 @@ const actions: DesktopEditorActions = {
   runEditorUpdateAction: asyncNoop,
   insertBlock: () => false,
   applyCjkTypography: noop,
-  refreshFolderForDocumentPath: asyncNoop,
+  prepareWorkspaceImageRefresh: () => undefined,
   openAbout: asyncNoop,
   resolveExternalConflict: asyncNoop,
 };

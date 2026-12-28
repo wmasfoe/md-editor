@@ -10,6 +10,7 @@ import {
   useFileTreeStore,
 } from "../../../src/app/stores/file-tree-store";
 import { useConfirmationStore } from "../../../src/app/stores/confirmation-store";
+import { folderWatchLifecycle } from "../../../src/app/stores/folder-watch-lifecycle";
 import { useToastStore } from "../../../src/app/stores/toast-store";
 import { recentFilesStore } from "../../../src/app/controller/recent-files-store";
 
@@ -128,9 +129,8 @@ describe("desktop tree action receipts", () => {
     expect(native).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects stale and unchanged requests before writing and keeps in-flight results out of a reopened root", async () => {
-    const gate = Promise.withResolvers<FileTreeMutationResult>();
-    const renameTreeItem = vi.fn(() => gate.promise);
+  it("rejects stale and unchanged requests before writing", async () => {
+    const renameTreeItem = vi.fn(async () => renamed);
     const files = service({ renameTreeItem });
     await expect(renameResultItem(files, { ...request, workspaceSession: 6 })).resolves.toEqual({
       kind: "stale",
@@ -145,17 +145,45 @@ describe("desktop tree action receipts", () => {
       workspaceSession,
     });
     expect(renameTreeItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["reopening the same root", folder],
+    [
+      "opening a different root",
+      {
+        rootPath: "/work",
+        rootName: "work",
+        tree: { kind: "directory", name: "work", path: "/work", children: [] },
+      } satisfies MarkdownFolder,
+    ],
+  ])("discards an in-flight receipt after %s", async (_change, nextFolder) => {
+    vi.spyOn(folderWatchLifecycle, "setWorkspace").mockImplementation(() => undefined);
+    let complete!: (result: FileTreeMutationResult) => void;
+    const heldReceipt = new Promise<FileTreeMutationResult>((resolve) => {
+      complete = resolve;
+    });
+    const renameTreeItem = vi.fn(() => heldReceipt);
+    const files = service({ renameTreeItem });
 
     const pending = renameResultItem(files, request);
     await expect(renameResultItem(files, request)).resolves.toEqual({
       kind: "busy",
       workspaceSession,
     });
-    useFileTreeStore.setState((state) => ({ ...state, workspaceSession: workspaceSession + 1 }));
-    gate.resolve(renamed);
+    useFileTreeStore.getState().showOpenedFolder(nextFolder);
+    expect(getFileTreeWorkspace()).toEqual({
+      rootPath: nextFolder.rootPath,
+      workspaceSession: workspaceSession + 1,
+    });
+    complete(renamed);
     await expect(pending).resolves.toEqual({ kind: "stale", workspaceSession });
+    await expect(renameResultItem(files, request)).resolves.toEqual({
+      kind: "stale",
+      workspaceSession,
+    });
     expect(renameTreeItem).toHaveBeenCalledTimes(1);
-    expect(useFileTreeStore.getState().folder).toBe(folder);
+    expect(useFileTreeStore.getState().folder).toBe(nextFolder);
   });
 
   it("passes case-only renames through to the service after suffix resolution", async () => {

@@ -1,55 +1,116 @@
-/**
- * @file folder-watch-reactions.ts
- * @description 文件监听事件 → 刷新/清理动作的失败策略（纯函数，便于单测）。
- *
- * 监听事件来自文件系统，任何时刻都可能因为工作区被删除、改名、移走或权限变化，
- * 让一次 `refresh_markdown_folder` 调用失败。旧接线是
- * `void refreshOpenedFolder(...)`：拒绝直接冒成全局 `unhandledrejection`，
- * 于是「打开着的文件夹被删掉」会稳定地变成 Sentry 告警（INKPOINT-F/G/H/J/M/N），
- * 同时用户看不到任何提示。
- *
- * 因此策略固定为三条：失败必须被吞掉、失败必须停止监听（否则同一个失败会按事件
- * 反复触发）、每种情况只提示一次。根目录消失由 Rust 侧单独判（`FOLDER_MISSING_EVENT`），
- * 这里不再靠解析错误文案猜测原因。
- */
+import type { FolderWatchOwner } from "../../desktop/folder-watcher-events";
+import type { WorkspaceRootPresence } from "../../desktop/workspace-root-presence";
 
-/** 需要提示给用户的情况。文案由 UI 层负责，这里只给语义。 */
 export type FolderWatchNotice = "folder-missing" | "folder-refresh-failed";
 
 export interface FolderWatchPorts {
-  /** 重新扫描当前工作区（映射到 `refresh_markdown_folder`）。 */
-  refreshFolder(): Promise<void>;
-  /** 清空工作区状态（目录树与侧栏内容）。 */
-  clearFolder(): void;
-  /** 停止文件系统监听。 */
-  stopWatching(): void;
-  /** 向用户提示。 */
+  owns(owner: FolderWatchOwner): boolean;
+  refreshRevision(): number;
+  refreshFolder(owner: FolderWatchOwner, stillOwned: () => boolean): Promise<void>;
+  deferMissing(workspaceSession: number, recheck: () => void): boolean;
+  inspectRoot(owner: FolderWatchOwner): Promise<WorkspaceRootPresence>;
+  clearFolder(workspaceSession: number, canClear: () => boolean): "cleared" | "busy" | "stale";
+  readonly whenIdle?: (() => Promise<void>) | undefined;
+  rearm(owner: FolderWatchOwner): void;
+  stopWatching(owner: FolderWatchOwner): void;
   notify(notice: FolderWatchNotice): void;
 }
 
-export interface FolderWatchReactions {
-  onFolderChanged(): void;
-  onFolderMissing(): void;
+interface RootCheck {
+  readonly owner: FolderWatchOwner;
+  readonly revision: number;
+  failedRefresh: boolean;
+  sawMissing: boolean;
 }
 
-export function createFolderWatchReactions(ports: FolderWatchPorts): FolderWatchReactions {
-  // 根目录消失时 changed 与 missing 都会到达：把提示收敛成一次。
-  let folderMissing = false;
+function matches(
+  previous: RootCheck | undefined,
+  owner: FolderWatchOwner,
+  revision: number,
+): boolean {
+  return previous?.owner.watchId === owner.watchId && previous.revision === revision;
+}
+
+export function createFolderWatchReactions(ports: FolderWatchPorts) {
+  let disposed = false;
+  let pending: RootCheck | undefined;
+  let lastFailure: RootCheck | undefined;
+  const owns = (owner: FolderWatchOwner) => !disposed && ports.owns(owner);
+
+  function probe(check: RootCheck): void {
+    const { owner, revision } = check;
+    const valid = () => {
+      if (pending !== check || !owns(owner)) return false;
+      if (revision === ports.refreshRevision()) return true;
+      // A rebuilt directory may have a new filesystem identity after a successful refresh.
+      if (check.sawMissing) ports.rearm(owner);
+      return false;
+    };
+    let deferred = false;
+    const canClear = () => {
+      if (!valid()) return false;
+      deferred = ports.deferMissing(owner.workspaceSession, () => probe(check));
+      return !deferred;
+    };
+    if (!canClear()) return;
+    void (async () => {
+      try {
+        while (valid()) {
+          const status = await ports.inspectRoot(owner).catch(() => "unknown");
+          if (!valid()) return;
+          if (status !== "missing") {
+            if (status === "present" && check.sawMissing) ports.rearm(owner);
+            if (check.failedRefresh && owns(owner) && !matches(lastFailure, owner, revision)) {
+              lastFailure = check;
+              ports.notify("folder-refresh-failed");
+            }
+            return;
+          }
+          check.sawMissing = true;
+          check.failedRefresh = false;
+          if (!canClear()) return;
+          const result = ports.clearFolder(owner.workspaceSession, canClear);
+          if (result === "cleared") {
+            if (!disposed) ports.notify("folder-missing");
+            ports.stopWatching(owner);
+          }
+          if (result !== "busy" || !ports.whenIdle) return;
+          await ports.whenIdle();
+        }
+      } catch {
+        if (valid()) ports.notify("folder-refresh-failed");
+      } finally {
+        if (!deferred && pending === check) pending = undefined;
+      }
+    })();
+  }
+
+  function checkRoot(owner: FolderWatchOwner, revision: number, failedRefresh: boolean) {
+    if (!owns(owner) || revision !== ports.refreshRevision()) return;
+    if (pending && matches(pending, owner, revision)) {
+      pending.failedRefresh ||= failedRefresh;
+      pending.sawMissing ||= !failedRefresh;
+      return;
+    }
+    const check = { owner, revision, failedRefresh, sawMissing: !failedRefresh };
+    pending = check;
+    probe(check);
+  }
 
   return {
-    onFolderChanged() {
-      void ports.refreshFolder().catch(() => {
-        ports.stopWatching();
-        if (folderMissing) return;
-        ports.notify("folder-refresh-failed");
-      });
+    refresh(owner: FolderWatchOwner) {
+      if (!owns(owner)) return;
+      const revision = ports.refreshRevision();
+      void ports
+        .refreshFolder(owner, () => owns(owner))
+        .catch(() => checkRoot(owner, revision, true));
     },
-    onFolderMissing() {
-      if (folderMissing) return;
-      folderMissing = true;
-      ports.clearFolder();
-      ports.stopWatching();
-      ports.notify("folder-missing");
+    onFolderMissing(owner: FolderWatchOwner) {
+      checkRoot(owner, ports.refreshRevision(), false);
+    },
+    dispose() {
+      disposed = true;
+      pending = undefined;
     },
   };
 }

@@ -13,8 +13,10 @@ import {
   type NativeSaveRuntimeRegistration,
   type RuntimeFileService,
 } from "@md-editor/file-system";
+import { WORKSPACE_SEARCH_MAX_BYTES } from "../app/search/workspace-search-types";
 import {
   setWorkspacePathsExistOverride,
+  setWorkspaceSearchReaderOverride,
   setWorkspaceTextEditsOverride,
 } from "../desktop/file-adapter";
 import type {
@@ -112,11 +114,19 @@ const saveBehaviors: E2eSaveBehavior[] = [];
 const saveLog: E2eSaveLogEntry[] = [];
 const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
 const openedMarkdownPaths: string[] = [];
-let heldCreateReceipt: PromiseWithResolvers<void> | null = null;
-let heldRenameReceipt: { promise: Promise<void>; resolve: () => void } | null = null;
+function createHeldTreeReceipt() {
+  let resolve: (() => void) | undefined;
+  const promise = new Promise<void>((resume) => {
+    resolve = resume;
+  });
+  return { promise, resolve: () => resolve?.() };
+}
+
+let heldCreateReceipt: ReturnType<typeof createHeldTreeReceipt> | null = null;
+let heldRenameReceipt: ReturnType<typeof createHeldTreeReceipt> | null = null;
 
 export function holdE2eTreeCreateReceipt(): void {
-  heldCreateReceipt = Promise.withResolvers<void>();
+  heldCreateReceipt = createHeldTreeReceipt();
 }
 
 export function releaseE2eTreeCreateReceipt(): void {
@@ -125,11 +135,7 @@ export function releaseE2eTreeCreateReceipt(): void {
 }
 
 export function holdE2eTreeRenameReceipt(): void {
-  let resolve: (() => void) | undefined;
-  const promise = new Promise<void>((resume) => {
-    resolve = resume;
-  });
-  heldRenameReceipt = { promise, resolve: () => resolve?.() };
+  heldRenameReceipt = createHeldTreeReceipt();
 }
 
 export function releaseE2eTreeRenameReceipt(): void {
@@ -347,6 +353,17 @@ function rollbackTextEdits(
 
 // e2e 构建把批量写接到内存夹具；生产构建不会加载本模块（注入处也会拒绝）。
 setWorkspaceTextEditsOverride(applyE2eWorkspaceTextEdits);
+setWorkspaceSearchReaderOverride(async (rootPath, path, metadataOnly, livePath) => {
+  if (!isSameOrChildPath(path, rootPath)) return { kind: "skipped", reason: "outside-workspace" };
+  const document = documentAt(path);
+  if (!document?.version) return { kind: "skipped", reason: "missing" };
+  if (metadataOnly || document.filePath === livePath)
+    return { kind: "eligible", filePath: document.filePath };
+  if (new TextEncoder().encode(document.markdown).byteLength > WORKSPACE_SEARCH_MAX_BYTES) {
+    return { kind: "skipped", reason: "too-large" };
+  }
+  return { kind: "read", document: { ...document, version: document.version } };
+});
 
 function createE2eFileAdapter(): FileServiceAdapter {
   return {

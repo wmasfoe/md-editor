@@ -1,10 +1,22 @@
 //! Read-only access for background operations scoped to an opened workspace.
 
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
 };
+
+#[derive(Debug)]
+pub(super) struct WorkspaceBoundary(PathBuf);
+
+impl fmt::Display for WorkspaceBoundary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} is outside the workspace", self.0.display())
+    }
+}
+
+impl std::error::Error for WorkspaceBoundary {}
 
 pub(super) struct WorkspaceAccess {
     directory: File,
@@ -52,7 +64,7 @@ impl WorkspaceAccess {
         }
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("{} is outside the workspace", path.display()),
+            WorkspaceBoundary(path.to_path_buf()),
         ))
     }
 }
