@@ -41,3 +41,26 @@ export function encodeMdxCalloutProperty(
   const insert = encodeLiteral(value, literal.quote);
   return insert === null ? "invalid" : { insert };
 }
+
+/** Verify the edited element in its original Markdown/MDX context before committing. */
+export function validateMdxCalloutPropertyEdit(
+  source: string,
+  range: SourceRange,
+  literal: MdxCalloutLiteral,
+  value: string,
+): { readonly insert: string } | "invalid" | "unchanged" {
+  const edit = encodeMdxCalloutProperty(literal, value);
+  if (typeof edit === "string") return edit;
+  const updated = source.slice(0, literal.from) + edit.insert + source.slice(literal.to);
+  const to = literal.from + edit.insert.length;
+  const updatedRange = { from: range.from, to: range.to + to - literal.to };
+  const matches = readMdxCalloutProperties(updated, updatedRange).some(
+    (property) =>
+      property.name === literal.name &&
+      property.from === literal.from &&
+      property.to === to &&
+      property.quote === literal.quote &&
+      property.value === value,
+  );
+  return matches ? edit : "invalid";
+}

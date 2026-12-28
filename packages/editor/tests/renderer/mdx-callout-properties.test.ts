@@ -95,10 +95,47 @@ describe("Callout property controls", () => {
     expect(document.activeElement).toBe(title);
     key(title, "Tab");
     expect(document.activeElement).toBe(type);
-    key(type, "Escape");
+    key(type, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(title);
+    key(title, "Escape");
     expect(document.activeElement).toBe(view.contentDOM);
     expect(state.getSnapshot().markdown).toBe(SOURCE);
   });
+
+  it("keeps the JavaScript string intact while saving a quoted title on the actual Callout", () => {
+    const expression = `{fn("<Callout title='old' />")}`;
+    const source = `${expression}\n\n<Callout title='real' />`;
+    const { open, parent, state } = setup(source);
+    expect(parent.querySelectorAll(".cm-md-mdx-widget")).toHaveLength(1);
+    const { input } = open("title");
+    expect(input.value).toBe("real");
+    input.value = 'a "quoted" title';
+    key(input, "Enter");
+    expect(state.getSnapshot().markdown).toBe(
+      `${expression}\n\n<Callout title='a "quoted" title' />`,
+    );
+  });
+
+  it.each(["A", "B"])(
+    "routes undo from %s to its surviving Callout or back to the editor",
+    (focused) => {
+      const source = '<Callout title="A" />';
+      const { parent, state, view } = setup(source);
+      view.dispatch({ changes: { from: 0, insert: '<Callout title="B" />\n\n' } });
+      const find = (title: string) =>
+        [
+          ...parent.querySelectorAll<HTMLButtonElement>(
+            '[data-property-key="title"] .cm-md-property__value',
+          ),
+        ].find((element) => element.textContent === title)!;
+      const trigger = find(focused);
+      trigger.focus();
+      const mac = /Mac/u.test(navigator.platform);
+      key(trigger, "z", mac ? { metaKey: true } : { ctrlKey: true });
+      expect(state.getSnapshot().markdown).toBe(source);
+      expect(document.activeElement).toBe(focused === "A" ? find("A") : view.contentDOM);
+    },
+  );
 
   it("edits the exact title value with one undo step and reopens after undo", () => {
     const { parent, state, view, open, onSyncError } = setup();

@@ -133,6 +133,9 @@ test.describe("CodeMirror M4 MDX projection", () => {
     await expect(type).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(trigger).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(type).toBeFocused();
+    await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
     await expect(input).toBeFocused();
     await input.fill("Discarded draft");
@@ -165,6 +168,24 @@ test.describe("CodeMirror M4 MDX projection", () => {
     await expect(input).toBeFocused();
     await expect(input).toHaveValue('A "quote" & detail');
     expect((await diagnostics(page)).renderer?.markdown).toBe(edited);
+  });
+
+  test("saves a pointer-edited property without cancelling its draft on focusout", async ({
+    page,
+  }) => {
+    await openHarness(page);
+    await replaceDocument(page, CALLOUT_MARKDOWN);
+    const property = page.locator('.cm-md-mdx-widget [data-property-key="title"]');
+    const trigger = property.locator(".cm-md-property__value");
+    await trigger.click();
+    const input = property.getByRole("textbox");
+    await expect(input).toBeFocused();
+    await input.fill('A "pointer" draft');
+    await property.locator(".cm-md-property__edit button").first().click();
+    await expect
+      .poll(async () => (await diagnostics(page)).renderer?.markdown)
+      .toBe(CALLOUT_MARKDOWN.replace("提示", "A &quot;pointer&quot; draft"));
+    await expect(trigger).toBeFocused();
   });
 
   test("keeps the original source during composition, a competing lock, and a document switch", async ({

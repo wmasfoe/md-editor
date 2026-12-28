@@ -70,7 +70,7 @@ import {
   propertyEditRevisionField,
 } from "../../wysiwyg/editing/property-editing.ts";
 import { frontmatterPropertiesKeymap } from "../../wysiwyg/widgets/frontmatter-properties-widget.ts";
-import { calloutPropertiesKeymap } from "../../wysiwyg/widgets/mdx-component-widget.ts";
+import { calloutPropertyExtension } from "../../wysiwyg/widgets/mdx-component-widget.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
@@ -137,7 +137,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     propertyEditRevisionField,
     createPropertyHistoryKeymap(context.runPropertyHistory),
     frontmatterPropertiesKeymap,
-    calloutPropertiesKeymap,
+    calloutPropertyExtension,
     createWysiwygProjectionExtensions(
       [
         "inline-styles",

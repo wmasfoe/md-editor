@@ -1,9 +1,10 @@
-import { keymap, WidgetType, type EditorView } from "@codemirror/view";
-import type { EditorMessageTranslator } from "@md-editor/plugin-sdk/syntax";
+import { MapMode, type ChangeDesc, type EditorState } from "@codemirror/state";
+import { keymap, ViewPlugin, WidgetType, type EditorView, type ViewUpdate } from "@codemirror/view";
+import type { EditorMessageTranslator, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import type { MdxPropDescriptor } from "@md-editor/shared/mdx";
 import {
-  encodeMdxCalloutProperty,
   readMdxCalloutProperties,
+  validateMdxCalloutPropertyEdit,
 } from "../../markdown/mdx-callout-properties.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { selectWysiwygAtom } from "../blocks/atom-selection.ts";
@@ -38,6 +39,25 @@ export function calloutPropertyLabels(translate: EditorMessageTranslator | undef
 }
 
 type CalloutPropertyLabels = ReturnType<typeof calloutPropertyLabels>;
+
+// Document history publishes its reserved transaction synchronously. Capture only
+// that update while a property button is routing history.
+const calloutHistoryMapping = ViewPlugin.fromClass(
+  class {
+    request: CalloutHistoryRequest | null = null;
+
+    update(update: ViewUpdate): void {
+      if (update.docChanged && this.request?.state === update.startState) {
+        this.request.changes = update.changes;
+      }
+    }
+  },
+);
+
+interface CalloutHistoryRequest {
+  readonly state: EditorState;
+  changes: ChangeDesc | null;
+}
 
 export interface MdxComponentWidgetValue {
   /** 所属 record id(原子选中/数据回写) */
@@ -74,16 +94,20 @@ function findCalloutPropertyTrigger(
 
 function restoreCalloutPropertyFocus(
   view: EditorView,
-  from: number | undefined,
+  target: SourceRange | null,
   name?: "title" | "type",
 ): void {
   const current =
-    from === undefined
-      ? undefined
-      : view.state
-          .field(markdownRangeIndexField, false)
-          ?.at(from)
-          .find((item) => item.nodeName === "mdx-jsx:Callout" && item.fullRange.from === from);
+    target &&
+    view.state
+      .field(markdownRangeIndexField, false)
+      ?.at(target.from)
+      .find(
+        (item) =>
+          item.nodeName === "mdx-jsx:Callout" &&
+          item.fullRange.from === target.from &&
+          item.fullRange.to === target.to,
+      );
   const trigger = current && findCalloutPropertyTrigger(view, current.id, name);
   if (trigger) trigger.focus();
   else view.focus();
@@ -123,16 +147,24 @@ function renderCalloutProperty(
       if (!target) return null;
       return (draft) => {
         if (!view.dom.contains(row)) return "stale";
+        let newEnd = range.to;
         const result = commitPropertyEdit(view, target, () => {
           if (view.state.sliceDoc(range.from, range.to) !== original) return "stale";
           if (draft !== value && choices && !choices.includes(draft)) return "invalid";
           if (/[\r\n]/u.test(draft)) return "invalid";
-          return encodeMdxCalloutProperty(literal, draft);
+          const edit = validateMdxCalloutPropertyEdit(
+            view.state.doc.toString(),
+            range,
+            literal,
+            draft,
+          );
+          if (typeof edit !== "string") newEnd += edit.insert.length - (target.to - target.from);
+          return edit;
         });
         // The record ID changes with the source. Restore focus to the same property
         // in the new widget if the shared control's original trigger was replaced.
         if (result === "committed" && !view.dom.contains(row)) {
-          restoreCalloutPropertyFocus(view, range.from, name);
+          restoreCalloutPropertyFocus(view, { from: range.from, to: newEnd }, name);
         }
         return result;
       };
@@ -204,13 +236,26 @@ export class MdxComponentWidget extends WidgetType {
     const keydown = (event: KeyboardEvent): void => {
       if (!isPropertyEvent(event) || event.isComposing || event.keyCode === 229) return;
       const { state } = view;
-      if (handleHistory(event)) {
+      const mapping = view.plugin(calloutHistoryMapping);
+      const request: CalloutHistoryRequest = { state, changes: null };
+      if (mapping) mapping.request = request;
+      let handled: boolean;
+      try {
+        handled = handleHistory(event);
+      } finally {
+        if (mapping) mapping.request = null;
+      }
+      if (handled) {
         if (!view.dom.contains(root)) {
           const before = state.field(markdownRangeIndexField, false)?.get(recordId);
           const key = event.target.closest<HTMLElement>("[data-property-key]")?.dataset.propertyKey;
+          const from =
+            before && request.changes?.mapPos(before.fullRange.from, 1, MapMode.TrackAfter);
+          const to =
+            before && request.changes?.mapPos(before.fullRange.to, -1, MapMode.TrackBefore);
           restoreCalloutPropertyFocus(
             view,
-            before?.fullRange.from,
+            typeof from === "number" && typeof to === "number" && from < to ? { from, to } : null,
             key === "title" || key === "type" ? key : undefined,
           );
         }
@@ -294,7 +339,7 @@ export class MdxComponentWidget extends WidgetType {
   }
 }
 
-export const calloutPropertiesKeymap = keymap.of([
+const calloutPropertiesKeymap = keymap.of([
   {
     key: "Alt-Enter",
     run(view) {
@@ -317,3 +362,5 @@ export const calloutPropertiesKeymap = keymap.of([
     },
   },
 ]);
+
+export const calloutPropertyExtension = [calloutHistoryMapping, calloutPropertiesKeymap];

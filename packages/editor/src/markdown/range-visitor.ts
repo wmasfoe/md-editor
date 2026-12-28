@@ -38,13 +38,8 @@ import {
  * 由合法换行标签引导的 HTMLBlock（独占一行的 `<br>`，或 `<br>\n普通正文`）。
  * 混合 HTML 块（后续还含其它标签）保持原 HTML 投影语义。
  */
-function isSourceOnlyHtmlBlock(source: string, range: SourceRange, mdxActive: boolean): boolean {
-  const raw = source.slice(range.from, range.to);
-  // An MDX Callout that did not produce a component record must stay in source view.
-  // Letting the HTML widget claim it would hide its attributes after sanitization.
-  return (
-    (mdxActive && /^\s*<Callout(?=[\s/>]|$)/u.test(raw)) || matchLineBreakLedHtmlBlock(raw) !== null
-  );
+function isLineBreakHtmlBlock(source: string, range: SourceRange): boolean {
+  return matchLineBreakLedHtmlBlock(source.slice(range.from, range.to)) !== null;
 }
 
 /**
@@ -58,28 +53,34 @@ export function visitParserNode(
   includeRanges: readonly SourceRange[] | null,
   blockRange: SourceRange,
   output: MarkdownRangeRecord[],
-  mdx: { readonly active: boolean; readonly skipRanges: readonly SourceRange[] },
+  mdx: {
+    readonly skipRanges: readonly SourceRange[];
+    readonly sourceOnlyRanges: readonly SourceRange[];
+  },
   pass: reference.ReferenceBuildPass,
   pluginRegistry?: SyntaxPluginRegistry,
 ): void {
   for (let child = node.firstChild; child; child = child.nextSibling) {
-    const childBlockRange = node.name === "Document" ? nodeRange(child) : blockRange;
-    if (includeRanges && !touchesAny(nodeRange(child), includeRanges)) {
+    const childRange = nodeRange(child);
+    const childBlockRange = node.name === "Document" ? childRange : blockRange;
+    if (includeRanges && !touchesAny(childRange, includeRanges)) {
       continue;
     }
+    const sourceOnly =
+      child.name === "HTMLBlock" &&
+      mdx.sourceOnlyRanges.some((range) => sourceRangesOverlap(childRange, range));
     // MDX 组件接管:<Callout> 等在 CM6 语法树中是 HTMLBlock/HTMLTag,
     // 若与 mdx-jsx 元素区间重叠,跳过(不产生 html record,避免双重投影)。
-    if (child.name === "HTMLBlock" || child.name === "HTMLTag" || child.name === "CommentBlock") {
-      const childRange = nodeRange(child);
-      if (
-        mdx.skipRanges.some((range) => childRange.from < range.to && range.from < childRange.to)
-      ) {
-        continue;
-      }
+    if (
+      !sourceOnly &&
+      (child.name === "HTMLBlock" || child.name === "HTMLTag" || child.name === "CommentBlock") &&
+      mdx.skipRanges.some((range) => sourceRangesOverlap(childRange, range))
+    ) {
+      continue;
     }
-    if (!frontmatter || !sourceRangesOverlap(nodeRange(child), frontmatter.fullRange)) {
+    if (!frontmatter || !sourceRangesOverlap(childRange, frontmatter.fullRange)) {
       const policy =
-        child.name === "HTMLBlock" && isSourceOnlyHtmlBlock(source, nodeRange(child), mdx.active)
+        sourceOnly || (child.name === "HTMLBlock" && isLineBreakHtmlBlock(source, childRange))
           ? SOURCE_ONLY_HTML_BLOCK_POLICY
           : pass.policyFor(child, source, childBlockRange, pluginRegistry);
       if (policy) {
