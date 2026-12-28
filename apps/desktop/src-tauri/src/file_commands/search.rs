@@ -526,16 +526,18 @@ mod tests {
             }
         ));
         // 带 `..` 的非规范路径不触发实时稿回退。
+        // Windows 的 canonical 路径带 `\\?\` verbatim 前缀，直接对 PathBuf 调用 `join("..")`
+        // 会在构造阶段折叠掉 `..`；这里用字符串构造保留该组件，确保测试真正覆盖拒绝语义。
         let sub = root.0.join("sub");
         fs::create_dir(&sub).unwrap();
+        let non_canonical = PathBuf::from(format!(
+            "{}{sep}sub{sep}..{sep}active.md",
+            root.0.display(),
+            sep = std::path::MAIN_SEPARATOR
+        ));
         assert!(matches!(
-            read_search_file_for_live(
-                &root.0,
-                &sub.join("..").join("active.md"),
-                false,
-                Some(&live_stripped)
-            )
-            .unwrap(),
+            read_search_file_for_live(&root.0, &non_canonical, false, Some(&live_stripped))
+                .unwrap(),
             SearchFileRead::Skipped {
                 reason: SearchSkipReason::Missing,
                 ..
