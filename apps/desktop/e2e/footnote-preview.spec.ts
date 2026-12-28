@@ -104,18 +104,22 @@ test("keeps the pointer preview open across the gap and returns to the exact cli
   expect(await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo())).toBe(false);
 });
 
-test("copies selected preview text and dismisses after an outside click", async ({
-  browserName,
-  context,
-  page,
-}) => {
+test("copies selected preview text and dismisses after an outside click", async ({ page }) => {
   const text = "Selectable footnote text";
   const source = `First ${marker}\n\n${marker}: ${text}`;
   await openDocument(page, source);
-  await context.grantPermissions(
-    browserName === "chromium" ? ["clipboard-read", "clipboard-write"] : ["clipboard-read"],
-    { origin: new URL(page.url()).origin },
-  );
+  await page.evaluate(() => {
+    // A real paste works through the browser's clipboard even where WebKit denies the async API.
+    const destination = document.createElement("textarea");
+    destination.setAttribute("aria-label", "Clipboard check");
+    destination.style.cssText = "position: fixed; top: 0; left: 0; z-index: 9999";
+    document.body.append(destination);
+  });
+  const destination = page.getByRole("textbox", { name: "Clipboard check" });
+  await destination.fill("Previous clipboard contents");
+  await destination.selectText();
+  await page.keyboard.press("ControlOrMeta+c");
+  await destination.clear();
   const from = source.indexOf(marker);
   await select(page, from, from + marker.length);
   const preview = page.locator(layer);
@@ -135,9 +139,10 @@ test("copies selected preview text and dismisses after an outside click", async 
   await expect(preview).toBeVisible();
   await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe(text);
   await page.keyboard.press("ControlOrMeta+c");
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text);
-  await page.mouse.click(300, 10);
+  await destination.click();
   await expect(preview).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(destination).toHaveValue(text);
   expect(await readDoc(page)).toBe(source);
 });
 
