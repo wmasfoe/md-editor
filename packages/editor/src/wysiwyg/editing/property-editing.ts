@@ -1,5 +1,6 @@
+import { historyKeymap, redo, undo } from "@codemirror/commands";
 import { StateField } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { keymap, runScopeHandlers, type EditorView } from "@codemirror/view";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { editorModeField } from "../../mode.ts";
 import { isolatedViewEditFacet } from "../../renderer/controller/isolated-edit-commit.ts";
@@ -24,6 +25,52 @@ export const propertyEditRevisionField = StateField.define<PropertyEditRevision>
     return value;
   },
 });
+
+const PROPERTY_HISTORY_SCOPE = "property-panel-history";
+
+export function createPropertyHistoryKeymap(runHistory: (direction: "undo" | "redo") => boolean) {
+  const undoProperty = () => runHistory("undo");
+  const redoProperty = () => runHistory("redo");
+  return keymap.of(
+    historyKeymap.flatMap((binding) => {
+      if (binding.run !== undo && binding.run !== redo) return [];
+      return [
+        {
+          ...binding,
+          scope: PROPERTY_HISTORY_SCOPE,
+          run: binding.run === undo ? undoProperty : redoProperty,
+        },
+      ];
+    }),
+  );
+}
+
+/** Bind document history to a panel for its lifetime, leaving native input history in the field. */
+export function createPropertyHistoryHandler(view: EditorView, panel: HTMLElement) {
+  const identity = view.state.field(propertyEditRevisionField, false)?.document;
+  return (event: KeyboardEvent): boolean => {
+    const focused = view.root.activeElement;
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      view.compositionStarted ||
+      event.target !== focused ||
+      !focused?.matches("button, summary") ||
+      !panel.contains(focused) ||
+      !view.contentDOM.contains(panel) ||
+      view.state.field(editorModeField, false) !== "wysiwyg" ||
+      !identity ||
+      view.state.field(propertyEditRevisionField, false)?.document !== identity ||
+      !runScopeHandlers(view, event, PROPERTY_HISTORY_SCOPE)
+    ) {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  };
+}
 
 export interface PropertyEditTarget extends SourceRange {
   readonly revision: PropertyEditRevision;

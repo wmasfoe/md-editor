@@ -170,6 +170,10 @@ describe("frontmatter properties", () => {
     ['title: "draft"', "one\ud800two"],
     ["published: true", "null"],
     ["count: 3", "4.0"],
+    ["count: 8", "012"],
+    ["count: -8", "-012"],
+    ["count: 8", "+0012"],
+    ["count: 89", "089"],
     ["rating: 3.0", "4"],
     ["rating: 3.0", "1e9999"],
     ["rating: 3.0", ".inf"],
@@ -197,6 +201,20 @@ describe("frontmatter properties", () => {
     "title: draft\nmeta:\n  a: one\n  a: two",
     "title: draft\nneighbor:\nnot-indented",
     "title: draft\nother: a\u0000b",
+    "title: draft\n# a\u0000b",
+    "title: draft\n# a\u0080b",
+    'title: draft\nmeta: "first\nnext"',
+    "title: draft\nmeta: 'first\nnext'",
+    'title: draft\nmeta: "first\\\nnext"',
+    "title: draft\nmeta: [first,\nsecond]",
+    "title: draft\nmeta: {first: value,\n\tsecond: value}",
+    'title: draft\nmeta: {first: "first\n# text in a quote\n second"}',
+    'title: draft\nmeta:\n  - "first\n  second"',
+    "title: draft\n" + "x".repeat(1025) + ": value",
+    "title: draft\n" + "x".repeat(1024) + " : value",
+    "title: draft\nmeta: { " + "x".repeat(1025) + ": value }",
+    "title: draft\nmeta: { .nan: first, .NaN: second }",
+    "title: draft\nmeta: { .nan: first, .nan: second }",
     'title: &self draft\nother: draft\n"other": duplicate',
     "? title\n: draft",
     "title:\n  draft",
@@ -207,6 +225,63 @@ describe("frontmatter properties", () => {
   it("keeps differently typed nested keys distinct without exposing them as properties", () => {
     const frontmatter = enclosed('title: draft\nmeta: { true: yes, "true": no, 7: a, "7": b }');
     expect(readFrontmatterProperties(frontmatter).map(({ key }) => key)).toEqual(["title"]);
+  });
+
+  it("projects an implicit key at the 1024-character boundary", () => {
+    const key = "x".repeat(1024);
+    expect(readFrontmatterProperties(enclosed(key + ": value"))).toMatchObject([
+      { key, value: "value" },
+    ]);
+  });
+
+  it("keeps long explicit keys in source and still allows edits to simple neighbors", () => {
+    const frontmatter = enclosed("title: draft\n? " + "x".repeat(1025) + "\n: value");
+    expect(readFrontmatterProperties(frontmatter).map(({ key }) => key)).toEqual(["title"]);
+  });
+
+  it("preserves editable neighbors beside valid quoted and flow continuation", () => {
+    const frontmatter = enclosed(
+      [
+        "title: draft",
+        'quoted: "first\\',
+        "",
+        ' next"',
+        "list: [one,",
+        "# a flow comment can align with its containing key",
+        " next,",
+        "]",
+        'mapping: { nan: text, .NaN: one, ".nan": two,',
+        ' next: "first',
+        '  second"}',
+        "items:",
+        '  - "first',
+        '   second"',
+        'escape: "a\\0b"',
+        "# permitted text \t\u0085🌸",
+      ].join("\n"),
+    );
+    const [property, ...others] = readFrontmatterProperties(frontmatter);
+    expect(property).toMatchObject({ key: "title", value: "draft" });
+    expect(others).toEqual([]);
+    expect(validateFrontmatterPropertyEdit(frontmatter, property, "final")).toMatchObject({
+      status: "change",
+    });
+  });
+
+  it("keeps schema-ambiguous integers in source while preserving quoted and unambiguous fields", () => {
+    const frontmatter = enclosed(
+      'count: 012\nnegative: -0010\nother: 089\nlabel: "012"\nsmall: 003\nregular: 89',
+    );
+    const properties = readFrontmatterProperties(frontmatter);
+    expect(properties.map(({ key, value }) => [key, value])).toEqual([
+      ["label", "012"],
+      ["small", "003"],
+      ["regular", "89"],
+    ]);
+    expect(validateFrontmatterPropertyEdit(frontmatter, properties[0], "013")).toMatchObject({
+      status: "change",
+      change: { insert: '"013"' },
+    });
   });
 
   it("refuses an expired source token, including when the key occupies the same offset", () => {
@@ -221,5 +296,13 @@ describe("frontmatter properties", () => {
         "edited",
       ),
     ).toEqual({ status: "stale" });
+  });
+
+  it("refuses to write to an unchanged token when its neighboring YAML becomes invalid", () => {
+    const [property] = readFrontmatterProperties(enclosed("title: draft"));
+    const invalidNeighbor = enclosed("title: draft\nmeta: [first,\nsecond]");
+    expect(validateFrontmatterPropertyEdit(invalidNeighbor, property, "edited")).toEqual({
+      status: "stale",
+    });
   });
 });

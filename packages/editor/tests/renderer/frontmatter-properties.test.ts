@@ -3,7 +3,7 @@ import { undoDepth } from "@codemirror/commands";
 import { Compartment, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createDocumentState } from "@md-editor/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCodeMirrorEditorBridge } from "../../src/bridge.ts";
 import {
   capturePropertyEdit,
@@ -13,6 +13,14 @@ import {
 const MARKDOWN = "---\ntitle: 'draft'  # keep\ncount: 2\ntags: [nested]\n---\n\nBody\n";
 const ORIGIN = { kind: "command", commandId: "test" } as const;
 const cleanup: Array<() => void> = [];
+beforeAll(() => {
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  }
+  if (!Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () => new DOMRect();
+  }
+});
 afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
 });
@@ -62,6 +70,72 @@ function key(target: HTMLElement, name: string, options: KeyboardEventInit = {})
 }
 
 describe("WYSIWYG frontmatter property editing", () => {
+  it.each(["Enter", "Save"])(
+    "routes document history from the property button after %s",
+    async (method) => {
+      const { model, view, disclosure, property, open } = setup();
+      view.dispatch({ changes: { from: MARKDOWN.length, insert: "Earlier edit\n" } });
+      const base = MARKDOWN + "Earlier edit\n";
+      const end = MARKDOWN.indexOf("Body") + 4;
+      view.dispatch({ selection: { anchor: end, head: end - 4 } });
+      const before = view.state.selection;
+      const input = await open();
+      input.value = "longer title";
+      if (method === "Enter") key(input, "Enter");
+      else disclosure()!.querySelector<HTMLButtonElement>(".cm-md-property__edit button")!.click();
+      const edited = base.replace("'draft'", "'longer title'");
+      await vi.waitFor(() => expect(property("title")?.textContent).toBe("longer title"));
+      expect(document.activeElement).toBe(property("title"));
+      const after = view.state.selection;
+      expect(model.getSnapshot().markdown).toBe(edited);
+
+      // CodeMirror's platform in jsdom uses Control for Mod and Control+Y for redo.
+      expect(key(property("title")!, "z", { ctrlKey: true }).defaultPrevented).toBe(true);
+      expect(model.getSnapshot().markdown).toBe(base);
+      expect(view.state.selection.eq(before)).toBe(true);
+      expect(undoDepth(view.state)).toBe(1);
+      await vi.waitFor(() => expect(property("title")?.textContent).toBe("draft"));
+      expect(document.activeElement).toBe(property("title"));
+      expect(key(property("title")!, "y", { ctrlKey: true }).defaultPrevented).toBe(true);
+      expect(model.getSnapshot().markdown).toBe(edited);
+      expect(view.state.selection.eq(after)).toBe(true);
+      expect(undoDepth(view.state)).toBe(2);
+    },
+  );
+
+  it("keeps draft undo native and refuses history during composition, lock or document replacement", async () => {
+    const { model, view, disclosure, property, open, setLocked } = setup();
+    const input = await open();
+    input.value = "edited";
+    key(input, "Enter");
+    const edited = MARKDOWN.replace("'draft'", "'edited'");
+    const unchanged = () => {
+      expect(model.getSnapshot().markdown).toBe(edited);
+      expect(undoDepth(view.state)).toBe(1);
+    };
+
+    await vi.waitFor(() => expect(property("title")?.textContent).toBe("edited"));
+    const draft = await open();
+    draft.value = "local draft";
+    expect(key(draft, "z", { ctrlKey: true }).defaultPrevented).toBe(false);
+    unchanged();
+    key(draft, "Escape");
+    const button = property("title")!;
+    expect(key(button, "z", { ctrlKey: true, isComposing: true }).defaultPrevented).toBe(false);
+    unchanged();
+
+    setLocked(true);
+    const summary = disclosure()!.querySelector<HTMLElement>("summary")!;
+    await vi.waitFor(() => expect(document.activeElement).toBe(summary));
+    expect(key(summary, "z", { ctrlKey: true }).defaultPrevented).toBe(true);
+    unchanged();
+    setLocked(false);
+    model.replaceDocument({ markdown: MARKDOWN, replaceIntent: "different" }, ORIGIN);
+    expect(key(button, "z", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(model.getSnapshot().markdown).toBe(MARKDOWN);
+    expect(undoDepth(view.state)).toBe(0);
+  });
+
   it("discloses only simple properties, commits exactly once, and keeps native undo and redo", async () => {
     const { model, view, ports, disclosure, property, open } = setup();
     const transitions = vi.fn();

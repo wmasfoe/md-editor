@@ -103,13 +103,17 @@ export function createPropertyInput(doc: Document, options: PropertyInputOptions
     }
     // The enclosing property panel owns keyboard navigation between fields.
     if (event.key === "Tab") return;
-    event.stopPropagation();
     if (event.key === "Escape") {
+      event.stopPropagation();
       event.preventDefault();
       close(true);
-    } else if (event.target === input && event.key === "Enter") {
-      event.preventDefault();
-      if (!event.repeat) commit();
+    } else if (event.target === input) {
+      // Native text undo stays in the draft input. Buttons may use panel document history.
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (!event.repeat) commit();
+      }
     }
   });
   row.addEventListener("focusout", (event) => {

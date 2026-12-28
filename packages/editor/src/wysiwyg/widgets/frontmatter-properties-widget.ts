@@ -2,6 +2,7 @@ import { keymap, WidgetType, type EditorView } from "@codemirror/view";
 import type { FrontmatterSourceRange } from "@md-editor/markdown-fidelity";
 import type { EditorMessageTranslator } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { createPropertyHistoryHandler } from "../editing/property-editing.ts";
 
 const DEFAULT_LABELS = {
   title: "Properties",
@@ -109,9 +110,10 @@ export class FrontmatterPropertiesWidget extends WidgetType {
     }
 
     summary.textContent = value.labels.title;
+    const handleHistory = createPropertyHistoryHandler(view, details);
     details.addEventListener("toggle", () => void render());
     details.addEventListener("keydown", (event) => {
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.isComposing || event.keyCode === 229 || handleHistory(event)) return;
       if (event.key === "Tab") {
         // Property controls stay outside the editor's global Tab order. Once inside
         // the panel, Tab walks its controls and returns to the editor at either end.

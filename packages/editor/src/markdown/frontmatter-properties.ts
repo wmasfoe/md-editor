@@ -81,7 +81,12 @@ type ScalarType = "string" | "integer" | "float" | "boolean" | "null";
 type PlainScalarType = ScalarType | "ambiguous" | "non-finite";
 type MappingKey = string | bigint | number | boolean | null;
 
+// YAML's printable source permits TAB, LF, CR and NEL, including inside comments.
+const INVALID_YAML_SOURCE = /(?:(?![\t\n\r\u0085])\p{Control}|[\p{Surrogate}\uFFFE\uFFFF])/u;
+const MAX_IMPLICIT_KEY_CHARACTERS = 1024;
+
 function readProperties(rawContent: string, offset: number): readonly ParsedProperty[] {
+  if (INVALID_YAML_SOURCE.test(rawContent)) return [];
   // A YAML stream may start with a byte-order mark. Keep offsets in the caller's original source.
   const bomLength = rawContent.startsWith("\uFEFF") ? 1 : 0;
   const content = rawContent.slice(bomLength);
@@ -174,7 +179,12 @@ function inspectDocument(stream: SyntaxNode, content: string): boolean {
         if (cursor.from > 0 && !/[ \t\r\n]/u.test(content[cursor.from - 1])) return false;
         break;
       case "QuotedLiteral":
-        if (decodeQuotedScalar(content.slice(cursor.from, cursor.to)) === null) return false;
+        if (
+          decodeQuotedScalar(content.slice(cursor.from, cursor.to)) === null ||
+          !hasValidFlowContinuation(cursor.node, content)
+        ) {
+          return false;
+        }
         break;
       case "Pair":
         if (
@@ -201,6 +211,10 @@ function inspectDocument(stream: SyntaxNode, content: string): boolean {
       }
       case "FlowMapping":
         if (!hasUniqueKeys(cursor.node, content, false)) return false;
+        if (!hasValidFlowContinuation(cursor.node, content)) return false;
+        break;
+      case "FlowSequence":
+        if (!hasValidFlowContinuation(cursor.node, content)) return false;
         break;
     }
   } while (cursor.next());
@@ -225,15 +239,28 @@ function hasUniqueKeys(mapping: SyntaxNode, content: string, topLevel: boolean):
   const keys = new Set<MappingKey>();
   for (const pair of mapping.getChildren("Pair")) {
     const keyNode = pair.getChild("Key");
+    if (keyNode && !hasValidKeyLength(pair, keyNode, content)) return false;
     const key = keyNode ? readKey(keyNode, content, topLevel) : topLevel ? undefined : null;
     // Alias and complex keys are outside the subset whose uniqueness we can prove.
     if (key === undefined || (topLevel && key === "<<")) return false;
-    // YAML scalar key equality treats NaN as unequal to itself.
-    if (typeof key === "number" && Number.isNaN(key)) continue;
+    // Set equality also catches the float tag's equivalent NaN spellings.
     if (keys.has(key)) return false;
     keys.add(key);
   }
   return true;
+}
+
+function hasValidKeyLength(pair: SyntaxNode, key: SyntaxNode, content: string): boolean {
+  if (previousNonComment(pair)?.name === "?") return true;
+  const colon = pair.getChild(":");
+  if (!colon) return true;
+  // The limit counts Unicode characters before ':', including any separating whitespace.
+  const length = colon.from - key.from;
+  if (length <= MAX_IMPLICIT_KEY_CHARACTERS) return true;
+  return (
+    length <= MAX_IMPLICIT_KEY_CHARACTERS * 2 &&
+    Array.from(content.slice(key.from, colon.from)).length <= MAX_IMPLICIT_KEY_CHARACTERS
+  );
 }
 
 function readKey(keyNode: SyntaxNode, content: string, topLevel: boolean): MappingKey | undefined {
@@ -263,8 +290,7 @@ function readKey(keyNode: SyntaxNode, content: string, topLevel: boolean): Mappi
 }
 
 function hasValidBlockPair(pair: SyntaxNode, content: string): boolean {
-  let previous = pair.prevSibling;
-  while (previous?.name === "Comment") previous = previous.prevSibling;
+  const previous = previousNonComment(pair);
   const question = previous?.name === "?" ? previous : null;
   const pairStart = question?.from ?? pair.from;
   const pairLine = lineStartAt(content, pairStart);
@@ -311,6 +337,45 @@ function hasValidBlockPair(pair: SyntaxNode, content: string): boolean {
   );
 }
 
+function previousNonComment(node: SyntaxNode): SyntaxNode | null {
+  let previous = node.prevSibling;
+  while (previous?.name === "Comment") previous = previous.prevSibling;
+  return previous;
+}
+
+function hasValidFlowContinuation(node: SyntaxNode, content: string): boolean {
+  // Nested flow nodes share the outer flow's block indentation and are checked with it.
+  let owner = node.parent;
+  while (owner?.name === "Tagged" || owner?.name === "Anchored") owner = owner.parent;
+  let indicator: SyntaxNode | null = null;
+  if (owner?.name === "Pair" && owner.parent?.name === "BlockMapping") {
+    const previous = previousNonComment(owner);
+    indicator = previous?.name === "?" ? previous : owner;
+  } else if (owner?.name === "Item" && owner.parent?.name === "BlockSequence") {
+    indicator = previousNonComment(owner);
+  }
+  if (!indicator) return true;
+  const indent = indicator.from - lineStartAt(content, indicator.from);
+  let lineEnd = content.indexOf("\n", node.from);
+  while (lineEnd >= 0 && lineEnd + 1 < node.to) {
+    const lineStart = lineEnd + 1;
+    let start = lineStart;
+    while (content[start] === " ") start++;
+    const spaces = start - lineStart;
+    if (spaces <= indent) {
+      while (content[start] === "\t" || content[start] === " ") start++;
+      if (content[start] !== "\n" && content[start] !== "\r") {
+        const token = node.resolve(start, 1);
+        // Only actual comment and closing delimiter tokens can align with the parent.
+        const closing = token.name === "]" || token.name === "}";
+        if (token.name !== "Comment" && (!closing || spaces < indent)) return false;
+      }
+    }
+    lineEnd = content.indexOf("\n", lineStart);
+  }
+  return true;
+}
+
 function lineStartAt(content: string, position: number): number {
   return content.lastIndexOf("\n", position - 1) + 1;
 }
@@ -326,7 +391,13 @@ function plainTokenSource(raw: string): string {
 
 function plainScalarType(source: string): PlainScalarType {
   const core = coreScalarType(source);
-  if (/^0o[0-7]+$/u.test(source)) return "ambiguous";
+  // YAML 1.1 treats leading-zero integers as octal. A zero-padded digit from 0 to 7
+  // has the same value in both schemas. Any other padded decimal can resolve differently.
+  if (
+    /^0o[0-7]+$/u.test(source) ||
+    (/^[-+]?0\d+$/u.test(source) && !/^[-+]?0+[0-7]?$/u.test(source))
+  )
+    return "ambiguous";
   if (core !== "string") return core;
   // Some YAML 1.1 readers resolve these plain tokens differently. Leave them in source.
   if (

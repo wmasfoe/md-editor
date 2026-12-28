@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { MOD_KEY } from "./editor-e2e-helpers";
 
 const PATH = "/fixtures/frontmatter-properties.md";
 const LONG_KEY = "long-draft-property-".repeat(8);
@@ -95,15 +96,56 @@ for (const [colorScheme, theme] of [
     await input.fill("discarded");
     await input.press("Escape");
     await expect(trigger).toBeFocused();
+    const end = MARKDOWN.indexOf("Body") + 4;
+    await page.evaluate(
+      (anchor) => window.__MD_EDITOR_E2E__!.setSelection(anchor, anchor - 4),
+      end,
+    );
     await trigger.press("Enter");
     await input.fill("L'encre # 紙");
     await input.press("Enter");
     const state = () => page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer);
-    await expect
-      .poll(async () => (await state())?.markdown)
-      .toBe(MARKDOWN.replace("'draft'", "'L''encre # 紙'"));
-    await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo());
-    await expect.poll(async () => (await state())?.markdown).toBe(MARKDOWN);
+    const edited = MARKDOWN.replace("'draft'", "'L''encre # 紙'");
+    const editedTrigger = panel.getByRole("button", { name: "title: L'encre # 紙" });
+    await expect(editedTrigger).toBeFocused();
+    const delta = edited.length - MARKDOWN.length;
+    const editedSelection = { selectionAnchor: end + delta, selectionHead: end - 4 + delta };
+    await expect.poll(state).toMatchObject({ markdown: edited, undoDepth: 1, ...editedSelection });
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    await expect.poll(state).toMatchObject({
+      markdown: MARKDOWN,
+      undoDepth: 0,
+      selectionAnchor: end,
+      selectionHead: end - 4,
+    });
+    await expect(trigger).toBeFocused();
+    const redo = MOD_KEY === "Meta" ? "Meta+Shift+z" : "Control+y";
+    await page.keyboard.press(redo);
+    await expect.poll(state).toMatchObject({ markdown: edited, undoDepth: 1, ...editedSelection });
+
+    await editedTrigger.press("Enter");
+    await input.press("End");
+    await input.pressSequentially("x");
+    await expect(input).toHaveValue("L'encre # 紙x");
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    await expect(input).toHaveValue("L'encre # 紙");
+    await expect.poll(state).toMatchObject({ markdown: edited, undoDepth: 1 });
+    await input.press("Escape");
+    const setReadOnly = (value: boolean) =>
+      page.evaluate(
+        async ({ modulePath, readOnly }) => {
+          const fixture = await import(modulePath);
+          return fixture.setReadOnly(readOnly);
+        },
+        { modulePath: "/e2e/fixtures/block-insertion-view.ts", readOnly: value },
+      );
+    expect(await setReadOnly(true)).toBe(true);
+    await expect(summary).toBeFocused();
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    await expect.poll(state).toMatchObject({ markdown: edited, undoDepth: 1 });
+    expect(await setReadOnly(false)).toBe(false);
+    await page.keyboard.press(`${MOD_KEY}+z`);
+    await expect.poll(state).toMatchObject({ markdown: MARKDOWN, undoDepth: 0 });
 
     await panel.getByRole("button", { name: "count: 2" }).press("Enter");
     const count = panel.getByRole("textbox", { name: "count" });
@@ -112,12 +154,24 @@ for (const [colorScheme, theme] of [
     await expect(count).toHaveAttribute("aria-invalid", "true");
     expect((await state())?.markdown).toBe(MARKDOWN);
     await count.fill("3");
-    await count.press("Enter");
+    await panel.locator('[data-property-key="count"] .cm-md-property__edit button').first().click();
     await expect
       .poll(async () => (await state())?.markdown)
       .toBe(MARKDOWN.replace("count: 2", "count: 3"));
-    await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo());
+    await expect(panel.getByRole("button", { name: "count: 3" })).toBeFocused();
+    await page.keyboard.press(`${MOD_KEY}+z`);
     await expect.poll(async () => (await state())?.markdown).toBe(MARKDOWN);
+
+    const outdentedFlow = "---\ntitle: draft\nother: [foo,\nbar]\n---\n\nBody\n";
+    await page.evaluate((source) => {
+      window.__MD_EDITOR_E2E__!.replaceDocument(source, "/fixtures/outdented-properties.md");
+    }, outdentedFlow);
+    await page.locator(".cm-content").press("Alt+Enter");
+    await expect(summary).toBeFocused();
+    await summary.press("Enter");
+    await expect(panel.locator(".cm-md-frontmatter-properties__source")).toBeVisible();
+    await expect(panel.locator("[data-property-key]")).toHaveCount(0);
+    expect((await state())?.markdown).toBe(outdentedFlow);
 
     const invalidYaml = "---\ntitle: draft\nother: a\u0000b\n---\n\nBody\n";
     await page.evaluate((source) => {
