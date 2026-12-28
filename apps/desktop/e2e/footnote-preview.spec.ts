@@ -466,7 +466,9 @@ test("narrow consecutive definitions retain the return button and a long label w
   await openDocument(page, source);
   await expect(page.locator("html")).toHaveAttribute("data-theme-builtin", "paper-light");
   const origin = source.indexOf(marker);
-  await select(page, origin, origin + marker.length);
+  await page.locator(reference).click();
+  await page.mouse.move(300, 10);
+  await expect(page.locator(reference)).toHaveAttribute("aria-selected", "true");
   const button = page.locator(layer).getByRole("button");
   await expect(button).toBeVisible();
   await page.keyboard.press("Tab");
@@ -511,10 +513,13 @@ test.describe("125% layout zoom", () => {
     const filler = "Different prose under a possible footnote card.\n\n".repeat(30);
     const source = `${filler}Middle ${marker}\n\n${filler}${def}`;
     await openDocument(page, source);
+    await page.locator(".cm-scroller").evaluate((scroller) => {
+      scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) / 2;
+    });
     const ref = page.locator(reference);
-    await ref.scrollIntoViewIfNeeded();
-    const origin = source.indexOf(marker);
-    await select(page, origin, origin + marker.length);
+    await ref.click();
+    await page.mouse.move(300, 10);
+    await expect(ref).toHaveAttribute("aria-selected", "true");
     const preview = page.locator(layer);
     for (const side of ["below", "above"] as const) {
       await ref.evaluate((element, placement) => {
