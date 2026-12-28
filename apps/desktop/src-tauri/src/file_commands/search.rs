@@ -3,7 +3,7 @@
 use std::{
     fs::{self, File, Metadata},
     io::{self, Read},
-    path::Path,
+    path::{Component, Path},
 };
 
 use serde::Serialize;
@@ -192,7 +192,11 @@ fn live_fallback_when_unopened(
     let live_clean = normalize_workspace_root_path(live);
     let root_clean = strip_verbatim_prefix(workspace.root());
     let rel = live_clean.strip_prefix(&root_clean).ok()?;
-    if rel.as_os_str().is_empty() {
+    if rel.as_os_str().is_empty()
+        || rel
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
         return None;
     }
     let mut cursor = root_clean;
@@ -543,6 +547,27 @@ mod tests {
                 ..
             }
         ));
+        // 即使 `live_path` 本身也带有 `..`（含中间目录存在或缺失两种情形），也必须拒绝回退。
+        let missing_sub_non_canonical = PathBuf::from(format!(
+            "{}{sep}missing-sub{sep}..{sep}active.md",
+            root.0.display(),
+            sep = std::path::MAIN_SEPARATOR
+        ));
+        for both_non_canonical in [&non_canonical, &missing_sub_non_canonical] {
+            assert!(matches!(
+                read_search_file_for_live(
+                    &root.0,
+                    both_non_canonical,
+                    false,
+                    Some(both_non_canonical)
+                )
+                .unwrap(),
+                SearchFileRead::Skipped {
+                    reason: SearchSkipReason::Missing,
+                    ..
+                }
+            ));
+        }
 
         #[cfg(unix)]
         {
