@@ -9,6 +9,10 @@ const desktopControllerSource = readFileSync(
   new URL("../src/app/controller/useDesktopEditorController.ts", import.meta.url),
   "utf8",
 );
+const linkNavigationSource = readFileSync(
+  new URL("../src/app/controller/use-wysiwyg-link-navigation.ts", import.meta.url),
+  "utf8",
+);
 const desktopEditorSource = readFileSync(
   new URL("../src/components/DesktopCodeMirrorEditor.tsx", import.meta.url),
   "utf8",
@@ -51,9 +55,8 @@ describe("desktop document controller boundaries", () => {
     expect(folder).toContain("fileService.openDocumentAtPath(firstMarkdownPath)");
     const tree = part("const openDocumentFromTree =", "  return {");
     expect(tree).toContain("openWorkspaceDocumentAtPath(filePath)");
-    expect(desktopControllerSource).toContain(
-      "openWorkspaceDocumentAtPath(linked.path, { intent })",
-    );
+    expect(desktopControllerSource).toContain("useWysiwygLinkNavigation({");
+    expect(linkNavigationSource).toContain("openWorkspaceDocumentAtPath(linked.path, { intent })");
     const commit = part(
       "const committed = applicationWorkspaceOperations.commitNavigation",
       "if (committed)",

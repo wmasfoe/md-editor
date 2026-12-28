@@ -15,14 +15,13 @@ import { showHostContinuationSuggestion, showHostSuggestion } from "../ai/sugges
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
-import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
-import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
 import { mdxComponents, runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
+import { useWysiwygLinkNavigation } from "./use-wysiwyg-link-navigation";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
 import { isDiscardProtectionRequired } from "@md-editor/core";
@@ -51,14 +50,7 @@ import { useConfirmationStore } from "../stores/confirmation-store";
 import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
-import {
-  beginWorkspaceNavigation,
-  endWorkspaceNavigation,
-  getWorkspaceUserNavigationVersion,
-  ownsWorkspaceNavigation,
-  prepareWorkspaceImageRefresh,
-  useFileTreeStore,
-} from "../stores/file-tree-store";
+import { prepareWorkspaceImageRefresh, useFileTreeStore } from "../stores/file-tree-store";
 import { bindFolderWatchReactions } from "./bind-folder-watch-reactions";
 import {
   closeInvalidatedConflictReview,
@@ -817,110 +809,14 @@ export function useDesktopEditorController({
     if (result.state === "installed") await relaunchUpdate();
   }, [applyDownloadedUpdate, downloadUpdate, relaunchUpdate, requestConfirmation, updateStatus]);
 
-  // --- openWysiwygLink ---
-  // 所见即所得模式下 Cmd/Ctrl+点击（或 Mod+Enter）的唯一链接入口：
-  // 文档内锚点 `#fragment` 交给 app-ui 解析并滚动；本地目标先用共享的
-  // resolveReferenceTarget 解析（工作区根、query、百分号解码），再交给 Rust 的
-  // inspect_resolved_path 做存在性与资产授权，Rust 不再截断或二次解码。
-  const openWysiwygLink = useCallback(
-    async (href: string) => {
-      const parts = splitLinkHref(href);
-      if (parts.path === "" && parts.fragment !== null) {
-        const anchorIntent = beginWorkspaceNavigation();
-        if (!ownsWorkspaceNavigation(anchorIntent)) return;
-        endWorkspaceNavigation(anchorIntent);
-        if (parts.fragment) {
-          jumpToMarkdownFragment(runtime.document.getSnapshot().markdown, parts.fragment);
-          return;
-        }
-        // 空片段（`[回到顶部](#)`）：按浏览器语义滚到文档顶部。
-        const access = getRendererPorts();
-        if (access.status === "available") {
-          access.ports.scrollToLine(1);
-        }
-        return;
-      }
-
-      if (
-        isHttpLink(href) ||
-        (isExternalSchemeLink(href) && !href.trim().toLowerCase().startsWith("file:"))
-      ) {
-        await runFileAction("正在打开链接", async () => {
-          await openExternalTarget(href);
-        });
-        return;
-      }
-
-      const current = runtime.document.getSnapshot();
-      if (!current.filePath) {
-        showToast("请先保存当前文档，再打开相对链接。");
-        return;
-      }
-
-      const intent = beginWorkspaceNavigation();
-      const userNavigationVersion = getWorkspaceUserNavigationVersion();
-      try {
-        if (!ownsWorkspaceNavigation(intent)) return;
-        const linked = await inspectLocalLinkTarget(
-          current.filePath!,
-          href,
-          useFileTreeStore.getState().folder?.rootPath ?? null,
-        );
-        const latest = runtime.document.getSnapshot();
-        if (
-          !ownsWorkspaceNavigation(intent) ||
-          latest.documentGeneration !== current.documentGeneration ||
-          latest.filePath !== current.filePath ||
-          latest.contentRevision !== current.contentRevision
-        )
-          return;
-        if (!linked) {
-          showToast("无法解析链接目标。");
-          return;
-        }
-
-        if (linked.kind === "asset") {
-          openAssetPath(linked.path);
-          return;
-        }
-
-        if (linked.kind === "markdown") {
-          const opened = await openWorkspaceDocumentAtPath(linked.path, { intent });
-          const displayed = runtime.document.getSnapshot();
-          if (
-            opened &&
-            getWorkspaceUserNavigationVersion() === userNavigationVersion &&
-            useDocumentUiStore.getState().openedAsset === null &&
-            parts.fragment &&
-            opened.filePath === displayed.filePath &&
-            opened.documentGeneration === displayed.documentGeneration &&
-            opened.contentRevision === displayed.contentRevision
-          ) {
-            jumpToMarkdownFragment(opened.markdown, parts.fragment);
-          }
-          return;
-        }
-
-        await openExternalTarget(linked.path);
-      } catch (error) {
-        if (ownsWorkspaceNavigation(intent)) {
-          await runFileAction("正在打开链接", () => {
-            throw error;
-          });
-        }
-      } finally {
-        endWorkspaceNavigation(intent);
-      }
-    },
-    [
-      getRendererPorts,
-      jumpToMarkdownFragment,
-      openAssetPath,
-      openWorkspaceDocumentAtPath,
-      runFileAction,
-      showToast,
-    ],
-  );
+  const openWysiwygLink = useWysiwygLinkNavigation({
+    getRendererPorts,
+    jumpToMarkdownFragment,
+    openAssetPath,
+    openWorkspaceDocumentAtPath,
+    runFileAction,
+    showToast,
+  });
 
   // --- lifecycle bindings ---
   // Keep the OS listener stable across renders, including while an unsaved-file
