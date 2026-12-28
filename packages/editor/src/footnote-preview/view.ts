@@ -19,6 +19,7 @@ import { footnoteTabEscapeFacet } from "./tab-escape.ts";
 const referenceSelector =
   '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)';
 const pointerExitDelay = 180;
+const focusModeDuration = 2000;
 let nextLayerId = 0;
 
 interface ReturnPoint {
@@ -73,7 +74,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   let pressingLayer = false;
   let exitTimer = 0;
   let shortcutHeld = false;
-  let focusModeArmed = false;
+  let focusModeTimer = 0;
   let announcementFrame = 0;
   let returnSize: ReturnType<typeof measureReturnLayer> | null = null;
 
@@ -88,6 +89,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   view.dom.addEventListener("compositionstart", startComposition, options);
   button.addEventListener("mousedown", preventButtonBlur, options);
   button.addEventListener("click", activate, options);
+  win.addEventListener("pointerdown", dismissOutsideEditor, capture);
   win.addEventListener("pointerup", releaseLayerPress, options);
   win.addEventListener("pointercancel", releaseLayerPress, options);
   win.addEventListener("keyup", releaseShortcut, capture);
@@ -119,6 +121,8 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     const modeChanged =
       change.startState.field(editorModeField) !== change.state.field(editorModeField);
     const selectionChanged = !change.startState.selection.eq(change.state.selection);
+    const suggestion = change.state.field(suggestionField, false);
+    if (selectionChanged || suggestion) endFocusMode();
     if (change.docChanged || modeChanged) {
       const wasReturning = returnPoint !== null;
       returnPoint = null;
@@ -146,8 +150,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
       indexChanged ||
       change.focusChanged ||
       change.transactions.some((tr) => tr.isUserEvent("select.pointer")) ||
-      change.startState.field(suggestionField, false) !==
-        change.state.field(suggestionField, false) ||
+      change.startState.field(suggestionField, false) !== suggestion ||
       change.transactions.some(syntaxPluginProjectionInputsChanged)
     )
       sync();
@@ -160,6 +163,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     win.cancelAnimationFrame(announcementFrame);
     resize?.disconnect();
     cancelExit();
+    endFocusMode();
     layer.remove();
     status.remove();
   }
@@ -233,6 +237,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   }
 
   function pointerDown(event: PointerEvent): void {
+    endFocusMode();
     if (inLayer(event.target)) {
       pressingLayer = true;
       return;
@@ -241,10 +246,31 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     dismissPreview();
   }
 
-  function releaseLayerPress(): void {
+  function dismissOutsideEditor(event: PointerEvent): void {
+    const editorRoot = view.root;
+    const boundary = editorRoot.nodeType === 11 ? (editorRoot as ShadowRoot).host : view.dom;
+    if (event.composedPath().includes(boundary)) return;
+    endFocusMode();
+    dismissPreview();
+  }
+
+  function releaseLayerPress(event: PointerEvent): void {
     if (!pressingLayer) return;
+    const inside =
+      event.type === "pointerup" &&
+      (event.composedPath().includes(layer) ||
+        inLayer(view.root.elementFromPoint?.(event.clientX, event.clientY) ?? null));
     queueMicrotask(() => {
+      if (lifetime.signal.aborted || !pressingLayer) return;
       pressingLayer = false;
+      if (inside) {
+        // Let the ordinary pointer-exit timer own the card while its selected text can be copied.
+        cancelExit();
+        hovered = previewId;
+      } else {
+        hovered = null;
+        sync();
+      }
     });
   }
 
@@ -270,12 +296,14 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   }
 
   function startComposition(): void {
+    endFocusMode();
     dismissPreview();
   }
 
   function keyDown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing(view))
       return;
+    if (event.key !== "Escape" && event.key !== "Tab") endFocusMode();
     const layerTarget = event.target === button;
     const contentTarget = event.target === view.contentDOM;
     if (event.key === "Escape") {
@@ -283,16 +311,18 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
       if (!layerTarget && (!contentTarget || view.state.field(suggestionField, false))) return;
       if (
         contentTarget &&
+        !focusModeTimer &&
         !event.altKey &&
         !event.ctrlKey &&
         !event.metaKey &&
         !event.shiftKey &&
-        canUseFocusMode(selectedFootnote(view.state)?.id)
+        canUseFocusMode()
       ) {
         // Keep the exact selection while using CodeMirror's normal Escape → Tab traversal.
-        focusModeArmed = true;
-        view.setTabFocusMode(2000);
-      } else if (!(dismissPreview() || (layerTarget && dismissReturn()))) return;
+        view.setTabFocusMode(focusModeDuration);
+        focusModeTimer = win.setTimeout(endFocusMode, focusModeDuration);
+      } else if (!(dismissPreview() || ((layerTarget || focusModeTimer) && dismissReturn())))
+        return;
       event.preventDefault();
       event.stopPropagation();
     } else if (layerTarget && event.key === "Tab" && event.shiftKey) {
@@ -461,6 +491,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     const heldFocus = inLayer(view.root.activeElement);
     cancelExit();
     endFocusMode();
+    pressingLayer = false;
     previewId = null;
     anchorId = null;
     layer.hidden = true;
@@ -481,8 +512,9 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   }
 
   function endFocusMode(): void {
-    if (!focusModeArmed) return;
-    focusModeArmed = false;
+    if (!focusModeTimer) return;
+    win.clearTimeout(focusModeTimer);
+    focusModeTimer = 0;
     view.setTabFocusMode(false);
   }
 
@@ -495,13 +527,18 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     );
   }
 
-  function canUseFocusMode(selectedId: string | undefined): boolean {
+  function offersEscapeTab(returning: boolean): boolean {
+    return (returning || !modEnter) && !view.state.field(suggestionField, false);
+  }
+
+  function canUseFocusMode(): boolean {
+    const returning = previewId === null;
     return (
-      !modEnter &&
-      !!selectedId &&
-      selectedId === previewId &&
+      !layer.hidden &&
       !button.hidden &&
       layer.style.visibility === "visible" &&
+      offersEscapeTab(returning) &&
+      (returning ? !!validReturnPoint() : selectedFootnote(view.state)?.id === previewId) &&
       !tabAvailable()
     );
   }
@@ -539,19 +576,26 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     const { state } = view;
     const selected = selectedFootnote(state);
     const focused = view.root.activeElement === button;
+    const holdingPreview = pressingLayer && previewId !== null;
     const hover = hovered && hovered !== dismissed ? footnoteById(state, hovered) : null;
-    if (returnPoint && atReturnPoint() && (!hover || (previewId === null && focused))) {
+    if (
+      returnPoint &&
+      !holdingPreview &&
+      atReturnPoint() &&
+      (!hover || (previewId === null && focused))
+    ) {
       render(returnPoint.definitionId, null, true, true, focused);
       return;
     }
     const focusId = inEditorFocus()
       ? (refElement(view.root.activeElement)?.dataset.recordId ?? selected?.id)
       : null;
-    // The same native button is reused for different notes. Keep its action and description
-    // bound to the current target until focus leaves, even if the pointer previews another note.
-    const reference = focused
-      ? previewId && footnoteById(state, previewId)
-      : (hover ?? (focusId && focusId !== dismissed ? footnoteById(state, focusId) : null));
+    // The layer shares a button and selectable body among all notes. Keep the anchor while its
+    // button has focus or a pointer is selecting its body, even if the editor itself loses focus.
+    const reference =
+      focused || holdingPreview
+        ? previewId && footnoteById(state, previewId)
+        : (hover ?? (focusId && focusId !== dismissed ? footnoteById(state, focusId) : null));
     if (!reference) {
       hide();
       return;
@@ -583,6 +627,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   ): void {
     const returning = message === null;
     const opening = layer.hidden || anchorId !== id || (previewId === null) !== returning;
+    if (opening) endFocusMode();
     anchorId = id;
     previewId = returning ? null : id;
     layer.classList.toggle("cm-md-footnote-layer--hover", !returning && !selected && !focused);
@@ -600,13 +645,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
     if (returning) button.removeAttribute("aria-describedby");
     else button.setAttribute("aria-describedby", body.id);
     const tab = available && selected && tabAvailable();
-    const escapeTab =
-      available &&
-      selected &&
-      !returning &&
-      !modEnter &&
-      !tab &&
-      !view.state.field(suggestionField, false);
+    const escapeTab = available && selected && !tab && offersEscapeTab(returning);
     button.tabIndex = tab || escapeTab ? 0 : -1;
     const label = returning ? text("back", "Back to reference") : text("jump", "Go to definition");
     const modHint = available && (selected || focused) && shortcutAvailable();

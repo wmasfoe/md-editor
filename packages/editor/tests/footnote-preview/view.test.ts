@@ -276,59 +276,64 @@ describe("footnote preview view & shortcut arbitration", () => {
     expect(document.activeElement).toBe(view.contentDOM);
   });
 
-  it("supports read-only preview, jump, Tab and return with zero document or history edits", async () => {
-    const markdown = "Note [^a]\n\n![img](pic.png)\n\n[^a]: Read-only body";
-    const { bridge, view } = setup(markdown, { readOnly: true });
-    const { ports } = bridge;
-    const from = markdown.indexOf("[^a]");
-    ports.setSelection(from, from + "[^a]".length);
-    await waitForLayer(view, "dialog");
+  it.each(["", "> ", "- "])(
+    "supports read-only footnote navigation without edits (%j)",
+    async (prefix) => {
+      const markdown = `Note [^a]\n\n![img](pic.png)\n\n${prefix}[^a]: Read-only body`;
+      const { bridge, view } = setup(markdown, { readOnly: true });
+      const { ports } = bridge;
+      const from = markdown.indexOf("[^a]");
+      ports.setSelection(from, from + "[^a]".length);
+      await waitForLayer(view, "dialog");
 
-    const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
-    const button = layer.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
-    expect(layer.hidden).toBe(false);
-    expect(button.tabIndex).toBe(0);
+      const layer = view.dom.querySelector<HTMLElement>(".cm-md-footnote-layer")!;
+      const button = layer.querySelector<HTMLButtonElement>(".cm-md-footnote-layer__button")!;
+      expect(layer.hidden).toBe(false);
+      expect(button.tabIndex).toBe(0);
+      expect(button.querySelector("kbd")?.textContent).toContain("Tab");
+      expect(button.querySelector("kbd")?.textContent).not.toContain("Esc → Tab");
 
-    // In read-only mode, Tab deterministically focuses the footnote button instead of the image below.
-    expect(runTabArbiter(view)).toBe(true);
-    expect(document.activeElement).toBe(button);
+      // In read-only mode, Tab deterministically focuses the footnote button instead of the image below.
+      expect(runTabArbiter(view)).toBe(true);
+      expect(document.activeElement).toBe(button);
 
-    button.click();
-    await waitForLayer(view, "group");
-    const defFrom = markdown.indexOf("[^a]:");
-    expect(ports.getSelectionSnapshot().from).toBe(defFrom);
-    expect(layer.getAttribute("role")).toBe("group");
-    expect(button.tabIndex).toBe(0);
+      button.click();
+      await waitForLayer(view, "group");
+      const defFrom = markdown.indexOf("[^a]:");
+      expect(ports.getSelectionSnapshot().from).toBe(defFrom);
+      expect(layer.getAttribute("role")).toBe("group");
+      expect(button.tabIndex).toBe(0);
 
-    pressKey(view.contentDOM, "Enter", { ctrlKey: true });
-    expect(ports.getSelectionSnapshot()).toMatchObject({ from, to: from + "[^a]".length });
+      pressKey(view.contentDOM, "Enter", { ctrlKey: true });
+      expect(ports.getSelectionSnapshot()).toMatchObject({ from, to: from + "[^a]".length });
 
-    // Non-editable DOM selections inside contentDOM are cleared when focusing the action button
-    // so CodeMirror's blur/measure pass cannot collapse state.selection back onto the atom boundary.
-    button.click();
-    await waitForLayer(view, "group");
-    expect(view.state.facet(EditorView.editable)).toBe(false);
-    const range = document.createRange();
-    range.selectNodeContents(view.contentDOM);
-    window.getSelection()?.removeAllRanges();
-    window.getSelection()?.addRange(range);
-    expect(view.contentDOM.contains(window.getSelection()!.anchorNode)).toBe(true);
-    button.blur();
-    const removeSpy = vi.spyOn(window.getSelection()!, "removeAllRanges");
-    expect(runTabArbiter(view)).toBe(true);
-    expect(removeSpy).toHaveBeenCalled();
-    expect(document.activeElement).toBe(button);
-    expect(view.contentDOM.contains(window.getSelection()?.anchorNode ?? null)).toBe(false);
-    expect(ports.getSelectionSnapshot().from).toBe(defFrom);
-    const definitionSelection = view.state.selection.main;
-    pressKey(button, "Escape");
-    await waitForLayer(view, "hidden");
-    expect(document.activeElement).toBe(view.contentDOM);
-    expect(view.state.selection.main.eq(definitionSelection)).toBe(true);
+      // Non-editable DOM selections inside contentDOM are cleared when focusing the action button
+      // so CodeMirror's blur/measure pass cannot collapse state.selection back onto the atom boundary.
+      button.click();
+      await waitForLayer(view, "group");
+      expect(view.state.facet(EditorView.editable)).toBe(false);
+      const range = document.createRange();
+      range.selectNodeContents(view.contentDOM);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      expect(view.contentDOM.contains(window.getSelection()!.anchorNode)).toBe(true);
+      button.blur();
+      const removeSpy = vi.spyOn(window.getSelection()!, "removeAllRanges");
+      expect(runTabArbiter(view)).toBe(true);
+      expect(removeSpy).toHaveBeenCalled();
+      expect(document.activeElement).toBe(button);
+      expect(view.contentDOM.contains(window.getSelection()?.anchorNode ?? null)).toBe(false);
+      expect(ports.getSelectionSnapshot().from).toBe(defFrom);
+      const definitionSelection = view.state.selection.main;
+      pressKey(button, "Escape");
+      await waitForLayer(view, "hidden");
+      expect(document.activeElement).toBe(view.contentDOM);
+      expect(view.state.selection.main.eq(definitionSelection)).toBe(true);
 
-    expect(view.state.doc.toString()).toBe(markdown);
-    expect(undoDepth(view.state)).toBe(0);
-  });
+      expect(view.state.doc.toString()).toBe(markdown);
+      expect(undoDepth(view.state)).toBe(0);
+    },
+  );
 
   it("disables Mod-Enter shortcut when footnoteNavigationShortcut is false (uTools mode)", async () => {
     const markdown = "Note [^a]\n\n[^a]: Body";
@@ -638,6 +643,64 @@ describe("footnote interaction boundaries", () => {
       expect(prepare).toHaveBeenLastCalledWith(false);
     },
   );
+
+  it.each(["> ", "- "])(
+    "preserves ordinary indentation at a nested definition (%j)",
+    async (prefix) => {
+      const markdown = `First [^a]\n\n${prefix}[^a]: Body`;
+      const { view, bridge } = setup(markdown, { footnoteNavigationShortcut: false });
+      selectReference(markdown, "[^a]", bridge.ports);
+      await waitForLayer(view, "dialog");
+      const button = footnoteButton(view);
+      button.click();
+      await waitForLayer(view, "group");
+      expect(button.textContent).toContain("Esc → Tab");
+      expect(runTabArbiter(view)).toBe(true);
+      expect(document.activeElement).toBe(view.contentDOM);
+      expect(view.state.doc.toString()).toBe(`First [^a]\n\n  ${prefix}[^a]: Body`);
+    },
+  );
+
+  it("clears an armed return on selection change or a second Escape", async () => {
+    const markdown = "First [^a]\n\n> [^a]: Body";
+    const { view, bridge } = setup(markdown, { footnoteNavigationShortcut: false });
+    const button = footnoteButton(view);
+    const tabMode = vi.spyOn(view, "setTabFocusMode");
+    for (const cancel of [
+      () => bridge.ports.setSelection(0, 0),
+      () => pressKey(view.contentDOM, "Escape"),
+    ]) {
+      selectReference(markdown, "[^a]", bridge.ports);
+      await waitForLayer(view, "dialog");
+      button.click();
+      await waitForLayer(view, "group");
+      tabMode.mockClear();
+      bridge.ports.showSuggestion({
+        items: [{ id: "return-owner", from: 0, to: 5, text: "Changed", originalText: "First" }],
+      });
+      expect(button.querySelector("kbd")?.textContent).not.toContain("Esc → Tab");
+      pressKey(view.contentDOM, "Escape");
+      expect(view.state.field(suggestionField)).toBeNull();
+      expect(tabMode).not.toHaveBeenCalled();
+      expect(pressKey(view.contentDOM, "Escape").defaultPrevented).toBe(true);
+      expect(tabMode).toHaveBeenLastCalledWith(2000);
+      cancel();
+      expect(tabMode).toHaveBeenLastCalledWith(false);
+      await waitForLayer(view, "hidden");
+    }
+    expect(view.state.doc.toString()).toBe(markdown);
+  });
+
+  it("describes an empty footnote while keeping its jump button available", async () => {
+    const markdown = "First [^a]\n\n[^a]:";
+    const { view, bridge } = setup(markdown);
+    selectReference(markdown, "[^a]", bridge.ports);
+    await waitForLayer(view, "dialog");
+    const button = footnoteButton(view);
+    const description = document.getElementById(button.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toBe("editor.footnote.empty:This footnote is empty.");
+    expect(button.hidden).toBe(false);
+  });
 
   it("never offers MDX children as a reference or definition in the editor UI", async () => {
     await preloadOptionalModules();

@@ -160,6 +160,37 @@ for (const platform of platforms) {
       });
     }
 
+    for (const [container, prefix] of [
+      ["quote", "> "],
+      ["list", "- "],
+    ]) {
+      test(`returns by Escape then Tab from a definition in a ${container}`, async ({ page }) => {
+        const source = `First [^note]\n\nSecond [^note]\n\n${prefix}[^note]: Local definition`;
+        const content = await openSelection(page, platform, source);
+        const refs = content.locator(
+          '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)',
+        );
+        await refs.nth(1).click();
+        const go = page.getByRole("button", { name: "跳转到定义" });
+        await expect(go).toBeVisible();
+        await page.keyboard.press("Tab");
+        await expect(go).toBeFocused();
+        await page.keyboard.press("Enter");
+        const back = page.getByRole("button", { name: "返回引用" });
+        await expect(back.locator("kbd")).toHaveText("Esc → Tab");
+        await expect(back).not.toHaveAttribute("aria-keyshortcuts");
+        await page.keyboard.press("Escape");
+        await page.keyboard.press("Tab");
+        await expect(back).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(content).toBeFocused();
+        await expect(refs.nth(1)).toHaveAttribute("aria-selected", "true");
+        await expect(refs.first()).toHaveAttribute("aria-selected", "false");
+        await page.keyboard.press(mod + "+Enter");
+        expect(await page.evaluate(() => window.pasteBackTest.calls)).toEqual([["paste", source]]);
+      });
+    }
+
     test("narrow footnote return stays reachable by Tab without taking over paste-back", async ({
       page,
     }, info) => {

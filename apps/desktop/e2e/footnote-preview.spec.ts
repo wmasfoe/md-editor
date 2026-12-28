@@ -104,6 +104,64 @@ test("keeps the pointer preview open across the gap and returns to the exact cli
   expect(await page.evaluate(() => window.__MD_EDITOR_E2E__!.undo())).toBe(false);
 });
 
+test("copies selected preview text and dismisses after an outside click", async ({
+  browserName,
+  context,
+  page,
+}) => {
+  const text = "Selectable footnote text";
+  const source = `First ${marker}\n\n${marker}: ${text}`;
+  await openDocument(page, source);
+  await context.grantPermissions(
+    browserName === "chromium" ? ["clipboard-read", "clipboard-write"] : ["clipboard-read"],
+    { origin: new URL(page.url()).origin },
+  );
+  const from = source.indexOf(marker);
+  await select(page, from, from + marker.length);
+  const preview = page.locator(layer);
+  const body = preview.locator(".cm-md-footnote-layer__body");
+  await expect(body).toBeVisible();
+  const textRect = await body.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const { left, right, top, height } = range.getBoundingClientRect();
+    return { left, right, y: top + height / 2 };
+  });
+  await page.mouse.move(textRect.left - 1, textRect.y);
+  await page.mouse.down();
+  await page.mouse.move(textRect.right + 1, textRect.y, { steps: 5 });
+  await expect(preview).toBeVisible();
+  await page.mouse.up();
+  await expect(preview).toBeVisible();
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe(text);
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+  await page.mouse.click(300, 10);
+  await expect(preview).toBeHidden();
+  expect(await readDoc(page)).toBe(source);
+});
+
+for (const [container, prefix] of [
+  ["quote", "> "],
+  ["list", "- "],
+]) {
+  test(`Escape then Tab returns from a footnote definition in a ${container}`, async ({ page }) => {
+    const source = `First ${marker}\n\nSecond ${marker}\n\n${prefix}${def}`;
+    await openDocument(page, source);
+    const origin = source.indexOf(marker, source.indexOf("Second"));
+    await select(page, origin + marker.length, origin);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    const action = page.locator(layer).getByRole("button");
+    await expect(action.locator("kbd")).toContainText("Esc → Tab");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Tab");
+    await expectKeyboardRing(action);
+    await page.keyboard.press("Enter");
+    expect(await position(page)).toEqual([origin + marker.length, origin]);
+    expect(await readDoc(page)).toBe(source);
+  });
+}
+
 test("keyboard navigation keeps direction, Esc restores focus, holds do not jump twice", async ({
   page,
 }) => {
@@ -696,43 +754,60 @@ test.describe("125% layout zoom", () => {
   });
 });
 
-test("A4 lock preserves source copy after footnote Tab, Shift+Tab and Escape", async ({ page }) => {
-  test.skip(process.env.FOOTNOTE_A4 !== "1", "Requires the A4 + B3 integration checkout");
-  const source = `First ${marker}\n\n${def}`;
-  await page.goto("/?e2ePlatform=mac");
-  await page.waitForFunction(() => Boolean(window.__MD_EDITOR_E2E__?.replaceDocument));
-  await page.evaluate(
-    (markdown) =>
-      window.__MD_EDITOR_E2E__!.replaceDocument(markdown, "/fixtures/locked-footnote.md"),
-    source,
-  );
-  await page.getByRole("button", { name: "更多操作" }).click();
-  await page.getByRole("menuitem", { name: "锁定编辑" }).click();
-  const content = page.locator(".cm-content");
-  await expect(content).toHaveAttribute("aria-readonly", "true");
-  await expect(content).toHaveAttribute("contenteditable", "false");
-  const origin = source.indexOf(marker);
-  await select(page, origin + marker.length, origin);
-  const action = page.locator(layer).getByRole("button");
-  for (const exit of ["Shift+Tab", "Escape"]) {
-    await expect(action).toBeVisible();
+for (const [container, prefix] of [
+  ["top level", ""],
+  ["quote", "> "],
+  ["list", "- "],
+]) {
+  test(`A4 lock preserves source copy and return with a definition in ${container}`, async ({
+    page,
+  }) => {
+    test.skip(process.env.FOOTNOTE_A4 !== "1", "Requires the A4 + B3 integration checkout");
+    const source = `First ${marker}\n\n${prefix}${def}`;
+    await page.goto("/?e2ePlatform=mac");
+    await page.waitForFunction(() => Boolean(window.__MD_EDITOR_E2E__?.replaceDocument));
+    await page.evaluate(
+      (markdown) =>
+        window.__MD_EDITOR_E2E__!.replaceDocument(markdown, "/fixtures/locked-footnote.md"),
+      source,
+    );
+    await page.getByRole("button", { name: "更多操作" }).click();
+    await page.getByRole("menuitem", { name: "锁定编辑" }).click();
+    const content = page.locator(".cm-content");
+    await expect(content).toHaveAttribute("aria-readonly", "true");
+    await expect(content).toHaveAttribute("contenteditable", "false");
+    const origin = source.indexOf(marker);
+    await select(page, origin + marker.length, origin);
+    const action = page.locator(layer).getByRole("button");
+    for (const exit of ["Shift+Tab", "Escape"]) {
+      await expect(action).toBeVisible();
+      await page.keyboard.press("Tab");
+      await expectKeyboardRing(action);
+      await page.keyboard.press(exit);
+      await expect(content).toBeFocused();
+      expect(await position(page)).toEqual([origin + marker.length, origin]);
+      await page.evaluate(() => {
+        delete document.body.dataset.footnoteCopied;
+        document.addEventListener(
+          "copy",
+          (event) => {
+            document.body.dataset.footnoteCopied = event.clipboardData?.getData("text/plain");
+          },
+          { once: true },
+        );
+      });
+      await page.keyboard.press("ControlOrMeta+c");
+      await expect(page.locator("body")).toHaveAttribute("data-footnote-copied", marker);
+    }
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(page.locator(layer)).toHaveAttribute("role", "group");
+    await expect(action.locator("kbd")).toContainText("Tab");
+    await expect(action.locator("kbd")).not.toContainText("Esc → Tab");
     await page.keyboard.press("Tab");
     await expectKeyboardRing(action);
-    await page.keyboard.press(exit);
+    await page.keyboard.press("Enter");
     await expect(content).toBeFocused();
     expect(await position(page)).toEqual([origin + marker.length, origin]);
-    await page.evaluate(() => {
-      delete document.body.dataset.footnoteCopied;
-      document.addEventListener(
-        "copy",
-        (event) => {
-          document.body.dataset.footnoteCopied = event.clipboardData?.getData("text/plain");
-        },
-        { once: true },
-      );
-    });
-    await page.keyboard.press("ControlOrMeta+c");
-    await expect(page.locator("body")).toHaveAttribute("data-footnote-copied", marker);
-  }
-  expect(await readDoc(page)).toBe(source);
-});
+    expect(await readDoc(page)).toBe(source);
+  });
+}
