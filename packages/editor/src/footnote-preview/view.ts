@@ -247,7 +247,7 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   }
 
   function dismissOutsideEditor(event: PointerEvent): void {
-    const editorRoot = view.root;
+    const editorRoot = view.dom.getRootNode();
     const boundary = editorRoot.nodeType === 11 ? (editorRoot as ShadowRoot).host : view.dom;
     if (event.composedPath().includes(boundary)) return;
     endFocusMode();
