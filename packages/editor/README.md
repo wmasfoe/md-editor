@@ -103,6 +103,11 @@ bridge.destroy();
 
 `createCodeMirrorEditorBridge` also accepts `plugins`, `resolveImageSrc`, `openLinkTarget`, `mdxMode`, `mdxComponents`, `enableMarkdownLint` and `writeClipboardText`.
 
+`footnoteNavigationShortcut` defaults to `true` for both the bridge and `CodeMirrorEditor`.
+Set it to `false` when the host handles `Mod+Enter` for an action such as form submission.
+Footnote navigation stays available with `Tab`, or `Esc` then `Tab` where `Tab` edits the document.
+Press `Enter` on the focused button to jump to the definition or return to the reference.
+
 ## React integration: `@md-editor/editor/react`
 
 Standalone React integration for `@md-editor/editor`. It exports `CodeMirrorEditor` and `CodeMirrorEditorProps`, mounts the browser editor, subscribes to document snapshots and disposes the bridge on unmount. React is an optional peer of the editor package. The integration has no dependency on application UI, application localization or a platform runtime.
