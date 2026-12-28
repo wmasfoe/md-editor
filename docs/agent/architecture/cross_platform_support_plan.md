@@ -93,7 +93,7 @@ flowchart TD
 - 运行时不再随桌面安装包分发；旧的随包准备脚本 `scripts/release/prepare-llama-runtime.mjs` 已删除，`apps/desktop/src-tauri/binaries/` 不再提交 llama 文件。
 - 构建脚本 `scripts/release/build-local-ai-runtime.mjs`：按 `--platform`（`darwin-aarch64`、`linux-x86_64`、`linux-aarch64`、`windows-x86_64`）在对应原生 runner 上下载 llama.cpp 官方 release 与 LICENSE，解析最小运行时闭包（macOS `otool -L`、Linux `readelf` DT_NEEDED + 全部动态 `libggml-cpu-*.so` 后端、Windows PE 导入表 + 全部 `ggml-cpu-*.dll` 后端与 x64 VC++ Redistributable app-local DLL），执行原生校验（macOS ad-hoc hardened runtime 签名与只读探针、Linux 只读探针与 GLIBC 基线、Windows 干净 PATH/空临时目录探针）后产出确定性 `.tar.gz` 与平台 manifest 条目。
 - 发布脚本 `scripts/release/publish-local-ai-runtime.mjs`：汇总四平台条目生成 `manifest.json`，用 Tauri CLI 签名并用 `tauri.conf.json` 的 updater 公钥验签；上传前预检四平台归档 R2 key 未占用（已存在则拒绝并要求新的 `runtime_version`）；按“四平台归档 → manifest.json → manifest.json.sig”顺序上传，全部成功后触发 purge 并写 job summary。
-- 分发侧：`infra/distribution-worker/src/router/routes/local-ai-runtime.ts` 提供 `/inkpoint/ai/runtime/manifest.json`、`.sig` 与 `<version>/<archive>`；桌面端下载/验签由配套 PR #379 实现，两个 PR 需一起合并/发布。
+- 分发侧：[downloads 服务](https://github.com/wmasfoe/downloads)在 `download.jiaqi.im` 提供 `/inkpoint/ai/runtime/manifest.json`、`.sig` 与 `<version>/<archive>`；桌面端下载/验签由配套 PR #379 实现，两个 PR 需一起合并/发布。
 
 ### 3.4 终端一键安装脚本生成器
 - **`scripts/release/write-install-script.mjs`**：
