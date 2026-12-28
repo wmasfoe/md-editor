@@ -24,9 +24,6 @@ export const footnoteCss = `
 .cm-md-editor .cm-md-footnote-layer[data-side="above"] {
   transform-origin: bottom left;
 }
-.cm-md-editor .cm-md-footnote-layer[data-side="right"] {
-  transform-origin: center left;
-}
 .cm-md-editor .cm-md-footnote-layer--hover {
   animation: cm-md-footnote-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }

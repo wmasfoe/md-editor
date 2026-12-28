@@ -34,306 +34,278 @@ function composing(view: EditorView): boolean {
   );
 }
 
-class FootnotePreview {
-  readonly #lifetime = new AbortController();
-  readonly #layer: HTMLDivElement;
-  readonly #body: HTMLDivElement;
-  readonly #button: HTMLButtonElement;
-  readonly #buttonLabel: HTMLSpanElement;
-  readonly #keyHint: HTMLElement;
-  readonly #status: HTMLDivElement;
-  readonly #resize: ResizeObserver | undefined;
-  readonly #win: Window;
-  readonly #mac: boolean;
-  #returnPoint: ReturnPoint | null = null;
-  #hovered: string | null = null;
-  #dismissed: string | null = null;
-  #previewId: string | null = null;
-  #anchorId: string | null = null;
-  #pressingLayer = false;
-  #exitTimer = 0;
-  #shortcutHeld = false;
-  #announcementFrame = 0;
-  #returnSize: ReturnType<typeof measureReturnLayer> | null = null;
+function preventButtonBlur(event: MouseEvent): void {
+  // WebKit does not move DOM focus onto a clicked <button>; preventing blur keeps the
+  // hovered preview alive until click fires instead of dismissing on focusout.
+  event.preventDefault();
+}
 
-  constructor(
-    readonly view: EditorView,
-    readonly modEnter: boolean,
-  ) {
-    const doc = view.dom.ownerDocument;
-    this.#win = doc.defaultView ?? window;
-    this.#mac = /Mac|iPhone|iPad|iPod/u.test(this.#win.navigator.platform);
-    this.#layer = doc.createElement("div");
-    this.#layer.className = "cm-md-footnote-layer";
-    this.#layer.hidden = true;
-    this.#body = doc.createElement("div");
-    this.#body.className = "cm-md-footnote-layer__body";
-    this.#body.id = `cm-md-footnote-body-${++nextLayerId}`;
-    this.#button = doc.createElement("button");
-    this.#button.type = "button";
-    this.#button.className = "cm-md-footnote-layer__button";
-    this.#buttonLabel = doc.createElement("span");
-    this.#keyHint = doc.createElement("kbd");
-    this.#keyHint.setAttribute("aria-hidden", "true");
-    this.#button.append(this.#buttonLabel, this.#keyHint);
-    this.#layer.append(this.#body, this.#button);
-    this.#status = doc.createElement("div");
-    this.#status.className = "cm-md-footnote-status";
-    this.#status.setAttribute("role", "status");
-    view.dom.append(this.#layer, this.#status);
+/** Keep editor-local state in a closure to avoid the production class-field helpers. */
+function createFootnotePreview(view: EditorView, modEnter: boolean) {
+  const lifetime = new AbortController();
+  const doc = view.dom.ownerDocument;
+  const win = doc.defaultView ?? window;
+  const mac = /Mac|iPhone|iPad|iPod/u.test(win.navigator.platform);
+  const layer = doc.createElement("div");
+  layer.className = "cm-md-footnote-layer";
+  layer.hidden = true;
+  const body = doc.createElement("div");
+  body.className = "cm-md-footnote-layer__body";
+  body.id = `cm-md-footnote-body-${++nextLayerId}`;
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "cm-md-footnote-layer__button";
+  const buttonLabel = doc.createElement("span");
+  const keyHint = doc.createElement("kbd");
+  keyHint.setAttribute("aria-hidden", "true");
+  button.append(buttonLabel, keyHint);
+  layer.append(body, button);
+  const status = doc.createElement("div");
+  status.className = "cm-md-footnote-status";
+  status.setAttribute("role", "status");
+  view.dom.append(layer, status);
 
-    const options = { signal: this.#lifetime.signal };
-    const capture = { ...options, capture: true };
-    view.dom.addEventListener("pointerover", this.#pointerOver, options);
-    view.dom.addEventListener("pointerout", this.#pointerOut, options);
-    view.dom.addEventListener("pointerdown", this.#pointerDown, capture);
-    view.dom.addEventListener("keydown", this.#keyDown, capture);
-    view.dom.addEventListener("focusin", this.#focusChanged, options);
-    view.dom.addEventListener("focusout", this.#focusChanged, options);
-    view.dom.addEventListener("compositionstart", this.#startComposition, options);
-    this.#button.addEventListener("mousedown", this.#preventButtonBlur, options);
-    this.#button.addEventListener("click", this.#activate, options);
-    this.#win.addEventListener("pointerup", this.#releaseLayerPress, options);
-    this.#win.addEventListener("pointercancel", this.#releaseLayerPress, options);
-    this.#win.addEventListener("keyup", this.#releaseShortcut, capture);
-    this.#win.addEventListener("blur", this.#releaseShortcut, options);
-    this.#win.addEventListener("scroll", this.measure, { ...capture, passive: true });
-    view.scrollDOM.addEventListener("scroll", this.measure, { ...options, passive: true });
-    this.#win.addEventListener("resize", this.measure, options);
-    if (typeof ResizeObserver !== "undefined") {
-      this.#resize = new ResizeObserver(this.measure);
-      this.#resize.observe(view.scrollDOM);
-    }
-  }
+  let returnPoint: ReturnPoint | null = null;
+  let hovered: string | null = null;
+  let dismissed: string | null = null;
+  let previewId: string | null = null;
+  let anchorId: string | null = null;
+  let pressingLayer = false;
+  let exitTimer = 0;
+  let shortcutHeld = false;
+  let announcementFrame = 0;
+  let returnSize: ReturnType<typeof measureReturnLayer> | null = null;
 
-  update(update: ViewUpdate): void {
+  const options = { signal: lifetime.signal };
+  const capture = { ...options, capture: true };
+  view.dom.addEventListener("pointerover", pointerOver, options);
+  view.dom.addEventListener("pointerout", pointerOut, options);
+  view.dom.addEventListener("pointerdown", pointerDown, capture);
+  view.dom.addEventListener("keydown", keyDown, capture);
+  view.dom.addEventListener("focusin", focusChanged, options);
+  view.dom.addEventListener("focusout", focusChanged, options);
+  view.dom.addEventListener("compositionstart", startComposition, options);
+  button.addEventListener("mousedown", preventButtonBlur, options);
+  button.addEventListener("click", activate, options);
+  win.addEventListener("pointerup", releaseLayerPress, options);
+  win.addEventListener("pointercancel", releaseLayerPress, options);
+  win.addEventListener("keyup", releaseShortcut, capture);
+  win.addEventListener("blur", releaseShortcut, options);
+  win.addEventListener("scroll", measure, { ...capture, passive: true });
+  view.scrollDOM.addEventListener("scroll", measure, { ...options, passive: true });
+  win.addEventListener("resize", measure, options);
+  const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+  resize?.observe(view.scrollDOM);
+
+  function update(change: ViewUpdate): void {
     const modeChanged =
-      update.startState.field(editorModeField) !== update.state.field(editorModeField);
-    const selectionChanged = !update.startState.selection.eq(update.state.selection);
-    if (update.docChanged || modeChanged) {
-      const wasReturning = this.#returnPoint !== null;
-      this.#returnPoint = null;
-      this.#hovered = null;
-      this.#dismissed = selectedFootnote(update.state)?.id ?? null;
-      this.#hide();
-      if (wasReturning && update.docChanged && !modeChanged) this.#announceStale();
+      change.startState.field(editorModeField) !== change.state.field(editorModeField);
+    const selectionChanged = !change.startState.selection.eq(change.state.selection);
+    if (change.docChanged || modeChanged) {
+      const wasReturning = returnPoint !== null;
+      returnPoint = null;
+      hovered = null;
+      dismissed = selectedFootnote(change.state)?.id ?? null;
+      hide();
+      if (wasReturning && change.docChanged && !modeChanged) announceStale();
       return;
     }
     if (selectionChanged) {
-      this.#dismissed = null;
-      if (this.#returnPoint && !this.#atReturnPoint()) this.#returnPoint = null;
-    } else if (update.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
-      this.#dismissed = null;
+      dismissed = null;
+      if (returnPoint && !atReturnPoint()) returnPoint = null;
+    } else if (change.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
+      dismissed = null;
     }
     const indexChanged =
-      update.startState.field(markdownRangeIndexField) !==
-      update.state.field(markdownRangeIndexField);
-    if (indexChanged && this.#returnPoint && !this.#validReturnPoint()) {
-      this.#returnPoint = null;
-      this.#announceStale();
+      change.startState.field(markdownRangeIndexField) !==
+      change.state.field(markdownRangeIndexField);
+    if (indexChanged && returnPoint && !validReturnPoint()) {
+      returnPoint = null;
+      announceStale();
     }
     if (
       selectionChanged ||
       indexChanged ||
-      update.focusChanged ||
-      update.transactions.some((tr) => tr.isUserEvent("select.pointer")) ||
-      update.startState.field(suggestionField, false) !==
-        update.state.field(suggestionField, false) ||
-      update.transactions.some(syntaxPluginProjectionInputsChanged)
+      change.focusChanged ||
+      change.transactions.some((tr) => tr.isUserEvent("select.pointer")) ||
+      change.startState.field(suggestionField, false) !==
+        change.state.field(suggestionField, false) ||
+      change.transactions.some(syntaxPluginProjectionInputsChanged)
     )
-      this.#sync();
-    if (update.geometryChanged || update.viewportChanged) this.measure();
+      sync();
+    if (change.geometryChanged || change.viewportChanged) measure();
   }
 
-  destroy(): void {
-    this.#lifetime.abort();
-    this.#win.cancelAnimationFrame(this.#announcementFrame);
-    this.#resize?.disconnect();
-    this.#cancelExit();
-    this.#layer.remove();
-    this.#status.remove();
+  function destroy(): void {
+    lifetime.abort();
+    win.cancelAnimationFrame(announcementFrame);
+    resize?.disconnect();
+    cancelExit();
+    layer.remove();
+    status.remove();
   }
 
-  #text(key: string, fallback: string): string {
+  function text(key: string, fallback: string): string {
     return (
-      readEditorMessageTranslator(this.view.state)?.(`editor.footnote.${key}`, fallback) ?? fallback
+      readEditorMessageTranslator(view.state)?.(`editor.footnote.${key}`, fallback) ?? fallback
     );
   }
 
-  #inWysiwyg(): boolean {
-    return (
-      this.view.state.field(editorModeField) === "wysiwyg" && !this.view.dom.closest("[inert]")
-    );
+  function inWysiwyg(): boolean {
+    return view.state.field(editorModeField) === "wysiwyg" && !view.dom.closest("[inert]");
   }
 
-  #inEditorFocus(): boolean {
-    const active = this.view.root.activeElement;
+  function inEditorFocus(): boolean {
+    const active = view.root.activeElement;
     return (
       !!active &&
-      (active === this.view.contentDOM ||
-        this.#layer.contains(active) ||
-        (this.view.contentDOM.contains(active) && !!active.closest(referenceSelector)))
+      (active === view.contentDOM ||
+        layer.contains(active) ||
+        (view.contentDOM.contains(active) && !!active.closest(referenceSelector)))
     );
   }
 
-  #refElement(target: EventTarget | null): HTMLElement | null {
+  function refElement(target: EventTarget | null): HTMLElement | null {
     const element = (target as Element | null)?.closest?.<HTMLElement>(referenceSelector);
-    return element && this.view.contentDOM.contains(element) ? element : null;
+    return element && view.contentDOM.contains(element) ? element : null;
   }
 
-  #inLayer(target: EventTarget | null): boolean {
-    return !!target && (target as Node).nodeType > 0 && this.#layer.contains(target as Node);
+  function inLayer(target: EventTarget | null): boolean {
+    return !!target && (target as Node).nodeType > 0 && layer.contains(target as Node);
   }
 
-  #pointerOver = (event: PointerEvent): void => {
-    if (
-      event.pointerType === "touch" ||
-      event.buttons ||
-      !this.#inWysiwyg() ||
-      composing(this.view)
-    )
-      return;
-    if (this.#inLayer(event.target)) {
-      this.#cancelExit();
+  function pointerOver(event: PointerEvent): void {
+    if (event.pointerType === "touch" || event.buttons || !inWysiwyg() || composing(view)) return;
+    if (inLayer(event.target)) {
+      cancelExit();
       return;
     }
-    const ref = this.#refElement(event.target);
-    if (!ref || ref === this.#refElement(event.relatedTarget)) return;
+    const ref = refElement(event.target);
+    if (!ref || ref === refElement(event.relatedTarget)) return;
     const id = ref.dataset.recordId;
-    if (!id || !footnoteById(this.view.state, id)) return;
-    this.#cancelExit();
-    this.#hovered = id;
-    if (this.#dismissed === id) this.#dismissed = null;
-    this.#sync();
-  };
-
-  #pointerOut = (event: PointerEvent): void => {
-    if (!this.#hovered) return;
-    const ref = this.#refElement(event.target);
-    if (ref?.dataset.recordId !== this.#hovered && !this.#inLayer(event.target)) return;
-    if (
-      (ref && ref === this.#refElement(event.relatedTarget)) ||
-      this.#inLayer(event.relatedTarget) ||
-      this.#refElement(event.relatedTarget)?.dataset.recordId === this.#hovered
-    )
-      return;
-    this.#cancelExit();
-    // Keep the layer across the pointer's trip between the reference and the popup.
-    this.#exitTimer = this.#win.setTimeout(() => {
-      this.#hovered = null;
-      this.#sync();
-    }, pointerExitDelay);
-  };
-
-  #cancelExit(): void {
-    this.#win.clearTimeout(this.#exitTimer);
-    this.#exitTimer = 0;
+    if (!id || !footnoteById(view.state, id)) return;
+    cancelExit();
+    hovered = id;
+    if (dismissed === id) dismissed = null;
+    sync();
   }
 
-  #pointerDown = (event: PointerEvent): void => {
-    if (this.#inLayer(event.target)) {
-      this.#pressingLayer = true;
+  function pointerOut(event: PointerEvent): void {
+    if (!hovered) return;
+    const ref = refElement(event.target);
+    if (ref?.dataset.recordId !== hovered && !inLayer(event.target)) return;
+    if (
+      (ref && ref === refElement(event.relatedTarget)) ||
+      inLayer(event.relatedTarget) ||
+      refElement(event.relatedTarget)?.dataset.recordId === hovered
+    )
+      return;
+    cancelExit();
+    // Keep the layer across the pointer's trip between the reference and the popup.
+    exitTimer = win.setTimeout(() => {
+      hovered = null;
+      sync();
+    }, pointerExitDelay);
+  }
+
+  function cancelExit(): void {
+    win.clearTimeout(exitTimer);
+    exitTimer = 0;
+  }
+
+  function pointerDown(event: PointerEvent): void {
+    if (inLayer(event.target)) {
+      pressingLayer = true;
       return;
     }
-    if (this.#refElement(event.target)) return;
-    this.#dismissPreview();
-  };
+    if (refElement(event.target)) return;
+    dismissPreview();
+  }
 
-  #preventButtonBlur = (event: MouseEvent): void => {
-    // WebKit does not move DOM focus onto a clicked <button>; preventing blur keeps the
-    // hovered preview alive until click fires instead of dismissing on focusout.
-    event.preventDefault();
-  };
-
-  #releaseLayerPress = (): void => {
-    if (!this.#pressingLayer) return;
+  function releaseLayerPress(): void {
+    if (!pressingLayer) return;
     queueMicrotask(() => {
-      this.#pressingLayer = false;
+      pressingLayer = false;
     });
-  };
+  }
 
-  #focusChanged = (): void => {
+  function focusChanged(): void {
     // focusout fires before the next element receives focus, including a button in this layer.
     queueMicrotask(() => {
-      if (this.#lifetime.signal.aborted) return;
-      if (!this.#inEditorFocus()) {
-        this.#releaseShortcut();
-        if (!this.#pressingLayer) this.#hovered = null;
+      if (lifetime.signal.aborted) return;
+      if (!inEditorFocus()) {
+        releaseShortcut();
+        if (!pressingLayer) hovered = null;
       }
-      this.#sync();
+      sync();
     });
-  };
+  }
 
-  #startComposition = (): void => {
-    this.#dismissPreview();
-  };
+  function startComposition(): void {
+    dismissPreview();
+  }
 
-  #keyDown = (event: KeyboardEvent): void => {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.keyCode === 229 ||
-      composing(this.view)
-    )
+  function keyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing(view))
       return;
-    const inLayer = this.#inLayer(event.target);
-    if (event.key === "Escape" && (this.#dismissPreview() || (inLayer && this.#dismissReturn()))) {
+    const layerTarget = inLayer(event.target);
+    if (event.key === "Escape" && (dismissPreview() || (layerTarget && dismissReturn()))) {
       event.preventDefault();
       event.stopPropagation();
-    } else if (inLayer && event.key === "Tab" && event.shiftKey) {
+    } else if (layerTarget && event.key === "Tab" && event.shiftKey) {
       event.preventDefault();
-      this.view.focus();
+      view.focus();
     } else if (
-      this.modEnter &&
-      (event.target === this.view.contentDOM || inLayer) &&
+      modEnter &&
+      (event.target === view.contentDOM || layerTarget) &&
       event.key === "Enter" &&
       !event.altKey &&
       !event.shiftKey &&
-      (this.#mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
-      this.#inWysiwyg() &&
-      this.#runShortcut(event.repeat)
+      (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+      inWysiwyg() &&
+      runShortcut(event.repeat)
     ) {
       event.preventDefault();
       event.stopPropagation();
     }
-  };
+  }
 
-  #releaseShortcut = (): void => {
-    this.#shortcutHeld = false;
-  };
+  function releaseShortcut(): void {
+    shortcutHeld = false;
+  }
 
-  #runShortcut(repeat: boolean): boolean {
-    if (this.view.state.field(suggestionField, false)) {
-      this.#shortcutHeld = false;
+  function runShortcut(repeat: boolean): boolean {
+    if (view.state.field(suggestionField, false)) {
+      shortcutHeld = false;
       return false;
     }
     if (repeat) {
-      return this.#shortcutHeld && (this.#atReturnPoint() || !!selectedFootnote(this.view.state));
+      return shortcutHeld && (atReturnPoint() || !!selectedFootnote(view.state));
     }
-    this.#shortcutHeld = false;
-    if (this.#atReturnPoint()) {
-      this.#shortcutHeld = true;
-      this.#returnToReference();
+    shortcutHeld = false;
+    if (atReturnPoint()) {
+      shortcutHeld = true;
+      returnToReference();
       return true;
     }
-    const reference = selectedFootnote(this.view.state);
+    const reference = selectedFootnote(view.state);
     if (!reference) return false;
-    this.#shortcutHeld = true;
-    this.#jump(reference.id);
+    shortcutHeld = true;
+    jump(reference.id);
     return true;
   }
 
-  #atReturnPoint(): boolean {
+  function atReturnPoint(): boolean {
     return (
-      !!this.#returnPoint &&
-      selectedFootnote(this.view.state, "FootnoteDefinition")?.id === this.#returnPoint.definitionId
+      !!returnPoint &&
+      selectedFootnote(view.state, "FootnoteDefinition")?.id === returnPoint.definitionId
     );
   }
 
-  #validReturnPoint(): MarkdownRangeRecord | null {
-    const point = this.#returnPoint;
-    if (!point || !this.#atReturnPoint()) return null;
-    const state = this.view.state;
+  function validReturnPoint(): MarkdownRangeRecord | null {
+    const point = returnPoint;
+    if (!point || !atReturnPoint()) return null;
+    const state = view.state;
     const reference = footnoteById(state, point.referenceId);
     if (!reference) return null;
     const resolved = resolveFootnote(state, reference);
@@ -342,69 +314,69 @@ class FootnotePreview {
       : null;
   }
 
-  #announceStatus(message: string): void {
+  function announceStatus(message: string): void {
     // Give the accessibility tree a chance to observe the cleared live region before replaying it.
-    this.#win.cancelAnimationFrame(this.#announcementFrame);
-    this.#status.textContent = "";
-    this.#announcementFrame = this.#win.requestAnimationFrame(() => {
-      if (!this.#lifetime.signal.aborted) this.#status.textContent = message;
+    win.cancelAnimationFrame(announcementFrame);
+    status.textContent = "";
+    announcementFrame = win.requestAnimationFrame(() => {
+      if (!lifetime.signal.aborted) status.textContent = message;
     });
   }
 
-  #announceStale(): void {
-    this.#announceStatus(this.#text("stale", "The footnote changed. Select its reference again."));
+  function announceStale(): void {
+    announceStatus(text("stale", "The footnote changed. Select its reference again."));
   }
 
-  #activate = (): void => {
-    if (!this.#inWysiwyg() || composing(this.view)) return;
-    if (this.#previewId) this.#jump(this.#previewId);
-    else if (this.#returnPoint) this.#returnToReference();
-  };
+  function activate(): void {
+    if (!inWysiwyg() || composing(view)) return;
+    if (previewId) jump(previewId);
+    else if (returnPoint) returnToReference();
+  }
 
-  #jump(referenceId: string): void {
-    const state = this.view.state;
+  function jump(referenceId: string): void {
+    const state = view.state;
     const reference = footnoteById(state, referenceId);
     if (!reference) {
-      this.#dismissPreview();
-      this.#announceStale();
+      dismissPreview();
+      announceStale();
       return;
     }
     const resolved = resolveFootnote(state, reference);
     if (resolved.status !== "ready") {
       // A failed shortcut still owns this exact footnote selection, so it cannot insert a paragraph.
-      this.#dismissed = null;
-      this.#sync();
-      this.#announceStatus(this.#resolutionMessage(resolved.status));
+      dismissed = null;
+      sync();
+      announceStatus(resolutionMessage(resolved.status));
       return;
     }
     const selection = state.selection.main;
-    this.#returnPoint = {
+    returnPoint = {
       referenceId,
       definitionId: resolved.definition.id,
       backward: selectedFootnote(state)?.id === referenceId && selection.head < selection.anchor,
     };
-    this.#hovered = null;
-    this.#previewId = null;
-    this.#goTo(resolved.definition, false);
+    hovered = null;
+    previewId = null;
+    goTo(resolved.definition, false);
   }
 
-  #returnToReference(): void {
-    const reference = this.#validReturnPoint();
-    const backward = this.#returnPoint?.backward ?? false;
-    this.#returnPoint = null;
-    this.#hovered = null;
+  function returnToReference(): void {
+    const reference = validReturnPoint();
+    const backward = returnPoint?.backward ?? false;
+    returnPoint = null;
+    hovered = null;
     if (!reference) {
-      this.#hide();
-      this.#announceStale();
+      hide();
+      announceStale();
       return;
     }
-    this.#goTo(reference, backward);
+    goTo(reference, backward);
   }
 
-  #goTo(record: MarkdownRangeRecord, backward: boolean): void {
+  function goTo(record: MarkdownRangeRecord, backward: boolean): void {
     const { from, to } = record.fullRange;
     const selection = backward ? EditorSelection.range(to, from) : EditorSelection.range(from, to);
-    this.view.dispatch({
+    view.dispatch({
       selection: EditorSelection.create([selection]),
       effects: [
         selectWysiwygAtomEffect.of({ recordId: record.id, extend: false }),
@@ -413,133 +385,123 @@ class FootnotePreview {
       annotations: Transaction.addToHistory.of(false),
       userEvent: "select",
     });
-    this.view.focus();
+    view.focus();
   }
 
-  #resolutionMessage(status: "missing" | "conflict"): string {
-    return status === "missing"
-      ? this.#text("missing", "Footnote definition not found.")
-      : this.#text("conflict", "More than one definition matches this footnote.");
+  function resolutionMessage(resolution: "missing" | "conflict"): string {
+    return resolution === "missing"
+      ? text("missing", "Footnote definition not found.")
+      : text("conflict", "More than one definition matches this footnote.");
   }
 
-  #dismissPreview(): boolean {
-    if (!this.#previewId) return false;
-    this.#dismissed = this.#previewId;
-    this.#hovered = null;
-    this.#hide();
-    if (this.#atReturnPoint()) this.#sync();
+  function dismissPreview(): boolean {
+    if (!previewId) return false;
+    dismissed = previewId;
+    hovered = null;
+    hide();
+    if (atReturnPoint()) sync();
     return true;
   }
 
-  #dismissReturn(): boolean {
-    if (!this.#returnPoint) return false;
-    this.#returnPoint = null;
-    this.#hide();
+  function dismissReturn(): boolean {
+    if (!returnPoint) return false;
+    returnPoint = null;
+    hide();
     return true;
   }
 
-  #hide(): void {
-    const heldFocus = this.#inLayer(this.view.root.activeElement);
-    this.#cancelExit();
-    this.#previewId = null;
-    this.#anchorId = null;
-    this.#layer.hidden = true;
-    this.#body.textContent = "";
+  function hide(): void {
+    const heldFocus = inLayer(view.root.activeElement);
+    cancelExit();
+    previewId = null;
+    anchorId = null;
+    layer.hidden = true;
+    body.textContent = "";
     if (heldFocus) {
       // A view update cannot call focus until CodeMirror has finished painting its selection.
       queueMicrotask(() => {
-        const active = this.view.root.activeElement;
+        const active = view.root.activeElement;
         if (
-          !this.#lifetime.signal.aborted &&
-          (!active || active === this.view.dom.ownerDocument.body || this.#inLayer(active))
+          !lifetime.signal.aborted &&
+          (!active || active === view.dom.ownerDocument.body || inLayer(active))
         )
-          this.view.focus();
+          view.focus();
       });
     }
   }
 
-  #tabAvailable(): boolean {
-    const { state } = this.view;
-    if (composing(this.view) || state.field(suggestionField, false)) return false;
+  function tabAvailable(): boolean {
+    const { state } = view;
+    if (composing(view) || state.field(suggestionField, false)) return false;
     return (
       state.readOnly ||
       (forwardIndentIsBlocked(state) && !indentMarkdownList({ state, dispatch: () => {} }))
     );
   }
 
-  focusAction(): boolean {
+  function focusAction(): boolean {
     // The existing Tab arbiter has already refused every structural action and text edit.
-    const selected = selectedFootnote(this.view.state)?.id;
+    const selected = selectedFootnote(view.state)?.id;
     if (
-      !this.#inWysiwyg() ||
-      composing(this.view) ||
-      !(this.#atReturnPoint() || (selected && selected === this.#previewId)) ||
-      this.#layer.hidden ||
-      this.#layer.style.visibility !== "visible" ||
-      this.#button.hidden ||
-      this.#button.tabIndex < 0
+      !inWysiwyg() ||
+      composing(view) ||
+      !(atReturnPoint() || (selected && selected === previewId)) ||
+      layer.hidden ||
+      layer.style.visibility !== "visible" ||
+      button.hidden ||
+      button.tabIndex < 0
     )
       return false;
     // With EditorView.editable=false (e.g. host edit locks), CodeMirror's DOMObserver still reads
     // stale DOM selection inside contentDOM during blur; clear only the DOM mirror, preserving state.selection.
-    if (!this.view.state.facet(EditorView.editable)) {
-      const selection = (this.view.root as Document).getSelection?.() ?? this.#win.getSelection();
-      if (selection?.rangeCount && this.view.contentDOM.contains(selection.anchorNode))
+    if (!view.state.facet(EditorView.editable)) {
+      const selection = (view.root as Document).getSelection?.() ?? win.getSelection();
+      if (selection?.rangeCount && view.contentDOM.contains(selection.anchorNode))
         selection.removeAllRanges();
     }
-    this.#button.focus({ preventScroll: true });
-    return this.view.root.activeElement === this.#button;
+    button.focus({ preventScroll: true });
+    return view.root.activeElement === button;
   }
 
-  #sync(): void {
-    if (!this.#inWysiwyg() || composing(this.view)) {
-      this.#hide();
+  function sync(): void {
+    if (!inWysiwyg() || composing(view)) {
+      hide();
       return;
     }
-    const { state } = this.view;
+    const { state } = view;
     const selected = selectedFootnote(state);
-    const hover =
-      this.#hovered && this.#hovered !== this.#dismissed
-        ? footnoteById(state, this.#hovered)
-        : null;
+    const hover = hovered && hovered !== dismissed ? footnoteById(state, hovered) : null;
     if (
-      this.#returnPoint &&
-      this.#atReturnPoint() &&
-      (!hover || (this.#previewId === null && this.view.root.activeElement === this.#button))
+      returnPoint &&
+      atReturnPoint() &&
+      (!hover || (previewId === null && view.root.activeElement === button))
     ) {
-      this.#render(this.#returnPoint.definitionId, null, true, this.#tabAvailable(), true);
+      render(returnPoint.definitionId, null, true, tabAvailable(), true);
       return;
     }
-    const focusId = this.#inEditorFocus()
-      ? (this.#refElement(this.view.root.activeElement)?.dataset.recordId ?? selected?.id)
+    const focusId = inEditorFocus()
+      ? (refElement(view.root.activeElement)?.dataset.recordId ?? selected?.id)
       : null;
     const reference =
-      hover ?? (focusId && focusId !== this.#dismissed ? footnoteById(state, focusId) : null);
+      hover ?? (focusId && focusId !== dismissed ? footnoteById(state, focusId) : null);
     if (!reference) {
-      this.#hide();
+      hide();
       return;
     }
     const resolved = resolveFootnote(state, reference);
     const ready = resolved.status === "ready";
     const message =
       resolved.status === "ready"
-        ? definitionText(state, resolved.definition) ||
-          this.#text("empty", "This footnote is empty.")
-        : this.#resolutionMessage(resolved.status);
+        ? definitionText(state, resolved.definition) || text("empty", "This footnote is empty.")
+        : resolutionMessage(resolved.status);
     const selectedHere = selected?.id === reference.id;
-    if (selectedHere && !ready && reference.id !== this.#previewId) {
-      this.#announceStatus(message);
+    if (selectedHere && !ready && reference.id !== previewId) {
+      announceStatus(message);
     }
-    this.#render(
-      reference.id,
-      message,
-      ready,
-      selectedHere && ready && this.#tabAvailable(),
-      selectedHere,
-    );
+    render(reference.id, message, ready, selectedHere && ready && tabAvailable(), selectedHere);
   }
 
-  #render(
+  function render(
     id: string,
     message: string | null,
     available: boolean,
@@ -547,80 +509,74 @@ class FootnotePreview {
     shortcut: boolean,
   ): void {
     const returning = message === null;
-    const opening =
-      this.#layer.hidden || this.#anchorId !== id || (this.#previewId === null) !== returning;
-    this.#anchorId = id;
-    this.#previewId = returning ? null : id;
-    this.#layer.classList.toggle("cm-md-footnote-layer--hover", !returning && !shortcut);
-    this.#layer.classList.toggle("cm-md-footnote-layer--return", returning);
-    this.#layer.setAttribute("role", returning ? "group" : "dialog");
-    this.#layer.setAttribute(
+    const opening = layer.hidden || anchorId !== id || (previewId === null) !== returning;
+    anchorId = id;
+    previewId = returning ? null : id;
+    layer.classList.toggle("cm-md-footnote-layer--hover", !returning && !shortcut);
+    layer.classList.toggle("cm-md-footnote-layer--return", returning);
+    layer.setAttribute("role", returning ? "group" : "dialog");
+    layer.setAttribute(
       "aria-label",
-      returning
-        ? this.#text("navigation", "Footnote navigation")
-        : this.#text("preview", "Footnote preview"),
+      returning ? text("navigation", "Footnote navigation") : text("preview", "Footnote preview"),
     );
-    this.#body.hidden = returning;
-    if (this.#body.textContent !== (message ?? "")) this.#body.textContent = message ?? "";
-    if (returning) this.#layer.removeAttribute("aria-describedby");
-    else this.#layer.setAttribute("aria-describedby", this.#body.id);
-    this.#button.hidden = !available;
-    if (returning) this.#button.removeAttribute("aria-describedby");
-    else this.#button.setAttribute("aria-describedby", this.#body.id);
-    this.#button.tabIndex = tab ? 0 : -1;
-    const label = returning
-      ? this.#text("back", "Back to reference")
-      : this.#text("jump", "Go to definition");
-    const modHint = this.modEnter && shortcut;
+    body.hidden = returning;
+    if (body.textContent !== (message ?? "")) body.textContent = message ?? "";
+    if (returning) layer.removeAttribute("aria-describedby");
+    else layer.setAttribute("aria-describedby", body.id);
+    button.hidden = !available;
+    if (returning) button.removeAttribute("aria-describedby");
+    else button.setAttribute("aria-describedby", body.id);
+    button.tabIndex = tab ? 0 : -1;
+    const label = returning ? text("back", "Back to reference") : text("jump", "Go to definition");
+    const modHint = modEnter && shortcut;
     const hints = [];
     if (tab) hints.push("Tab");
-    if (modHint) hints.push(this.#mac ? "⌘ Enter" : "Ctrl+Enter");
+    if (modHint) hints.push(mac ? "⌘ Enter" : "Ctrl+Enter");
     const hint = hints.join(" · ");
-    if (opening || this.#buttonLabel.textContent !== label || this.#keyHint.textContent !== hint) {
-      this.#returnSize = null;
-      this.#buttonLabel.textContent = label;
-      this.#keyHint.textContent = hint;
+    if (opening || buttonLabel.textContent !== label || keyHint.textContent !== hint) {
+      returnSize = null;
+      buttonLabel.textContent = label;
+      keyHint.textContent = hint;
     }
-    this.#keyHint.hidden = !hints.length;
-    if (modHint)
-      this.#button.setAttribute("aria-keyshortcuts", this.#mac ? "Meta+Enter" : "Control+Enter");
-    else this.#button.removeAttribute("aria-keyshortcuts");
-    if (opening) this.#layer.style.visibility = "hidden";
-    this.#layer.hidden = false;
-    this.measure();
+    keyHint.hidden = !hints.length;
+    if (modHint) button.setAttribute("aria-keyshortcuts", mac ? "Meta+Enter" : "Control+Enter");
+    else button.removeAttribute("aria-keyshortcuts");
+    if (opening) layer.style.visibility = "hidden";
+    layer.hidden = false;
+    measure();
   }
 
-  measure = (): void => {
-    if (this.#layer.hidden) return;
-    this.view.requestMeasure({
-      key: this,
-      read: (view) => {
-        const anchorId = this.#anchorId;
-        if (!anchorId || !this.#inWysiwyg()) return null;
+  function measure(): void {
+    if (layer.hidden) return;
+    view.requestMeasure({
+      key: measure,
+      read: () => {
+        const id = anchorId;
+        if (!id || !inWysiwyg()) return null;
         // The internal ID contains only the kind, source offsets and fingerprint.
-        const anchor = view.contentDOM.querySelector<HTMLElement>(`[data-record-id="${anchorId}"]`);
-        return (
-          anchor && measureFootnoteLayer(view, anchor, this.#previewId === null, this.#returnSize)
-        );
+        const anchor = view.contentDOM.querySelector<HTMLElement>(`[data-record-id="${id}"]`);
+        return anchor && measureFootnoteLayer(view, anchor, previewId === null, returnSize);
       },
       write: (placement) => {
-        if (this.#layer.hidden) return;
+        if (layer.hidden) return;
         if (placement) {
           if ("availableWidth" in placement) {
-            this.#returnSize = measureReturnLayer(this.#layer, placement.availableWidth);
-            this.measure();
-          } else placeFootnoteLayer(this.#layer, placement);
-        } else if (this.#previewId) this.#dismissPreview();
+            returnSize = measureReturnLayer(layer, placement.availableWidth);
+            measure();
+          } else placeFootnoteLayer(layer, placement);
+        } else if (previewId) dismissPreview();
         else {
-          if (this.#inLayer(this.view.root.activeElement)) this.view.focus();
-          this.#layer.style.visibility = "hidden";
+          if (inLayer(view.root.activeElement)) view.focus();
+          layer.style.visibility = "hidden";
         }
       },
     });
-  };
+  }
+
+  return { update, destroy, focusAction };
 }
 
 export function footnotePreviewExtension(modEnter: boolean): Extension {
-  const plugin = ViewPlugin.define((view) => new FootnotePreview(view, modEnter));
+  const plugin = ViewPlugin.define((view) => createFootnotePreview(view, modEnter));
   return [plugin, footnoteTabEscapeFacet.of((view) => view.plugin(plugin)?.focusAction() ?? false)];
 }
