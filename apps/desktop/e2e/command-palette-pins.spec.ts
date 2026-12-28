@@ -8,6 +8,8 @@ const PLUGIN = "fixture.pins.inspect";
 
 const run = (page: Page, id: string) => page.locator(`[data-command-id="${id}"]`);
 const pin = (page: Page, id: string) => page.locator(`[data-command-palette-pin="${id}"]`);
+// 钉身路径显式携带 fill：未置顶 none，已置顶 currentColor（针尖路径只描边、不带 fill）。
+const pinBody = (page: Page, id: string) => pin(page, id).locator("svg path[fill]");
 const group = (page: Page) => page.locator('[data-command-group="pinned"]');
 const search = (page: Page) => page.getByRole("dialog").getByRole("textbox");
 const pinnedIds = (page: Page) =>
@@ -64,11 +66,13 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(sourcePin).toHaveAccessibleName(/固定|Pin/);
     await expect(sourcePin).toHaveAttribute("aria-pressed", "false");
     await expect(sourcePin).toHaveCSS("opacity", "1");
+    await expect(pinBody(page, SOURCE)).toHaveAttribute("fill", "none");
     await page.screenshot({ path: info.outputPath(`${colorScheme}-keyboard-focus.png`) });
     await page.keyboard.press("Space");
     await expect(search(page)).toBeFocused();
     await expect(search(page)).toHaveValue(SOURCE);
     await expect(sourcePin).toHaveAttribute("aria-pressed", "true");
+    await expect(pinBody(page, SOURCE)).toHaveAttribute("fill", "currentColor");
     await expect(group(page)).toHaveCount(0);
     await expect(page.locator(".cm-editor")).toHaveAttribute("data-editor-mode", "wysiwyg");
 
@@ -104,6 +108,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await search(page).fill(SAVE);
     await clickPin(page, SAVE);
     await expect(pin(page, SAVE)).toHaveAttribute("aria-pressed", "false");
+    await expect(pinBody(page, SAVE)).toHaveAttribute("fill", "none");
     await expect(search(page)).toHaveValue(SAVE);
     await search(page).fill("");
     await expect.poll(() => pinnedIds(page)).toEqual([SOURCE]);
