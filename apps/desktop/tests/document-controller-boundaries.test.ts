@@ -43,7 +43,7 @@ describe("desktop document controller boundaries", () => {
       /const openRecentFile = useCallback[\s\S]{0,180}navigateWorkspace\([\s\S]{0,120}fileService\.openDocumentAtPath\(filePath\)/u,
     );
     expect(documentActionsSource).toMatch(
-      /const openFolder = useCallback[\s\S]{0,120}navigateWorkspace\([\s\S]{0,420}fileService\.openDocumentAtPath\(firstMarkdownPath\)[\s\S]{0,100}return \{ folder, document \}/u,
+      /const openFolder = useCallback[\s\S]{0,120}navigateWorkspace\([\s\S]{0,650}fileService\.openDocumentAtPath\(candidatePath\)[\s\S]{0,300}return \{ folder, document \}/u,
     );
     expect(documentActionsSource).toMatch(
       /const openDocumentFromTree = useCallback[\s\S]{0,130}openWorkspaceDocumentAtPath\(filePath\)/u,

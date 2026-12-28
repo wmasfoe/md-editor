@@ -12,8 +12,9 @@ use crate::document_sync::content_version;
 
 use super::{
     path_utils::{
-        ensure_path_inside_root, is_markdown_path, normalize_path_without_fs, path_to_string,
-        strip_verbatim_prefix,
+        ensure_path_inside_root, is_markdown_path, normalize_path_without_fs,
+        normalize_workspace_root_path, path_to_string, strip_verbatim_prefix,
+        workspace_root_paths_match,
     },
     types::MarkdownDocumentFile,
     workspace_access::{WorkspaceAccess, WorkspaceBoundary},
@@ -73,12 +74,12 @@ pub(crate) async fn read_workspace_search_file(
 
 fn read_search_file_for_live(
     root: &Path,
-    path: &Path,
+    raw_path: &Path,
     metadata_only: bool,
     live_path: Option<&Path>,
 ) -> Result<SearchFileRead, String> {
     let root = normalize_path_without_fs(root);
-    let path = normalize_path_without_fs(path);
+    let path = normalize_path_without_fs(raw_path);
     if !root.is_absolute() || !path.is_absolute() || ensure_path_inside_root(&root, &path).is_err()
     {
         return skipped(SearchSkipReason::OutsideWorkspace);
@@ -95,9 +96,6 @@ fn read_search_file_for_live(
     })?;
     let (mut file, target) = match workspace.open_target(&path) {
         Ok(opened) => opened,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return skipped(SearchSkipReason::Missing)
-        }
         Err(error)
             if error
                 .get_ref()
@@ -105,11 +103,20 @@ fn read_search_file_for_live(
         {
             return skipped(SearchSkipReason::OutsideWorkspace)
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(file_path) = live_fallback_when_unopened(&workspace, raw_path, live_path) {
+                return Ok(SearchFileRead::Eligible { file_path });
+            }
+            return skipped(SearchSkipReason::Missing);
+        }
         Err(error) => {
+            if let Some(file_path) = live_fallback_when_unopened(&workspace, raw_path, live_path) {
+                return Ok(SearchFileRead::Eligible { file_path });
+            }
             return Err(format!(
                 "Failed to open search file {}: {error}",
                 path.display()
-            ))
+            ));
         }
     };
     let metadata = file.metadata().map_err(|error| error.to_string())?;
@@ -165,6 +172,44 @@ fn skipped(reason: SearchSkipReason) -> Result<SearchFileRead, String> {
         reason,
         file_path: None,
     })
+}
+
+/// 当实时编辑稿的底层文件在树刷新前被删除、改名或设为不可读时，仅在满足全部安全条件时回退为实时稿：
+/// 1. 已打开的工作区根句柄未发生移动；
+/// 2. 请求路径与编辑器当前规范 `live_path` 精确一致（不含 `..`、不匹配别名）；
+/// 3. `live_path` 严格位于已打开的工作区规范根之内；
+/// 4. 从工作区根到目标路径的每个现存路径段都不是符号链接（防止悬空或被替换的越界符号链接绕过）。
+fn live_fallback_when_unopened(
+    workspace: &WorkspaceAccess,
+    raw_path: &Path,
+    live_path: Option<&Path>,
+) -> Option<String> {
+    workspace.verify_root_unchanged().ok()?;
+    let live = live_path?;
+    if !workspace_root_paths_match(raw_path, live) {
+        return None;
+    }
+    let live_clean = normalize_workspace_root_path(live);
+    let root_clean = strip_verbatim_prefix(workspace.root());
+    let rel = live_clean.strip_prefix(&root_clean).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    let mut cursor = root_clean;
+    let mut components = rel.components().peekable();
+    while let Some(component) = components.next() {
+        let is_leaf = components.peek().is_none();
+        cursor.push(component);
+        match fs::symlink_metadata(&cursor) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return None,
+            Ok(metadata) if is_leaf && !metadata.is_file() => return None,
+            Ok(metadata) if !is_leaf && !metadata.is_dir() => return None,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => return None,
+        }
+    }
+    Some(path_to_string(&live_clean))
 }
 
 fn skipped_target(reason: SearchSkipReason, file_path: String) -> Result<SearchFileRead, String> {
@@ -448,6 +493,108 @@ mod tests {
             };
             assert_eq!(Path::new(&document.file_path), path);
             assert_eq!(document.markdown, "needle\r\n");
+        }
+    }
+
+    #[test]
+    fn workspace_search_keeps_missing_or_unreadable_live_document_eligible_without_relaxing_symlinks(
+    ) {
+        let root = Fixture::new("live-missing");
+        let outside = Fixture::new("live-outside");
+        let live = root.0.join("active.md");
+        let live_stripped = strip_verbatim_prefix(&live);
+        let live_string = path_to_string(&live_stripped);
+        fs::write(&live, b"initial").unwrap();
+        fs::remove_file(&live).unwrap();
+
+        // 实时编辑稿在树刷新前被删除或改名：应返回 Eligible 以便前端继续搜索内存稿。
+        assert!(matches!(
+            read_search_file_for_live(&root.0, &live, false, Some(&live_stripped)).unwrap(),
+            SearchFileRead::Eligible { ref file_path } if file_path == &live_string
+        ));
+        // 非实时稿缺失仍返回 Missing，不会误匹配当前实时稿。
+        assert!(matches!(
+            read_search_file_for_live(
+                &root.0,
+                &root.0.join("other.md"),
+                false,
+                Some(&live_stripped)
+            )
+            .unwrap(),
+            SearchFileRead::Skipped {
+                reason: SearchSkipReason::Missing,
+                ..
+            }
+        ));
+        // 带 `..` 的非规范路径不触发实时稿回退。
+        let sub = root.0.join("sub");
+        fs::create_dir(&sub).unwrap();
+        assert!(matches!(
+            read_search_file_for_live(
+                &root.0,
+                &sub.join("..").join("active.md"),
+                false,
+                Some(&live_stripped)
+            )
+            .unwrap(),
+            SearchFileRead::Skipped {
+                reason: SearchSkipReason::Missing,
+                ..
+            }
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            // 底层文件不可读（chmod 000）时仍允许前端回退搜索实时内存稿。
+            fs::write(&live, b"unreadable").unwrap();
+            fs::set_permissions(&live, fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable_result =
+                read_search_file_for_live(&root.0, &live, false, Some(&live_stripped)).unwrap();
+            fs::set_permissions(&live, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::remove_file(&live).unwrap();
+            assert!(matches!(
+                unreadable_result,
+                SearchFileRead::Eligible { ref file_path } if file_path == &live_string
+            ));
+
+            // 悬空符号链接指向工作区外：即使 live_path 与链接路径相同也绝不回退。
+            let dangling = root.0.join("dangling.md");
+            std::os::unix::fs::symlink(outside.0.join("gone.md"), &dangling).unwrap();
+            assert!(matches!(
+                read_search_file_for_live(&root.0, &dangling, false, Some(&dangling)).unwrap(),
+                SearchFileRead::Skipped {
+                    reason: SearchSkipReason::Missing,
+                    ..
+                }
+            ));
+
+            // 指向工作区外现存文件的符号链接：必须保持 OutsideWorkspace 拒绝。
+            let external = outside.0.join("secret.md");
+            fs::write(&external, b"secret").unwrap();
+            let escape = root.0.join("escape.md");
+            std::os::unix::fs::symlink(&external, &escape).unwrap();
+            assert!(matches!(
+                read_search_file_for_live(&root.0, &escape, false, Some(&escape)).unwrap(),
+                SearchFileRead::Skipped {
+                    reason: SearchSkipReason::OutsideWorkspace,
+                    ..
+                }
+            ));
+
+            // 中间目录被替换成指向工作区外的符号链接：即使目标缺失也绝不回退为实时稿。
+            let swapped_dir = root.0.join("swapped");
+            std::os::unix::fs::symlink(&outside.0, &swapped_dir).unwrap();
+            let through_symlink = swapped_dir.join("missing.md");
+            assert!(matches!(
+                read_search_file_for_live(&root.0, &through_symlink, false, Some(&through_symlink))
+                    .unwrap(),
+                SearchFileRead::Skipped {
+                    reason: SearchSkipReason::Missing,
+                    ..
+                }
+            ));
         }
     }
 

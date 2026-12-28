@@ -34,7 +34,7 @@ import type {
 } from "@md-editor/file-system";
 import { t } from "@md-editor/i18n";
 import type { OpenedAsset } from "../../types";
-import { findFirstMarkdownPath } from "../files/file-tree-mutations";
+import { iterateMarkdownPaths } from "../files/file-tree-mutations";
 import { runtime } from "../runtime/editor-runtime";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
@@ -665,10 +665,23 @@ export function useDocumentActionsController({
     await navigateWorkspace("正在打开文件夹", async (canLand) => {
       const folder = await fileService.openFolder();
       if (!folder || !canLand()) return null;
-      const firstMarkdownPath = findFirstMarkdownPath(folder.tree);
-      const document = firstMarkdownPath
-        ? await fileService.openDocumentAtPath(firstMarkdownPath)
-        : null;
+      const pathStyle = desktopPathStyle();
+      let document: MarkdownDocumentFile | null = null;
+      // 跳过指向工作区外的符号链接或不可读候选项，避免单篇异常文档阻断整个文件夹打开。
+      for (const candidatePath of iterateMarkdownPaths(folder.tree)) {
+        if (!canLand()) return null;
+        let opened: MarkdownDocumentFile;
+        try {
+          opened = await fileService.openDocumentAtPath(candidatePath);
+        } catch {
+          continue;
+        }
+        if (!canLand()) return null;
+        if (workspacePathContains(opened.filePath, folder.rootPath, pathStyle)) {
+          document = opened;
+          break;
+        }
+      }
       return { folder, document };
     });
   }, [fileService, navigateWorkspace]);

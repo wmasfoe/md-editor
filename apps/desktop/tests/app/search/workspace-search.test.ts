@@ -1108,4 +1108,115 @@ describe("desktop workspace body search", () => {
     expect(search.isCurrent(run.generation)).toBe(true);
     search.dispose();
   });
+
+  it("notifies subscribeToScopeChange on tree refresh, root switch, and live revision changes only", () => {
+    const fx = fixture();
+    addFiles(fx, "/notes", { "/notes/a.md": "hello" });
+    fx.setLive({ filePath: "/notes/a.md", markdown: "hello", contentRevision: 1 });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+    let notifications = 0;
+    const unsubscribe = search.subscribeToScopeChange(() => {
+      notifications += 1;
+    });
+
+    // 相同修订与相同文件夹引用不重复触发通知。
+    fx.setLive({ filePath: "/notes/a.md", markdown: "hello", contentRevision: 1 });
+    expect(notifications).toBe(0);
+
+    // 实时稿内容修订变化触发通知。
+    fx.setLive({ filePath: "/notes/a.md", markdown: "hello world", contentRevision: 2 });
+    expect(notifications).toBe(1);
+
+    // 同根树刷新触发通知。
+    fx.setTree(folderWith("/notes", "/notes/a.md", "/notes/b.md"));
+    expect(notifications).toBe(2);
+
+    // 切换工作区触发通知。
+    fx.setTree(folderWith("/other", "/other/c.md"));
+    expect(notifications).toBe(3);
+
+    unsubscribe();
+    fx.setTree(null);
+    expect(notifications).toBe(3);
+    search.dispose();
+  });
+
+  it("settles an in-flight resolveOrigin immediately when releaseOrigin is called", async () => {
+    const fx = fixture();
+    const originPath = "/notes/origin.md";
+    addFiles(fx, "/notes", { [originPath]: "needle" });
+    fx.setLive({ filePath: originPath });
+    fx.setBaseline(originPath, "v");
+    const pendingRead = deferred<WorkspaceSearchRead>();
+    const search = createWorkspaceTextSearch(
+      createWorkspaceSearchPorts({
+        ...fx.host,
+        read: () => pendingRead.promise,
+      }),
+    );
+    const origin = search.captureOrigin()!;
+    fx.setLive({ filePath: "/notes/other.md", documentGeneration: 2 });
+
+    const resolution = search.resolveOrigin({ origin });
+    await Promise.resolve();
+    // 读取尚在途时释放原点，resolveOrigin 必须立刻以 invalid-origin 结束。
+    search.releaseOrigin(origin);
+    expect(await resolution).toEqual({ kind: "stale", reason: "invalid-origin" });
+
+    // 底层读取稍后返回也不会影响后续请求或泄漏读取槽位。
+    pendingRead.resolve(diskRead(originPath, "needle"));
+    await Promise.resolve();
+    expect(await search.resolveOrigin({ origin })).toEqual({
+      kind: "stale",
+      reason: "invalid-origin",
+    });
+    search.dispose();
+  });
+
+  it("searches and resolves the live in-memory draft when disk read falls back to eligible", async () => {
+    const fx = fixture();
+    const livePath = "/notes/active.md";
+    fx.setTree(folderWith("/notes", livePath));
+    fx.setLive({
+      filePath: livePath,
+      markdown: "unsaved needle in memory",
+      documentGeneration: 3,
+      contentRevision: 5,
+    });
+    const search = createWorkspaceTextSearch(
+      createWorkspaceSearchPorts({
+        ...fx.host,
+        // 模拟原生层在底层文件缺失/不可读但核验属于当前工作区实时稿时返回 eligible。
+        read: async (_, path, _metadataOnly, currentLivePath) => {
+          if (path === livePath && currentLivePath === livePath) {
+            return { kind: "eligible", filePath: livePath };
+          }
+          return { kind: "skipped", reason: "missing" };
+        },
+      }),
+    );
+    const { result, groups, issues } = await collect(search, "needle");
+    expect(result).toMatchObject({
+      status: "complete",
+      progress: {
+        scannedFiles: 1,
+        matchedFiles: 1,
+        totalMatches: 1,
+        issueCounts: { missing: 0, "read-failed": 0 },
+      },
+    });
+    expect(issues).toEqual([]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({
+      path: livePath,
+      source: { kind: "live", filePath: livePath, documentGeneration: 3, contentRevision: 5 },
+      totalMatches: 1,
+    });
+    expect(await search.resolve(result.generation, groups[0]!)).toEqual({
+      kind: "live",
+      path: livePath,
+      revision: { documentGeneration: 3, contentRevision: 5 },
+    });
+    search.dispose();
+  });
 });

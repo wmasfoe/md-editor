@@ -144,4 +144,38 @@ describe("workspace folder watch lifecycle", () => {
       ["/a", 3],
     ]);
   });
+
+  it("notifies scope authorization subscribers on initial success, retry recovery, and rearm", async () => {
+    const { watch, ports } = fixture();
+    const authorizedEvents: Array<{ rootPath: string; workspaceSession: number }> = [];
+    const unsubscribe = watch.subscribeToScopeAuthorized((scope) => {
+      authorizedEvents.push(scope);
+    });
+
+    // 首次授权失败时不应提前发布已授权状态；重试成功后发布并可由 authorizedScope() 读到。
+    ports.setScope.mockRejectedValueOnce(new Error("root temporarily unavailable"));
+    watch.setWorkspace("/notes", 1);
+    await vi.waitFor(() => expect(ports.reportError).toHaveBeenCalledTimes(1));
+    expect(watch.authorizedScope()).toBeNull();
+    expect(authorizedEvents).toEqual([]);
+
+    watch.retry("/notes", 1);
+    await vi.waitFor(() => expect(ports.install).toHaveBeenCalledTimes(1));
+    const [owner] = ports.install.mock.calls[0];
+    expect(watch.authorizedScope()).toEqual({ rootPath: "/notes", workspaceSession: 1 });
+    expect(authorizedEvents).toEqual([{ rootPath: "/notes", workspaceSession: 1 }]);
+
+    // 同根恢复（rearm）成功后重新通知，驱动上层再次核验工作区身份。
+    watch.rearm(owner);
+    await vi.waitFor(() => expect(ports.install).toHaveBeenCalledTimes(2));
+    expect(authorizedEvents).toEqual([
+      { rootPath: "/notes", workspaceSession: 1 },
+      { rootPath: "/notes", workspaceSession: 1 },
+    ]);
+
+    // 关闭工作区立即清空已授权状态。
+    watch.setWorkspace(null, 2);
+    expect(watch.authorizedScope()).toBeNull();
+    unsubscribe();
+  });
 });
