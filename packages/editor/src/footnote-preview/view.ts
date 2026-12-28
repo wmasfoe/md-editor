@@ -249,14 +249,13 @@ function createFootnotePreview(view: EditorView, modEnter: boolean) {
   }
 
   function focusChanged(event: FocusEvent): void {
+    // Native Tab can run a microtask after focusout and before the button receives focus.
+    // Keep the layer available during that transition. Its focusin will synchronize it.
+    if (event.type === "focusout" && event.relatedTarget === button) return;
     if (event.type === "focusin" && event.target === button) {
       // The temporary traversal has done its job. Normal editing Tab resumes on return.
       endFocusMode();
-    } else if (
-      event.type === "focusout" &&
-      event.target === view.contentDOM &&
-      event.relatedTarget !== button
-    ) {
+    } else if (event.type === "focusout" && event.target === view.contentDOM) {
       endFocusMode();
     }
     // focusout fires before the next element receives focus, including a button in this layer.

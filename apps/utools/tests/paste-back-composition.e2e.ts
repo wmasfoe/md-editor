@@ -142,7 +142,9 @@ for (const platform of platforms) {
         await page.keyboard.press(mod + "+z");
         await refs.nth(1).click();
         await expect(go).toBeVisible();
+        await expect(refs.nth(1)).toHaveAttribute("aria-selected", "true");
         await page.keyboard.press("Escape");
+        await expect(go).toBeVisible();
         await page.keyboard.press("Tab");
         await expect(go).toBeFocused();
         await page.keyboard.press("Enter");
