@@ -54,6 +54,7 @@ export interface ReferenceIndexDocument {
    */
   readonly referenceLines?: readonly number[];
   readonly referenceOccurrences?: readonly ReferenceOccurrence[];
+  readonly retrySourceDigest?: Promise<string | null>;
   readonly source: ReferenceDocumentSource;
 }
 

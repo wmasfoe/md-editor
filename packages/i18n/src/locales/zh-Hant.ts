@@ -2,6 +2,14 @@ import type { TranslationSchema } from "./zh";
 import { settingsAiZhHant } from "./partials/settings-ai/zh-Hant";
 
 export const zhHant: TranslationSchema = {
+  documentEditLock: {
+    locked: "已鎖定編輯。",
+    unlocked: "已解鎖編輯。",
+    busy: "暫時無法鎖定編輯。請完成目前的編輯或檔案操作後再試。",
+    operationBusy: "檔案操作尚未完成，請稍後再試。",
+    unresolvedRetry: "有 {{count}} 處連結修復尚無法驗證，可以稍後再試。",
+    windowTitle: "已鎖定 · {{name}}",
+  },
   pluginPreview: {
     title: "外掛體驗場",
     intro: "瀏覽公開 GitHub Release 中的外掛。按下開始試用後才會執行外掛程式碼。",
@@ -829,6 +837,8 @@ export const zhHant: TranslationSchema = {
       "file.checkLinks": "檢查文件連結與規範",
       "view.toggleFocusMode": "專注模式",
       "view.toggleTypewriterMode": "打字機模式",
+      "file.lockEditing": "鎖定編輯",
+      "file.unlockEditing": "解鎖編輯",
       "file.history": "文件歷史",
       "app.about": "關於 Inkpoint",
       "block.moveUp": "上移區塊",
@@ -939,6 +949,27 @@ export const zhHant: TranslationSchema = {
     saveAs: "另存新檔…",
   },
   linksRepair: {
+    lockedResult: "已略過 {{documents}} 份鎖定文件中的 {{edits}} 處連結。",
+    alreadyCompliant: "有 {{count}} 處連結已指向正確目標。",
+    retryLocked: "查看待重試的連結修復",
+    retryTitle: "待重試的連結修復",
+    removalEntry: "從重試清單移除…",
+    removalTitle: "從重試清單移除",
+    removalDescription: "只移除提醒。正文、磁碟檔案和復原歷史維持原樣。",
+    removeSelected: "移除 {{count}} 項",
+    removedCount: "已從重試清單移除 {{count}} 項。",
+    removalChanged: "部分項目已變動，請重新選取。",
+    closeRetry: "關閉",
+    repairSelected: "修復選取項目",
+    retryStatus: {
+      compliant: "已指向目標",
+      edited: "使用者已變更",
+      unverified: "無法確認目標或引用",
+      locked: "來源文件已鎖定",
+      temporary: "暫時無法確認",
+    },
+    undoRecent: "復原最近一次連結修復",
+    undoFailed: "{{documents}} 份文件的連結修復未能復原，請再試一次。",
     title: "這些連結需要更新",
     description:
       "連結指向的文件已移動或改名。勾選要改寫的位址後一次套用；任何時候都可以復原，檔案位置不會被回復。",
@@ -954,6 +985,8 @@ export const zhHant: TranslationSchema = {
     undo: "復原",
     result:
       "已修復 {{fixed}} 處；{{dropped}} 處已失效或已手動修改；{{stale}} 處開啟文件已變更未套用",
+    undoDirtyDraft: "{{documents}} 份文件含未儲存的修改，請儲存或關閉後再試。",
+    undoRemaining: "還可復原 {{batches}} 批修復，最近一批剩下 {{documents}} 份文件。",
     undoConflict: "{{conflicts}} 個文件已被修改，未復原",
     indexUnavailable: "引用索引重新整理失敗，有一次移動的連結修復沒有算出來",
     indexTooSlow: "引用索引重新整理太慢，有一次移動的連結修復還沒能算出來",

@@ -46,6 +46,7 @@ export interface DictationEditorPorts {
 export interface DictationEditorTarget {
   /** Identity of the editor instance that captured the range. */
   readonly token: object;
+  readonly editSignal?: AbortSignal | undefined;
   readonly clientId: string;
   readonly documentGeneration: number;
   readonly contentRevision: number;
@@ -97,6 +98,7 @@ export interface DictationRendererAccess {
 export interface DesktopDictationEditorOptions {
   readonly getRendererPorts: () => DictationRendererAccess;
   readonly getSnapshot: () => DocumentSnapshot;
+  readonly getEditSignal?: () => AbortSignal | undefined;
   /** True when a modal, asset preview, graph, or other non-editor surface is active. */
   readonly isBlocked: () => boolean;
   /** DOM focus hook; tests can inject a stable value. */
@@ -168,7 +170,8 @@ export function createDesktopDictationEditor(
   ):
     | { readonly ok: true; readonly ports: DictationEditorPorts }
     | { readonly ok: false; readonly reason: DictationCaptureFailure } {
-    if (options.isBlocked()) return { ok: false, reason: "blocked" };
+    if (options.isBlocked() || options.getEditSignal?.()?.aborted)
+      return { ok: false, reason: "blocked" };
     if (!hasDocumentFocus()) return { ok: false, reason: "focus" };
     const ports = editorPorts(options.getRendererPorts());
     if (!ports) return { ok: false, reason: "unavailable" };
@@ -219,6 +222,7 @@ export function createDesktopDictationEditor(
       ok: true,
       target: {
         token: ports,
+        editSignal: options.getEditSignal?.(),
         clientId: selection.clientId,
         documentGeneration: snapshot.documentGeneration,
         contentRevision: snapshot.contentRevision,
@@ -238,6 +242,7 @@ export function createDesktopDictationEditor(
   }
 
   function isTargetValid(target: DictationEditorTarget): boolean {
+    if (target.editSignal?.aborted || target.editSignal !== options.getEditSignal?.()) return false;
     if (options.isBlocked()) return false;
     if (!hasDocumentFocus()) return false;
     const ports = editorPorts(options.getRendererPorts());

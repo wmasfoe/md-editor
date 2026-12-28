@@ -37,13 +37,15 @@ import {
   ClockIcon,
   EllipsisHorizontalIcon,
   ListBulletIcon,
+  LockClosedIcon,
+  LockOpenIcon,
   MicrophoneIcon,
   RectangleGroupIcon,
   ShareIcon,
   SparklesIcon,
 } from "@heroicons/react/24/outline";
 import { getDocumentMetricLabel, type DocumentMetricKind } from "../app/document-metrics";
-import { useDocumentSnapshot } from "../app/document-store";
+import { useDocumentEditLocked, useDocumentSnapshot } from "../app/document-store";
 import { useAppSettings } from "../app/settings-context";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
@@ -56,12 +58,15 @@ import {
   shouldShowEditorUpdateAction,
   updateAccessibleName,
 } from "../app/updates/update-status";
-import { useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
+import { formatKeymapParts, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { editorUpdateActionLabel, editorUpdateShortLabel } from "./settings/settingsUtils";
 import { cx } from "../lib/cx";
 import { TitleBarHintedButton } from "./TitleBarHintedButton";
 import { useDictationActivityStore } from "../dictation/activity-store";
 import { isDictationPlatformSupported } from "../dictation/platform";
+import { SHOW_GRAPH_SHORTCUT } from "../app/runtime/graph-commands";
+import { LOCK_DOCUMENT, UNLOCK_DOCUMENT } from "../app/runtime/document-lock-commands";
+import { useLinkUpdateStore } from "../app/stores/link-update-store";
 
 /** 标题栏固定图标按钮（常驻可见；动态图标不使用这类槽位）。 */
 const titleBarButtonClassName =
@@ -78,9 +83,7 @@ export function EditorTitleBarControls() {
   const { outline, activeOutlineId } = useEditorUiState();
   const { getRendererPorts, jumpToTocItem } = useEditorUiActions();
   const { hasActiveDocument, openedAsset } = useDocumentUiStore();
-  const { runEditorUpdateAction, dispatchCommand } = useDesktopEditorActions();
-  const { isSidebarVisible } = useSidebarStore();
-  const openGraph = useReferenceGraphStore((state) => state.openGraph);
+  const { runEditorUpdateAction } = useDesktopEditorActions();
   const aiBusy = useAiActivityStore((state) => state.active > 0);
   const dictationActive = useDictationActivityStore((state) => state.active);
 
@@ -146,16 +149,7 @@ export function EditorTitleBarControls() {
           />
         </>
       ) : null}
-      <TitleBarOverflowMenu
-        hasActiveDocument={hasActiveDocument}
-        isSidebarVisible={isSidebarVisible}
-        onOpenGraph={openGraph}
-        onExportHtml={() => void dispatchCommand("file.exportHtml")}
-        onExportPdf={() => void dispatchCommand("file.exportPdf")}
-        onCopyAsHtml={() => void dispatchCommand("edit.copyAsHtml")}
-        onOpenHistory={() => void dispatchCommand("file.history")}
-        onToggleSidebar={() => toggleSidebarVisible("menu")}
-      />
+      <EditorOverflowMenu mac />
     </div>
   );
 }
@@ -281,44 +275,84 @@ function DictationActivityIndicator() {
  * 固定图标只保留词数、大纲与这个入口；导出与历史仅在有文档时出现，避免点开一个
  * 必然失败的动作。菜单项的图标/文字与命令面板保持一致，键盘焦点由 Headless UI 管理。
  */
-function TitleBarOverflowMenu({
-  hasActiveDocument,
-  isSidebarVisible,
-  onOpenGraph,
-  onExportHtml,
-  onExportPdf,
-  onCopyAsHtml,
-  onOpenHistory,
-  onToggleSidebar,
-}: {
-  readonly hasActiveDocument: boolean;
-  readonly isSidebarVisible: boolean;
-  readonly onOpenGraph: () => void;
-  readonly onExportHtml: () => void;
-  readonly onExportPdf: () => void;
-  readonly onCopyAsHtml: () => void;
-  readonly onOpenHistory: () => void;
-  readonly onToggleSidebar: () => void;
-}) {
+export function DocumentUnlockButton() {
   const { t } = useTranslation();
+  const { dispatchCommand } = useDesktopEditorActions();
+  const label = t("commands.titles.file.unlockEditing");
+  return (
+    <TitleBarHintedButton
+      accessibleName={label}
+      hint={label}
+      testId="title-bar-unlock"
+      hintTestId="title-bar-unlock-hint"
+      className={titleBarButtonClassName}
+      onClick={() => void dispatchCommand(UNLOCK_DOCUMENT)}
+    >
+      <LockClosedIcon aria-hidden="true" />
+    </TitleBarHintedButton>
+  );
+}
+
+export function EditorOverflowMenu({ mac = false }: { readonly mac?: boolean }) {
+  const { t } = useTranslation();
+  const { settings } = useAppSettings();
+  const { dispatchCommand } = useDesktopEditorActions();
+  const { hasActiveDocument, openedAsset } = useDocumentUiStore();
+  const { isSidebarVisible } = useSidebarStore();
+  const openGraph = useReferenceGraphStore((state) => state.openGraph);
+  const locked = useDocumentEditLocked();
+  const canUndoLinkRepair = useLinkUpdateStore((state) => state.canUndo);
+  const hasLockedLinks = useLinkUpdateStore((state) => state.lockedPlan !== null);
+  const graphKey =
+    settings.shortcuts.find(({ id }) => id === "view.showGraph")?.key ?? SHOW_GRAPH_SHORTCUT;
   return (
     <Menu as="div" className="relative">
       <MenuButton
-        className={titleBarButtonClassName}
+        data-link-retry-trigger=""
+        className={
+          mac
+            ? titleBarButtonClassName
+            : "grid size-10 place-items-center border-0 bg-transparent group focus-visible:outline-none"
+        }
         aria-label={t("editor.titleBar.more")}
         title={t("editor.titleBar.more")}
       >
-        <EllipsisHorizontalIcon aria-hidden="true" />
+        {mac ? (
+          <EllipsisHorizontalIcon aria-hidden="true" />
+        ) : (
+          <span
+            className={cx(
+              titleBarButtonClassName,
+              "group-hover:bg-[var(--theme-control-hover)] group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-[var(--theme-primary)] group-active:scale-95",
+            )}
+          >
+            <EllipsisHorizontalIcon aria-hidden="true" />
+          </span>
+        )}
       </MenuButton>
       <MenuItems
         anchor={{ to: "bottom end", gap: 6, padding: 8 }}
         className="ink-glass-surface ink-pop-in z-[70] min-w-[220px] origin-top-right rounded-xl border-0 p-1.5 text-[13px] text-[var(--theme-control-text)] outline-none"
       >
+        {hasActiveDocument && !openedAsset ? (
+          <>
+            <TitleBarMenuItem
+              icon={locked ? <LockOpenIcon /> : <LockClosedIcon />}
+              label={
+                locked
+                  ? t("commands.titles.file.unlockEditing")
+                  : t("commands.titles.file.lockEditing")
+              }
+              onSelect={() => void dispatchCommand(locked ? UNLOCK_DOCUMENT : LOCK_DOCUMENT)}
+            />
+            <hr className="ink-hairline-divider my-1" />
+          </>
+        ) : null}
         <TitleBarMenuItem
           icon={<ShareIcon />}
           label={t("editor.titleBar.relations")}
-          shortcut="⌥⌘G"
-          onSelect={onOpenGraph}
+          shortcut={formatKeymapParts(graphKey, mac ? "mac" : "windows").join(mac ? "" : "+")}
+          onSelect={openGraph}
         />
         {hasActiveDocument ? (
           <>
@@ -326,25 +360,39 @@ function TitleBarOverflowMenu({
             <TitleBarMenuItem
               icon={<ArrowUpOnSquareIcon />}
               label={t("editor.titleBar.exportHtml")}
-              onSelect={onExportHtml}
+              onSelect={() => void dispatchCommand("file.exportHtml")}
             />
             <TitleBarMenuItem
               icon={<ArrowUpOnSquareIcon />}
               label={t("editor.titleBar.exportPdf")}
-              onSelect={onExportPdf}
+              onSelect={() => void dispatchCommand("file.exportPdf")}
             />
             <TitleBarMenuItem
               icon={<ArrowUpOnSquareIcon />}
               label={t("editor.titleBar.copyAsHtml")}
-              onSelect={onCopyAsHtml}
+              onSelect={() => void dispatchCommand("edit.copyAsHtml")}
             />
             <hr className="ink-hairline-divider my-1" />
             <TitleBarMenuItem
               icon={<ClockIcon />}
               label={t("editor.titleBar.history")}
-              onSelect={onOpenHistory}
+              onSelect={() => void dispatchCommand("file.history")}
             />
           </>
+        ) : null}
+        {hasLockedLinks ? (
+          <TitleBarMenuItem
+            icon={<LockOpenIcon />}
+            label={t("linksRepair.retryLocked")}
+            onSelect={useLinkUpdateStore.getState().openLockedPlan}
+          />
+        ) : null}
+        {canUndoLinkRepair ? (
+          <TitleBarMenuItem
+            icon={<ClockIcon />}
+            label={t("linksRepair.undoRecent")}
+            onSelect={() => void useLinkUpdateStore.getState().undoLast()}
+          />
         ) : null}
         <hr className="ink-hairline-divider my-1" />
         <TitleBarMenuItem
@@ -352,7 +400,7 @@ function TitleBarOverflowMenu({
           label={
             isSidebarVisible ? t("editor.titleBar.hideSidebar") : t("editor.titleBar.showSidebar")
           }
-          onSelect={onToggleSidebar}
+          onSelect={() => toggleSidebarVisible("menu")}
         />
       </MenuItems>
     </Menu>

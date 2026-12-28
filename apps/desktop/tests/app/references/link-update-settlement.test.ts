@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { EditorView } from "@codemirror/view";
-import { createCodeMirrorEditorBridge, type CodeMirrorEditorPorts } from "@md-editor/editor";
+import {
+  createCodeMirrorEditorBridge,
+  type CodeMirrorEditorExternalEditSettlement,
+  type CodeMirrorEditorPorts,
+} from "@md-editor/editor";
 import { normalizePath, type FileService } from "@md-editor/file-system";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyLinkUpdatePlan } from "../../../src/app/references/link-update-apply";
@@ -47,7 +51,10 @@ interface Mounted {
   readonly view: EditorView;
 }
 
-function mountEditor(markdown: string): Mounted {
+function mountEditor(
+  markdown: string,
+  onQueuedExternalEditResult: (result: CodeMirrorEditorExternalEditSettlement) => void = () => {},
+): Mounted {
   runtime.document.replaceDocument(
     { markdown, savedMarkdown: markdown, filePath: OPEN_PATH },
     { kind: "command", commandId: "test.open" },
@@ -57,7 +64,7 @@ function mountEditor(markdown: string): Mounted {
     parent,
     document: runtime.document,
     onSyncError: () => undefined,
-    onQueuedExternalEditResult: () => undefined,
+    onQueuedExternalEditResult,
   });
   const view = EditorView.findFromDOM(parent.querySelector<HTMLElement>(".cm-editor")!)!;
   return { parent, bridge, view };
@@ -522,3 +529,40 @@ describe("撤销：排队结算后的恢复与冲突", () => {
     }
   });
 });
+
+it.each(["end", "destroy"] as const)(
+  "settles each widget IME operation exactly once on %s",
+  async (boundary) => {
+    const receipts: CodeMirrorEditorExternalEditSettlement[] = [];
+    const mounted = mountEditor("| H |\n| --- |\n| cell |\n", (result) => receipts.push(result));
+    try {
+      const cell = mounted.parent.querySelector(".cm-md-table-widget__cell-editor")!;
+      cell.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      const snapshot = runtime.document.getSnapshot();
+      const requests = ["one", "two"].map((name) =>
+        mounted.bridge.ports.applyExternalEdit({
+          operationId: `fixture:${name}`,
+          markdown: `# ${name}`,
+          expectedGeneration: snapshot.documentGeneration,
+          expectedContentRevision: snapshot.contentRevision,
+        }),
+      );
+      expect(requests.map(({ status }) => status)).toEqual([
+        "queued-composition",
+        "queued-composition",
+      ]);
+      if (boundary === "destroy") mounted.bridge.destroy();
+      else {
+        cell.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+        cell.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      }
+      await flushMicrotasks();
+      expect(receipts.map(({ operationId, status }) => [operationId, status])).toEqual([
+        ["fixture:one", "cancelled"],
+        ["fixture:two", boundary === "end" ? "applied" : "cancelled"],
+      ]);
+    } finally {
+      destroyEditor(mounted);
+    }
+  },
+);

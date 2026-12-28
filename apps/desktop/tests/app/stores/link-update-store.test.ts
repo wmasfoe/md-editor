@@ -10,16 +10,20 @@ import { dirname, type FileService, type MarkdownFileTreeNode } from "@md-editor
 import { t } from "@md-editor/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "zustand";
-import { extractReferenceSource } from "../../../src/app/references/reference-extraction";
+import {
+  extractReferenceSource,
+  referenceRetryDigest,
+} from "../../../src/app/references/reference-extraction";
 import type { ReferenceIndexDocument } from "../../../src/app/references/reference-index";
 import {
   linkUpdateEditKey,
   type PathMoveMapping,
 } from "../../../src/app/references/link-update-plan";
 import type { ReferenceScannerPorts } from "../../../src/app/references/reference-scanner";
-import { runtime } from "../../../src/app/runtime/editor-runtime";
+import { documentEditLock, runtime } from "../../../src/app/runtime/editor-runtime";
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 import {
+  captureRetryRemoval,
   captureScanGeneration,
   connectLinkUpdate,
   disconnectLinkUpdate,
@@ -61,6 +65,7 @@ function document(path: string, markdown: string): ReferenceIndexDocument {
     references: extraction.references,
     referenceLines: extraction.lines,
     referenceOccurrences: extraction.occurrences,
+    ...(extraction.references.length ? { retrySourceDigest: referenceRetryDigest(markdown) } : {}),
     source: "disk",
   };
 }
@@ -953,7 +958,7 @@ function createApplyPorts(files: Readonly<Record<string, string>>) {
 
 describe("link update store 应用与撤销", () => {
   /** 排一次移动（计划：a.md 的 `b.md` → `c.md`）并让假索引走完一轮扫描。 */
-  async function queueOnePlan() {
+  async function queueOnePlan(custom: Partial<Parameters<typeof connectLinkUpdate>[0]> = {}) {
     const index = createFakeIndexStore({
       workspaceRoot: ROOT,
       documents: renamedDocuments(),
@@ -965,11 +970,188 @@ describe("link update store 应用与撤销", () => {
       getWorkspaceRoot: () => ROOT,
       checkWorkspacePathsExist: existingPaths(`${ROOT}/docs/c.md`),
       ...host.ports,
+      ...custom,
     });
     await runMove(index, MOVE_B_TO_C, 1);
     await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
-    return host;
+    return { ...host, index };
   }
+
+  it("retains an all-locked plan for explicit retry without leaving an undo action", async () => {
+    const host = await queueOnePlan();
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({
+        fixed: 0,
+        lockedDocuments: 1,
+      });
+      expect(host.writeBatches).toEqual([]);
+      expect(useLinkUpdateStore.getState().lockedPlan?.edits).toHaveLength(1);
+      expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+      expect(useToastStore.getState().toast?.action?.label).not.toBe("撤销");
+      documentEditLock.setLocked(source, false);
+      expect(host.writeBatches).toEqual([]);
+      useLinkUpdateStore.getState().openLockedPlan();
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({ fixed: 1 });
+      expect(useLinkUpdateStore.getState().lockedPlan).toBeNull();
+      expect(useLinkUpdateStore.getState().canUndo).toBe(true);
+      expect(host.writeBatches).toHaveLength(1);
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("fences a locked retry across a subsequent lock and unlock during target validation", async () => {
+    let block = false;
+    let complete: ((value: boolean[]) => void) | undefined;
+    const host = await queueOnePlan({
+      checkWorkspacePathsExist: async (_root, paths) =>
+        block
+          ? new Promise<boolean[]>((resolve) => {
+              complete = resolve;
+            })
+          : paths.map(() => true),
+    });
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      documentEditLock.setLocked(source, false);
+      useLinkUpdateStore.getState().openLockedPlan();
+      block = true;
+      const pending = useLinkUpdateStore.getState().applyPlan();
+      expect(complete).toBeTypeOf("function");
+      documentEditLock.setLocked(source, true);
+      documentEditLock.setLocked(source, false);
+      complete?.([true]);
+      expect(await pending).toMatchObject({ fixed: 0, lockedDocuments: 1 });
+      expect(host.writeBatches).toHaveLength(0);
+      expect(useLinkUpdateStore.getState().lockedPlan?.edits).toHaveLength(1);
+      block = false;
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({ fixed: 1 });
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("follows a second rename of the retained destination and keeps the original selection ID", async () => {
+    const host = await queueOnePlan({
+      checkWorkspacePathsExist: async (_root, paths) => paths.map(() => true),
+    });
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      const first = useLinkUpdateStore.getState().lockedPlan!.edits[0]!;
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: captureScanGeneration(),
+        workspaceRoot: ROOT,
+        mapping: MOVE_C_TO_Y,
+      });
+      const next = useLinkUpdateStore.getState().lockedPlan!.edits[0]!;
+      expect(linkUpdateEditKey(next)).toBe(linkUpdateEditKey(first));
+      expect(next.newRawTarget).toBe("y.md");
+      documentEditLock.setLocked(source, false);
+      useLinkUpdateStore.getState().openLockedPlan();
+      expect(
+        await useLinkUpdateStore.getState().applyPlan([linkUpdateEditKey(first)]),
+      ).toMatchObject({ fixed: 1 });
+      expect(host.contents.get(source.filePath)).toContain("(y.md)");
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("rejects workspace publication through index invalidation after a successful native write", async () => {
+    const commitDocument = vi.fn();
+    const host = await queueOnePlan({
+      markDocumentsChanged: () => {
+        expect(
+          useFileTreeStore.getState().showOpenedFolder(
+            {
+              rootPath: "/next",
+              rootName: "next",
+              tree: { kind: "directory", name: "next", path: "/next", children: [] },
+            },
+            commitDocument,
+          ),
+        ).toBe(false);
+      },
+    });
+    expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({ fixed: 1 });
+    expect(commitDocument).not.toHaveBeenCalled();
+    expect(useLinkUpdateStore.getState().canUndo).toBe(true);
+    expect(host.writeBatches).toHaveLength(1);
+  });
+
+  it("retires a verified manual repair exactly once, without a write or undo record", async () => {
+    const host = await queueOnePlan();
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      documentEditLock.setLocked(source, false);
+      useLinkUpdateStore.getState().openLockedPlan();
+      host.contents.set(source.filePath, "见 [b](./c.md)\n");
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({
+        fixed: 0,
+        alreadyCompliant: 1,
+      });
+      expect(useLinkUpdateStore.getState().lockedPlan).toBeNull();
+      expect(await useLinkUpdateStore.getState().applyPlan()).toBeNull();
+      expect(host.writeBatches).toHaveLength(0);
+      expect(host.changed).toHaveLength(0);
+      expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("removes only confirmed row receipts, retains a changed selection, and ignores newly queued rows", async () => {
+    const host = await queueOnePlan();
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      useLinkUpdateStore.getState().openLockedPlan();
+      const initial = useLinkUpdateStore.getState().lockedPlan!;
+      const edit = initial.edits[0]!;
+      const remove = captureRetryRemoval();
+      const key = linkUpdateEditKey(edit);
+      const selection = new Map([[key, edit]]);
+      const newItem = { ...edit, retainedId: "arrived-while-reviewing" };
+      useLinkUpdateStore.setState({ lockedPlan: { ...initial, edits: [edit, newItem] } });
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: captureScanGeneration(),
+        workspaceRoot: ROOT,
+        mapping: MOVE_C_TO_Y,
+      });
+      expect(remove(selection)).toEqual({ removed: 0, rejected: [key] });
+      const changed = useLinkUpdateStore.getState().lockedPlan!.edits[0]!;
+      expect(remove(new Map([[key, changed]]))).toEqual({ removed: 1, rejected: [] });
+      expect(useLinkUpdateStore.getState().lockedPlan?.edits.map(linkUpdateEditKey)).toEqual([
+        "arrived-while-reviewing",
+      ]);
+      expect(host.writeBatches).toEqual([]);
+      expect(host.changed).toEqual([]);
+      expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("drops the undo stack and invalidates an old toast even if the queue is already empty", async () => {
+    const host = await queueOnePlan();
+    await useLinkUpdateStore.getState().applyPlan();
+    const oldUndo = useToastStore.getState().toast!.action!;
+    expect(pendingPlans()).toHaveLength(0);
+    host.index.setWorkspaceRoot("/another-workspace");
+    expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+    oldUndo.run();
+    expect(await useLinkUpdateStore.getState().undoLast()).toBeNull();
+    expect(host.writeBatches).toHaveLength(1);
+  });
 
   it("applyPlan 只清理已应用的队列项：未提示过的失败记录保留，收起清单后补弹重试入口", async () => {
     vi.useFakeTimers();

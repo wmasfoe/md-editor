@@ -2,6 +2,14 @@ import type { TranslationSchema } from "./zh";
 import { settingsAiEn } from "./partials/settings-ai/en";
 
 export const en: TranslationSchema = {
+  documentEditLock: {
+    locked: "Editing locked.",
+    unlocked: "Editing unlocked.",
+    busy: "Editing could not be locked. Finish the current edit or file operation and try again.",
+    operationBusy: "A file operation is still finishing. Try again when it completes.",
+    unresolvedRetry: "{{count}} link repairs could not be verified. They are available to retry.",
+    windowTitle: "Locked · {{name}}",
+  },
   pluginPreview: {
     title: "Plugin playground",
     intro: "Explore plugins from public GitHub releases. Code runs only after you start the trial.",
@@ -853,6 +861,8 @@ export const en: TranslationSchema = {
       "file.checkLinks": "Check Document Links & Lint",
       "view.toggleFocusMode": "Focus Mode",
       "view.toggleTypewriterMode": "Typewriter Mode",
+      "file.lockEditing": "Lock editing",
+      "file.unlockEditing": "Unlock editing",
       "file.history": "Document History",
       "app.about": "About Inkpoint",
       "block.moveUp": "Move Block Up",
@@ -973,6 +983,28 @@ export const en: TranslationSchema = {
     saveAs: "Save As…",
   },
   linksRepair: {
+    lockedResult: "Skipped {{edits}} links in {{documents}} locked documents.",
+    alreadyCompliant: "{{count}} links already point to their destinations.",
+    retryLocked: "View link repairs to retry",
+    retryTitle: "Link repairs to retry",
+    removalEntry: "Remove from retry list…",
+    removalTitle: "Remove from retry list",
+    removalDescription:
+      "This clears reminders only. Document text, files, and undo history stay as they are.",
+    removeSelected: "Remove {{count}}",
+    removedCount: "Removed {{count}} from the retry list.",
+    removalChanged: "Some entries changed. Select them again to confirm.",
+    closeRetry: "Close",
+    repairSelected: "Repair selected",
+    retryStatus: {
+      compliant: "Already points to target",
+      edited: "Edited by you",
+      unverified: "Target or reference unverified",
+      locked: "Source is locked",
+      temporary: "Temporarily unavailable",
+    },
+    undoRecent: "Undo latest link repair",
+    undoFailed: "Could not undo link repairs in {{documents}} documents. Try again.",
     title: "These links need updating",
     description:
       "The files these links point to have moved or been renamed. Pick the addresses to rewrite and apply them in one step; you can undo it at any time and file locations are never rolled back.",
@@ -988,6 +1020,9 @@ export const en: TranslationSchema = {
     undo: "Undo",
     result:
       "Fixed {{fixed}}; {{dropped}} no longer valid or already edited; {{stale}} in the open document were not applied",
+    undoDirtyDraft:
+      "{{documents}} documents have unsaved edits. Save or close them before retrying.",
+    undoRemaining: "{{batches}} batches remain. The latest has {{documents}} documents to undo.",
     undoConflict: "{{conflicts}} document(s) changed since then and were not reverted",
     indexUnavailable:
       "The reference index failed to refresh, so one link repair could not be calculated",

@@ -1,7 +1,16 @@
 import type { TranslationSchema } from "./zh";
+import { linksRepairJa } from "./partials/links-repair/ja";
 import { settingsAiJa } from "./partials/settings-ai/ja";
 
 export const ja: TranslationSchema = {
+  documentEditLock: {
+    locked: "編集をロックしました。",
+    unlocked: "編集のロックを解除しました。",
+    busy: "編集をロックできませんでした。編集中の入力やファイル操作を完了してから、もう一度お試しください。",
+    operationBusy: "ファイル操作の完了後に、もう一度お試しください。",
+    unresolvedRetry: "{{count}} 件のリンク修復を確認できませんでした。後で再試行できます。",
+    windowTitle: "ロック中 · {{name}}",
+  },
   pluginPreview: {
     title: "プラグイン体験",
     intro: "公開 GitHub リリースのプラグインを確認できます。コードは試用開始後に実行されます。",
@@ -860,6 +869,8 @@ export const ja: TranslationSchema = {
       "file.checkLinks": "ドキュメントのリンクとリントを確認",
       "view.toggleFocusMode": "フォーカスモード",
       "view.toggleTypewriterMode": "タイプライターモード",
+      "file.lockEditing": "編集をロック",
+      "file.unlockEditing": "編集のロックを解除",
       "file.history": "ドキュメント履歴",
       "app.about": "Inkpoint について",
       "block.moveUp": "ブロックを上へ移動",
@@ -978,27 +989,7 @@ export const ja: TranslationSchema = {
     keepDraft: "下書きを保持",
     saveAs: "名前を付けて保存…",
   },
-  linksRepair: {
-    title: "更新が必要なリンク",
-    description:
-      "リンク先のファイルが移動または名前変更されました。書き換えるアドレスを選んでまとめて適用します。いつでも元に戻せますし、ファイルの位置は戻りません。",
-    toast: "{{documents}} 個のドキュメントで {{edits}} 件のリンクを修復できます",
-    action: "リンクを確認して修復",
-    empty: "安全に修正できるリンクはありません",
-    groupCount: "{{total}} 件",
-    line: "{{line}} 行目",
-    selectedCount: "{{total}} 件中 {{selected}} 件を選択",
-    apply: "適用",
-    cancel: "キャンセル",
-    applied: "{{fixed}} 件のリンクを修正しました",
-    undo: "元に戻す",
-    result:
-      "{{fixed}} 件を修正しました。{{dropped}} 件は無効または手動で変更済み、{{stale}} 件は開いている文書が変更されたため未適用です",
-    undoConflict: "{{conflicts}} 件の文書は変更されているため元に戻していません",
-    indexUnavailable: "参照インデックスの更新に失敗したため、リンク修復を 1 件計算できませんでした",
-    indexTooSlow: "参照インデックスの更新が遅すぎるため、リンク修復をまだ計算できていません",
-    retry: "再試行",
-  },
+  linksRepair: linksRepairJa,
   toasts: {
     saveSuccess: "保存しました",
     saveError: "保存に失敗しました: {{message}}",

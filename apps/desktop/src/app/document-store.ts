@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { DocumentSnapshot } from "@md-editor/core";
-import { runtime } from "./runtime/editor-runtime";
+import { documentEditLock, runtime } from "./runtime/editor-runtime";
 
 /**
  * 订阅 document snapshot 的 React hook。
@@ -16,4 +16,10 @@ import { runtime } from "./runtime/editor-runtime";
  */
 export function useDocumentSnapshot(): DocumentSnapshot {
   return useSyncExternalStore(runtime.document.subscribeSnapshot, runtime.document.getSnapshot);
+}
+
+export function useDocumentEditLocked(): boolean {
+  const snapshot = useDocumentSnapshot();
+  useSyncExternalStore(documentEditLock.subscribe, documentEditLock.getVersion);
+  return documentEditLock.documentSignal(snapshot).aborted;
 }

@@ -5,9 +5,57 @@ import type { TableGridValue } from "./table-widget.ts";
 import { lastEditingCellByRecordId } from "./focus.ts";
 import { readCellEditorContent } from "./cell-dom.ts";
 import { normalizeCellLineBreaks } from "./line-break-tags.ts";
+import { resetCellHistory } from "./cell-history.ts";
 
 /** 正在编辑的单元格地址；blur 时提交，避免 updateDOM 打断输入。 */
 export const editingCellByDom = new WeakMap<HTMLElement, TableCellAddress>();
+
+const cellCompositions = new WeakMap<Element, { afterBlur?: () => void }>();
+
+export function startTableCellComposition(editor: Element): () => void {
+  const composition: { afterBlur?: () => void } = {};
+  cellCompositions.set(editor, composition);
+  return () => {
+    if (cellCompositions.get(editor) !== composition) return;
+    cellCompositions.delete(editor);
+    composition.afterBlur?.();
+  };
+}
+
+export function finishTableCellFocus(
+  view: EditorView,
+  wrapper: HTMLElement,
+  cell: HTMLElement,
+  value: () => TableGridValue,
+  next: EventTarget | null,
+): void {
+  const nextNode =
+    next && (typeof Node === "undefined" || next instanceof Node) ? (next as Node) : null;
+  if (nextNode && cell.contains(nextNode)) return;
+  const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
+  const finish = () => {
+    // A failed write leaves the pending DOM and markers intact for another settlement.
+    if (!commitCellOnFocusOut(view, wrapper, cell, value())) return;
+    cell.classList.remove("cm-md-table-widget__cell--editing");
+    if (editor) resetCellHistory(editor);
+    if (!nextNode || !wrapper.contains(nextNode)) {
+      for (const selected of wrapper.querySelectorAll(
+        ".cm-md-table-widget__cell--range-selected",
+      )) {
+        selected.classList.remove("cm-md-table-widget__cell--range-selected");
+      }
+    }
+  };
+  const composition = editor && cellCompositions.get(editor);
+  if (composition) {
+    // A toolbar click can blur the cell before the browser delivers its final IME input.
+    composition.afterBlur = () => {
+      if (cell.isConnected && !cell.contains(cell.ownerDocument.activeElement)) finish();
+    };
+  } else {
+    finish();
+  }
+}
 
 /**
  * 从 cell 编辑器抽取待提交文本（flushCellCommit 与 M4 pending 判定**共用**，防提取逻辑漂移）。
@@ -50,15 +98,16 @@ export function flushCellCommit(
   wrapper: HTMLElement,
   cell: HTMLElement,
   recordId: string,
-): void {
+): boolean {
   const address = addressFromCell(cell, recordId);
   if (!address) {
-    return;
+    return false;
   }
   const text = extractCellEditorText(cell);
-  commitTableCell(view, address, text);
+  if (!commitTableCell(view, address, text)) return false;
   lastEditingCellByRecordId.set(recordId, address);
   editingCellByDom.delete(wrapper);
+  return true;
 }
 
 /**
@@ -70,26 +119,32 @@ export function commitCellOnFocusOut(
   wrapper: HTMLElement,
   cell: HTMLElement,
   value: TableGridValue,
-): void {
+): boolean {
   const address = addressFromCell(cell, value.recordId);
   if (!address) {
-    return;
+    return false;
   }
   if (hasUncommittedCellInput(cell, value)) {
-    flushCellCommit(view, wrapper, cell, value.recordId);
-    return;
+    return flushCellCommit(view, wrapper, cell, value.recordId);
   }
   lastEditingCellByRecordId.set(value.recordId, address);
   editingCellByDom.delete(wrapper);
+  return true;
 }
 
 /**
  * 立即刷写当前正在编辑的所有表格单元格（用于模式切换、文档保存或外部命令触发前）。
  */
 export function flushActiveTableCell(view: EditorView): boolean {
-  if (!view.dom) {
-    return false;
-  }
+  return flushTableCells(view).flushed;
+}
+
+export function settleActiveTableCells(view: EditorView): boolean {
+  return flushTableCells(view).settled;
+}
+
+function flushTableCells(view: EditorView): { flushed: boolean; settled: boolean } {
+  if (!view.dom) return { flushed: false, settled: true };
   const editingCells = [
     ...view.dom.querySelectorAll<HTMLElement>(".cm-md-table-widget__cell--editing"),
   ];
@@ -102,7 +157,7 @@ export function flushActiveTableCell(view: EditorView): boolean {
     const activeCell = (activeElement as HTMLElement).closest<HTMLElement>(
       ".cm-md-table-widget__cell",
     );
-    if (activeCell && !editingCells.includes(activeCell)) {
+    if (activeCell && view.dom.contains(activeCell) && !editingCells.includes(activeCell)) {
       editingCells.push(activeCell);
     }
   }
@@ -110,16 +165,14 @@ export function flushActiveTableCell(view: EditorView): boolean {
   let flushed = false;
   for (const cell of editingCells) {
     const wrapper = cell.closest<HTMLElement>(".cm-md-table-widget");
-    if (wrapper) {
-      const recordId = wrapper.dataset.recordId;
-      if (recordId) {
-        flushCellCommit(view, wrapper, cell, recordId);
-        cell.classList.remove("cm-md-table-widget__cell--editing");
-        flushed = true;
-      }
+    const recordId = wrapper?.dataset.recordId;
+    if (!wrapper || !recordId || !flushCellCommit(view, wrapper, cell, recordId)) {
+      return { flushed, settled: false };
     }
+    cell.classList.remove("cm-md-table-widget__cell--editing");
+    flushed = true;
   }
-  return flushed;
+  return { flushed, settled: true };
 }
 
 export function addressFromCell(cell: HTMLElement, recordId: string): TableCellAddress | null {

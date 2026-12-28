@@ -25,6 +25,7 @@ const linkUpdate = vi.hoisted(() => ({
 
 vi.mock("../../../src/app/stores/link-update-store", () => ({
   captureScanGeneration: linkUpdate.captureScanGeneration,
+  publishLinkWorkspaceSession: vi.fn(),
   scheduleLinkUpdateAfterPathChange: linkUpdate.scheduleLinkUpdateAfterPathChange,
 }));
 

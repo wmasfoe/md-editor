@@ -1,4 +1,9 @@
 import type { DocumentMetrics } from "./markdown/document-metrics.ts";
+import { controllerByRenderer } from "./renderer/view-adapter.ts";
+import {
+  cancelPendingExternalEdit,
+  refreshDocumentEditPolicy,
+} from "./renderer/controller/document-protocol.ts";
 import {
   switchEditorModeSafely,
   synchronizeRendererEvent,
@@ -189,6 +194,14 @@ export interface CodeMirrorEditorPorts {
   isComposing(): boolean;
   /** 将当前未提交的投影控件/表单（例如 WYSIWYG 表格单元格）同步刷新到底层文档 */
   flushPendingEdits(): boolean;
+  /** Flushes widget drafts before protection is applied. False leaves the draft editable. */
+  settlePendingEdits?(): boolean;
+  /** Cancels a write queued behind IME without disturbing the composition. */
+  cancelPendingExternalEdit?(): void;
+  /** Updates the view in place after the host changes its document edit signal. */
+  refreshDocumentEditPolicy?(): void;
+  /** Effective read-only state, including restrictions from other extensions. */
+  isReadOnly?(): boolean;
   /** 全量替换声明式插件集合（不清除 `addSyntaxPlugin` 的注册）。 */
   setSyntaxPlugins(plugins: readonly MarkdownSyntaxPlugin[]): void;
   /** 增量安装一个插件，返回可卸载句柄（与 `plugin-sdk` 的 register 同语义）。 */
@@ -400,6 +413,7 @@ export function createCodeMirrorEditorBridge(
     language: options.language,
     translateEditorMessage: options.translateEditorMessage,
     initialSnapshot: options.document.getSnapshot(),
+    getEditSignal: () => options.document.getEditSignal?.(),
     // Older custom states remain valid, but cannot authorize guarded graphical edits.
     isDocumentBusy: () => options.document.isMutationBusy?.() ?? true,
     commitLocalEdit(request, originalMarkdown, install) {
@@ -449,11 +463,22 @@ export function createCodeMirrorEditorBridge(
     onToggleSourceMode: () => toggleSourceMode.current(),
   };
   const renderer = createCodeMirrorRenderer(rendererOptions);
+  const protocol = controllerByRenderer.get(renderer)?.portContext();
+  const selectionSignals = new WeakMap<EditorSelectionSnapshot, AbortSignal>();
+  const typographySignals = new WeakMap<CjkTypographyPlan, AbortSignal>();
+  const editSignal = () => options.document.getEditSignal?.();
+  const refreshEditPolicy = () => {
+    if (protocol && refreshDocumentEditPolicy(protocol, editSignal())) renderer.dismissSuggestion();
+  };
 
   const unsubscribeTransitions = options.document.subscribeTransitions((event) => {
     const delivery = synchronizeRendererEvent(options.document, renderer, event);
     if (delivery.status === "sync-error") {
       reportSyncError({ kind: "renderer-sync", delivery });
+    }
+    // File identity can change on Save As or rename without rebuilding the view.
+    if (event.transition.kind === "metadata" || event.transition.kind === "save-settled") {
+      refreshEditPolicy();
     }
   });
 
@@ -520,7 +545,9 @@ export function createCodeMirrorEditorBridge(
     recomputeMarkdownLint: renderer.recomputeMarkdownLint,
     setLanguage: renderer.setLanguage,
     setHostVisibility: renderer.setHostVisibility,
-    showSuggestion: renderer.showSuggestion,
+    showSuggestion: (suggestion: SuggestionInput) => {
+      if (!protocol?.view.state.readOnly) renderer.showSuggestion(suggestion);
+    },
     setSuggestionLabels: renderer.setSuggestionLabels,
     acceptSuggestion: renderer.acceptSuggestion,
     dismissSuggestion: renderer.dismissSuggestion,
@@ -528,13 +555,35 @@ export function createCodeMirrorEditorBridge(
     getDocumentMetrics: (
       snapshot: Pick<DocumentSnapshot, "documentGeneration" | "contentRevision">,
     ) => renderer.getDocumentMetrics?.(snapshot) ?? null,
-    getSelectionSnapshot: renderer.getSelectionSnapshot,
-    insertBlock: renderer.insertBlock,
+    getSelectionSnapshot: () => {
+      const selection = renderer.getSelectionSnapshot();
+      const signal = editSignal();
+      if (signal) selectionSignals.set(selection, signal);
+      return selection;
+    },
+    insertBlock: (markdown: string, selection: EditorSelectionSnapshot) => {
+      const signal = selectionSignals.get(selection);
+      if (signal?.aborted || (signal && signal !== editSignal())) {
+        return { status: "stale" as const, reason: "document" as const };
+      }
+      return renderer.insertBlock(markdown, selection);
+    },
     getSelectionRangeCount: () => renderer.getSelectionRangeCount?.() ?? 1,
     getSelectionClientRect: () => renderer.getSelectionClientRect?.() ?? null,
     applySelectionReplacement: renderer.applySelectionReplacement,
-    planCjkTypography: renderer.planCjkTypography,
-    applyCjkTypographyPlan: renderer.applyCjkTypographyPlan,
+    planCjkTypography: () => {
+      const result = renderer.planCjkTypography();
+      const signal = editSignal();
+      if (signal && result.status === "planned") typographySignals.set(result.plan, signal);
+      return result;
+    },
+    applyCjkTypographyPlan: (plan: CjkTypographyPlan) => {
+      const signal = typographySignals.get(plan);
+      if (signal?.aborted || (signal && signal !== editSignal())) {
+        return { status: "stale" as const, reason: "document" as const };
+      }
+      return renderer.applyCjkTypographyPlan(plan);
+    },
     undo: renderer.undo,
     redo: renderer.redo,
     focus: renderer.focus,
@@ -543,6 +592,13 @@ export function createCodeMirrorEditorBridge(
     requestMeasure: renderer.requestMeasure,
     isComposing: () => renderer.isComposing,
     flushPendingEdits: renderer.flushPendingEdits,
+    settlePendingEdits: () =>
+      !destroyed && !renderer.isComposing && (protocol?.view.settlePendingEdits?.() ?? false),
+    cancelPendingExternalEdit: () => {
+      if (protocol) cancelPendingExternalEdit(protocol);
+    },
+    refreshDocumentEditPolicy: refreshEditPolicy,
+    isReadOnly: () => protocol?.view.state.readOnly ?? false,
     setSyntaxPlugins: renderer.setSyntaxPlugins,
     addSyntaxPlugin: renderer.addSyntaxPlugin,
     runDocumentLint: renderer.runDocumentLint,

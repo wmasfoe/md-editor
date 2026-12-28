@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   settings: {
+    shortcuts: [],
     ai: { cloudEnabled: false, localModel: { enabled: false } },
     dictation: { enabled: false, locale: null, hapticFeedback: true },
   },
@@ -39,6 +40,7 @@ vi.mock("../../src/app/stores/document-ui-store", () => ({
   useDocumentUiStore: () => state.document,
 }));
 vi.mock("../../src/app/document-store", () => ({
+  useDocumentEditLocked: () => false,
   useDocumentSnapshot: () => ({ markdown: "" }),
 }));
 vi.mock("../../src/app/ai/ai-activity", () => ({
@@ -89,6 +91,7 @@ const hasMicButton = () =>
 
 beforeEach(() => {
   state.settings = {
+    shortcuts: [],
     ai: { cloudEnabled: false, localModel: { enabled: false } },
     dictation: { enabled: false, locale: null, hapticFeedback: true },
   };

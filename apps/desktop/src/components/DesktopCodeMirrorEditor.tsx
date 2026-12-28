@@ -68,7 +68,7 @@ export function DesktopCodeMirrorEditor({
   const { t } = useTranslation();
   const { settings } = useAppSettings();
   const snapshot = useDocumentSnapshot();
-  const { openWysiwygLink, dispatchCommand, refreshFolderForDocumentPath } =
+  const { openWysiwygLink, saveForImageInsertion, refreshFolderForDocumentPath } =
     useDesktopEditorActions();
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
 
@@ -130,12 +130,9 @@ export function DesktopCodeMirrorEditor({
   // 绑定图片粘贴与拖拽导入监听器
   useEffect(() => {
     const pasteRuntime: PasteImageRuntime = {
-      ensureDocumentSaved: async () => {
-        if (!runtime.document.getSnapshot().filePath) {
-          await dispatchCommand("file.save");
-        }
-        return Boolean(runtime.document.getSnapshot().filePath);
-      },
+      ...(ports ? { editor: ports } : {}),
+      isEditorCurrent: () => portsRef.current === ports,
+      ensureDocumentSaved: saveForImageInsertion,
       runFileAction: async (_label, action) => {
         try {
           await action();
@@ -163,7 +160,13 @@ export function DesktopCodeMirrorEditor({
       cleanupDrop();
       cleanupPaste();
     };
-  }, [settings.assetsDirectory, dispatchCommand, ports, refreshFolderForDocumentPath, showToast]);
+  }, [
+    settings.assetsDirectory,
+    saveForImageInsertion,
+    ports,
+    refreshFolderForDocumentPath,
+    showToast,
+  ]);
 
   // 链接打开:内部文档 / 锚点 / 资产 / 外部 URL 的判定全部收敛在 controller
   // (`openWysiwygLink`)，渲染层只把通过协议白名单的 URL 交回宿主。
@@ -483,8 +486,11 @@ function useAutomaticAiEditing({
       }
 
       // 用户停止输入后防抖 650ms (本地) / 1000ms (云端) 触发流水线
+      const editSignal = runtime.document.getEditSignal?.();
+      const canEdit = () =>
+        !editSignal?.aborted && runtime.document.getEditSignal?.() === editSignal;
       timerRef.current = setTimeout(async () => {
-        if (!active) return;
+        if (!active || !canEdit()) return;
         const activePorts = portsRef.current;
         if (!activePorts) {
           return;
@@ -572,6 +578,7 @@ function useAutomaticAiEditing({
 
           if (
             !active ||
+            !canEdit() ||
             abortControllerRef.current !== abortController ||
             abortController.signal.aborted
           ) {

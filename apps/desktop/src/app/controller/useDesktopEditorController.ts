@@ -17,8 +17,7 @@ import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
 import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
-import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { areDocumentPathsEquivalent, unwatchFolder } from "../../desktop/file-adapter";
+import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
 import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
@@ -53,7 +52,7 @@ import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/docume
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { useFileTreeStore } from "../stores/file-tree-store";
-import { createFolderWatchReactions } from "./folder-watch-reactions";
+import { bindFolderWatchReactions } from "./bind-folder-watch-reactions";
 import {
   closeInvalidatedConflictReview,
   conflictReviewTargetsDocument,
@@ -69,6 +68,8 @@ import type { DesktopEditorActions } from "../context/DesktopEditorActionsContex
 import type { ToastAction } from "../stores/toast-store";
 import { dispatchDiagramCommand } from "./diagram-commands";
 import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
+import { LOCK_DOCUMENT, UNLOCK_DOCUMENT } from "../runtime/document-lock-commands";
+import { useDocumentEditLock, withDocumentLockCommands } from "./use-document-edit-lock";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
@@ -90,6 +91,7 @@ export function useDesktopEditorController({
   const snapshot = useDocumentSnapshot();
   const { t, i18n } = useTranslation();
   const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
+  const setDocumentEditLocked = useDocumentEditLock(getRendererPorts, showToast);
 
   // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
   // 绝不自动下载运行时；错误提示与设置页导航按需加载，避免压入首屏启动包。
@@ -170,7 +172,8 @@ export function useDesktopEditorController({
   useEffect(() => () => manualAiRequestController.cancelActive(), [manualAiRequestController]);
 
   const isManualAiRequestCurrent = useCallback(
-    (request: AiSuggestionRequest): boolean => {
+    (request: AiSuggestionRequest, editSignal: AbortSignal | undefined): boolean => {
+      if (editSignal?.aborted || runtime.document.getEditSignal?.() !== editSignal) return false;
       const access = getRendererPorts();
       const currentPorts = access.status === "available" ? access.ports : null;
       return manualAiRequestController.isCurrent(
@@ -454,6 +457,7 @@ export function useDesktopEditorController({
           return false;
         }
         const requestDocument = runtime.document.getSnapshot();
+        const editSignal = runtime.document.getEditSignal?.();
         const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
         const selection = request.selection;
         const markdown = requestDocument.markdown;
@@ -470,7 +474,7 @@ export function useDesktopEditorController({
           // 写作偏好：云端首次使用需手动授权；是否附带由服务内闸门决定。
           const profile = getStyleProfileForRequest(settings.ai);
           const requestSettings = await ensureStyleCloudConsent(settings, profile);
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           showToast("AI 续写思考中...");
@@ -489,7 +493,7 @@ export function useDesktopEditorController({
             { isGhostText: false, signal: request.signal, profile },
           );
 
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
 
@@ -509,7 +513,7 @@ export function useDesktopEditorController({
           showToast("未能生成有效续写建议。");
           return false;
         } catch (error) {
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           if (import.meta.env.DEV) {
@@ -531,6 +535,7 @@ export function useDesktopEditorController({
           return false;
         }
         const requestDocument = runtime.document.getSnapshot();
+        const editSignal = runtime.document.getEditSignal?.();
         const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
         const selection = request.selection;
         const markdown = requestDocument.markdown;
@@ -560,7 +565,7 @@ export function useDesktopEditorController({
           // 与手动续写一致：云端首次使用写作偏好需要授权。
           const gecProfile = getStyleProfileForRequest(settings.ai);
           const gecSettings = await ensureStyleCloudConsent(settings, gecProfile);
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           showToast("AI 语法修复分析中...");
@@ -583,7 +588,7 @@ export function useDesktopEditorController({
             },
           );
 
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
 
@@ -614,7 +619,7 @@ export function useDesktopEditorController({
           );
           return true;
         } catch (error) {
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           if (import.meta.env.DEV) {
@@ -717,15 +722,21 @@ export function useDesktopEditorController({
   // 宿主命令描述符只注册一次，处理器随这次 dispatch 的 context 一起传下去 ——
   // 命令永远用发起分发的这一份，而不是模块里「最后发布的那一份」。
   const getCommandContext = useCallback<() => CommandContext>(
-    () => ({ document: runtime.document, actions: commandActions }),
-    [commandActions],
+    () =>
+      withDocumentLockCommands(
+        runtime.document,
+        commandActions,
+        getRendererPorts(),
+        setDocumentEditLocked,
+      ),
+    [commandActions, getRendererPorts, setDocumentEditLocked],
   );
 
   const dispatchCommand = useCallback(
     async (id: string) => {
       if (hasPendingConfirmation()) return;
       const access = getRendererPorts();
-      if (access.status === "available") {
+      if (access.status === "available" && id !== LOCK_DOCUMENT && id !== UNLOCK_DOCUMENT) {
         access.ports.flushPendingEdits?.();
       }
       const dispatched = await runtime.commands.dispatch(id, getCommandContext());
@@ -957,29 +968,15 @@ export function useDesktopEditorController({
     [],
   );
 
-  useEffect(() => {
-    // 监听触发的后台刷新失败不能冒成全局 unhandledrejection：工作区被删除/改名时
-    // 这类拒绝会稳定地变成 Sentry 告警，而用户什么也看不到。策略见
-    // `folder-watch-reactions.ts`（停止监听 + 只提示一次 + 根目录消失时清空状态）。
-    const reactions = createFolderWatchReactions({
-      refreshFolder: () => useFileTreeStore.getState().refreshOpenedFolder(fileService),
-      clearFolder: () => useFileTreeStore.getState().clearFolder(),
-      stopWatching: () => {
-        void unwatchFolder();
-      },
-      notify: (notice) => {
+  useEffect(
+    () =>
+      bindFolderWatchReactions(fileService, (notice) => {
         showToast(
           t(notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed"),
         );
-      },
-    });
-    const disposeChanged = listenToFolderChanged(reactions.onFolderChanged);
-    const disposeMissing = listenToFolderMissing(reactions.onFolderMissing);
-    return () => {
-      disposeChanged?.();
-      disposeMissing?.();
-    };
-  }, [fileService, showToast, t]);
+      }),
+    [fileService, showToast, t],
+  );
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 959px)");
@@ -990,19 +987,6 @@ export function useDesktopEditorController({
     media.addEventListener("change", collapse);
     return () => media.removeEventListener("change", collapse);
   }, []);
-
-  useEffect(() => {
-    const fileName = snapshot.filePath?.split(/[\\/]/).pop() || APP_DISPLAY_NAME;
-    const title = `${fileName}${snapshot.isDirty ? "*" : ""}`;
-    document.title = title;
-    if (isTauri()) {
-      void getCurrentWindow()
-        .setTitle(title)
-        .catch((error: unknown) => {
-          console.warn("窗口标题同步失败", error);
-        });
-    }
-  }, [snapshot.filePath, snapshot.isDirty]);
 
   // S1(b)/MED-4（architect 终审驱动项 ②）：**文档边界后从 renderer 端口回读真实视图轴状态并重建镜像**。
   //
@@ -1180,6 +1164,7 @@ export function useDesktopEditorController({
 
   return {
     dispatchCommand,
+    saveForImageInsertion: saveDocument,
     getCommandContext,
     openDocumentFromTree,
     openDocumentAtSourceLine,

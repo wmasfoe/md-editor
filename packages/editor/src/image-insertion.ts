@@ -31,6 +31,7 @@ export function prepareImageInsertion(
 ): PreparedImageInsertion {
   renderer.flushPendingEdits();
   const snapshot = document.getSnapshot();
+  const editSignal = document.getEditSignal?.();
   const { from, to } = renderer.getSelectionSnapshot();
   const layout = options.layout ?? "inline";
   const operationId = `image:${nextImageOperation++}`;
@@ -38,6 +39,9 @@ export function prepareImageInsertion(
   return (image) => {
     if (consumed) return { status: "cancelled", operationId, reason: "superseded" };
     consumed = true;
+    if (editSignal?.aborted || editSignal !== document.getEditSignal?.()) {
+      return { status: "cancelled", operationId, reason: "aborted" };
+    }
     const current = document.getSnapshot();
     if (
       current.documentGeneration !== snapshot.documentGeneration ||

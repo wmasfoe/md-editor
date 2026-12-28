@@ -35,7 +35,8 @@ import {
   type LinkUpdatePlan,
 } from "../../app/references/link-update-plan";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
-import { useLinkUpdateStore } from "../../app/stores/link-update-store";
+import { captureRetryRemoval, useLinkUpdateStore } from "../../app/stores/link-update-store";
+import { useToastStore } from "../../app/stores/toast-store";
 
 /** 一个文档分组（保持计划里的稳定顺序，不重新排序）。 */
 interface LinkUpdateGroup {
@@ -48,8 +49,12 @@ const UNKNOWN_LINE = "—";
 
 export function LinkUpdateDialog() {
   const { t } = useTranslation();
+  const reviewing = useLinkUpdateStore((state) => state.reviewingLocked);
+  const retryStatuses = useLinkUpdateStore((state) => state.retryStatuses);
   const dialogOpen = useLinkUpdateStore((state) => state.dialogOpen);
-  const plan = useLinkUpdateStore((state) => state.mergedPlan);
+  const plan = useLinkUpdateStore((state) =>
+    state.reviewingLocked ? state.lockedPlan : state.mergedPlan,
+  );
   const closeDialog = useLinkUpdateStore((state) => state.closeDialog);
   const dismissDialog = useLinkUpdateStore((state) => state.dismissDialog);
   const applyPlan = useLinkUpdateStore((state) => state.applyPlan);
@@ -58,7 +63,15 @@ export function LinkUpdateDialog() {
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [applying, setApplying] = useState(false);
-  const firstRowRef = useRef<HTMLInputElement>(null);
+  const firstRowRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLInputElement>());
+  const removeEntry = useRef<HTMLButtonElement>(null);
+  const removalCommit = useRef<ReturnType<typeof captureRetryRemoval> | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removeSelected, setRemoveSelected] = useState(new Map<string, LinkUpdateEdit>());
+  const [feedback, setFeedback] = useState("");
+  const [problemKeys, setProblemKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const removeInProgress = useRef(false);
   /**
    * 上一轮已经出现过的勾选身份。
    *
@@ -103,11 +116,11 @@ export function LinkUpdateDialog() {
       const stats = await applyPlan([...selected]);
       // `null` 表示没有可应用的计划（期间队列被清空）；失败时磁盘已回滚，保留现场重试。
       if (!stats || stats.rolledBack) return;
-      dismissDialog();
+      if (!reviewing || !useLinkUpdateStore.getState().lockedPlan) dismissDialog();
     } finally {
       setApplying(false);
     }
-  }, [applying, applyPlan, dismissDialog, selected]);
+  }, [applying, applyPlan, dismissDialog, reviewing, selected]);
 
   const toggle = useCallback((key: string) => {
     setSelected((current) => {
@@ -117,6 +130,66 @@ export function LinkUpdateDialog() {
       return next;
     });
   }, []);
+
+  function startRemoval() {
+    removalCommit.current = captureRetryRemoval();
+    setRemoveSelected(new Map());
+    setProblemKeys(new Set());
+    setFeedback("");
+    setRemoving(true);
+    requestAnimationFrame(() => firstRowRef.current?.focus());
+  }
+
+  function exitRemoval() {
+    removalCommit.current = null;
+    setRemoveSelected(new Map());
+    setProblemKeys(new Set());
+    setFeedback("");
+    setRemoving(false);
+    requestAnimationFrame(() => removeEntry.current?.focus());
+  }
+
+  function remove() {
+    if (!removeSelected.size || removeInProgress.current || !removalCommit.current) return;
+    removeInProgress.current = true;
+    try {
+      const firstIndex = edits.findIndex((edit) => removeSelected.has(linkUpdateEditKey(edit)));
+      const result = removalCommit.current(removeSelected);
+      const rejected = new Set(result.rejected);
+      setRemoveSelected(new Map([...removeSelected].filter(([id]) => rejected.has(id))));
+      setProblemKeys(rejected);
+      const removed = result.removed
+        ? t("linksRepair.removedCount", { count: result.removed })
+        : "";
+      const message = [removed, rejected.size ? t("linksRepair.removalChanged") : ""]
+        .filter(Boolean)
+        .join(" ");
+      setFeedback(message);
+      const remaining = useLinkUpdateStore.getState().lockedPlan?.edits ?? [];
+      if (!remaining.length && result.removed) {
+        useToastStore.getState().showToast(removed);
+        dismissDialog();
+        requestAnimationFrame(() => {
+          if (document.activeElement !== document.body) return;
+          (
+            document.querySelector<HTMLElement>("[data-link-retry-trigger]") ??
+            document.querySelector<HTMLElement>(".cm-content")
+          )?.focus();
+        });
+      } else {
+        requestAnimationFrame(() => {
+          const adjacent = remaining[Math.min(Math.max(0, firstIndex), remaining.length - 1)];
+          const problem = result.rejected.find((key) => rowRefs.current.has(key));
+          const key = problem ?? (adjacent && linkUpdateEditKey(adjacent));
+          if (key) rowRefs.current.get(key)?.focus();
+        });
+      }
+    } finally {
+      requestAnimationFrame(() => {
+        removeInProgress.current = false;
+      });
+    }
+  }
 
   return (
     <Dialog
@@ -132,13 +205,26 @@ export function LinkUpdateDialog() {
         <DialogPanel
           data-link-update-dialog=""
           aria-busy={applying || undefined}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && removing) {
+              event.preventDefault();
+              event.stopPropagation();
+              exitRemoval();
+            }
+          }}
           className="ink-glass-surface ink-pop-in flex max-h-[min(72vh,640px)] w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border-0 p-5"
         >
           <DialogTitle className="m-0 text-[15px] font-semibold leading-[1.4] text-[var(--theme-title)]">
-            {t("linksRepair.title")}
+            {t(
+              removing
+                ? "linksRepair.removalTitle"
+                : reviewing
+                  ? "linksRepair.retryTitle"
+                  : "linksRepair.title",
+            )}
           </DialogTitle>
           <DialogDescription className="mb-3 mt-2 text-[13px] leading-[1.55] text-[var(--theme-muted)]">
-            {t("linksRepair.description")}
+            {t(removing ? "linksRepair.removalDescription" : "linksRepair.description")}
           </DialogDescription>
 
           {edits.length === 0 ? (
@@ -177,12 +263,26 @@ export function LinkUpdateDialog() {
                         className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-[13px] leading-[1.5] hover:bg-[var(--theme-control-hover)]"
                       >
                         <input
-                          ref={isFirstRow ? firstRowRef : undefined}
+                          ref={(node) => {
+                            if (isFirstRow) firstRowRef.current = node;
+                            if (node) rowRefs.current.set(key, node);
+                            else rowRefs.current.delete(key);
+                          }}
                           type="checkbox"
                           className="mt-[3px] size-3.5 shrink-0 accent-[var(--theme-primary)]"
-                          checked={selected.has(key)}
+                          checked={removing ? removeSelected.has(key) : selected.has(key)}
+                          aria-invalid={(removing && problemKeys.has(key)) || undefined}
                           disabled={applying}
-                          onChange={() => toggle(key)}
+                          onChange={() => {
+                            if (!removing) toggle(key);
+                            else
+                              setRemoveSelected((previous) => {
+                                const next = new Map(previous);
+                                if (next.has(key)) next.delete(key);
+                                else next.set(key, edit);
+                                return next;
+                              });
+                          }}
                         />
                         <span className="w-14 shrink-0 text-[11px] leading-[1.6] tabular-nums text-[var(--theme-muted)]">
                           {edit.line === null
@@ -195,6 +295,11 @@ export function LinkUpdateDialog() {
                           </span>
                           {" → "}
                           <span className="text-[var(--theme-primary)]">{edit.newRawTarget}</span>
+                          {reviewing && retryStatuses.has(key) ? (
+                            <span className="block font-sans text-[var(--theme-muted)]">
+                              {t(`linksRepair.retryStatus.${retryStatuses.get(key)!}`)}
+                            </span>
+                          ) : null}
                         </span>
                       </label>
                     );
@@ -204,28 +309,50 @@ export function LinkUpdateDialog() {
             </div>
           )}
 
+          {feedback ? (
+            <p role="status" className="mt-2 text-[12px] text-[var(--theme-muted)]">
+              {feedback}
+            </p>
+          ) : null}
           <footer className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-[12px] text-[var(--theme-muted)]" aria-live="polite">
-              {t("linksRepair.selectedCount", { selected: selected.size, total: edits.length })}
-            </span>
+            {reviewing && !removing ? (
+              <button
+                type="button"
+                ref={removeEntry}
+                className={dialogButtonClassName}
+                onClick={startRemoval}
+                disabled={applying}
+              >
+                {t("linksRepair.removalEntry")}
+              </button>
+            ) : (
+              <span className="text-[12px] text-[var(--theme-muted)]" aria-live="polite">
+                {t("linksRepair.selectedCount", {
+                  selected: removing ? removeSelected.size : selected.size,
+                  total: edits.length,
+                })}
+              </span>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
                 data-link-update-cancel=""
                 className={dialogButtonClassName}
-                onClick={cancel}
+                onClick={removing ? exitRemoval : cancel}
                 disabled={applying}
               >
-                {t("linksRepair.cancel")}
+                {t(!removing && reviewing ? "linksRepair.closeRetry" : "linksRepair.cancel")}
               </button>
               <button
                 type="button"
-                data-link-update-apply=""
+                data-link-update-apply={removing ? undefined : ""}
                 className={primaryDialogButtonClassName}
-                onClick={() => void apply()}
-                disabled={applying || selected.size === 0}
+                onClick={removing ? remove : () => void apply()}
+                disabled={applying || (removing ? removeSelected.size === 0 : selected.size === 0)}
               >
-                {t("linksRepair.apply")}
+                {removing
+                  ? t("linksRepair.removeSelected", { count: removeSelected.size })
+                  : t(reviewing ? "linksRepair.repairSelected" : "linksRepair.apply")}
               </button>
             </div>
           </footer>

@@ -16,7 +16,7 @@ import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
 import { countMatchedFiles } from "./file-search";
-import { SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
+import { canHandOffSidebarFocus, SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -67,9 +67,10 @@ export function AppSidebar({
   const [fileSearchQuery, setFileSearchQuery] = useState("");
 
   // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
-  // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
+  // 可聚焦元素上，不能掉回 body。窄窗从编辑区打开时，主区会变为 inert，也需要交接。
   const filesButtonRef = useRef<HTMLButtonElement>(null);
   const revealFocusRequest = useSidebarChromeStore((state) => state.revealFocusRequest);
+  const revealKeyboardFocus = useSidebarChromeStore((state) => state.revealKeyboardFocus);
   const handledRevealFocus = useRef(revealFocusRequest);
   useEffect(() => {
     if (!isSidebarVisible || revealFocusRequest === handledRevealFocus.current) {
@@ -82,9 +83,14 @@ export function AppSidebar({
     }
     handledRevealFocus.current = revealFocusRequest;
     // aside 的 inert 已在本帧解除，下一帧才拿得到可聚焦的按钮。
-    const frame = window.requestAnimationFrame(() => filesButtonRef.current?.focus());
+    const frame = window.requestAnimationFrame(() => {
+      const target = filesButtonRef.current;
+      if (!target || !canHandOffSidebarFocus()) return;
+      if (revealKeyboardFocus) target.setAttribute("data-keyboard-handoff", "");
+      target.focus({ preventScroll: true });
+    });
     return () => window.cancelAnimationFrame(frame);
-  }, [isSidebarVisible, revealFocusRequest, isPanelAnimating]);
+  }, [isSidebarVisible, revealFocusRequest, revealKeyboardFocus, isPanelAnimating]);
 
   const folderTree = useFileTreeStore((s) => s.folder?.tree ?? null);
   const fileSearchResultCount = useMemo(
@@ -176,6 +182,7 @@ export function AppSidebar({
                 type="button"
                 className={cx(
                   sidebarIconButtonBaseClassName,
+                  "data-[keyboard-handoff]:focus:outline-2 data-[keyboard-handoff]:focus:outline-offset-1 data-[keyboard-handoff]:focus:outline-[var(--theme-primary)]",
                   sidebarMode === "files"
                     ? sidebarIconButtonActiveClassName
                     : sidebarIconButtonInactiveClassName,
@@ -185,6 +192,7 @@ export function AppSidebar({
                 aria-label={t("sidebar.files")}
                 title={t("sidebar.files")}
                 onClick={() => setSidebarMode("files")}
+                onBlur={(event) => event.currentTarget.removeAttribute("data-keyboard-handoff")}
               >
                 <FolderIcon aria-hidden="true" />
               </button>

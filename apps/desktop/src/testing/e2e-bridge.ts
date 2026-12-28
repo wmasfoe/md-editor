@@ -17,6 +17,7 @@ import { createDictationE2eHarness, type DictationE2eApi } from "./dictation-e2e
 import type { DesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { selectAllInWebview } from "../desktop/menu-events";
 import { runtime } from "../app/runtime/editor-runtime";
+import { pasteImageInput, type PasteImageRuntime } from "../lib/paste-image";
 import { useAiActivityStore } from "../app/ai/ai-activity";
 import { getModeMenuChecks } from "../app/stores/mode-menu-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
@@ -63,6 +64,10 @@ export interface EditorE2eBridge {
   applyExternalEdit(
     markdown: string,
   ): CodeMirrorEditorExternalEditResult | { readonly status: "unavailable" };
+  pasteImage(
+    file: File,
+    storageProvider: NonNullable<PasteImageRuntime["storageProvider"]>,
+  ): Promise<void>;
   setCompositionActive(active: boolean): void;
   /** S1(b)：读取最近一次菜单勾选态请求（镜像可验证性 seam） */
   getModeMenuChecks(): { focus: boolean; typewriter: boolean };
@@ -207,6 +212,34 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
         expectedContentRevision: snapshot.contentRevision,
         selection: "preserve-offset-clamped",
       });
+    },
+    async pasteImage(
+      file: File,
+      storageProvider: NonNullable<PasteImageRuntime["storageProvider"]>,
+    ) {
+      const editor = ports;
+      if (!editor) throw new Error("Renderer ports are not mounted.");
+      await pasteImageInput(
+        { file, mimeType: file.type, preferredName: file.name },
+        {
+          editor,
+          isEditorCurrent: () => ports === editor,
+          ensureDocumentSaved: async () => false,
+          checkDirectoryExists: async () => true,
+          prepareImageInsertion: editor.prepareImageInsertion,
+          runFileAction: async (_label, action) => {
+            try {
+              await action();
+            } catch (error) {
+              useToastStore
+                .getState()
+                .showToast(error instanceof Error ? error.message : String(error));
+              throw error;
+            }
+          },
+          storageProvider,
+        },
+      );
     },
     getModeMenuChecks() {
       return getModeMenuChecks();

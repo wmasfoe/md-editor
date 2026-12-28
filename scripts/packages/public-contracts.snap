@@ -106,6 +106,7 @@ export interface DocumentState {
     beginSave(destination: SaveDestination): DocumentSaveCheckpoint;
     commitMode(input: CommitModeInput): DocumentMutationResult;
     finalizeExternalEdit(reservation: ExternalEditReservation, rendererReceipt: RendererExternalEditReceipt): ExternalEditFinalizeReceipt;
+    getEditSignal?(): AbortSignal | undefined;
     getSnapshot(): DocumentSnapshot;
     isMutationBusy?(): boolean;
     reconcileExternalContent(input: ReconcileExternalContentInput, origin: DocumentMutationOrigin): DocumentMutationResult;
@@ -129,6 +130,7 @@ export interface DocumentStateEvent {
 
 export interface DocumentStateInput {
     readonly filePath?: string | null;
+    readonly getEditSignal?: (snapshot: DocumentSnapshot) => AbortSignal;
     readonly markdown?: Markdown;
     readonly mode?: EditorMode;
     readonly onListenerError?: (error: unknown, context: DocumentListenerErrorContext) => void;
@@ -762,6 +764,7 @@ export interface CodeMirrorEditorPorts {
     applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
     applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult;
     applySelectionReplacement(request: SelectionReplacementRequest): SelectionReplacementResult;
+    cancelPendingExternalEdit?(): void;
     clearMarkdownLint(): void;
     readonly clientId: string;
     configureMarkdownLint(target: MarkdownLintTarget): MarkdownLintPortResult;
@@ -784,6 +787,7 @@ export interface CodeMirrorEditorPorts {
     };
     insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
     isComposing(): boolean;
+    isReadOnly?(): boolean;
     readonly mode: ModeRendererPort;
     moveBlockDown(): boolean;
     moveBlockUp(): boolean;
@@ -794,6 +798,7 @@ export interface CodeMirrorEditorPorts {
     prepareImageInsertion(options?: ImageInsertionOptions): PreparedImageInsertion;
     recomputeMarkdownLint(): MarkdownLintPortResult;
     redo(): boolean;
+    refreshDocumentEditPolicy?(): void;
     requestMeasure(): void;
     runDocumentLint(options?: DocumentLinterOptions): Promise<readonly import("@codemirror/lint").Diagnostic[]>;
     runMarkdownLint(config?: Record<string, unknown>): MarkdownLintRunResult;
@@ -811,6 +816,7 @@ export interface CodeMirrorEditorPorts {
     setSelection(from: number, to: number): void;
     setSuggestionLabels(labels: SuggestionLabels | undefined): void;
     setSyntaxPlugins(plugins: readonly MarkdownSyntaxPlugin[]): void;
+    settlePendingEdits?(): boolean;
     showSuggestion(suggestion: SuggestionInput): void;
     toggleFocusMode(): boolean;
     toggleTypewriterMode(): boolean;

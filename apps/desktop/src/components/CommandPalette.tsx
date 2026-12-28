@@ -4,7 +4,7 @@ import { useTranslation } from "@md-editor/i18n";
 import { formatKeymapParts } from "@md-editor/app-ui";
 import type { CommandContext, CommandDescriptor } from "@md-editor/core";
 import { runtime } from "../app/runtime/editor-runtime";
-import { useDocumentSnapshot } from "../app/document-store";
+import { useDocumentEditLocked, useDocumentSnapshot } from "../app/document-store";
 import { useOptionalDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 
 export interface CommandPaletteProps {
@@ -64,6 +64,7 @@ function CommandPaletteContent({
     () => runtime.commands.version,
   );
   const documentSnapshot = useDocumentSnapshot();
+  const documentEditLocked = useDocumentEditLocked();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -88,13 +89,14 @@ function CommandPaletteContent({
     // 这些值只作为刷新触发器：可用性必须直接读取当前的 runtime 文档/注册表，
     // 但快照、注册表版本、面板打开态或 actions 变化时都必须重新求值。
     void documentSnapshot;
+    void documentEditLocked;
     void open;
     void registryVersion;
     const context = resolveCommandContext
       ? resolveCommandContext()
       : { document: runtime.document, actions: {} };
     return runtime.commands.listAvailable(context, "command-palette");
-  }, [documentSnapshot, open, registryVersion, resolveCommandContext]);
+  }, [documentSnapshot, documentEditLocked, open, registryVersion, resolveCommandContext]);
 
   const getCommandTitle = useCallback(
     (command: CommandDescriptor): string => {

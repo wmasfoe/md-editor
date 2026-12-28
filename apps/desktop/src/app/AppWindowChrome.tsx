@@ -26,6 +26,7 @@ export function AppTitleBar({
   leftActions,
   actions,
   title,
+  titleActions,
   hasWindowControlsInset = false,
   isDirty = false,
   isVisible,
@@ -36,6 +37,7 @@ export function AppTitleBar({
   readonly leftActions?: ReactNode;
   readonly actions?: ReactNode;
   readonly title?: string;
+  readonly titleActions?: ReactNode;
   readonly hasWindowControlsInset?: boolean;
   readonly isDirty?: boolean;
   readonly isVisible: boolean;
@@ -75,7 +77,7 @@ export function AppTitleBar({
         </div>
       ) : null}
       {title ? (
-        <TitleBarTitle title={title} isDirty={isDirty} align={titleAlign} />
+        <TitleBarTitle title={title} isDirty={isDirty} align={titleAlign} actions={titleActions} />
       ) : (
         <div data-tauri-drag-region className="min-w-0 flex-1" />
       )}
@@ -108,10 +110,12 @@ function TitleBarTitle({
   title,
   isDirty,
   align,
+  actions,
 }: {
   readonly title: string;
   readonly isDirty: boolean;
   readonly align: "start" | "center";
+  readonly actions?: ReactNode;
 }) {
   const baseRef = useRef<HTMLSpanElement>(null);
   const isTruncated = useTitleTruncation(baseRef, title);
@@ -176,6 +180,15 @@ function TitleBarTitle({
           <TitleBarHintBubble text={fullName} testId="title-bar-file-hint" align="start" wrap />
         ) : null}
       </span>
+      {actions ? (
+        <span
+          className="shrink-0"
+          onMouseDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          {actions}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -318,6 +331,11 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
 }
 
 export function isMacPlatform(): boolean {
+  if (import.meta.env.MODE === "e2e") {
+    const platform = new URLSearchParams(window.location.search).get("e2ePlatform");
+    if (platform === "windows" || platform === "linux") return false;
+    if (platform === "mac") return true;
+  }
   if (!isTauri()) {
     return true;
   }

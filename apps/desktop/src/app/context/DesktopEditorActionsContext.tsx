@@ -5,6 +5,7 @@ import type { ReferenceLocation } from "../references/reference-index";
 
 export interface DesktopEditorActions {
   readonly dispatchCommand: (id: string) => Promise<void>;
+  readonly saveForImageInsertion: () => Promise<boolean>;
   /**
    * 当前分发上下文（document + 本次渲染的 command actions）。命令面板用它读取
    * `listAvailable` 的真实 `when`/handler 可用性，而不是空 actions 快照。

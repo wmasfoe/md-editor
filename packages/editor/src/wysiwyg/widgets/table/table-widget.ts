@@ -20,7 +20,7 @@ import {
   insertTableColumn,
   setTableColumnAlignment,
 } from "../../editing/table-editing.ts";
-import { openTableMenu, closeTableMenu } from "./dom.ts";
+import { openTableMenu, closeTableMenu, setTableCellsReadOnly } from "./dom.ts";
 import { setCellEditorContent } from "./cell-dom.ts";
 import { insertCellLineBreak } from "./cell-line-break.ts";
 import {
@@ -36,7 +36,7 @@ import { buildTableWidgetSkeleton } from "./dom-build.ts";
 import {
   editingCellByDom,
   addressFromCell,
-  commitCellOnFocusOut,
+  finishTableCellFocus,
   flushCellCommit,
   hasUncommittedCellInput,
   sourceCellText,
@@ -369,37 +369,14 @@ export class TableGridWidget extends WidgetType {
 
     const focusout: EventListener = (event) => {
       const cell = cellElementFromEvent(event);
-      if (!cell) {
-        return;
-      }
-      // 如果焦点仍在当前单元格内部（例如子元素之间转移），不触发提交
-      const next = (event as FocusEvent).relatedTarget;
-      if (
-        next &&
-        (typeof Node === "undefined" || next instanceof Node) &&
-        cell.contains(next as Node)
-      ) {
-        return;
-      }
-      cell.classList.remove("cm-md-table-widget__cell--editing");
-      const leavingEditor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor");
-      if (leavingEditor) {
-        // 结束本次编辑会话：离焦提交后的撤销属于文档级 CM6 历史，不再保留未提交历史。
-        resetCellHistory(leavingEditor);
-      }
-      // 仅在**确有未提交输入**时回写源码：
-      // 1. 无输入变化的焦点转移（如注入 AI 建议时的 `view.focus()`）不应产生文档变更；
-      // 2. 否则 `buildCellReplacement` 会把 padded 行整行重序列化（零文本变更契约被破坏），
-      //    并因 doc 变更清掉待处理的 AI 建议（D-1 PM-4 硬闸门）。
-      // 无输入变化时仍需更新“最近编辑单元格”记忆，保持 Tab/Enter 重进语义不变。
-      commitCellOnFocusOut(view, wrapper, cell, currentValue());
-      if (!next || !wrapper.contains(next as Node)) {
-        wrapper
-          .querySelectorAll(".cm-md-table-widget__cell--range-selected")
-          .forEach((candidate) => {
-            candidate.classList.remove("cm-md-table-widget__cell--range-selected");
-          });
-      }
+      if (cell)
+        finishTableCellFocus(
+          view,
+          wrapper,
+          cell,
+          currentValue,
+          (event as FocusEvent).relatedTarget,
+        );
     };
 
     const keydown: EventListener = (event) => {
@@ -439,6 +416,7 @@ export class TableGridWidget extends WidgetType {
         }
         keyEvent.preventDefault();
         keyEvent.stopPropagation();
+        if (view.state.readOnly) return;
         const editor = cell.querySelector<HTMLElement>(".cm-md-table-widget__cell-editor") ?? cell;
         // 换行插入作为独立撤销步骤进入该单元格的统一历史。
         applyCellHistoryEdit(editor, "break", () => insertCellLineBreak(editor));
@@ -716,6 +694,7 @@ export class TableGridWidget extends WidgetType {
     stopOverflowObservationByDom.get(wrapper)?.();
     stopOverflowObservationByDom.set(wrapper, observeTableOverflow(wrapper));
     this.value.diagnostics?.recordWidgetLifecycle("table", "create");
+    if (view.state?.readOnly) setTableCellsReadOnly(wrapper, true);
     return wrapper;
   }
 

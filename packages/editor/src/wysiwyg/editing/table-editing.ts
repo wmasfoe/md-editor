@@ -61,12 +61,14 @@ export function commitTableCell(
   }
   // Tab can move focus after the document locks, triggering a second commit on blur.
   if (view.state.readOnly) return false;
+  const changes = view.state.changes(change);
+  const expected = changes.apply(view.state.doc);
   view.dispatch({
-    changes: { from: change.from, to: change.to, insert: change.insert },
+    changes: changes,
     annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
     userEvent: "input.type",
   });
-  return true;
+  return view.state.doc.eq(expected);
 }
 
 /**

@@ -39,7 +39,9 @@ pub(crate) use mutations::{
     delete_markdown_tree_item, move_markdown_tree_item, open_external_target,
     rename_markdown_tree_item, reveal_file_tree_item_in_finder,
 };
-pub(crate) use tree::{open_markdown_folder, refresh_markdown_folder};
+pub(crate) use tree::{
+    inspect_workspace_root_presence, open_markdown_folder, refresh_markdown_folder,
+};
 #[allow(unused_imports)]
 pub(crate) use types::{
     CreateTreeItemKind, FileTreeContextMenuAction, FileTreeMutationResult, LinkedFileKind,

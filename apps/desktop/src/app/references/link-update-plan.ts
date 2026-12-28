@@ -16,17 +16,13 @@ import type { MarkdownReferenceKind, MarkdownSourceRange } from "@md-editor/edit
 import {
   formatReferenceTarget,
   inferReferenceTargetStyle,
-  isSameOrChildPath,
-  isSamePath,
-  joinPath,
-  normalizePath,
   parseReferenceTarget,
-  relativePathFromRoot,
   resolveReferenceTargetSync,
   splitReferenceTargetSuffix,
 } from "@md-editor/file-system";
 import type { ReferenceIndexDocument } from "./reference-index";
 import type { ReferenceOccurrence } from "./reference-extraction";
+import { normalizeWritePath, writePathKey } from "../runtime/window-operation-coordinator";
 
 /** 一次移动/改名的路径映射（规范化绝对路径）。 */
 export interface PathMoveMapping {
@@ -67,6 +63,9 @@ export interface LinkUpdateEdit {
   readonly oldAbsolute: string;
   /** 移动后的目标绝对路径。 */
   readonly newAbsolute: string;
+  readonly retainedId?: string;
+  readonly retryUnresolved?: boolean;
+  readonly retrySourceDigest?: Promise<string | null>;
 }
 
 /** 一次移动对应的修复计划。 */
@@ -80,19 +79,20 @@ export interface LinkUpdatePlan {
 /**
  * 把移动前的路径映射到移动后。
  *
- * 文件夹按前缀替换整棵子树（用 `isSameOrChildPath` 判断包含关系），其余路径原样返回；
+ * 文件夹按前缀替换整棵子树，其余路径原样返回；
  * 只接受单个 mapping，不做大小写折叠——大小写只变的改名由调用方给出显式 mapping。
  */
 export function mapMovedPath(path: string, mapping: PathMoveMapping): string {
-  const target = normalizePath(path);
-  const from = normalizePath(mapping.from);
-  const to = normalizePath(mapping.to);
-  if (isSamePath(target, from)) return to;
+  const target = normalizeWritePath(path);
+  const from = normalizeWritePath(mapping.from);
+  const to = normalizeWritePath(mapping.to);
+  const targetKey = writePathKey(target);
+  const fromKey = writePathKey(from);
+  if (targetKey === fromKey) return to;
   if (mapping.kind === "file") return target;
-  if (!isSameOrChildPath(target, from)) return target;
-  const relative = relativePathFromRoot(from, target);
-  if (relative.length === 0) return to;
-  return joinPath(to, relative);
+  if (!targetKey.startsWith(fromKey.endsWith("/") ? fromKey : `${fromKey}/`)) return target;
+  const segments = from.replace(/\/$/u, "").split("/").length;
+  return `${to.replace(/\/$/u, "")}/${target.split("/").slice(segments).join("/")}`;
 }
 
 /** 把移动后的路径还原为移动前的路径（`mapMovedPath` 的反向映射）。 */
@@ -117,7 +117,7 @@ export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan 
   const editIndexByRange = new Map<string, number>();
 
   for (const document of documents) {
-    const sourcePath = normalizePath(document.path);
+    const sourcePath = document.path;
     // 移动前视角的源路径：源文档自己可能就在这次移动里（P4 型「出链也要重算」）。
     const oldSource = inverseMovedPath(sourcePath, mapping);
 
@@ -138,33 +138,18 @@ export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan 
       const newAbsolute = mapMovedPath(oldAbsolute, mapping);
 
       // 只替换地址的路径前缀，`?query` / `#fragment` 原样拼回。
-      const { suffix } = splitReferenceTargetSuffix(reference.rawTarget);
-      const style = inferReferenceTargetStyle(reference.rawTarget);
-      const newPathPrefix = formatReferenceTarget({
-        absolutePath: newAbsolute,
-        documentPath: sourcePath,
+      const newRawTarget = formatMovedReference(
+        reference.rawTarget,
+        sourcePath,
+        newAbsolute,
         workspaceRoot,
-        style: style.style,
-        angleBrackets: style.angleBrackets,
-        encodeSegments: style.encodeSegments,
-      });
-      const newRawTarget = `${newPathPrefix}${suffix}`;
+      );
       // 源和目标都没变：字节保持不动，计划里也不留噪声。
       if (newRawTarget === reference.rawTarget) continue;
 
       // 守卫：计划层会把原地址的 query/fragment 原样拼回格式化结果，格式化层无法替它自检，
       // 所以这里必须再验证一次「新地址能解析回目标」；解不回去的编辑不产出（宁缺毋错）。
-      const roundTrip = resolveReferenceTargetSync({
-        rawTarget: newRawTarget,
-        documentPath: sourcePath,
-        workspaceRoot,
-        fileExists: (candidate) => isSamePath(candidate, newAbsolute),
-      });
-      if (
-        roundTrip.resolution !== "resolved" ||
-        !roundTrip.absolutePath ||
-        !isSamePath(roundTrip.absolutePath, newAbsolute)
-      ) {
+      if (!newRawTarget) {
         console.debug(
           `[link-update-plan] 新地址无法解析回目标，跳过该编辑：${sourcePath} ${reference.rawTarget} → ${newRawTarget}`,
         );
@@ -185,6 +170,9 @@ export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan 
         occurrence,
         oldAbsolute,
         newAbsolute,
+        ...(document.retrySourceDigest !== undefined
+          ? { retrySourceDigest: document.retrySourceDigest }
+          : {}),
       };
 
       // 去重按「源文档 + 地址范围」：引用式使用与它的定义指向同一段地址，只能留一条。
@@ -265,7 +253,68 @@ export function mergeLinkUpdatePlans(
  * occurrence 按「引用类型 + 目标地址 + 源码切片」计，行号与偏移漂移都不改变它，而 apply 本来就用它定位。
  */
 export function linkUpdateEditKey(edit: LinkUpdateEdit): string {
-  return `${edit.sourcePath}\u0000${edit.occurrence.key}\u0000${edit.occurrence.ordinal}`;
+  return (
+    edit.retainedId ??
+    `${edit.sourcePath}\u0000${edit.occurrence.key}\u0000${edit.occurrence.ordinal}`
+  );
+}
+
+function formatMovedReference(
+  rawTarget: string,
+  sourcePath: string,
+  destination: string,
+  workspaceRoot: string | null,
+): string | null {
+  const { suffix } = splitReferenceTargetSuffix(rawTarget);
+  const style = inferReferenceTargetStyle(rawTarget);
+  const prefix = formatReferenceTarget({
+    absolutePath: destination,
+    documentPath: sourcePath,
+    workspaceRoot,
+    style: style.style,
+    angleBrackets: style.angleBrackets,
+    encodeSegments: style.encodeSegments,
+  });
+  const next = `${prefix}${suffix}`;
+  const roundTrip = resolveReferenceTargetSync({
+    rawTarget: next,
+    documentPath: sourcePath,
+    workspaceRoot,
+    fileExists: (candidate) => writePathKey(candidate) === writePathKey(destination),
+  });
+  return roundTrip.resolution === "resolved" &&
+    roundTrip.absolutePath &&
+    writePathKey(roundTrip.absolutePath) === writePathKey(destination)
+    ? next
+    : null;
+}
+
+/** Keep the user's original occurrence and checkbox while following later moves. */
+export function followRetainedLinkDestinations(
+  plan: LinkUpdatePlan,
+  mapping: PathMoveMapping,
+  workspaceRoot: string,
+): LinkUpdatePlan {
+  const edits = plan.edits.map((edit) => {
+    const sourcePath = mapMovedPath(edit.sourcePath, mapping);
+    const newAbsolute = mapMovedPath(edit.newAbsolute, mapping);
+    if (sourcePath === edit.sourcePath && newAbsolute === edit.newAbsolute) return edit;
+    const newRawTarget = formatMovedReference(
+      edit.rawTarget,
+      sourcePath,
+      newAbsolute,
+      workspaceRoot,
+    );
+    return {
+      ...edit,
+      retainedId: linkUpdateEditKey(edit),
+      sourcePath,
+      newAbsolute,
+      newRawTarget: newRawTarget ?? edit.newRawTarget,
+      retryUnresolved: newRawTarget === null,
+    };
+  });
+  return { ...plan, edits, documentCount: new Set(edits.map(({ sourcePath }) => sourcePath)).size };
 }
 
 function comparePaths(left: string, right: string): number {

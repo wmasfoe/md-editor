@@ -35,6 +35,7 @@ import { t } from "@md-editor/i18n";
 import type { OpenedAsset } from "../../types";
 import { findFirstMarkdownPath } from "../files/file-tree-mutations";
 import { runtime } from "../runtime/editor-runtime";
+import { getWorkspaceSession, windowOperations } from "../runtime/workspace-operations";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
 import {
@@ -80,7 +81,11 @@ interface UseDocumentActionsControllerOptions {
   /** 设置当前打开的非 Markdown 资产（如图片预览） */
   readonly setOpenedAsset: Dispatch<SetStateAction<OpenedAsset | null>>;
   /** 展示打开的整个文件夹工作空间 */
-  readonly showOpenedFolder: (folder: MarkdownFolder) => void;
+  readonly showOpenedFolder: (
+    folder: MarkdownFolder,
+    commitDocument?: () => void,
+    expectedSession?: number,
+  ) => boolean | void;
   /** 弹出轻提示 Toast */
   readonly showToast: (message: string | null) => void;
 }
@@ -338,17 +343,30 @@ export function useDocumentActionsController({
   const saveDocument = useCallback(
     async (forceDialog = false): Promise<boolean> => {
       let savedCurrentDocument = false;
-      const access = getRendererPorts();
-      if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
-      }
       await runFileAction(
         forceDialog ? "正在另存为" : "正在保存",
         async () => {
+          const destination = desktopSaveDestination(
+            runtime.document.getSnapshot().filePath,
+            forceDialog,
+            expectedVersionFor,
+          );
+          // The native dialog owns the final path. Reserve the window until
+          // the save and the lock's identity transfer both settle.
+          const release =
+            destination.kind === "prompt"
+              ? windowOperations.tryAcquireExclusive()
+              : windowOperations.tryAcquireWrite([destination.path]);
+          if (!release) {
+            showToast(t("documentEditLock.operationBusy"));
+            return;
+          }
           beginDocumentSave();
           let execution: DocumentSaveExecution;
           let externalChangeDropped = false;
           try {
+            const access = getRendererPorts();
+            if (access.status === "available") access.ports.flushPendingEdits?.();
             execution = await executeDocumentSave(
               runtime.document,
               createDesktopSavePort(fileService, {
@@ -356,19 +374,19 @@ export function useDocumentActionsController({
                   committedSavesRef.current.set(record.checkpointId, record);
                 },
               }),
-              desktopSaveDestination(
-                runtime.document.getSnapshot().filePath,
-                forceDialog,
-                expectedVersionFor,
-              ),
+              destination,
             );
+            adoptSettlementBaseline(execution);
           } finally {
             // 保存期间到达的外部变更事件会因为 `save-in-flight` 让路：结算后必须重判一次，
             // 否则编辑器会一直停在改动前的内容上，直到下一次外部写入。
-            externalChangeDropped = endDocumentSave();
+            try {
+              externalChangeDropped = endDocumentSave();
+            } finally {
+              release();
+            }
           }
           const { checkpoint, outcome, previousPath, settlement } = execution;
-          adoptSettlementBaseline(execution);
           const feedback = getSaveFeedback(outcome, settlement);
           if (feedback) {
             showToast(feedback);
@@ -573,6 +591,11 @@ export function useDocumentActionsController({
    * 打开工作空间根文件夹，并自动打开其中第一个 Markdown 文件。
    */
   const openFolder = useCallback(async () => {
+    const session = getWorkspaceSession();
+    if (windowOperations.busy()) {
+      showToast(t("documentEditLock.operationBusy"));
+      return;
+    }
     if (!(await ensureDiscardAllowed())) {
       return;
     }
@@ -582,20 +605,21 @@ export function useDocumentActionsController({
       if (!openedFolder) {
         return;
       }
-      // 切换工作区意味着旧工作区的资源不再可达：预览必须在这里就关掉，
-      // 而不是等后面 replaceDocument 顺手清——中间还有一次异步读文件，
-      // 失败时预览会留在旧工作区的路径上。
-      setOpenedAsset(null);
+      // Read the first document before publishing either the root or the new editor state.
       const firstMarkdownPath = findFirstMarkdownPath(openedFolder.tree);
       const firstDocument = firstMarkdownPath
         ? await fileService.openDocumentAtPath(firstMarkdownPath)
         : null;
-      showOpenedFolder(openedFolder);
-      if (firstDocument) {
-        replaceDocument(firstDocument);
-      } else {
-        startBlankDocument();
-      }
+      const published = showOpenedFolder(
+        openedFolder,
+        () => {
+          setOpenedAsset(null);
+          if (firstDocument) replaceDocument(firstDocument);
+          else startBlankDocument();
+        },
+        session,
+      );
+      if (published === false) showToast(t("documentEditLock.operationBusy"));
     });
   }, [
     ensureDiscardAllowed,
@@ -604,6 +628,7 @@ export function useDocumentActionsController({
     runFileAction,
     setOpenedAsset,
     showOpenedFolder,
+    showToast,
     startBlankDocument,
   ]);
 

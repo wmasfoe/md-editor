@@ -1,3 +1,5 @@
+import { LOCK_DOCUMENT, UNLOCK_DOCUMENT } from "./runtime/document-lock-commands";
+
 export type S1CapabilityDisposition =
   | "retained"
   | "removed-disabled"
@@ -107,6 +109,7 @@ const exportAndQualityCommands = [
 
 /** 桌面端图谱命令（`:src/app/runtime/graph-commands.ts`，不在共享 HOST_COMMANDS 内） */
 const desktopGraphCommands = ["view.showGraph"] as const;
+const desktopEditLockCommands = [LOCK_DOCUMENT, UNLOCK_DOCUMENT] as const;
 
 export const S1_REGISTERED_COMMAND_IDS = [
   ...implementedCommands,
@@ -121,11 +124,19 @@ export const S1_REGISTERED_COMMAND_IDS = [
   ...diagramCreationCommands,
   ...typographyCommands,
   ...desktopGraphCommands,
+  ...desktopEditLockCommands,
 ] as const;
 
 export const S1_REMOVED_COMMAND_IDS = silentNoopCommands;
 
 export const S1_CAPABILITY_INVENTORY: readonly S1CapabilityInventoryEntry[] = Object.freeze([
+  ...desktopEditLockCommands.map((id) => ({
+    id,
+    kind: "command" as const,
+    baseline: "implemented" as const,
+    s1Disposition: "new-capability" as const,
+    note: "Change the current draft's edit lock for this desktop window session.",
+  })),
   ...diagramCreationCommands.map((id) => ({
     id,
     kind: "command" as const,

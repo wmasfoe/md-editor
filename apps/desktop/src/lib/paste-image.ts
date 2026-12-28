@@ -5,7 +5,9 @@ import {
 } from "@md-editor/file-system";
 import { checkPathExists, createLocalAssetsImageStorageProvider } from "../desktop/file-adapter";
 import type { ConfirmationChoice, ConfirmationState } from "@md-editor/app-ui";
-import { runtime } from "../app/runtime/editor-runtime";
+import { t } from "@md-editor/i18n";
+import { documentEditLock, runtime } from "../app/runtime/editor-runtime";
+import { getWorkspaceSession } from "../app/runtime/workspace-operations";
 import type { PastedImageInput } from "../types";
 
 const imageStorageProvider = createLocalAssetsImageStorageProvider();
@@ -14,6 +16,8 @@ export interface PasteImageRuntime {
   readonly ensureDocumentSaved: () => Promise<boolean>;
   readonly runFileAction: (label: string, action: () => Promise<void> | void) => Promise<void>;
   readonly prepareImageInsertion: CodeMirrorEditorPorts["prepareImageInsertion"];
+  readonly editor?: Pick<CodeMirrorEditorPorts, "clientId" | "isComposing" | "settlePendingEdits">;
+  readonly isEditorCurrent?: () => boolean;
   readonly afterSaveImage?: (documentPath: string) => Promise<void> | void;
   readonly assetsDirectory?: string;
   readonly requestConfirmation?: (state: ConfirmationState) => Promise<ConfirmationChoice>;
@@ -63,26 +67,90 @@ export async function pasteImageInput(
   runtimeActions: PasteImageRuntime,
   label = "正在粘贴图片",
 ) {
-  await runtimeActions.runFileAction(label, async () => {
-    let current = runtime.document.getSnapshot();
-    const generation = current.documentGeneration;
-
-    // 图片资源依赖已保存 Markdown 的目录；未命名文档需要先另存为，后端才能计算稳定目录。
-    if (!current.filePath) {
-      if (!(await runtimeActions.ensureDocumentSaved())) {
-        return;
+  const original = runtime.document.getSnapshot();
+  let editSignal = runtime.document.getEditSignal?.();
+  let filePath = original.filePath;
+  let contentRevision = original.contentRevision;
+  const workspaceSession = getWorkspaceSession();
+  const lockVersion = documentEditLock.getVersion();
+  function sameDocument() {
+    const snapshot = runtime.document.getSnapshot();
+    return (
+      getWorkspaceSession() === workspaceSession &&
+      runtimeActions.isEditorCurrent?.() !== false &&
+      snapshot.documentGeneration === original.documentGeneration &&
+      snapshot.filePath === filePath &&
+      !editSignal?.aborted &&
+      runtime.document.getEditSignal?.() === editSignal
+    );
+  }
+  function assertCurrent() {
+    if (!sameDocument() || runtime.document.getSnapshot().contentRevision !== contentRevision)
+      throw new Error("文档已变化或编辑器暂不可用，请重新插入图片。");
+  }
+  if (!sameDocument()) return;
+  const editor = runtimeActions.editor;
+  function settleInitialTable() {
+    assertCurrent();
+    if (editor) {
+      let flushRevision = contentRevision;
+      let valid = true;
+      const unsubscribe = runtime.document.subscribeTransitions(({ snapshot, transition }) => {
+        if (
+          transition.kind !== "content" ||
+          transition.origin.kind !== "renderer" ||
+          transition.origin.clientId !== editor.clientId ||
+          snapshot.contentRevision !== flushRevision + 1
+        )
+          valid = false;
+        flushRevision = snapshot.contentRevision;
+      });
+      try {
+        // This synchronous port only commits pending table cells. An unfinished
+        // composition and any other transition cannot establish a paste baseline.
+        if (editor.isComposing() || !editor.settlePendingEdits?.() || !valid)
+          throw new Error(t("documentEditLock.operationBusy"));
+        contentRevision = flushRevision;
+        assertCurrent();
+      } finally {
+        unsubscribe();
       }
-      current = runtime.document.getSnapshot();
-      if (current.documentGeneration !== generation) return;
+    }
+  }
+  try {
+    settleInitialTable();
+  } catch (error) {
+    await runtimeActions.runFileAction(label, () => {
+      throw error;
+    });
+    return;
+  }
+  await runtimeActions.runFileAction(label, async () => {
+    assertCurrent();
+
+    if (!filePath) {
+      // Permit only the requested first save to assign a path to the original draft.
+      if (!(await runtimeActions.ensureDocumentSaved())) return;
+      const saved = runtime.document.getSnapshot();
+      if (
+        documentEditLock.getVersion() !== lockVersion ||
+        saved.documentGeneration !== original.documentGeneration ||
+        saved.contentRevision !== contentRevision
+      )
+        throw new Error("文档已变化或编辑器暂不可用，请重新插入图片。");
+      filePath = saved.filePath;
+      editSignal = runtime.document.getEditSignal?.();
+      assertCurrent();
     }
 
-    if (!current.filePath) {
+    if (!filePath) {
       throw new Error("Save the document before pasting images.");
     }
 
     const insertImage = runtimeActions.prepareImageInsertion();
+    assertCurrent();
     const pattern = runtimeActions.assetsDirectory ?? "assets";
-    const resolved = resolveAssetsDirectoryForDocument(current.filePath, pattern);
+    const resolved = resolveAssetsDirectoryForDocument(filePath, pattern);
     const targetDir = resolved.assetsDirectory;
 
     const existsChecker = runtimeActions.checkDirectoryExists ?? checkPathExists;
@@ -100,28 +168,48 @@ export async function pasteImageInput(
       }
     }
 
+    const bytes = new Uint8Array(await image.file.arrayBuffer());
+    assertCurrent();
+    if (editor && (editor.isComposing() || !editor.settlePendingEdits?.()))
+      throw new Error(t("documentEditLock.operationBusy"));
+    // A cell edited during the read may only now affect the revision. Preserve
+    // its text, then cancel this paste against the original prepared selection.
+    assertCurrent();
+    const release = editSignal
+      ? documentEditLock.beginNativeWrite([{ path: filePath, signal: editSignal }])
+      : null;
+    if (!release) throw new Error(t("documentEditLock.operationBusy"));
     const provider = runtimeActions.storageProvider ?? imageStorageProvider;
-    const savedImage = await provider.save({
-      bytes: new Uint8Array(await image.file.arrayBuffer()),
-      mimeType: image.mimeType,
-      context: {
-        documentPath: current.filePath,
-        defaultAssetsDir: pattern,
-        preferredName: image.preferredName,
-      },
-    });
-
-    const result = insertImage({
-      src: savedImage.src,
-      alt: imageAltTextFromFileName(image.preferredName),
-    });
-    if (
-      result.status !== "applied" &&
-      result.status !== "noop" &&
-      result.status !== "queued-composition"
-    ) {
-      throw new Error("文档已变化或编辑器暂不可用，请重新插入图片。");
+    try {
+      const savedImage = await provider.save({
+        bytes,
+        mimeType: image.mimeType,
+        context: {
+          documentPath: filePath,
+          defaultAssetsDir: pattern,
+          preferredName: image.preferredName,
+        },
+      });
+      assertCurrent();
+      if (editor && !editor.isComposing()) {
+        if (!editor.settlePendingEdits?.()) throw new Error(t("documentEditLock.operationBusy"));
+        assertCurrent();
+      }
+      const submission = insertImage({
+        src: savedImage.src,
+        alt: imageAltTextFromFileName(image.preferredName),
+      });
+      const result =
+        submission.status === "queued-composition" ? await submission.settled : submission;
+      if (
+        result.operationId !== submission.operationId ||
+        (result.status !== "applied" && result.status !== "noop")
+      ) {
+        throw new Error("文档已变化或编辑器暂不可用，请重新插入图片。");
+      }
+    } finally {
+      release();
     }
-    await runtimeActions.afterSaveImage?.(current.filePath);
+    await runtimeActions.afterSaveImage?.(filePath);
   });
 }

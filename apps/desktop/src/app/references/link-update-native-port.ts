@@ -11,11 +11,13 @@
  * 打开文档的写入只能走 `applyExternalEdit` 的外部编辑预留协议（PRD §4.4）。
  */
 
-import { normalizePath, type FileService } from "@md-editor/file-system";
+import { type FileService } from "@md-editor/file-system";
 import type { EditorRendererPortsAccess } from "@md-editor/app-ui";
 import { applyWorkspaceTextEdits } from "../../desktop/file-adapter";
 import type { WorkspaceTextEditPayload, WorkspaceTextEditResult } from "../../types";
-import { runtime } from "../runtime/editor-runtime";
+import type { DocumentWriteTicket } from "../runtime/document-edit-lock";
+import { writePathKey } from "../runtime/window-operation-coordinator";
+import { documentEditLock, runtime } from "../runtime/editor-runtime";
 
 /** 打开文档的当前快照（编辑器 port 提供的唯一事实来源）。 */
 export interface LinkUpdateOpenDocument {
@@ -23,10 +25,12 @@ export interface LinkUpdateOpenDocument {
   readonly markdown: string;
   readonly generation: number;
   readonly contentRevision: number;
+  readonly isDirty?: boolean;
 }
 
 /** 磁盘文档读取结果：原始正文 + 内容版本令牌。 */
 export interface LinkUpdateClosedDocument {
+  readonly path?: string;
   readonly markdown: string;
   readonly version: string;
 }
@@ -43,9 +47,14 @@ export type LinkUpdateBufferApplyStatus = "applied" | "skipped";
 /** 应用与撤销共用的宿主端口（`markDocumentsChanged` 由连接层额外注入）。 */
 export interface LinkUpdateDocumentPorts {
   readonly getOpenDocument: () => LinkUpdateOpenDocument | null;
+  readonly getWriteSignal?: (path: string) => AbortSignal;
+  readonly captureWrite?: (path: string) => DocumentWriteTicket;
+  readonly getPathEpoch?: () => number;
+  readonly pathChangedSince?: (path: string, epoch: number) => boolean;
   readonly readClosedDocument: (path: string) => Promise<LinkUpdateClosedDocument>;
   readonly writeClosedDocuments: (
     edits: readonly WorkspaceTextEditPayload[],
+    signals?: ReadonlyMap<string, AbortSignal | undefined>,
   ) => Promise<WorkspaceTextEditResult>;
   /**
    * 改写打开文档的 buffer，返回**终态**结果。
@@ -53,7 +62,11 @@ export interface LinkUpdateDocumentPorts {
    * 组合输入期间渲染器会先返回 `queued-composition`：这里用同一 `operationId` 等待
    * `settled`，调用方（应用 / 撤销）因此只在内容真正落地后才记账。
    */
-  readonly applyOpenDocument: (markdown: string) => Promise<LinkUpdateBufferApplyStatus>;
+  readonly applyOpenDocument: (
+    markdown: string,
+    expected?: LinkUpdateOpenDocument,
+    signals?: readonly AbortSignal[],
+  ) => Promise<LinkUpdateBufferApplyStatus>;
   readonly markDocumentsChanged: (paths: readonly string[]) => void;
 }
 
@@ -85,14 +98,19 @@ export function createDesktopLinkUpdatePorts(
   const { fileService, getWorkspaceRoot, getRendererPorts } = input;
 
   return {
+    getWriteSignal: documentEditLock.fileSignal,
+    captureWrite: documentEditLock.captureWrite,
+    getPathEpoch: documentEditLock.getPathEpoch,
+    pathChangedSince: documentEditLock.pathChangedSince,
     getOpenDocument() {
       const snapshot = runtime.document.getSnapshot();
       if (!snapshot.filePath) return null;
       return {
-        path: normalizePath(snapshot.filePath),
+        path: snapshot.filePath,
         markdown: snapshot.markdown,
         generation: snapshot.documentGeneration,
         contentRevision: snapshot.contentRevision,
+        isDirty: snapshot.isDirty,
       };
     },
     async readClosedDocument(path) {
@@ -106,32 +124,50 @@ export function createDesktopLinkUpdatePorts(
       if (!document.version) {
         throw new Error(`Workspace reader did not report a content version for ${path}.`);
       }
-      return { markdown: document.markdown, version: document.version };
+      return { path: document.filePath, markdown: document.markdown, version: document.version };
     },
     writeClosedDocuments(edits) {
       const root = getWorkspaceRoot();
       if (!root) return Promise.reject(new Error("Workspace is not open."));
       return applyWorkspaceTextEdits(root, edits);
     },
-    async applyOpenDocument(markdown) {
+    async applyOpenDocument(markdown, expected, signals = []) {
       const access = getRendererPorts();
       if (access.status !== "available") return "skipped";
       const snapshot = runtime.document.getSnapshot();
+      if (
+        expected &&
+        (snapshot.documentGeneration !== expected.generation ||
+          snapshot.contentRevision !== expected.contentRevision ||
+          snapshot.markdown !== expected.markdown ||
+          !snapshot.filePath ||
+          writePathKey(snapshot.filePath) !== writePathKey(expected.path))
+      )
+        return "skipped";
+      if (signals.some((signal) => signal.aborted)) return "skipped";
       const operationId = `desktop:link-update:${nextExternalEditSequence++}`;
-      const submission = access.ports.applyExternalEdit({
-        operationId,
-        markdown,
-        expectedGeneration: snapshot.documentGeneration,
-        expectedContentRevision: snapshot.contentRevision,
-        selection: "preserve-offset-clamped",
-      });
-      // `queued-composition` 只表示「等组合输入结束」，不是结论：不等待就会在内容稍后落地时
-      // 被误判成 skipped，于是 journal 缺条目、索引也不重扫。按同一 operationId 等真实终态。
-      const result =
-        submission.status === "queued-composition" ? await submission.settled : submission;
-      // 终态必须属于这次提交：别人的成功/失败都不能算到我们头上。
-      if (result.operationId !== operationId) return "skipped";
-      return result.status === "applied" || result.status === "noop" ? "applied" : "skipped";
+      const lifetime = new AbortController();
+      const abort = () => lifetime.abort();
+      for (const signal of signals) signal.addEventListener("abort", abort, { once: true });
+      try {
+        const submission = access.ports.applyExternalEdit({
+          operationId,
+          markdown,
+          expectedGeneration: snapshot.documentGeneration,
+          expectedContentRevision: snapshot.contentRevision,
+          selection: "preserve-offset-clamped",
+          signal: lifetime.signal,
+        });
+        // `queued-composition` 只表示「等组合输入结束」，不是结论：不等待就会在内容稍后落地时
+        // 被误判成 skipped，于是 journal 缺条目、索引也不重扫。按同一 operationId 等真实终态。
+        const result =
+          submission.status === "queued-composition" ? await submission.settled : submission;
+        // 终态必须属于这次提交：别人的成功/失败都不能算到我们头上。
+        if (result.operationId !== operationId) return "skipped";
+        return result.status === "applied" || result.status === "noop" ? "applied" : "skipped";
+      } finally {
+        for (const signal of signals) signal.removeEventListener("abort", abort);
+      }
     },
   };
 }

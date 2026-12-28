@@ -33,6 +33,7 @@ export interface SidebarChromeState {
   focusVacatesOnToggle: boolean;
   /** 展开时把焦点托付给侧栏顶行「文件」按钮的序号（§3.5） */
   revealFocusRequest: number;
+  revealKeyboardFocus: boolean;
   /**
    * 收起后**没有编辑器**接手时的焦点回落序号：折叠态左缘把手消费它。
    * 欢迎页（渲染器未挂载）收起侧栏时不能把焦点留在 body。
@@ -48,7 +49,7 @@ export interface SidebarChromeState {
   /** 记录一次显隐切换的焦点去向（展开路径用；收起路径由 `beginCollapse` 写入） */
   markToggled: (focusVacatesOnToggle: boolean) => void;
   /** 展开：把焦点托付给侧栏第一颗可聚焦控件 */
-  requestRevealFocus: () => void;
+  requestRevealFocus: (keyboard?: boolean) => void;
   /** 收起且无编辑器可接手：把焦点交给折叠态左缘把手 */
   requestHandleFocus: () => void;
 }
@@ -64,6 +65,7 @@ export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
   announcementId: 0,
   focusVacatesOnToggle: false,
   revealFocusRequest: 0,
+  revealKeyboardFocus: false,
   handleFocusRequest: 0,
 
   beginCollapse: ({ holdMs, focusVacatesOnToggle }) => {
@@ -84,8 +86,11 @@ export const useSidebarChromeStore = create<SidebarChromeState>((set) => ({
     set({ focusVacatesOnToggle });
   },
 
-  requestRevealFocus: () => {
-    set((state) => ({ revealFocusRequest: state.revealFocusRequest + 1 }));
+  requestRevealFocus: (keyboard = false) => {
+    set((state) => ({
+      revealFocusRequest: state.revealFocusRequest + 1,
+      revealKeyboardFocus: keyboard,
+    }));
   },
 
   requestHandleFocus: () => {

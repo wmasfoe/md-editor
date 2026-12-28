@@ -51,6 +51,8 @@ export interface DocumentState {
    * 获取当前不可变文档快照
    */
   getSnapshot(): DocumentSnapshot;
+  /** Changes identity whenever the host invalidates pending edits. */
+  getEditSignal?(): AbortSignal | undefined;
 
   /** Optional availability check; renderers must decline guarded edits when unavailable. */
   isMutationBusy?(): boolean;

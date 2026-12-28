@@ -90,6 +90,7 @@ import {
 } from "../../../src/app/controller/document-disk-sync";
 import { desktopDiskSyncPorts } from "../../../src/app/controller/desktop-disk-sync-ports";
 import { useExternalConflictStore } from "../../../src/app/stores/external-conflict-store";
+import { windowOperations } from "../../../src/app/runtime/workspace-operations";
 import { useDocumentActionsController } from "../../../src/app/controller/useDocumentActionsController";
 
 let root: Root;
@@ -234,4 +235,30 @@ describe("document save after a rejected write", () => {
     expect(mocks.showToast).not.toHaveBeenCalledWith(t("toasts.externalChangeRefreshed"));
     expect(mocks.document.getSnapshot().markdown).toBe("draft\n");
   });
+});
+
+it("rejects prompted saves during an unrelated native write and blocks native writes until a prompted save settles", async () => {
+  const other = "/work/other.md";
+  const release = windowOperations.tryAcquireWrite([other])!;
+  mocks.outcome = {
+    status: "cancelled",
+    commit: "not-committed",
+    phase: "dialog",
+    reason: "dialog-cancelled",
+  };
+  mocks.duringSave = vi.fn(async () => {
+    expect(windowOperations.tryAcquireWrite([other])).toBeNull();
+  });
+  try {
+    await expect(actions!.saveDocument(true)).resolves.toBe(false);
+    expect(mocks.duringSave).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+  await expect(actions!.saveDocument(true)).resolves.toBe(false);
+  expect(mocks.duringSave).toHaveBeenCalledOnce();
+  const canWriteAgain = windowOperations.tryAcquireWrite([other]);
+  expect(canWriteAgain).toBeTypeOf("function");
+  canWriteAgain?.();
+  expect(mocks.document.getSnapshot()).toMatchObject({ filePath: FILE, markdown: "draft\n" });
 });

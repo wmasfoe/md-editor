@@ -118,9 +118,13 @@ describe("desktop document controller boundaries", () => {
       /const switchMode = useCallback\([\s\S]{0,400}access\.ports\.flushPendingEdits\?\.[\s\S]{0,100}switchEditorModeSafely/u,
     );
 
-    // saveDocument must flush pending edits before executing save
-    expect(documentActionsSource).toMatch(
-      /const saveDocument = useCallback\([\s\S]{0,500}access\.ports\.flushPendingEdits\?\.[\s\S]{0,300}executeDocumentSave/u,
+    // Admission precedes widget flushing, and the flushed draft enters the save checkpoint.
+    const save = documentActionsSource.slice(
+      documentActionsSource.indexOf("const saveDocument = useCallback"),
+      documentActionsSource.indexOf("const ensureDiscardAllowed"),
+    );
+    expect(save).toMatch(
+      /if \(!release\)[\s\S]+access\.ports\.flushPendingEdits\?\.[\s\S]+executeDocumentSave/u,
     );
 
     // dispatchCommand must flush pending edits before dispatching runtime commands

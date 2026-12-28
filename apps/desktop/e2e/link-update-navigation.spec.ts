@@ -532,3 +532,71 @@ test("E16 图片资产改名：计划改写图片引用，应用后文档链接�
     "# A\n\n![cover](../assets/cover.png)\n",
   );
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`removes pending link reminders without writes in ${colorScheme}`, async ({
+    page,
+  }, testInfo) => {
+    const source = `${ROOT}/notes/a.md`;
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 960, height: 520 });
+    await openWorkspace(page, workspaceFixture(), source);
+    await expandFolder(page, `${ROOT}/notes`);
+    await expandFolder(page, `${ROOT}/docs`);
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.dispatchCommand("file.lockEditing"));
+    await expect(page.locator(".cm-content")).toHaveAttribute("aria-readonly", "true");
+    await dragTreeNode(page, `${ROOT}/notes/b.md`, `${ROOT}/docs`);
+    await waitForRepairToast(page, "2 个文档的 3 处链接可修复");
+    await applyRepair(page, await openRepairDialog(page));
+    await page.setViewportSize({ width: 760, height: 520 });
+    await expect(page.locator("[data-sidebar-surface]")).toHaveAttribute("aria-hidden", "true");
+    await expect(page.locator("[data-sidebar-surface]")).toHaveAttribute(
+      "data-panel-motion",
+      "idle",
+    );
+    const more = page.getByRole("button", { name: "更多操作" });
+    await more.click();
+    await page.getByRole("menuitem", { name: "查看待重试的链接修复" }).click();
+    const dialog = page.locator("[data-link-update-dialog]");
+    const entry = dialog.getByRole("button", { name: "从重试列表移除…" });
+    const checks = dialog.getByRole("checkbox");
+    const remove = dialog.getByRole("button", { name: /^移除 \d+ 项$/u });
+    const original = await snapshot(page);
+    const disk = await persisted(page, source);
+    await expect(checks).toHaveCount(2);
+    await checks.first().click();
+    await expect(checks.first()).not.toBeChecked();
+    await entry.click();
+    await expect(checks.first()).toBeFocused();
+    await expect(dialog.locator("input:checked")).toHaveCount(0);
+    await expect(remove).toBeDisabled();
+    await page.keyboard.press("Enter");
+    await expect(checks).toHaveCount(2);
+    await page.keyboard.press("Escape");
+    await expect(entry).toBeFocused();
+    await expect(checks.first()).not.toBeChecked();
+    await expect(checks.last()).toBeChecked();
+    await page.keyboard.press("Enter");
+    await expect(checks.first()).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(remove).toBeEnabled();
+    await page.screenshot({ path: testInfo.outputPath(`retry-removal-${colorScheme}.png`) });
+    await remove.dblclick();
+    await expect(checks).toHaveCount(1);
+    await expect(checks.first()).toBeFocused();
+    await expect(checks.first()).not.toBeChecked();
+    await page.keyboard.press("Space");
+    await remove.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(more).toBeFocused();
+    expect(await snapshot(page)).toMatchObject({
+      markdown: original.markdown,
+      contentRevision: original.contentRevision,
+      stateRevision: original.stateRevision,
+    });
+    expect(await persisted(page, source)).toBe(disk);
+    await more.click();
+    await expect(page.getByRole("menuitem", { name: "查看待重试的链接修复" })).toHaveCount(0);
+    await expect(page.getByRole("menuitem", { name: "撤销最近一次链接修复" })).toBeVisible();
+  });
+}

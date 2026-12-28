@@ -12,6 +12,8 @@ import { runtime } from "../../app/runtime/editor-runtime";
 import { historyStore, revertToHistorySnapshot } from "../../app/controller/session-controller";
 import { computeLineDiff, materializeLineDiff, type DiffRange, type DiffResult } from "./line-diff";
 import { cx } from "../../lib/cx";
+import { useEditorUiActions } from "@md-editor/app-ui";
+import { useDocumentEditLocked } from "../../app/document-store";
 
 export interface HistoryDrawerProps {
   readonly open: boolean;
@@ -36,6 +38,8 @@ function formatRelativeTime(timestamp: number): string {
 }
 
 export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryDrawerProps) {
+  const { getRendererPorts } = useEditorUiActions();
+  const editLocked = useDocumentEditLocked();
   const [snapshots, setSnapshots] = useState<readonly DocumentHistoryEntry[]>([]);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null);
   const [previewContent, setPreviewContent] = useState<string | null>(null);
@@ -142,7 +146,9 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
 
   const handleRevert = async (snapshotId: string) => {
     if (!filePath) return;
-    const ok = await revertToHistorySnapshot(filePath, snapshotId);
+    const access = getRendererPorts();
+    if (access.status !== "available") return;
+    const ok = await revertToHistorySnapshot(filePath, snapshotId, access.ports);
     if (ok) {
       onShowToast?.("已恢复至该版本（按 Cmd+Z 可撤销）");
       onClose();
@@ -338,6 +344,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
                 <button
                   type="button"
                   onClick={() => void handleRevert(activeSnapshot.id)}
+                  disabled={editLocked}
                   className="inline-flex items-center rounded-lg bg-[var(--theme-primary)] hover:opacity-90 active:scale-[0.98] px-3 py-1 text-[12px] font-medium text-white transition-[opacity,transform]"
                 >
                   恢复此版本

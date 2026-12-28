@@ -43,7 +43,10 @@ interface Harness {
  */
 const DECISION_TIMEOUT_MS = 50;
 
-function createHarness(initial: Partial<HarnessState> = {}): Harness {
+function createHarness(
+  initial: Partial<HarnessState> = {},
+  getEditSignal?: () => AbortSignal,
+): Harness {
   const state: HarnessState = {
     clientId: "editor-test",
     markdown: "# Title\n\noriginal paragraph\n",
@@ -95,6 +98,7 @@ function createHarness(initial: Partial<HarnessState> = {}): Harness {
   let issued = 0;
   const host = createDesktopInkpointMcpHost({
     getSnapshot: snapshot,
+    getEditSignal,
     getEditorPorts: () => ({ status: "available", ports }),
     dialogs,
     authorizations,
@@ -245,6 +249,26 @@ describe("read_active_selection", () => {
 });
 
 describe("submit_selection_replacement", () => {
+  it("rejects an approved preview across a lock cycle and accepts a newly authorized request", async () => {
+    let editAccess = new AbortController();
+    const harness = createHarness({}, () => editAccess.signal);
+    const authorizationId = await authorize(harness);
+    const old = harness.host.submitReplacement({ authorizationId, replacement: "stale" });
+    editAccess.abort();
+    editAccess = new AbortController();
+    harness.dialogs.decide("accepted");
+    expect((await old).status).toBe("stale");
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
+
+    const fresh = harness.host.submitReplacement({
+      authorizationId: await authorize(harness),
+      replacement: "fresh",
+    });
+    harness.dialogs.decide("accepted");
+    expect((await fresh).status).toBe("accepted");
+    expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
+  });
+
   it("未知授权 id 被拒绝", async () => {
     const harness = createHarness();
     const outcome = await harness.host.submitReplacement({

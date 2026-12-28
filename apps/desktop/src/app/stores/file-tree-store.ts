@@ -6,12 +6,18 @@ import type {
   RuntimeFileService,
 } from "@md-editor/file-system";
 import type { TreeItemKind } from "../../types";
-import { dirname, isSameOrChildPath } from "@md-editor/file-system";
+import { dirname, isSameOrChildPath, isSamePath } from "@md-editor/file-system";
+import { t } from "@md-editor/i18n";
 import {
   resolveOpenAssetMutation,
   resolveOpenDocumentMutation,
 } from "../files/file-tree-mutations";
-import { runtime } from "../runtime/editor-runtime";
+import { documentEditLock, runtime } from "../runtime/editor-runtime";
+import {
+  advanceWorkspaceSession,
+  getWorkspaceSession,
+  windowOperations,
+} from "../runtime/workspace-operations";
 import { recentFilesStore } from "../controller/recent-files-store";
 import { useConfirmationStore } from "./confirmation-store";
 import { useDocumentUiStore } from "./document-ui-store";
@@ -23,7 +29,11 @@ import { setSidebarVisible } from "../controller/sidebar-visibility";
 import { syncStyleLearningRename } from "../ai/style-learning/style-exclusions";
 import { workspaceRelativePath } from "../ai/style-learning/paths";
 import { useStyleLearningStore } from "../ai/style-learning/style-learning-store";
-import { captureScanGeneration, scheduleLinkUpdateAfterPathChange } from "./link-update-store";
+import {
+  captureScanGeneration,
+  publishLinkWorkspaceSession,
+  scheduleLinkUpdateAfterPathChange,
+} from "./link-update-store";
 
 function syncStyleLearningRenameForTree(
   rootPath: string,
@@ -43,9 +53,13 @@ export interface FileTreeStore {
     documentPath: string,
   ) => Promise<void>;
   refreshOpenedFolder: (fileService: RuntimeFileService, documentPath?: string) => Promise<void>;
-  showOpenedFolder: (folder: MarkdownFolder) => void;
+  showOpenedFolder: (
+    folder: MarkdownFolder,
+    commitDocument?: () => void,
+    expectedSession?: number,
+  ) => boolean;
   /** 清空当前工作区（监听根目录已消失时调用）。 */
-  clearFolder: () => void;
+  clearFolder: (expectedSession?: number) => "cleared" | "busy" | "stale";
   createTreeItem: (
     fileService: RuntimeFileService,
     parentPath: string,
@@ -140,6 +154,7 @@ function assertDocumentMutationApplied(status: string, operation: string): void 
 export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   folder: null,
   refreshFolderForDocumentPath: async (fileService, documentPath) => {
+    const session = getWorkspaceSession();
     const folder = get().folder;
     const nextRootPath =
       folder && isSameOrChildPath(documentPath, folder.rootPath)
@@ -147,7 +162,19 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         : dirname(documentPath);
 
     const nextFolder = await fileService.refreshFolder(nextRootPath);
-    set({ folder: nextFolder });
+    if (getWorkspaceSession() !== session) return;
+    if (folder && isSamePath(nextFolder.rootPath, folder.rootPath)) set({ folder: nextFolder });
+    else {
+      const release = windowOperations.tryAcquireNavigationCommit(session);
+      if (!release) return;
+      try {
+        advanceWorkspaceSession();
+        publishLinkWorkspaceSession(false);
+        set({ folder: nextFolder });
+      } finally {
+        release();
+      }
+    }
     useSidebarStore.getState().setSidebarMode("files");
     void watchFolder(nextFolder.rootPath);
   },
@@ -159,7 +186,10 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     }
 
     if (folder?.rootPath && (!documentPath || isSameOrChildPath(documentPath, folder.rootPath))) {
+      const session = getWorkspaceSession();
       const refreshed = await fileService.refreshFolder(folder.rootPath);
+      if (getWorkspaceSession() !== session || !isSamePath(folder.rootPath, refreshed.rootPath))
+        return;
       set({ folder: refreshed });
       void watchFolder(refreshed.rootPath);
       return;
@@ -167,22 +197,44 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
 
     await get().refreshFolderForDocumentPath(fileService, targetPath);
   },
-  showOpenedFolder: (folder) => {
-    set({ folder });
+  showOpenedFolder: (folder, commitDocument, expectedSession = getWorkspaceSession()) => {
+    const release = windowOperations.tryAcquireNavigationCommit(expectedSession);
+    if (!release) return false;
+    try {
+      const previous = get().folder;
+      advanceWorkspaceSession();
+      publishLinkWorkspaceSession(!!previous && isSamePath(previous.rootPath, folder.rootPath));
+      set({ folder });
+      commitDocument?.();
+    } finally {
+      release();
+    }
     useSidebarStore.getState().setSidebarMode("files");
     // 必须走唯一入口：直接写 `setIsSidebarVisible` 会绕过 t0 几何快照与运动编排，
     // 从折叠态打开文件夹时侧栏会瞬间跳开，没有 260ms 展开。
     setSidebarVisible(true, "file-tree");
     void watchFolder(folder.rootPath);
+    return true;
   },
-  clearFolder: () => {
-    set({ folder: null });
+  clearFolder: (expectedSession = getWorkspaceSession()) => {
+    if (!get().folder || expectedSession !== getWorkspaceSession()) return "stale";
+    const release = windowOperations.tryAcquireNavigationCommit(expectedSession);
+    if (!release) return "busy";
+    try {
+      advanceWorkspaceSession();
+      publishLinkWorkspaceSession(false);
+      set({ folder: null });
+    } finally {
+      release();
+    }
     // 工作区根目录已消失：预览里的文件也随之不存在，与删除走同一处理，
     // 不留一个指向空文件的预览面板。
     useDocumentUiStore.getState().closeAssetPreview();
+    return "cleared";
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
     const folder = get().folder;
+    const session = getWorkspaceSession();
     if (!folder) {
       return;
     }
@@ -196,6 +248,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           name,
           kind,
         });
+        if (getWorkspaceSession() !== session) return;
         set({ folder: result.folder });
         applyFileTreeMutation(result);
       });
@@ -211,36 +264,43 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     const baselineScanGeneration = captureScanGeneration();
 
     await useFileActionStore.getState().runFileAction("正在重命名", async () => {
-      const result = await fileService.renameTreeItem({
-        rootPath: folder.rootPath,
-        path: node.path,
-        name,
-      });
-      set({ folder: result.folder });
-      applyFileTreeMutation(result, node.path);
-      if (result.affectedPath) {
-        // 文件已经就位：链接影响评估是事后提醒，fire-and-forget，不阻塞重命名。
-        scheduleLinkUpdateAfterPathChange({
-          baselineScanGeneration,
-          mapping: {
-            kind: node.kind === "directory" ? "folder" : "file",
-            from: node.path,
-            to: result.affectedPath,
-          },
-          workspaceRoot: folder.rootPath,
+      const release = windowOperations.tryAcquireExclusive();
+      if (!release) throw new Error(t("documentEditLock.operationBusy"));
+      try {
+        const result = await fileService.renameTreeItem({
+          rootPath: folder.rootPath,
+          path: node.path,
+          name,
         });
-        // 风格学习的样本与排除列表按相对路径记录，重命名后同步，失败不影响重命名本身。
-        // 只在本次会话加载过风格学习数据（即已开启）时同步，从未开启时不写入任何文件。
-        if (useStyleLearningStore.getState().profile) {
-          void syncStyleLearningRenameForTree(folder.rootPath, node.path, result.affectedPath);
+        set({ folder: result.folder });
+        applyFileTreeMutation(result, node.path);
+        if (result.affectedPath) {
+          documentEditLock.followTreeMove(node.path, result.affectedPath);
+          // 文件已经就位：链接影响评估是事后提醒，fire-and-forget，不阻塞重命名。
+          scheduleLinkUpdateAfterPathChange({
+            baselineScanGeneration,
+            mapping: {
+              kind: node.kind === "directory" ? "folder" : "file",
+              from: node.path,
+              to: result.affectedPath,
+            },
+            workspaceRoot: folder.rootPath,
+          });
+          // 风格学习的样本与排除列表按相对路径记录，重命名后同步，失败不影响重命名本身。
+          // 只在本次会话加载过风格学习数据（即已开启）时同步，从未开启时不写入任何文件。
+          if (useStyleLearningStore.getState().profile) {
+            void syncStyleLearningRenameForTree(folder.rootPath, node.path, result.affectedPath);
+          }
+          // 最近文件只是便利记录：失败不回滚已经完成的重命名，也不影响链接计划。
+          void recentFilesStore
+            .move(node.path, {
+              path: result.affectedPath,
+              name: result.affectedPath.split("/").pop() || name,
+            })
+            .catch(() => undefined);
         }
-        // 最近文件只是便利记录：失败不回滚已经完成的重命名，也不影响链接计划。
-        await recentFilesStore
-          .move(node.path, {
-            path: result.affectedPath,
-            name: result.affectedPath.split("/").pop() || name,
-          })
-          .catch(() => undefined);
+      } finally {
+        release();
       }
     });
   },
@@ -254,35 +314,42 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     const baselineScanGeneration = captureScanGeneration();
 
     try {
-      const result = await fileService.moveTreeItem({
-        rootPath: folder.rootPath,
-        path: node.path,
-        parentPath,
-      });
-      set({ folder: result.folder });
-      // previousPath 必须传：打开文档的路径与保存基线靠它跟随到新位置。
-      applyFileTreeMutation(result, node.path);
-      if (result.affectedPath) {
-        // 同 rename：一次移动对应一份计划，入队后不等待结果。
-        scheduleLinkUpdateAfterPathChange({
-          baselineScanGeneration,
-          mapping: {
-            kind: node.kind === "directory" ? "folder" : "file",
-            from: node.path,
-            to: result.affectedPath,
-          },
-          workspaceRoot: folder.rootPath,
+      const release = windowOperations.tryAcquireExclusive();
+      if (!release) throw new Error(t("documentEditLock.operationBusy"));
+      try {
+        const result = await fileService.moveTreeItem({
+          rootPath: folder.rootPath,
+          path: node.path,
+          parentPath,
         });
-        // 风格学习与最近文件都按路径记录，与重命名走同一套同步；失败不影响已经完成的移动。
-        if (useStyleLearningStore.getState().profile) {
-          void syncStyleLearningRenameForTree(folder.rootPath, node.path, result.affectedPath);
+        set({ folder: result.folder });
+        // previousPath 必须传：打开文档的路径与保存基线靠它跟随到新位置。
+        applyFileTreeMutation(result, node.path);
+        if (result.affectedPath) {
+          documentEditLock.followTreeMove(node.path, result.affectedPath);
+          // 同 rename：一次移动对应一份计划，入队后不等待结果。
+          scheduleLinkUpdateAfterPathChange({
+            baselineScanGeneration,
+            mapping: {
+              kind: node.kind === "directory" ? "folder" : "file",
+              from: node.path,
+              to: result.affectedPath,
+            },
+            workspaceRoot: folder.rootPath,
+          });
+          // 风格学习与最近文件都按路径记录，与重命名走同一套同步；失败不影响已经完成的移动。
+          if (useStyleLearningStore.getState().profile) {
+            void syncStyleLearningRenameForTree(folder.rootPath, node.path, result.affectedPath);
+          }
+          void recentFilesStore
+            .move(node.path, {
+              path: result.affectedPath,
+              name: result.affectedPath.split("/").pop() || node.name,
+            })
+            .catch(() => undefined);
         }
-        await recentFilesStore
-          .move(node.path, {
-            path: result.affectedPath,
-            name: result.affectedPath.split("/").pop() || node.name,
-          })
-          .catch(() => undefined);
+      } finally {
+        release();
       }
     } catch (error) {
       useFileActionStore.getState().showFileActionError(error);
@@ -290,6 +357,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
   },
   deleteTreeItem: async (fileService, node) => {
     const folder = get().folder;
+    const session = getWorkspaceSession();
     if (!folder) {
       return;
     }
@@ -306,12 +374,20 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     }
 
     await useFileActionStore.getState().runFileAction("正在删除", async () => {
-      const result = await fileService.deleteTreeItem({
-        rootPath: folder.rootPath,
-        path: node.path,
-      });
-      set({ folder: result.folder });
-      applyFileTreeMutation(result, node.path);
+      if (getWorkspaceSession() !== session) return;
+      const release = windowOperations.tryAcquireExclusive();
+      if (!release) throw new Error(t("documentEditLock.operationBusy"));
+      try {
+        const result = await fileService.deleteTreeItem({
+          rootPath: folder.rootPath,
+          path: node.path,
+        });
+        set({ folder: result.folder });
+        applyFileTreeMutation(result, node.path);
+        documentEditLock.removeTreePath(node.path);
+      } finally {
+        release();
+      }
     });
   },
 }));

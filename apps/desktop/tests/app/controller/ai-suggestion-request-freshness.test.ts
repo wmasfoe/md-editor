@@ -101,7 +101,7 @@ vi.mock("../../../src/app/settings-context", () => ({
 
 import { createDefaultSettings } from "../../../src/app/settings/app-settings";
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
-import { runtime } from "../../../src/app/runtime/editor-runtime";
+import { documentEditLock, runtime } from "../../../src/app/runtime/editor-runtime";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -199,6 +199,26 @@ afterEach(async () => {
 });
 
 describe("desktop AI suggestion request freshness", () => {
+  it("discards a response when the same draft was locked and then unlocked during inference", async () => {
+    const pending = deferred<{ continuation: string }>();
+    mocks.continueWriting.mockReturnValueOnce(pending.promise);
+    let run!: Promise<void>;
+    await act(async () => {
+      run = controller!.dispatchCommand("ai.continueWriting");
+      await flushMicrotasks();
+    });
+    expect(mocks.continueWriting).toHaveBeenCalledTimes(1);
+    const snapshot = runtime.document.getSnapshot();
+    expect(documentEditLock.setLocked(snapshot, true)).toBe(true);
+    expect(documentEditLock.setLocked(snapshot, false)).toBe(true);
+    await act(async () => {
+      pending.resolve({ continuation: "stale across lock" });
+      await run;
+    });
+    expect(showSuggestion).not.toHaveBeenCalled();
+    expect(runtime.document.getSnapshot()).toBe(snapshot);
+  });
+
   it("ignores an out-of-order response from a superseded manual request", async () => {
     const first = deferred<{ continuation: string }>();
     const second = deferred<{ continuation: string }>();
