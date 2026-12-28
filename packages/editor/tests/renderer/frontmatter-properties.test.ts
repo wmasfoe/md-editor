@@ -47,16 +47,28 @@ function setup(markdown = MARKDOWN) {
     parent.querySelector<HTMLDetailsElement>(".cm-md-frontmatter-properties");
   const property = (name: string) =>
     disclosure()?.querySelector<HTMLButtonElement>(`[data-property-key='${name}'] button`);
+  async function showProperties() {
+    const details = disclosure()!;
+    if (!details.open) {
+      const toggled = new Promise<void>((resolve) => {
+        details.addEventListener("toggle", () => resolve(), { once: true });
+      });
+      details.open = true;
+      await toggled;
+    }
+    // The toggle handler starts a lazy import. Wait for it even on a cold test runner.
+    await vi.dynamicImportSettled();
+  }
   async function open(name = "title") {
-    disclosure()!.open = true;
-    await vi.waitFor(() => expect(property(name)).toBeTruthy());
+    await showProperties();
+    expect(property(name)).toBeTruthy();
     property(name)!.click();
     return disclosure()!.querySelector<HTMLInputElement>(`input[aria-label='${name}']`)!;
   }
   const setLocked = (locked: boolean) => {
     view.dispatch({ effects: lock.reconfigure(EditorState.readOnly.of(locked)) });
   };
-  return { model, view, ports, disclosure, property, open, setLocked };
+  return { model, view, ports, disclosure, property, showProperties, open, setLocked };
 }
 
 function key(target: HTMLElement, name: string, options: KeyboardEventInit = {}) {
@@ -141,9 +153,8 @@ describe("WYSIWYG frontmatter property editing", () => {
   });
 
   it("walks the open panel with Tab and Shift+Tab, then exits at both ends", async () => {
-    const { view, disclosure, property } = setup();
-    disclosure()!.open = true;
-    await vi.waitFor(() => expect(property("title")).toBeTruthy());
+    const { view, disclosure, property, showProperties } = setup();
+    await showProperties();
     const summary = disclosure()!.querySelector<HTMLElement>("summary")!;
     const title = property("title")!;
     const count = property("count")!;
@@ -171,17 +182,15 @@ describe("WYSIWYG frontmatter property editing", () => {
   });
 
   it("closes details with Escape from summary and source controls", async () => {
-    const { view, disclosure } = setup();
-    disclosure()!.open = true;
-    await vi.waitFor(() => expect(disclosure()?.querySelector("button")).toBeTruthy());
+    const { view, disclosure, showProperties } = setup();
+    await showProperties();
     const summary = disclosure()!.querySelector<HTMLElement>("summary")!;
     summary.focus();
     expect(key(summary, "Escape").defaultPrevented).toBe(true);
     expect(disclosure()?.open).toBe(false);
     expect(document.activeElement).toBe(summary);
 
-    disclosure()!.open = true;
-    await vi.waitFor(() => expect(disclosure()?.querySelector("button")).toBeTruthy());
+    await showProperties();
     const source = disclosure()!.querySelector<HTMLButtonElement>(
       ".cm-md-frontmatter-properties__source",
     )!;
@@ -252,9 +261,8 @@ describe("WYSIWYG frontmatter property editing", () => {
   });
 
   it("renders static property rows when the editor becomes read-only", async () => {
-    const { disclosure, setLocked } = setup();
-    disclosure()!.open = true;
-    await vi.waitFor(() => expect(disclosure()?.querySelector("button")).toBeTruthy());
+    const { disclosure, showProperties, setLocked } = setup();
+    await showProperties();
     setLocked(true);
     await vi.waitFor(() =>
       expect(
@@ -380,9 +388,9 @@ describe("WYSIWYG frontmatter property editing", () => {
 
   it("routes ambiguous properties to the original YAML source", async () => {
     const markdown = MARKDOWN.replace("count: 2", "title: duplicate");
-    const { model, view, disclosure } = setup(markdown);
-    disclosure()!.open = true;
-    await vi.waitFor(() => expect(disclosure()?.querySelector("button")).toBeTruthy());
+    const { model, view, disclosure, showProperties } = setup(markdown);
+    await showProperties();
+    expect(disclosure()?.querySelector("button")).toBeTruthy();
     expect(disclosure()?.querySelector("input")).toBeNull();
     disclosure()?.querySelector("button")?.click();
     expect(document.activeElement).toBe(view.contentDOM);
