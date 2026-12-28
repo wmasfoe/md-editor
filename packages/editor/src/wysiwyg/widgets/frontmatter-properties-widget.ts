@@ -35,6 +35,8 @@ interface PanelValue {
   readonly labels: FrontmatterPropertyLabels;
 }
 
+// CodeMirror can reuse the DOM with a new WidgetType instance. Keep the updater
+// with that DOM so the disclosure stays open and the callback is collected with it.
 const panels = new WeakMap<HTMLElement, (value: PanelValue) => void>();
 
 export class FrontmatterPropertiesWidget extends WidgetType {
