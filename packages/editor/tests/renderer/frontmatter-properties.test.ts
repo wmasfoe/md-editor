@@ -217,6 +217,13 @@ describe("WYSIWYG frontmatter property editing", () => {
       ".cm-md-property__edit button",
     )[1]!;
     expect(document.activeElement).toBe(cancel);
+    key(cancel, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(save);
+    key(save, "Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("uncommitted");
+    key(input, "Tab");
+    key(save, "Tab");
     key(cancel, "Tab");
     expect(document.activeElement).toBe(property("count"));
     expect(
@@ -255,10 +262,8 @@ describe("WYSIWYG frontmatter property editing", () => {
       ).toBe("View YAML source"),
     );
     expect(disclosure()?.querySelector("input")).toBeNull();
+    expect(disclosure()?.querySelector(".cm-md-property button")).toBeNull();
     expect(disclosure()?.querySelector(".cm-md-property")?.textContent).toContain("draft");
-    expect(disclosure()?.querySelector(".cm-md-frontmatter-properties__source")?.textContent).toBe(
-      "View YAML source",
-    );
   });
 
   it("invalidates an active property draft when editor mode changes", async () => {
