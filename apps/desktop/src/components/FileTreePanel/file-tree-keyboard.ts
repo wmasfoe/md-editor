@@ -7,6 +7,7 @@
  */
 import { dirname, isSameOrChildPath, type MarkdownFileTreeNode } from "@md-editor/file-system";
 import { isComposingKeyboardEvent, type OperatingSystem } from "../../lib/keyboard";
+import { canExpandFileTreeNode } from "./utils";
 
 /** WebKit can apply editing defaults to a retained editor selection behind a focused control. */
 export function isUnmodifiedEditingDefault(event: KeyboardEvent): boolean {
@@ -29,7 +30,7 @@ export interface VisibleFileTreeRow {
   readonly parentPath: string | null;
   readonly depth: number;
   readonly isDirectory: boolean;
-  readonly hasChildren: boolean;
+  readonly isExpandable: boolean;
   readonly isExpanded: boolean;
   readonly isRenamable: boolean;
 }
@@ -49,9 +50,8 @@ export function collectVisibleFileTreeRows(
 
   const visit = (node: MarkdownFileTreeNode, parentPath: string | null, depth: number): void => {
     const isDirectory = node.kind === "directory";
-    const children = node.children ?? [];
-    const hasChildren = isDirectory && children.length > 0;
-    const isExpanded = isDirectory && !collapsedPaths.has(node.path);
+    const isExpandable = canExpandFileTreeNode(node);
+    const isExpanded = isExpandable && !collapsedPaths.has(node.path);
 
     rows.push({
       node,
@@ -59,16 +59,16 @@ export function collectVisibleFileTreeRows(
       parentPath,
       depth,
       isDirectory,
-      hasChildren,
+      isExpandable,
       isExpanded,
       isRenamable: node.path !== rootPath,
     });
 
-    if (!isDirectory || !isExpanded) {
+    if (!isExpanded) {
       return;
     }
 
-    for (const child of children) {
+    for (const child of node.children ?? []) {
       visit(child, node.path, depth + 1);
     }
   };
@@ -94,7 +94,7 @@ export type FileTreeNavigationResult =
 /**
  * 把方向键意图落到树操作上：
  * - ↑/↓ 只在可见行之间移动，首末行不循环；
- * - → 折叠目录先展开，已展开则进首个子项；叶子/无子项不动；
+ * - → 可展开目录先展开，已展开则进首个子项（如存在）；叶子和已知空目录不动；
  * - ← 已展开目录先折叠，否则回父项；根行不动；
  * - Home/End 到首/末可见行。
  */
@@ -131,7 +131,7 @@ export function resolveFileTreeNavigation(
   }
 
   if (direction === "right") {
-    if (!row.isDirectory || !row.hasChildren) {
+    if (!row.isExpandable) {
       return null;
     }
     if (!row.isExpanded) {
@@ -144,7 +144,7 @@ export function resolveFileTreeNavigation(
   }
 
   // left
-  if (row.isDirectory && row.hasChildren && row.isExpanded) {
+  if (row.isExpanded) {
     return { kind: "collapse", path: row.path };
   }
   return row.parentPath ? { kind: "focus", path: row.parentPath } : null;

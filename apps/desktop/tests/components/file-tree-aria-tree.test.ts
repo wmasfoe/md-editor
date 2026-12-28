@@ -32,6 +32,7 @@ const ROOT = "/docs";
 const NOTES = "/docs/notes";
 const NESTED = "/docs/notes/nested.md";
 const EMPTY = "/docs/empty";
+const UNKNOWN = "/docs/unknown";
 const README = "/docs/readme.md";
 
 const tree: MarkdownFileTreeNode = {
@@ -47,6 +48,7 @@ const tree: MarkdownFileTreeNode = {
       children: [{ kind: "markdown", name: "nested.md", path: NESTED }],
     },
     { kind: "directory", name: "empty", path: EMPTY, children: [] },
+    { kind: "directory", name: "unknown", path: UNKNOWN },
   ],
 };
 
@@ -238,6 +240,26 @@ describe("single-select ARIA tree semantics", () => {
     // 重命名输入框接管 Tab，外层 treeitem 不再是停靠点。
     expect(treeItem(NESTED).getAttribute("tabindex")).toBe("-1");
     expect(treeItem(README).getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("reserves the chevron column without treating an unknown directory as empty", () => {
+    const onToggleCollapsed = vi.fn();
+    renderHarness({ onToggleCollapsed });
+
+    const emptySlot = row(EMPTY).firstElementChild!;
+    const unknownSlot = row(UNKNOWN).firstElementChild!;
+    expect(emptySlot.classList.contains("w-4")).toBe(true);
+    expect(emptySlot.querySelector("svg")).toBeNull();
+    expect(unknownSlot.querySelector("svg")).not.toBeNull();
+    expect(treeItem(EMPTY).getAttribute("aria-expanded")).toBeNull();
+    expect(treeItem(UNKNOWN).getAttribute("aria-expanded")).toBe("true");
+
+    act(() => row(EMPTY).click());
+    expect(document.activeElement).toBe(treeItem(EMPTY));
+    expect(onToggleCollapsed).not.toHaveBeenCalled();
+    act(() => row(UNKNOWN).click());
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+    expect(onToggleCollapsed).toHaveBeenCalledWith(UNKNOWN);
   });
 
   it("keeps data-file-tree-node on the row hit area and does not nest interactive buttons", () => {

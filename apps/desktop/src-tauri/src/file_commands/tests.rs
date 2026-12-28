@@ -231,6 +231,12 @@ fn folder_tree_stops_at_the_depth_limit() {
     collect_markdown_names(&folder.tree, &mut names);
 
     assert!(names.is_empty());
+    let mut boundary = &folder.tree;
+    while let Some([child]) = boundary.children.as_deref() {
+        boundary = child;
+    }
+    assert_eq!(boundary.name, "d31");
+    assert!(boundary.children.is_none());
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -249,9 +255,12 @@ fn creating_directory_returns_refreshed_tree_with_new_empty_directory() {
     .unwrap();
     let children = result.folder.tree.children.as_deref().unwrap();
 
-    assert!(children.iter().any(|child| {
-        child.name == "drafts" && matches!(child.kind, MarkdownFileTreeNodeKind::Directory)
-    }));
+    let drafts = children
+        .iter()
+        .find(|child| child.name == "drafts")
+        .unwrap();
+    assert!(matches!(drafts.kind, MarkdownFileTreeNodeKind::Directory));
+    assert!(matches!(drafts.children.as_deref(), Some([])));
 
     fs::remove_dir_all(root).unwrap();
 }

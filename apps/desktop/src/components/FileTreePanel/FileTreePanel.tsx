@@ -36,7 +36,7 @@ import { SearchResultRow } from "./SearchResultRow";
 import { useFileTreeStyleLearning } from "../../app/ai/style-learning/use-file-tree-style-learning";
 import type { InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
-import { normalizeSearchQuery, collectSearchResults } from "./utils";
+import { canExpandFileTreeNode, normalizeSearchQuery, collectSearchResults } from "./utils";
 import type { FileTreeDropRejection } from "./file-tree-drag";
 import {
   collectVisibleFileTreeRows,
@@ -547,6 +547,7 @@ export function FileTreePanel({
         onOpenAsset(node);
         return;
       }
+      if (!canExpandFileTreeNode(node)) return;
       toggleFolderCollapsed(node.path);
       // 展开/折叠后让当前行保持完整可见（滚动容器位置可能被子树高度改变）。
       requestFocus({ kind: "rows", candidates: [node.path] });

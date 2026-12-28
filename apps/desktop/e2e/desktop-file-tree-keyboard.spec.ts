@@ -108,6 +108,13 @@ async function openTreeWorkspace(
   await expect(treeItem(page, root)).toBeVisible();
 }
 
+// Option+Tab enables sequential focus of buttons under the WebKit project's macOS defaults.
+function tabKeys(browserName: string) {
+  return browserName === "webkit"
+    ? { tab: "Alt+Tab", backTab: "Alt+Shift+Tab" }
+    : { tab: "Tab", backTab: "Shift+Tab" };
+}
+
 function treeItem(page: Page, path: string): Locator {
   return page.locator(`[data-file-tree-item="${path}"]`);
 }
@@ -132,15 +139,15 @@ async function editorMarkdown(page: Page): Promise<string> {
   return page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().renderer?.markdown ?? "");
 }
 
-async function resolveTokenColor(page: Page, token: string): Promise<string> {
-  return page.evaluate((name) => {
+async function resolveBackgroundColor(page: Page, color: string): Promise<string> {
+  return page.evaluate((value) => {
     const probe = document.createElement("div");
-    probe.style.backgroundColor = `var(${name})`;
+    probe.style.backgroundColor = value;
     document.body.append(probe);
-    const value = getComputedStyle(probe).backgroundColor;
+    const computed = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    return value;
-  }, token);
+    return computed;
+  }, color);
 }
 
 async function rowComputedStyle(page: Page, path: string) {
@@ -198,7 +205,9 @@ async function expectRowFullyVisibleAboveFade(page: Page, path: string): Promise
 for (const theme of ["light", "dark"] as const) {
   test(`ARIA tree 结构、单一 Tab 停靠点与当前文件柔底 + 2px 内环并存（${theme}）`, async ({
     page,
+    browserName,
   }) => {
+    const { tab, backTab } = tabKeys(browserName);
     await openTreeWorkspace(page, { theme });
 
     const tree = page.getByRole("tree");
@@ -256,10 +265,13 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
     await expect(activeItem).toHaveAttribute("tabindex", "0");
 
-    const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
-    const primary = await resolveTokenColor(page, "--theme-primary");
+    const primarySoft = await resolveBackgroundColor(
+      page,
+      "color-mix(in srgb, var(--theme-primary-soft) 85%, transparent)",
+    );
+    const primary = await resolveBackgroundColor(page, "var(--theme-primary)");
     await page.locator('[data-testid="sidebar-top-tools"] button').last().focus();
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(tab);
     await expect(newFileButton(page)).toBeFocused();
     const plusFocusStyle = await newFileButton(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -274,7 +286,7 @@ for (const theme of ["light", "dark"] as const) {
     expect(plusFocusStyle.outlineWidth).toBe("2px");
     expect(plusFocusStyle.outlineColor).toBe(primary);
     expect(plusFocusStyle.outlineOffset).toBe("1px");
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(tab);
     await expect(activeItem).toBeFocused();
     await expect(page.locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
 
@@ -306,25 +318,29 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     // 双向离开：Tab 离开树，Shift+Tab 回到上次聚焦行，再 Shift+Tab 到＋。
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(tab);
     const afterTabInTree = await page.evaluate(() => {
       const active = document.activeElement;
       return active instanceof Element && active.closest('[role="tree"]') !== null;
     });
     expect(afterTabInTree).toBe(false);
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(backTab);
     await expect(activeItem).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(backTab);
     await expect(newFileButton(page)).toBeFocused();
   });
 }
 
-test("方向键只移动可见行、Home/End、折叠父项回退、空目录与滚动避让", async ({ page }) => {
+test("方向键只移动可见行、Home/End、折叠父项回退、空目录与滚动避让", async ({
+  page,
+  browserName,
+}) => {
+  const { tab, backTab } = tabKeys(browserName);
   await openTreeWorkspace(page);
 
   // 从＋ Tab 入树（当前可见文件）。
   await newFileButton(page).focus();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   await expect(treeItem(page, ACTIVE)).toBeFocused();
 
   // 焦点独立于打开文件：下移到下一可见行，不改变当前文档。
@@ -333,8 +349,8 @@ test("方向键只移动可见行、Home/End、折叠父项回退、空目录与
   expect(await activeDocumentPath(page)).toBe(ACTIVE);
 
   // Tab 离开再回来仍回上次键盘聚焦行（不是当前文件）。
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press(tab);
+  await page.keyboard.press(backTab);
   await expect(treeItem(page, SECOND)).toBeFocused();
 
   await page.keyboard.press("Home");
@@ -406,8 +422,8 @@ test("方向键只移动可见行、Home/End、折叠父项回退、空目录与
   await treeRow(page, ASSETS_DIR).click();
   await expect(treeItem(page, ASSETS_DIR)).toBeFocused();
   await expect(treeItem(page, ASSETS_DIR)).toHaveAttribute("aria-expanded", "true");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press(tab);
+  await page.keyboard.press(backTab);
   await expect(treeItem(page, ASSETS_DIR)).toBeFocused();
 
   // 全程未把按键送进正文，当前文档仍为初始文件。
@@ -588,7 +604,7 @@ test("树行与新建按钮不接管正文选区或写入历史", async ({ page,
   await expect(newFileButton(page)).toBeFocused();
   expect(await readDocument()).toEqual(before);
 
-  await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
+  await page.keyboard.press(tabKeys(browserName).tab);
   const tabStop = page.locator('[data-file-tree-item][tabindex="0"]');
   await expect(tabStop).toBeFocused();
   await page.keyboard.press("Home");
@@ -609,7 +625,9 @@ test("树行与新建按钮不接管正文选区或写入历史", async ({ page,
 
 test("＋ 焦点往返、IME 候选不创建、Esc 只取消并回＋（220px 长根名 / 深层末行 / 折叠根）", async ({
   page,
+  browserName,
 }) => {
+  const { tab, backTab } = tabKeys(browserName);
   await openTreeWorkspace(page);
   await resizeSidebarTo(page, 220);
   const aside = page.locator("aside");
@@ -660,19 +678,19 @@ test("＋ 焦点往返、IME 候选不创建、Esc 只取消并回＋（220px �
   // 焦点到深层末行，再 Shift+Tab 到＋，Tab 回末行（不打开）。
   await resizeSidebarTo(page, 220);
   await newFileButton(page).focus();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   await expect(treeItem(page, ACTIVE)).toBeFocused();
   await page.keyboard.press("End");
   await expect(treeItem(page, LAST)).toBeFocused();
   await expectRowFullyVisibleAboveFade(page, LAST);
 
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press(backTab);
   await expect(newFileButton(page)).toBeFocused();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   await expect(treeItem(page, LAST)).toBeFocused();
   const docBefore = await activeDocumentPath(page);
   expect(docBefore).toBe(ACTIVE);
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press(backTab);
   await expect(newFileButton(page)).toBeFocused();
   await mkdir(SCREENSHOT_DIR, { recursive: true });
   await page.mouse.move(640, 400);
@@ -751,12 +769,12 @@ test("＋ 焦点往返、IME 候选不创建、Esc 只取消并回＋（220px �
   await expect(treeItem(page, `${ROOT}/新文件-ime.md`)).toHaveCount(0);
   await expect(treeItem(page, `${ROOT}/untitled.md`)).toHaveCount(0);
   expect(await activeDocumentPath(page)).toBe(docBefore);
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   await expect(treeItem(page, LAST)).toBeFocused();
   await expectRowFullyVisibleAboveFade(page, LAST);
 
   // 空格同样只触发一次进入命名框。
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press(backTab);
   await expect(newFileButton(page)).toBeFocused();
   await page.keyboard.press(" ");
   expect(await plusClicks()).toBe(2);
@@ -766,14 +784,14 @@ test("＋ 焦点往返、IME 候选不创建、Esc 只取消并回＋（220px �
   expect(await plusClicks()).toBe(2);
 
   // 根已折叠时＋自动展开并聚焦命名框。
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   await expect(treeItem(page, LAST)).toBeFocused();
   await page.keyboard.press("Home");
   await expect(treeItem(page, ROOT)).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(treeItem(page, ROOT)).toHaveAttribute("aria-expanded", "false");
   await expect(treeItem(page, LAST)).toHaveCount(0);
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press(backTab);
   await expect(newFileButton(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(treeItem(page, ROOT)).toHaveAttribute("aria-expanded", "true");
@@ -869,7 +887,9 @@ test("行内输入的组字与按住确认键不会穿过抽屉层级", async ({
 
 test("窄抽屉分层 Esc：输入框与菜单先退出且不误关抽屉，再 Esc 由行关抽屉并把焦点交还编辑器", async ({
   page,
+  browserName,
 }) => {
+  const { tab } = tabKeys(browserName);
   await page.setViewportSize({ width: 880, height: 700 });
   await openTreeWorkspace(page);
   const aside = page.locator("aside");
@@ -887,7 +907,7 @@ test("窄抽屉分层 Esc：输入框与菜单先退出且不误关抽屉，再 
   await expect(aside).toHaveAttribute("aria-hidden", "false");
   await expect(editorSection).toHaveAttribute("inert");
   // 抽屉保持打开时，Tab 回到当前可见文件行，不打开文档也不丢树记忆。
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   await expect(treeItem(page, ACTIVE)).toBeFocused();
   expect(await activeDocumentPath(page)).toBe(ACTIVE);
   await expect(aside).toHaveAttribute("aria-hidden", "false");
@@ -923,10 +943,11 @@ test("窄抽屉分层 Esc：输入框与菜单先退出且不误关抽屉，再 
     .toContain("cm-content");
 });
 
-test("刷新 / 删除 / 重命名后焦点可恢复并滚入视口", async ({ page }) => {
+test("刷新 / 删除 / 重命名后焦点可恢复并滚入视口", async ({ page, browserName }) => {
+  const { tab } = tabKeys(browserName);
   await openTreeWorkspace(page);
   await newFileButton(page).focus();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(tab);
   await page.keyboard.press("End");
   await expect(treeItem(page, LAST)).toBeFocused();
 
@@ -995,8 +1016,7 @@ test("展开长目录时只按直属行计算焦点和可见区", async ({ page,
   for (const path of children) files[path] = "# Fixture\n";
   const last = children.at(-1)!;
   await openTreeWorkspace(page, { files, active: last });
-  const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
-  const backTab = browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab";
+  const { tab, backTab } = tabKeys(browserName);
   await newFileButton(page).focus();
   await page.keyboard.press(tab);
   await expect(treeItem(page, last)).toBeFocused();
@@ -1175,8 +1195,7 @@ test("菜单按触发顺序双向 Tab，普通字符不误写，点击正文保�
   const first = menu.getByRole("menuitem", { name: "新建文件", exact: true });
   const last = menu.getByRole("menuitem", { name: "删除", exact: true });
   const before = await editorMarkdown(page);
-  const tab = browserName === "webkit" ? "Alt+Tab" : "Tab";
-  const backTab = browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab";
+  const { tab, backTab } = tabKeys(browserName);
 
   await editor.click();
   await treeRow(page, ALPHA).click({ button: "right" });
@@ -1512,10 +1531,10 @@ for (const theme of ["light", "dark"] as const) {
   }) => {
     await page.setViewportSize({ width: 760, height: 520 });
     await openTreeWorkspace(page, { active: ALPHA, theme });
-    // Provide a bounded scrollport while the visual branch owns placement and clipping.
+    // Keep the supported window size while testing a menu shorter than its content.
     await page.addStyleTag({
       content:
-        'aside { --app-sidebar-width: 220px !important; } [role="menu"] { width: 188px; max-height: 112px; overflow-y: auto; animation: none; }',
+        'aside { --app-sidebar-width: 220px !important; } [role="menu"] { width: 188px; max-height: 112px !important; animation: none; }',
     });
     const tree = page.locator("[data-file-tree-root]");
     const menu = page.getByRole("menu");

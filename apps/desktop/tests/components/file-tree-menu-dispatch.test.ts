@@ -39,6 +39,11 @@ const folder = {
   },
 };
 
+const renameItem = () =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (item) => item.textContent === "重命名",
+  )!;
+
 async function mount(nativeMenu = false) {
   native.enabled = nativeMenu;
   native.invoke.mockClear();
@@ -94,10 +99,6 @@ async function mount(nativeMenu = false) {
         .querySelector(`#${id}`)!
         .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     });
-  const renameItem = () =>
-    [...area.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find(
-      (item) => item.textContent === "重命名",
-    )!;
   return {
     area,
     open,
@@ -204,7 +205,7 @@ describe("file tree menu command origin", () => {
       useFileTreeStore.setState((state) => ({ ...state, workspaceSession: session + 1 }));
       host.replaceSearchTrigger();
       expect(host.restoreSearchFocus).not.toHaveBeenCalled();
-      expect(host.area.querySelector("[role=menu]")).toBeNull();
+      expect(document.querySelector("[role=menu]")).toBeNull();
     } finally {
       external.remove();
       host.dispose();

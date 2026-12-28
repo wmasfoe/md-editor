@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "@md-editor/i18n";
 import type { FileTreeContextMenuState } from "../../types";
 import {
@@ -6,8 +7,20 @@ import {
   type FileTreeContextMenuAction,
 } from "../../desktop/file-tree-context-menu";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
+import { SIDEBAR_FOCUS_VACATES_ATTRS } from "../AppSidebar/sidebar-focus";
 import { isUnmodifiedEditingDefault } from "./file-tree-keyboard";
 import { ContextMenuItem } from "./ContextMenuItem";
+
+const VIEWPORT_INSET_PX = 8;
+const VIEWPORT_INSETS_PX = VIEWPORT_INSET_PX * 2;
+const MENU_MAX_WIDTH = `calc(100vw - ${VIEWPORT_INSETS_PX}px)`;
+
+/** 先向点击位置的另一侧翻转，仍放不下时移入可用视口。 */
+function resolveMenuOffset(anchor: number, size: number, viewportSize: number): number {
+  const lastOffset = viewportSize - VIEWPORT_INSET_PX - size;
+  const flipped = anchor > lastOffset ? anchor - size : anchor;
+  return Math.max(VIEWPORT_INSET_PX, Math.min(flipped, lastOffset));
+}
 
 export interface FileTreeContextMenuProps {
   readonly menu: FileTreeContextMenuState;
@@ -57,10 +70,6 @@ export function FileTreeContextMenu({
     }
   }, []);
 
-  useLayoutEffect(() => {
-    focusItem(enabledItems()[0]);
-  }, [enabledItems, focusItem, menu]);
-
   useEffect(() => {
     const dismissOutside = (event: PointerEvent | FocusEvent) => {
       if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose();
@@ -80,14 +89,51 @@ export function FileTreeContextMenu({
     [menu, onRunAction],
   );
 
+  useLayoutEffect(() => {
+    const element = menuRef.current;
+    if (!element) return;
+
+    const updatePosition = () => {
+      // 首帧前读取布局尺寸，避免入场缩放影响翻转和视口边界。
+      const { offsetWidth, offsetHeight } = element;
+      const left = resolveMenuOffset(menu.x, offsetWidth, window.innerWidth);
+      const top = resolveMenuOffset(menu.y, offsetHeight, window.innerHeight);
+      const originX = Math.max(0, Math.min(menu.x - left, offsetWidth));
+      const originY = Math.max(0, Math.min(menu.y - top, offsetHeight));
+      element.style.left = `${left}px`;
+      element.style.top = `${top}px`;
+      element.style.transformOrigin = `${originX}px ${originY}px`;
+    };
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    const observer =
+      typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(updatePosition);
+    observer?.observe(element);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      observer?.disconnect();
+    };
+  }, [menu.x, menu.y]);
+
+  useLayoutEffect(() => {
+    focusItem(enabledItems()[0]);
+  }, [enabledItems, focusItem, menu]);
+
   const isMac =
     typeof navigator !== "undefined" &&
     (navigator.platform?.toLowerCase().includes("mac") ||
       navigator.userAgent?.toLowerCase().includes("mac"));
 
-  return (
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  // 抽屉的裁切与层叠上下文不应约束页内菜单，主题变量定义在文档根节点上。
+  return createPortal(
     <div
       ref={menuRef}
+      {...SIDEBAR_FOCUS_VACATES_ATTRS}
       role="menu"
       onFocus={(event) => onFocusWithin?.(menu, event.currentTarget)}
       aria-label={menu.node?.name ?? t("sidebar.fileTreeAria")}
@@ -151,10 +197,17 @@ export function FileTreeContextMenu({
         if (item === document.activeElement && !isComposingKeyboardEvent(event.nativeEvent))
           item.click();
       }}
-      className="ink-glass-surface ink-pop-in fixed z-50 min-w-44 origin-top-left rounded-xl border-0 p-1.5"
-      style={{ left: menu.x, top: menu.y }}
+      className="ink-glass-surface ink-pop-in fixed z-50 w-max overflow-x-hidden overflow-y-auto rounded-xl border-0 p-1.5"
+      style={{
+        minWidth: `min(11rem, ${MENU_MAX_WIDTH})`,
+        maxWidth: MENU_MAX_WIDTH,
+        maxHeight: `calc(100vh - ${VIEWPORT_INSETS_PX}px)`,
+      }}
       onClick={(event) => event.stopPropagation()}
-      onContextMenu={(event) => event.preventDefault()}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
     >
       <ContextMenuItem
         disabled={!menu.canCreate}
@@ -222,6 +275,7 @@ export function FileTreeContextMenu({
           ) : null}
         </>
       ) : null}
-    </div>
+    </div>,
+    document.body,
   );
 }

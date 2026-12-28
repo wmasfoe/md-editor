@@ -55,7 +55,9 @@ describe("file tree style learning menu", () => {
         }),
       ),
     );
-    expect(container.textContent).not.toContain("风格学习");
+    const menuSurface = document.body.querySelector(".ink-glass-surface")!;
+    expect(menuSurface.parentElement).toBe(document.body);
+    expect(menuSurface.textContent).not.toContain("风格学习");
 
     act(() =>
       root.render(
@@ -66,7 +68,7 @@ describe("file tree style learning menu", () => {
         }),
       ),
     );
-    const item = [...container.querySelectorAll("button")].find((button) =>
+    const item = [...menuSurface.querySelectorAll("button")].find((button) =>
       button.textContent?.includes("不参与风格学习"),
     )!;
     act(() => item.click());
@@ -85,7 +87,7 @@ describe("file tree style learning menu", () => {
         }),
       ),
     );
-    expect(container.textContent).toContain("恢复参与风格学习");
+    expect(menuSurface.textContent).toContain("恢复参与风格学习");
   });
 
   it("stores exclusions in app data and matches directory prefixes", async () => {

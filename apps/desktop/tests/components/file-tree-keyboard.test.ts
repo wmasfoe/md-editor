@@ -60,6 +60,30 @@ function rowByPath(path: string): VisibleFileTreeRow {
 }
 
 describe("collectVisibleFileTreeRows", () => {
+  it("keeps disclosure available when a directory's children are unknown", () => {
+    const pending = { kind: "directory", name: "pending", path: `${ROOT}/pending` } as const;
+    const root = { ...tree, children: [pending] };
+    const collapsed = collectVisibleFileTreeRows(root, new Set([pending.path]), ROOT);
+    const expanded = collectVisibleFileTreeRows(root, new Set(), ROOT);
+    expect(
+      resolveFileTreeNavigation(
+        collapsed,
+        indexVisibleFileTreeRows(collapsed),
+        pending.path,
+        "right",
+      ),
+    ).toEqual({
+      kind: "expand",
+      path: pending.path,
+    });
+    expect(
+      resolveFileTreeNavigation(expanded, indexVisibleFileTreeRows(expanded), pending.path, "left"),
+    ).toEqual({
+      kind: "collapse",
+      path: pending.path,
+    });
+  });
+
   it("flattens the expanded tree in visual depth-first order with parent/depth metadata", () => {
     expect(ALL_ROWS.map((row) => row.path)).toEqual([
       ROOT,
@@ -87,7 +111,7 @@ describe("collectVisibleFileTreeRows", () => {
     });
     expect(rowByPath(`${ROOT}/empty`)).toMatchObject({
       depth: 1,
-      hasChildren: false,
+      isExpandable: false,
       isDirectory: true,
     });
   });

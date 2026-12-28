@@ -7,6 +7,7 @@ import { FileKindIcon } from "./FileKindIcon";
 import { InlineInput, type InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
 import type { FileTreeDragState } from "./useFileTreeDrag";
+import { canExpandFileTreeNode } from "./utils";
 
 /**
  * 行内布局常量（单一事实来源：像素值必须与下面用到的 Tailwind 类一一对应）。
@@ -114,7 +115,7 @@ export function FileTreeNodeView({
   );
 
   const isCurrent = node.path === activeFilePath;
-  const isDirectory = node.kind === "directory";
+  const isExpandable = canExpandFileTreeNode(node);
   const isRenaming = editing?.mode === "rename" && editing.node.path === node.path;
 
   // 拖拽源与放置目标用同一份属性渲染，e2e 靠 data-* 断言，不依赖 class 名。
@@ -144,11 +145,12 @@ export function FileTreeNodeView({
         onOpenFile(node.path);
       } else if (node.kind === "asset") {
         onOpenAsset(node);
-      } else {
+      } else if (isExpandable) {
+        // 已知空目录保留鼠标聚焦，但不切换展开态；未知目录仍可切换。
         onToggleCollapsed(node.path);
       }
     },
-    [node, onOpenAsset, onOpenFile, onToggleCollapsed],
+    [isExpandable, node, onOpenAsset, onOpenFile, onToggleCollapsed],
   );
 
   const handleRowContextMenu = useCallback(
@@ -204,12 +206,11 @@ export function FileTreeNodeView({
           {...dragAttributes}
           className={cx(
             // `gap-1.5`（而非 gap-2）与文件夹行保持完全一致的图标↔文字间距。
-            // 背景只由互斥状态分支给出：当前文件保留 `--theme-primary-soft` 柔底与
-            // `--theme-primary` 文本；键盘焦点用 2px 内环叠加（见 FileTreePanel.css），
-            // 不再用 focus-visible 背景替换当前文件语义。
+            // 略淡的主题柔底给炭焙当前文件文字留出跨引擎对比度余量。
+            // 键盘焦点通过 FileTreePanel.css 的 2px 内环独立显示。
             "group relative mx-1.5 mb-0.5 flex h-8 min-h-8 min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border-0 pr-2 text-left text-[13px] leading-[1.35] transition-colors duration-120 ease-out",
             isCurrent
-              ? "bg-[var(--theme-primary-soft)] font-medium text-[var(--theme-primary)]"
+              ? "bg-[color-mix(in_srgb,var(--theme-primary-soft)_85%,transparent)] font-medium text-[var(--theme-primary)]"
               : "bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]",
             isDragSource && "opacity-45",
             isDropTarget &&
@@ -231,8 +232,6 @@ export function FileTreeNodeView({
 
   const isCollapsed = collapsedPaths.has(node.path);
   const hasChildren = (node.children?.length ?? 0) > 0;
-  // 展开态只给真正可展开的项（有子节点的目录）；叶子/空目录不声明 aria-expanded。
-  const isExpandable = isDirectory && hasChildren;
   const isCreatingInside = editing?.mode === "create" && editing.parentPath === node.path;
 
   const rowPaddingLeft = BASE_PADDING_LEFT_PX + depth * DEPTH_INDENT_PX;
@@ -261,16 +260,19 @@ export function FileTreeNodeView({
         title={node.path}
       >
         <span
+          aria-hidden="true"
           className={cx(
-            "file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center text-[var(--theme-control-subtle)] transition-transform duration-150 ease-out",
-            !isCollapsed && "rotate-90 text-[var(--theme-control-text)]",
+            "file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center text-[var(--theme-control-subtle)] transition-transform duration-150 ease-out motion-reduce:transition-none",
+            isExpandable && !isCollapsed && "rotate-90 text-[var(--theme-control-text)]",
           )}
         >
-          <ChevronRightIcon className="size-2.5 stroke-[2.5]" aria-hidden="true" />
+          {isExpandable ? (
+            <ChevronRightIcon className="size-2.5 stroke-[2.5]" aria-hidden="true" />
+          ) : null}
         </span>
 
         <span className="file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center text-[var(--theme-control-subtle)] group-hover:text-[var(--theme-control-text)]">
-          <FolderNodeIcon isCollapsed={isCollapsed} />
+          <FolderNodeIcon isCollapsed={!isExpandable || isCollapsed} />
         </span>
 
         <span className="min-w-0 flex-1 truncate font-medium text-[var(--theme-control-text)] group-hover:text-[var(--theme-title)]">
@@ -278,7 +280,7 @@ export function FileTreeNodeView({
         </span>
       </div>
 
-      {!isCollapsed && (
+      {!isCollapsed && (isExpandable || isCreatingInside) && (
         <div role="group" className="relative">
           {hasChildren || isCreatingInside ? (
             // 层级引导线：居中落在本文件夹的折叠箭头列（箭头中心），向下贯穿子节点区。
