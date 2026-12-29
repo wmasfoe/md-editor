@@ -476,7 +476,6 @@ export const en: TranslationSchema = {
     emptyWorkspaceDesc: "Select a local folder to start writing and managing files.",
     openFolder: "Open Folder",
     searchPlaceholder: "Search files...",
-    noResults: "No matching files.",
     newFileInRoot: "New file in {{name}}",
     keyboardHintMac:
       "Arrow keys to browse; Return to rename; ⌘↓ to open; Esc to return to the editor",
@@ -491,7 +490,6 @@ export const en: TranslationSchema = {
       revealInFinder: "Reveal in Finder",
       revealInExplorer: "Reveal in File Explorer",
       rename: "Rename",
-      renameInTree: "Rename in File Tree",
       delete: "Delete",
     },
     errors: {
@@ -500,7 +498,6 @@ export const en: TranslationSchema = {
       deleteFailed: "Failed to delete: {{error}}",
       renameConflict: "This folder already has {{name}}. Choose a different name.",
       renameFailed: "Failed to rename: {{error}}",
-      revealMissing: "This item could not be located in the file tree.",
       createFailed: "Failed to create: {{error}}",
     },
     drag: {

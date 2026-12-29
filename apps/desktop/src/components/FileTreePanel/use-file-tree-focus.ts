@@ -1,7 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { desktopPathStyle, workspacePathIdentity } from "../../app/files/workspace-path";
+import { desktopPathStyle } from "../../app/files/workspace-path";
 import { captureSidebarFocusOwner } from "../AppSidebar/sidebar-focus-ownership";
 import {
+  createFileTreeFocusLookup,
   findFileTreeAncestor,
   resolveFileTreeFocusFallback,
   type VisibleFileTreeRow,
@@ -169,16 +170,17 @@ export function useFileTreeFocus({
   const restoreMenuRowFocus = useCallback(
     (sourcePath: string | null) => {
       const style = desktopPathStyle();
-      const paths = new Map<string, string>();
+      const paths: string[] = [];
       for (const [path, element] of rowElements.current) {
-        if (element.isConnected && !element.closest("[inert]"))
-          paths.set(workspacePathIdentity(path, style), path);
+        if (element.isConnected && !element.closest("[inert]")) paths.push(path);
       }
+      const findPath = createFileTreeFocusLookup(paths, style);
       const remembered = tabStop.current;
+      const root = containerRef.current?.dataset.fileTreeRoot;
       const target =
-        findFileTreeAncestor(paths, sourcePath, style) ??
-        (remembered ? paths.get(workspacePathIdentity(remembered, style)) : undefined) ??
-        paths.values().next().value;
+        findFileTreeAncestor(findPath, sourcePath, style) ??
+        (remembered ? findPath(remembered) : undefined) ??
+        (root ? findPath(root) : undefined);
       // A focus handler may synchronously take over. The selected row gets one attempt.
       if (target) moveFocusTo(target);
     },
@@ -229,6 +231,8 @@ export function useFileTreeFocus({
                 previousRows: oldRows,
                 lostPath: remembered,
                 activeFilePath,
+                preferredPaths:
+                  currentRequest.kind === "rows" ? currentRequest.candidates : undefined,
               }));
         if (candidate && moveFocusTo(candidate)) {
           completedPath = candidate;

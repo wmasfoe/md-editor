@@ -235,18 +235,38 @@ export interface FileTreeFocusFallbackInput {
   readonly pathStyle?: WorkspacePathStyle;
 }
 
-/** Match by workspace identity but return the actual tree path used by the DOM. */
+/** Focus can outlive a path spelling change. Preserve exact matches and reject case collisions. */
+export function createFileTreeFocusLookup(paths: Iterable<string>, style: WorkspacePathStyle) {
+  const exact = new Map<string, string>();
+  for (const path of paths) exact.set(workspacePathIdentity(path, style), path);
+  let folded: Map<string, string | null> | undefined;
+
+  return (path: string): string | undefined => {
+    const identity = workspacePathIdentity(path, style);
+    const match = exact.get(identity);
+    if (match !== undefined || style !== "windows") return match;
+
+    if (!folded) {
+      folded = new Map();
+      for (const [key, actualPath] of exact) {
+        const lower = key.toLowerCase();
+        folded.set(lower, folded.has(lower) ? null : actualPath);
+      }
+    }
+    return folded.get(identity.toLowerCase()) ?? undefined;
+  };
+}
+
 export function findFileTreeAncestor(
-  pathsByIdentity: ReadonlyMap<string, string>,
+  findPath: (path: string) => string | undefined,
   path: string | null,
   style: WorkspacePathStyle,
 ): string | null {
   for (let candidate = path; candidate;) {
-    const identity = workspacePathIdentity(candidate, style);
-    const match = pathsByIdentity.get(identity);
+    const match = findPath(candidate);
     if (match !== undefined) return match;
-    const parent = workspacePathParent(identity, style);
-    if (parent === identity) break;
+    const parent = workspacePathParent(candidate, style);
+    if (parent === candidate) break;
     candidate = parent;
   }
   return null;
@@ -259,35 +279,41 @@ export function findFileTreeAncestor(
  */
 export function resolveFileTreeFocusFallback(input: FileTreeFocusFallbackInput): string | null {
   const style = input.pathStyle ?? desktopPathStyle();
-  const identity = (path: string) => workspacePathIdentity(path, style);
-  const visible = new Map(input.rows.map((row) => [identity(row.path), row.path]));
+  const findVisiblePath = createFileTreeFocusLookup(
+    input.rows.map((row) => row.path),
+    style,
+  );
 
   for (const path of input.preferredPaths ?? []) {
-    const match = visible.get(identity(path));
+    const match = findVisiblePath(path);
     if (match !== undefined) return match;
   }
 
   if (input.lostPath) {
-    const lostPath = identity(input.lostPath);
-    const ancestor = findFileTreeAncestor(visible, lostPath, style);
+    const ancestor = findFileTreeAncestor(findVisiblePath, input.lostPath, style);
     if (ancestor !== null) return ancestor;
 
-    const previousIndex = input.previousRows.findIndex((row) => identity(row.path) === lostPath);
-    if (previousIndex >= 0) {
+    const findPreviousPath = createFileTreeFocusLookup(
+      input.previousRows.map((row) => row.path),
+      style,
+    );
+    const lostPath = findPreviousPath(input.lostPath);
+    if (lostPath !== undefined) {
+      const previousIndex = input.previousRows.findIndex((row) => row.path === lostPath);
       for (let index = previousIndex + 1; index < input.previousRows.length; index += 1) {
         const path = input.previousRows[index]!.path;
         if (workspacePathContains(path, lostPath, style)) continue;
-        const match = visible.get(identity(path));
+        const match = findVisiblePath(path);
         if (match !== undefined) return match;
       }
       for (let index = previousIndex - 1; index >= 0; index -= 1) {
-        const match = visible.get(identity(input.previousRows[index]!.path));
+        const match = findVisiblePath(input.previousRows[index]!.path);
         if (match !== undefined) return match;
       }
     }
   }
 
-  const active = input.activeFilePath ? visible.get(identity(input.activeFilePath)) : undefined;
+  const active = input.activeFilePath ? findVisiblePath(input.activeFilePath) : undefined;
   return active ?? input.rows[0]?.path ?? null;
 }
 

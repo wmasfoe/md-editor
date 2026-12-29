@@ -21,8 +21,11 @@ vi.mock("../../src/app/ai/style-learning/use-file-tree-style-learning", () => ({
 
 const directory = "/docs/group";
 const paths = ["a", "b", "c"].map((name) => `${directory}/${name}-note.md`);
-function folder(members: readonly string[], rootPath = "/docs"): MarkdownFolder {
-  const group = rootPath === "/docs" ? directory : `${rootPath}\\group`;
+function folder(
+  members: readonly string[],
+  rootPath = "/docs",
+  group = rootPath === "/docs" ? directory : `${rootPath}\\group`,
+): MarkdownFolder {
   return {
     rootPath,
     rootName: "docs",
@@ -53,8 +56,8 @@ async function mount(members = paths, rootPath = "/docs") {
   const deleteTreeItem = vi.fn<RuntimeFileService["deleteTreeItem"]>();
   const fileService = { deleteTreeItem } as RuntimeFileService;
   const workspaceSession = 27;
-  const writeFolder = (next: readonly string[]) =>
-    useFileTreeStore.setState({ folder: folder(next, rootPath) });
+  const writeFolder = (next: readonly string[], group?: string) =>
+    useFileTreeStore.setState({ folder: folder(next, rootPath, group) });
   useFileTreeStore.setState({ workspaceSession, folder: folder(members, rootPath) });
   localStorage.setItem(`md-editor:file-tree:collapsed:${encodeURIComponent(rootPath)}`, "[]");
 
@@ -177,7 +180,7 @@ it.each(["focused row", "open menu"] as const)(
   async (from) => {
     const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     const rootPath = String.raw`C:\docs`;
-    const group = String.raw`C:\docs\group`;
+    const group = String.raw`C:\docs\GROUP`;
     const member = String.raw`C:\docs\group\a-note.md`;
     const host = await mount([member], rootPath);
     try {
@@ -186,7 +189,7 @@ it.each(["focused row", "open menu"] as const)(
         if (from === "open menu") host.open(source);
         else source.focus();
       });
-      await act(async () => host.writeFolder([]));
+      await act(async () => host.writeFolder([], group));
       expect(document.querySelector('[role="menu"]')).toBeNull();
       expect(document.activeElement).toBe(host.row(group));
       expect(host.row(group).tabIndex).toBe(0);

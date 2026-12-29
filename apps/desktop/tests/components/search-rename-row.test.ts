@@ -5,6 +5,54 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { SearchRenameRow } from "../../src/components/WorkspaceSearch/SearchRenameRow";
 
+it.each([
+  ["held Enter", true, true],
+  ["stale interaction", false, false],
+] as const)("does not submit a rename from %s", async (_scenario, repeat, current) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const element = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(element);
+  const rename = vi.fn(async () => ({ kind: "unchanged" as const, workspaceSession: 3 }));
+  const complete = vi.fn();
+  const interactionIsCurrent = vi.fn((): boolean => current);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(SearchRenameRow, {
+          workspaceSession: 3,
+          sourcePath: "/a.md",
+          originalName: "a.md",
+          label: "Rename a.md",
+          busyMessage: "busy",
+          staleMessage: "stale",
+          renameResultItem: rename,
+          sourceIsCurrent: () => true,
+          interactionIsCurrent,
+          sessionIsCurrent: () => true,
+          onFailureAfterExit: vi.fn(),
+          onComplete: complete,
+          onCancel: vi.fn(),
+        }),
+      ),
+    );
+    const input = element.querySelector("input")!;
+    const enter = { key: "Enter", bubbles: true, cancelable: true };
+    const event = new KeyboardEvent("keydown", { ...enter, repeat });
+    await act(async () => input.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(rename).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+
+    interactionIsCurrent.mockReturnValue(true);
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", enter)));
+    expect(rename).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    element.remove();
+  }
+});
+
 it("keeps a failed rename editable and submits only once while pending", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const element = document.createElement("div");

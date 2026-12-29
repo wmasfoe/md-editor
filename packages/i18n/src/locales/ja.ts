@@ -480,7 +480,6 @@ export const ja: TranslationSchema = {
     emptyWorkspaceDesc: "ローカルフォルダーを選択して、快適な執筆とファイル管理を始めましょう。",
     openFolder: "フォルダーを開く",
     searchPlaceholder: "ファイルを検索...",
-    noResults: "一致するファイルがありません。",
     newFileInRoot: "{{name}} に新しいファイルを作成",
     keyboardHintMac: "矢印キーで移動、Return で名前を変更、⌘↓ で開く、Esc で本文へ戻る",
     keyboardHintOther: "矢印キーで移動、Enter で開く、F2 で名前を変更、Esc で本文へ戻る",
@@ -493,7 +492,6 @@ export const ja: TranslationSchema = {
       revealInFinder: "Finder で表示",
       revealInExplorer: "エクスプローラーで表示",
       rename: "名前を変更",
-      renameInTree: "ファイルツリーで名前を変更",
       delete: "削除",
     },
     errors: {
@@ -502,7 +500,6 @@ export const ja: TranslationSchema = {
       deleteFailed: "削除に失敗しました: {{error}}",
       renameConflict: "同じフォルダーに {{name}} が既にあります。別の名前を指定してください。",
       renameFailed: "名前の変更に失敗しました: {{error}}",
-      revealMissing: "ファイルツリーでこの項目を見つけられませんでした。",
       createFailed: "作成に失敗しました: {{error}}",
     },
     drag: {

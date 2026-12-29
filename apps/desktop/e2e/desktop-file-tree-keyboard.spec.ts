@@ -292,13 +292,16 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
 
     // 当前文件柔底 + 2px 内环同时存在；颜色来自主题 token（浅/深一致）。
-    const style = await rowComputedStyle(page, ACTIVE);
-    expect(style.backgroundColor).toBe(primarySoft);
-    expect(style.color).toBe(primary);
-    expect(style.outlineStyle).toBe("solid");
-    expect(style.outlineWidth).toBe("2px");
-    expect(style.outlineColor).toBe(primary);
-    expect(style.outlineOffset).toBe("-2px");
+    await expect
+      .poll(() => rowComputedStyle(page, ACTIVE))
+      .toEqual({
+        backgroundColor: primarySoft,
+        color: primary,
+        outlineStyle: "solid",
+        outlineWidth: "2px",
+        outlineColor: primary,
+        outlineOffset: "-2px",
+      });
 
     // ＋ 是独立 28px 按钮、图标约 13px，位于根行右端但不遮挡根名；焦点环可见。
     const plusBox = await newFileButton(page).boundingBox();
@@ -1225,6 +1228,7 @@ for (const operation of ["create", "rename"] as const) {
     await expect(page.getByRole("menu")).toHaveCount(0);
 
     await query.press("Escape");
+    await expect(search).toBeFocused();
     await start();
     await input.fill("submitted.md");
     await page.evaluate((action) => {
@@ -1242,12 +1246,61 @@ for (const operation of ["create", "rename"] as const) {
     }, operation);
     await expect(query).toBeFocused();
     await query.press("Escape");
+    await expect(search).toBeFocused();
     const submitted = `${operation === "create" ? ROOT : NESTED}/submitted.md`;
     await expect(treeItem(page, submitted)).toBeVisible();
     await expect(input).toHaveCount(0);
     await treeItem(page, submitted).focus();
     await page.keyboard.press("Home");
     await expect(treeItem(page, ROOT)).toBeFocused();
+    expect(await readTreeMutationCounts(page)).toEqual({
+      create: Number(operation === "create"),
+      rename: Number(operation === "rename"),
+      delete: 0,
+    });
+  });
+
+  test(`点击大纲取消树内草稿并保留已提交操作（${operation}）`, async ({ page }) => {
+    await openTreeWorkspace(page, { active: ALPHA });
+    const tools = page.getByTestId("sidebar-top-tools");
+    const outline = tools.getByRole("button", { name: "大纲", exact: true });
+    const files = tools.getByRole("button", { name: "文件", exact: true });
+    const input = inlineInput(page);
+    const start = async (name: string) => {
+      await (operation === "create" ? newFileButton(page) : treeItem(page, ACTIVE)).focus();
+      await page.keyboard.press("Enter");
+      await expect(input).toBeFocused();
+      await input.fill(name);
+    };
+    const parent = operation === "create" ? ROOT : NESTED;
+
+    await start("discarded.md");
+    await outline.click();
+    await expect(outline).toBeFocused();
+    await expect(input).toHaveCount(0);
+    await files.click();
+    await expect(treeItem(page, ACTIVE)).toBeVisible();
+    await expect(treeItem(page, `${parent}/discarded.md`)).toHaveCount(0);
+    expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 0 });
+
+    await start("kept.md");
+    await page.evaluate((action) => {
+      if (action === "create") window.__MD_EDITOR_E2E__!.holdTreeCreateReceipt();
+      else window.__MD_EDITOR_E2E__!.holdTreeRenameReceipt();
+    }, operation);
+    await input.press("Enter");
+    await expect(input).toHaveAttribute("readonly", "");
+    await outline.click();
+    await expect(outline).toBeFocused();
+    await expect(input).toHaveCount(0);
+    await page.evaluate((action) => {
+      if (action === "create") window.__MD_EDITOR_E2E__!.releaseTreeCreateReceipt();
+      else window.__MD_EDITOR_E2E__!.releaseTreeRenameReceipt();
+    }, operation);
+    await expect(outline).toBeFocused();
+    await files.click();
+    await expect(treeItem(page, `${parent}/kept.md`)).toBeVisible();
+    await expect(input).toHaveCount(0);
     expect(await readTreeMutationCounts(page)).toEqual({
       create: Number(operation === "create"),
       rename: Number(operation === "rename"),
