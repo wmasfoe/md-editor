@@ -651,17 +651,22 @@ test("a removed result above the viewport keeps the first visible match in place
   await page.getByRole("searchbox").fill("needle");
   const anchor = page.getByRole("button", { name: /needle 21$/ });
   await expect(anchor).toBeVisible();
-  const topWithinList = () =>
-    anchor.evaluate(
-      (row) =>
-        row.getBoundingClientRect().top -
-        row.closest(".file-tree-scrollbar")!.getBoundingClientRect().top,
-    );
+  const readAnchor = () =>
+    anchor.evaluate((row) => {
+      const list = row.closest(".file-tree-scrollbar")!;
+      const top = list.getBoundingClientRect().top;
+      const firstVisible = Array.from(list.querySelectorAll("[data-search-anchor]")).find(
+        (element) => element.getBoundingClientRect().bottom > top,
+      );
+      return { firstVisible: firstVisible === row, offset: row.getBoundingClientRect().top - top };
+    });
   await anchor.evaluate((row) => {
     const list = row.closest(".file-tree-scrollbar")!;
     list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top + 2;
   });
-  await expect.poll(topWithinList).toBeCloseTo(-2, 0);
+  await expect.poll(readAnchor).toMatchObject({ firstVisible: true });
+  // Engines round scrollTop differently. Compare against the position the browser actually applied.
+  const { offset: initialOffset } = await readAnchor();
 
   await page.locator(".cm-content").focus();
   const changed = await page.evaluate(
@@ -670,6 +675,7 @@ test("a removed result above the viewport keeps the first visible match in place
   );
   expect(changed).toBe("applied");
   await expect(page.getByRole("button", { name: /正文.*1 个文件.*59 处/ })).toBeVisible();
-  await expect.poll(topWithinList).toBeCloseTo(-2, 0);
+  await expect.poll(readAnchor).toMatchObject({ firstVisible: true });
+  await expect.poll(async () => (await readAnchor()).offset).toBeCloseTo(initialOffset, 0);
   await expect(page.locator(".cm-content")).toBeFocused();
 });
