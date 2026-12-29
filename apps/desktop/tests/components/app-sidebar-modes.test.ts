@@ -27,7 +27,7 @@ import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
 import { EditorUiProvider } from "@md-editor/app-ui";
-import type { RuntimeFileService } from "@md-editor/file-system";
+import type { MarkdownFileTreeNode, RuntimeFileService } from "@md-editor/file-system";
 import { AppSidebar } from "../../src/components/AppSidebar";
 import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../src/app/window-chrome-metrics";
 import {
@@ -35,6 +35,7 @@ import {
   type DesktopEditorActions,
 } from "../../src/app/context/DesktopEditorActionsContext";
 import { useDocumentUiStore } from "../../src/app/stores/document-ui-store";
+import { useFileTreeStore } from "../../src/app/stores/file-tree-store";
 import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../src/app/stores/sidebar-motion-store";
 import { useSidebarStore } from "../../src/app/stores/sidebar-store";
@@ -98,10 +99,12 @@ afterEach(async () => {
   root = null;
   container?.remove();
   container = null;
+  useFileTreeStore.setState({ folder: null });
 });
 
 async function renderSidebar(options?: {
   readonly isPendingCollapse?: boolean;
+  readonly workspaceNavigation?: DesktopEditorActions["workspaceNavigation"];
 }): Promise<HTMLDivElement> {
   container = document.createElement("div");
   document.body.append(container);
@@ -113,7 +116,12 @@ async function renderSidebar(options?: {
         { markdown: "", showToast: () => {} },
         createElement(
           DesktopEditorActionsContext.Provider,
-          { value: actions },
+          {
+            value: {
+              ...actions,
+              workspaceNavigation: options?.workspaceNavigation ?? actions.workspaceNavigation,
+            },
+          },
           createElement(AppSidebar, {
             fileService: null as unknown as RuntimeFileService,
             sidebarWidth: 272,
@@ -282,6 +290,91 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
         (button) => button.textContent === t("sidebar.workspaceOpenFolder"),
       ),
     ).toBe(true);
+  });
+
+  it("only walks the tree for a return label when an origin path needs one", async () => {
+    const rootPath = "/notes";
+    const filePath = `${rootPath}/drafts/note.md`;
+    const archivedPath = `${rootPath}/archive/note.md`;
+    const treeFiles = (draftName: string, archiveName: string): readonly MarkdownFileTreeNode[] =>
+      Object.entries({ drafts: draftName, archive: archiveName }).map(([name, filename]) => {
+        const path = `${rootPath}/${name}`;
+        return {
+          kind: "directory",
+          path,
+          name,
+          children: [{ kind: "markdown", path: `${path}/${filename}`, name: filename }],
+        };
+      });
+    const readChildren = vi.fn(() => treeFiles("note.md", "note.md"));
+    const makeFolder = () => ({
+      rootPath,
+      rootName: "notes",
+      tree: {
+        kind: "directory" as const,
+        path: rootPath,
+        name: "notes",
+        get children() {
+          return readChildren();
+        },
+      },
+    });
+    const folder = makeFolder();
+    useFileTreeStore.setState({ folder });
+    const workspaceNavigation = { ...actions.workspaceNavigation };
+    await renderSidebar({ workspaceNavigation });
+    expect(readChildren).not.toHaveBeenCalled();
+
+    await act(async () => {
+      workspaceNavigation.origin = {
+        filePath,
+        sourcePath: null,
+        session: 1,
+        generation: 1,
+        revision: 1,
+        viewport: null,
+        token: null,
+      };
+      useDocumentUiStore.setState({ hasActiveDocument: true });
+    });
+    expect(readChildren).toHaveBeenCalledTimes(1);
+
+    // A replacement folder object and unrelated renders keep the same tree and origin path.
+    await act(async () => useFileTreeStore.setState({ folder: { ...folder } }));
+    await act(async () => useDocumentUiStore.setState({ hasActiveDocument: false }));
+    await act(async () => buttonByLabel(t("sidebar.searchFiles")).click());
+    expect(
+      buttonByLabel(t("sidebar.workspaceReturnFile", { name: "drafts/note.md" })),
+    ).toBeDefined();
+    expect(readChildren).toHaveBeenCalledTimes(1);
+
+    const origin = workspaceNavigation.origin!;
+    await act(async () => {
+      workspaceNavigation.origin = { ...origin, sourcePath: archivedPath };
+      useDocumentUiStore.setState({ hasActiveDocument: true });
+    });
+    expect(
+      buttonByLabel(t("sidebar.workspaceReturnFile", { name: "archive/note.md" })),
+    ).toBeDefined();
+    expect(readChildren).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      // Renaming the other note makes the archive label unique with the same origin path.
+      readChildren.mockReturnValue(treeFiles("renamed.md", "note.md"));
+      useFileTreeStore.setState({ folder: makeFolder() });
+    });
+    expect(buttonByLabel(t("sidebar.workspaceReturnFile", { name: "note.md" }))).toBeDefined();
+    expect(readChildren).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      workspaceNavigation.origin = { ...origin, sourcePath: `${rootPath}/archive/renamed.md` };
+      readChildren.mockReturnValue(treeFiles("renamed.md", "renamed.md"));
+      useFileTreeStore.setState({ folder: makeFolder() });
+    });
+    expect(
+      buttonByLabel(t("sidebar.workspaceReturnFile", { name: "archive/renamed.md" })),
+    ).toBeDefined();
+    expect(readChildren).toHaveBeenCalledTimes(4);
   });
 
   it("底部悬浮 dock 渲染对称无边框原生图标（无 ink-glass-orb 与 border-t 横条）", async () => {

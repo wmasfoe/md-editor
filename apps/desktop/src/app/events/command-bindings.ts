@@ -87,16 +87,24 @@ export function bindRuntimeKeyboardShortcuts(
     if (!shortcut) {
       return;
     }
-    // Composition owns its keystrokes, including the workspace search chord.
+    const target = event.target as HTMLElement | null;
     if (shortcut.commandId === "workspace.search") {
-      const target = event.target as HTMLElement | null;
+      // Moving focus to search can commit a draft in an inline editor on blur.
+      const editable = target?.closest?.<HTMLElement>("[contenteditable]");
+      if (
+        isFormattingShortcutBlockedTarget(target) ||
+        target?.closest?.("input, textarea, select") ||
+        (editable?.isContentEditable && !editable.classList.contains("cm-content"))
+      ) {
+        return;
+      }
+      // The editor can still be composing when the browser omits the event flag.
       const editor = target?.closest?.<HTMLElement>("[data-desktop-editor-root] .cm-editor");
       if (isComposingKeyboardEvent(event) || (editor && EditorView.findFromDOM(editor)?.composing))
         return;
     }
 
     // 编辑器正文中的编辑命令由 CodeMirror 执行，宿主只处理正文以外的源码切换。
-    const target = event.target as HTMLElement | null;
     // A retained editor selection does not mean the editor still owns keyboard focus.
     if (shortcut.commandId && BLOCK_EDIT_COMMANDS.has(shortcut.commandId)) {
       const content = getBlockShortcutContent(target);

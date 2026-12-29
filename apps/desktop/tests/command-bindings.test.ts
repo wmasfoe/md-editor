@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
+import { EditorView } from "@codemirror/view";
 import {
   bindRuntimeKeyboardShortcuts,
   createRuntimeKeyboardShortcuts,
@@ -110,7 +111,7 @@ describe("createRuntimeKeyboardShortcuts", () => {
     expect(dispatched).toEqual(["format.orderedList"]);
   });
 
-  it("allows rebinding workspace search and leaves IME composition alone", () => {
+  it("allows rebinding workspace search and leaves text inputs and IME composition alone", () => {
     const originalWindow = globalThis.window;
     let listener: ((event: KeyboardEvent) => void) | undefined;
     (globalThis as unknown as { window: unknown }).window = {
@@ -124,19 +125,64 @@ describe("createRuntimeKeyboardShortcuts", () => {
       const dispatch = vi.fn();
       const unbind = bindRuntimeKeyboardShortcuts(dispatch, settings);
       const preventDefault = vi.fn();
-      listener!(
-        createKeyEvent({
-          key: "F",
-          code: "KeyF",
-          shiftKey: true,
-          isComposing: true,
-          preventDefault,
-        }),
-      );
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(preventDefault).not.toHaveBeenCalled();
-      listener!(createKeyEvent({ key: "F", code: "KeyF", shiftKey: true, preventDefault }));
-      expect(dispatch).toHaveBeenCalledWith("workspace.search");
+      const pressSearch = (options: Partial<KeyboardEvent>) =>
+        listener!(
+          createKeyEvent({ key: "F", code: "KeyF", shiftKey: true, preventDefault, ...options }),
+        );
+      const { window } = new JSDOM(`
+        <input id="rename">
+        <textarea></textarea>
+        <select><option>Choice</option></select>
+        <div contenteditable id="dialog-editable"></div>
+        <div data-desktop-editor-root>
+          <div class="cm-editor">
+            <div class="cm-content" contenteditable>
+              <div class="cm-line" id="body">Body</div>
+              <input id="widget-input">
+              <div contenteditable="plaintext-only" id="widget-editable"></div>
+            </div>
+            <input id="editor-find">
+          </div>
+        </div>
+      `);
+      try {
+        const body = window.document.querySelector("#body")!;
+        const composing = vi.spyOn(EditorView, "findFromDOM").mockReturnValue({
+          composing: true,
+        } as EditorView);
+        try {
+          pressSearch({ target: body });
+          composing.mockReturnValue({ composing: false } as EditorView);
+          pressSearch({ target: body, isComposing: true });
+          pressSearch({ target: body, keyCode: 229 });
+          for (const selector of [
+            "#rename",
+            "textarea",
+            "select",
+            "option",
+            "#dialog-editable",
+            "#widget-input",
+            "#widget-editable",
+            "#editor-find",
+          ]) {
+            const target = window.document.querySelector(selector)!;
+            // jsdom does not derive isContentEditable from the DOM attribute.
+            if (target.hasAttribute("contenteditable")) {
+              Object.defineProperty(target, "isContentEditable", { value: true });
+            }
+            pressSearch({ target });
+          }
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(preventDefault).not.toHaveBeenCalled();
+          pressSearch({ target: body });
+          expect(dispatch.mock.calls).toEqual([["workspace.search"]]);
+          expect(preventDefault).toHaveBeenCalledTimes(1);
+        } finally {
+          composing.mockRestore();
+        }
+      } finally {
+        window.close();
+      }
       unbind();
       settings.shortcuts = [
         ...settings.shortcuts,

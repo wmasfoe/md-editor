@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -265,26 +266,30 @@ export function AppSidebar({
   };
   const origin = workspaceNavigation.origin;
   const originPath = origin?.sourcePath ?? origin?.filePath ?? null;
-  const relativeOrigin =
-    originPath && folder ? searchRelativePath(folder.rootPath, originPath) : null;
-  const originNames =
-    relativeOrigin && folder
-      ? collectSearchResults(folder.tree, "").map((node) =>
-          searchRelativePath(folder.rootPath, node.path),
-        )
-      : [];
-  const originName = relativeOrigin
-    ? (shortestSearchPaths([...originNames, relativeOrigin]).get(relativeOrigin) ?? relativeOrigin)
-    : t("sidebar.workspaceUntitled");
+  const folderTree = folder?.tree;
+  // The return label depends on the origin and tree, so typing does not rescan it.
+  const originName = useMemo(() => {
+    if (!originPath || !rootPath || !folderTree) return null;
+    const relativeOrigin = searchRelativePath(rootPath, originPath);
+    const originNames = collectSearchResults(folderTree, "").map((node) =>
+      searchRelativePath(rootPath, node.path),
+    );
+    return (
+      shortestSearchPaths([...originNames, relativeOrigin]).get(relativeOrigin) ?? relativeOrigin
+    );
+  }, [folderTree, originPath, rootPath]);
   useLayoutEffect(() => {
     if (!origin && returnFocused.current && document.activeElement === document.body) {
       searchInputRef.current?.focus();
       returnFocused.current = false;
     }
   }, [origin]);
-  const returnLabel = origin?.viewport
-    ? t("sidebar.workspaceReturnLine", { name: originName, line: origin.viewport.line })
-    : t("sidebar.workspaceReturnFile", { name: originName });
+  const returnLabel = origin
+    ? t(origin.viewport ? "sidebar.workspaceReturnLine" : "sidebar.workspaceReturnFile", {
+        name: originName ?? t("sidebar.workspaceUntitled"),
+        line: origin.viewport?.line,
+      })
+    : undefined;
   const pendingCollapse = isSidebarVisible && isPendingCollapse;
 
   return (

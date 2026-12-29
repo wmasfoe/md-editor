@@ -104,9 +104,26 @@ async function mountSearchRename() {
 it("keeps a search rename inline through refresh and focuses the next matching result", async () => {
   const search = await mountSearchRename();
   try {
+    search.row(alpha)!.focus();
+    search
+      .row(alpha)!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(document.activeElement).toBe(search.row(bravo));
+    search
+      .row(bravo)!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(document.activeElement).toBe(search.row(alpha));
+
     await search.startRename(alpha);
     const input = search.input();
     expect(input?.value).toBe("alpha.md");
+    for (const key of ["ArrowUp", "ArrowDown"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      input!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(input);
+    }
+    expect(search.rename).not.toHaveBeenCalled();
     await search.submit();
     expect(search.rename).toHaveBeenCalledTimes(1);
     await search.refresh();
