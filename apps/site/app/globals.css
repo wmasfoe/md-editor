@@ -191,6 +191,8 @@ html[data-theme="dark"] {
 
   .site-footer {
     padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-block-start: 1px solid var(--site-line);
+    background-color: var(--site-bg);
   }
 
   .site-footer-layout {

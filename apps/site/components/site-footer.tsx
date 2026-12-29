@@ -12,9 +12,7 @@ export function SiteFooter() {
   return (
     <footer className="site-footer">
       <div className="site-wrap site-footer-layout">
-        <p>
-          © {new Date().getFullYear()} {APP_DISPLAY_NAME}
-        </p>
+        <p>{`© ${new Date().getFullYear()} ${APP_DISPLAY_NAME}`}</p>
         <div className="site-footer-links">
           <Link href="/changelog" className="site-quiet-control">
             {t.footer.changelog}
