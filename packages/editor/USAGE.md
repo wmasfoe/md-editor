@@ -419,6 +419,13 @@ export function WithPlugins() {
 
 ### Remap shortcuts
 
+Set `footnoteNavigationShortcut: false` when creating a bridge, or pass
+`footnoteNavigationShortcut={false}` to `CodeMirrorEditor`, to let the host handle
+`Mod+Enter`. By default the option is `true`, so `Mod+Enter` jumps to the definition
+or returns to the reference during footnote navigation. With the option off, use
+`Tab` to focus the footnote button. In a list or quote where `Tab` indents, use
+`Esc` then `Tab` when the button shows that hint. Use `Enter` to activate the button.
+
 Before the first `setKeymaps` call the editor uses its defaults. Each call replaces the complete
 table, including after a document reload. To retain defaults, merge overrides with
 `resolveKeymaps(createBuiltInKeymaps(), overrides)`. In the overrides, an absent key keeps
@@ -575,6 +582,7 @@ Entry points:
 | `theme`, `injectStyles`, `styleNonce` | Theming and style injection. |
 | `style`, `className`, `ariaLabel`, `hidden` | Container. |
 | `codeBlockLineNumbers`, `showInlineStyleMarkers`, `focusDimOpacity` | View toggles. |
+| `footnoteNavigationShortcut` | Defaults to `true`. Set to `false` to let the host handle `Mod+Enter`. The footnote button remains keyboard accessible. |
 | `language`, `translateEditorMessage` | Localization of lint messages, notices and replacement suggestion labels. |
 | `enableMarkdownLint`, `markdownlint` | Markdown lint (optional peer). |
 | `plugins`, `syntaxPluginHostPorts` | Syntax plugins and their host ports. |

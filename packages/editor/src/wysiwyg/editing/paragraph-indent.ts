@@ -22,10 +22,11 @@
  * - 列表层级、代码块缩进等更强语义由仲裁器全序在**本兜底之前**处理，互不影响。
  */
 
-import { EditorSelection, type EditorState } from "@codemirror/state";
+import { EditorSelection, type EditorState, type Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { isWysiwygChangeAllowed } from "../state/change-protection.ts";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
+import { tryFootnoteTabEscape } from "../../footnote-preview/tab-escape.ts";
 
 /** 行级缩进单位：2 空格（与代码块缩进约定一致且不会产生缩进代码块） */
 export const INDENT_UNIT = "  ";
@@ -39,26 +40,31 @@ export const INDENT_UNIT = "  ";
 function applyIndentTransaction(
   view: EditorView,
   spec: ReturnType<EditorState["changeByRange"]>,
+  forward = false,
 ): boolean {
-  // A read-only refusal leaves Tab available for native focus traversal.
-  if (view.state.readOnly) return false;
+  // Read-only Tab still reaches an active footnote action button, and otherwise
+  // falls back to native focus traversal so Tab can leave the editor.
+  if (view.state.readOnly) return forward && tryFootnoteTabEscape(view);
   if (spec.changes.empty) return true;
-  const transaction = view.state.update({
-    ...spec,
-    userEvent: "input.indent",
-    scrollIntoView: true,
-  });
-  if (!isWysiwygChangeAllowed(transaction)) {
-    return true; // 保护层拒绝：只消费按键、不动文本
-  }
-  if (!coveringRecordIsIndentable(view.state, view.state.selection.main.head)) {
-    // 记录自身声明「仅源码模式可编辑」（frontmatter / HTML / MDX 等）⇒ 同样不动文本。
-    // 注意：这是与保护层**并用**而非替代 —— 保护层判的是「变更范围是否落在受保护区间」，
-    // 而 frontmatter 的保护区不覆盖行首边界，仅靠保护层会放行行首缩进（实测）。
+  const transaction = indentTransaction(view.state, spec);
+  if (!indentAllowed(transaction)) {
+    if (forward) tryFootnoteTabEscape(view);
     return true;
   }
   view.dispatch(transaction);
   return true;
+}
+
+function indentTransaction(state: EditorState, spec: ReturnType<EditorState["changeByRange"]>) {
+  return state.update({ ...spec, userEvent: "input.indent", scrollIntoView: true });
+}
+
+function indentAllowed(transaction: Transaction): boolean {
+  const state = transaction.startState;
+  return (
+    isWysiwygChangeAllowed(transaction) &&
+    coveringRecordIsIndentable(state, state.selection.main.head)
+  );
 }
 
 /**
@@ -82,15 +88,28 @@ const BLOCK_LEVEL_KINDS: ReadonlySet<string> = new Set([
   "code-block",
 ]);
 
+const CONTAINER_AND_HEADING_KINDS: ReadonlySet<string> = new Set([
+  "quote",
+  "list-item-unordered",
+  "list-item-ordered",
+  "task",
+  "heading-atx",
+]);
+
 /** 光标所在记录是否允许行级缩进（记录自身的 editPolicy + 块级语义白/黑名单） */
 function coveringRecordIsIndentable(state: EditorState, pos: number): boolean {
   const index = state.field(markdownRangeIndexField, false);
   if (!index) {
     return true;
   }
-  const covering = index.records.find(
-    (record) => record.fullRange.from <= pos && pos <= record.fullRange.to,
-  );
+  // 优先取包裹外层容器/块级记录（如引用内的脚注仍由引用块决定可缩进），
+  // 同时避免紧邻的普通行内标记（如 `*italic*[^note]`）遮蔽后向选中的脚注。
+  const covering = index
+    .at(pos)
+    .find(
+      (record) =>
+        BLOCK_LEVEL_KINDS.has(record.kind) || CONTAINER_AND_HEADING_KINDS.has(record.kind),
+    );
   if (!covering) {
     return true; // 纯正文行：没有覆盖记录
   }
@@ -99,17 +118,24 @@ function coveringRecordIsIndentable(state: EditorState, pos: number): boolean {
   return !BLOCK_LEVEL_KINDS.has(covering.kind);
 }
 
-/** Tab 兜底：在光标所在行行首插入缩进单位；光标随插入量右移，保持相对位置 */
-export function insertIndent(view: EditorView): boolean {
-  const { state } = view;
-  const spec = state.changeByRange((range) => {
+function forwardIndentSpec(state: EditorState) {
+  return state.changeByRange((range) => {
     const line = state.doc.lineAt(range.from);
     return {
       changes: { from: line.from, insert: INDENT_UNIT },
       range: EditorSelection.cursor(range.from + INDENT_UNIT.length),
     };
   });
-  return applyIndentTransaction(view, spec);
+}
+
+/** The footnote hint uses the same no-edit decision as the Tab fallback. */
+export function forwardIndentIsBlocked(state: EditorState): boolean {
+  return !state.readOnly && !indentAllowed(indentTransaction(state, forwardIndentSpec(state)));
+}
+
+/** Tab 兜底：在光标所在行行首插入缩进单位；光标随插入量右移，保持相对位置 */
+export function insertIndent(view: EditorView): boolean {
+  return applyIndentTransaction(view, forwardIndentSpec(view.state), true);
 }
 
 /**

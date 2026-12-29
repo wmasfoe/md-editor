@@ -38,6 +38,32 @@ type PathRelocation =
   | { readonly kind: "removed" }
   | { readonly kind: "relocated"; readonly path: string };
 
+/** Look up the exact tree member, including descendants hidden by the UI. */
+export function findFileTreeNode(
+  root: MarkdownFileTreeNode,
+  path: string,
+): MarkdownFileTreeNode | null {
+  if (root.path === path) return root;
+  for (const child of root.children ?? []) {
+    const node = findFileTreeNode(child, path);
+    if (node) return node;
+  }
+  return null;
+}
+
+/** Use actual ancestry from the tree so exact lookup does not normalize a search result alias. */
+export function findFileTreeAncestors(
+  root: MarkdownFileTreeNode,
+  path: string,
+): readonly string[] | null {
+  if (root.path === path) return [];
+  for (const child of root.children ?? []) {
+    const ancestors = findFileTreeAncestors(child, path);
+    if (ancestors) return [root.path, ...ancestors];
+  }
+  return null;
+}
+
 function relocatePathAfterMutation(
   currentPath: string,
   result: FileTreeMutationResult,
@@ -61,13 +87,14 @@ function relocatePathAfterMutation(
   return { kind: "relocated", path };
 }
 
-export function findFirstMarkdownPath(node: MarkdownFileTreeNode): string | null {
+/** 按广度优先顺序枚举目录树中的 Markdown 文件路径，与首篇定位顺序一致。 */
+export function* iterateMarkdownPaths(node: MarkdownFileTreeNode): Generator<string> {
   let currentLevel: readonly MarkdownFileTreeNode[] = [node];
 
   while (currentLevel.length > 0) {
     for (const candidate of currentLevel) {
       if (candidate.kind === "markdown") {
-        return candidate.path;
+        yield candidate.path;
       }
     }
 
@@ -75,8 +102,10 @@ export function findFirstMarkdownPath(node: MarkdownFileTreeNode): string | null
       candidate.kind === "directory" ? (candidate.children ?? []) : [],
     );
   }
+}
 
-  return null;
+export function findFirstMarkdownPath(node: MarkdownFileTreeNode): string | null {
+  return iterateMarkdownPaths(node).next().value ?? null;
 }
 
 export function resolveOpenDocumentMutation(

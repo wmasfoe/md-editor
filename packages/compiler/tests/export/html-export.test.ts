@@ -167,4 +167,16 @@ describe("html-export", () => {
     expect(themeFontPos).toBeGreaterThan(-1);
     expect(userFontPos).toBeGreaterThan(themeFontPos);
   });
+
+  it("leaves existing footnote syntax uncompiled and unrenumbered in exported HTML", async () => {
+    const md = "First [^note] and second [^note].\n\n[^note]: Literal **body**";
+    const fragment = renderFragmentHtml(md);
+    const exported = await exportDocumentHtml(md);
+
+    expect(fragment).toContain("[^note]");
+    expect(fragment).toContain("[^note]: Literal <strong>body</strong>");
+    expect(fragment).not.toContain("footnote-preview");
+    expect(exported.standaloneHtml).toContain("[^note]");
+    expect(exported.linkedHtml).toContain("[^note]");
+  });
 });

@@ -9,57 +9,77 @@ use tauri::{
 
 use super::types::{FileTreeContextMenuAction, FILE_TREE_MENU_PREFIX};
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FileTreeMenuRequest {
+    x: f64,
+    y: f64,
+    menu_instance: String,
+    has_node: bool,
+    can_create: bool,
+    can_rename: bool,
+    can_delete: bool,
+    rename_label: Option<String>,
+    style_learning: Option<String>,
+}
+
 /// 在指定视口坐标弹出文件树右键快捷操作菜单。
 #[tauri::command]
 pub(crate) fn show_file_tree_context_menu(
     app: tauri::AppHandle,
     window: WebviewWindow,
-    x: f64,
-    y: f64,
-    has_node: bool,
-    // 风格学习开启且选中节点时由前端传入："exclude" 或 "restore"。
-    style_learning: Option<String>,
+    request: FileTreeMenuRequest,
 ) -> Result<(), String> {
-    let new_markdown = file_tree_context_menu_item(
-        &app,
+    let FileTreeMenuRequest {
+        x,
+        y,
+        menu_instance,
+        has_node,
+        can_create,
+        can_rename,
+        can_delete,
+        rename_label,
+        style_learning,
+    } = request;
+    let item = |action, label, enabled| {
+        file_tree_context_menu_item(&app, &menu_instance, action, label, enabled)
+    };
+    let new_markdown = item(
         FileTreeContextMenuAction::NewMarkdown,
         "新建文件",
-        true,
+        can_create,
     )?;
-    let new_mdx = file_tree_context_menu_item(
-        &app,
+    let new_mdx = item(
         FileTreeContextMenuAction::NewMdx,
         "新建 MDX 文件",
-        true,
+        can_create,
     )?;
-    let new_folder = file_tree_context_menu_item(
-        &app,
+    let new_folder = item(
         FileTreeContextMenuAction::NewFolder,
         "新建文件夹",
-        true,
+        can_create,
     )?;
-    let copy_relative_path = file_tree_context_menu_item(
-        &app,
+    let copy_relative_path = item(
         FileTreeContextMenuAction::CopyRelativePath,
         "复制路径",
         has_node,
     )?;
-    let copy_absolute_path = file_tree_context_menu_item(
-        &app,
+    let copy_absolute_path = item(
         FileTreeContextMenuAction::CopyAbsolutePath,
         "复制绝对路径",
         has_node,
     )?;
-    let reveal_in_finder = file_tree_context_menu_item(
-        &app,
+    let reveal_in_finder = item(
         FileTreeContextMenuAction::RevealInFinder,
         "在 Finder 中显示",
         has_node,
     )?;
-    let rename =
-        file_tree_context_menu_item(&app, FileTreeContextMenuAction::Rename, "重命名", has_node)?;
-    let delete =
-        file_tree_context_menu_item(&app, FileTreeContextMenuAction::Delete, "删除", has_node)?;
+    let rename = item(
+        FileTreeContextMenuAction::Rename,
+        rename_label.as_deref().unwrap_or("重命名"),
+        can_rename,
+    )?;
+    let delete = item(FileTreeContextMenuAction::Delete, "删除", can_delete)?;
     let separator_one = PredefinedMenuItem::separator(&app).map_err(tauri_error_to_string)?;
     let separator_two = PredefinedMenuItem::separator(&app).map_err(tauri_error_to_string)?;
     let separator_three = PredefinedMenuItem::separator(&app).map_err(tauri_error_to_string)?;
@@ -91,7 +111,7 @@ pub(crate) fn show_file_tree_context_menu(
         _ => None,
     };
     if let Some((action, label)) = style_item {
-        let item = file_tree_context_menu_item(&app, action, label, true)?;
+        let item = item(action, label, true)?;
         menu.append(&separator_three)
             .map_err(tauri_error_to_string)?;
         menu.append(&item).map_err(tauri_error_to_string)?;
@@ -113,15 +133,16 @@ pub(crate) fn enabled_menu_item(
         .build(app)
 }
 
-pub(crate) fn file_tree_context_menu_item(
+fn file_tree_context_menu_item(
     app: &tauri::AppHandle,
+    menu_instance: &str,
     action: FileTreeContextMenuAction,
     label: &str,
     enabled: bool,
 ) -> Result<tauri::menu::MenuItem<tauri::Wry>, String> {
     enabled_menu_item(
         app,
-        &format!("{FILE_TREE_MENU_PREFIX}{}", action.as_str()),
+        &format!("{FILE_TREE_MENU_PREFIX}{menu_instance}:{}", action.as_str()),
         label,
         enabled,
     )

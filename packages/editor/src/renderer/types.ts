@@ -92,6 +92,8 @@ export interface CodeMirrorRendererOptions {
   readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(宿主决策:内部 markdown 文件打开文档,外部链接走系统浏览器) */
   readonly openLinkTarget?: (url: string) => void;
+  /** Set false if the host reserves Mod+Enter for its own action. */
+  readonly footnoteNavigationShortcut?: boolean;
   /**
    * 语法插件宿主端口。缺省时使用渲染器自带的媒体查看器实现；
    * 传 `{}` 可让插件降级（例如不渲染“放大”入口）。

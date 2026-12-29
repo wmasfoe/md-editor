@@ -246,6 +246,8 @@ export interface CodeMirrorEditorBridgeOptions {
   readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(透传给 renderer;宿主决策内部文件 vs 外部链接) */
   readonly openLinkTarget?: (url: string) => void;
+  /** Set false if the host reserves Mod+Enter for its own action. */
+  readonly footnoteNavigationShortcut?: boolean;
   readonly onCursorLineChange?: (line: number) => void;
   /** 是否开启实时 Markdown 规范检查（默认 false） */
   readonly enableMarkdownLint?: boolean;
@@ -421,6 +423,7 @@ export function createCodeMirrorEditorBridge(
     mdxMode: options.mdxMode ?? false,
     mdxComponents: options.mdxComponents,
     openLinkTarget: options.openLinkTarget,
+    footnoteNavigationShortcut: options.footnoteNavigationShortcut,
     onCursorLineChange: options.onCursorLineChange,
     plugins: options.plugins,
     suggestionLabels: options.suggestionLabels,

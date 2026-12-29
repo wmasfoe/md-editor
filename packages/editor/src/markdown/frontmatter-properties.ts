@@ -186,6 +186,9 @@ function inspectDocument(stream: SyntaxNode, content: string): boolean {
           return false;
         }
         break;
+      case "Literal":
+        if (!hasValidPlainContinuation(cursor.node, content)) return false;
+        break;
       case "Pair":
         if (
           cursor.node.parent?.name === "BlockMapping" &&
@@ -325,16 +328,7 @@ function hasValidBlockPair(pair: SyntaxNode, content: string): boolean {
     value = value.firstChild?.nextSibling ?? null;
   }
 
-  // Lezer sometimes retains a tab-before-comment and its next line inside one plain token.
-  if (value?.name !== "Literal") return true;
-  const lines = content.slice(value.from, value.to).split(/\r?\n/u);
-  return (
-    lines.length === 1 ||
-    lines.every((line, index) => {
-      if (/[ \t]#/u.test(line)) return false;
-      return index === 0 || !line.trim() || (line.match(/^ */u)?.[0].length ?? 0) > indent;
-    })
-  );
+  return true;
 }
 
 function previousNonComment(node: SyntaxNode): SyntaxNode | null {
@@ -343,17 +337,38 @@ function previousNonComment(node: SyntaxNode): SyntaxNode | null {
   return previous;
 }
 
-function hasValidFlowContinuation(node: SyntaxNode, content: string): boolean {
-  // Nested flow nodes share the outer flow's block indentation and are checked with it.
+function blockValueIndicator(node: SyntaxNode): SyntaxNode | null {
   let owner = node.parent;
   while (owner?.name === "Tagged" || owner?.name === "Anchored") owner = owner.parent;
-  let indicator: SyntaxNode | null = null;
   if (owner?.name === "Pair" && owner.parent?.name === "BlockMapping") {
     const previous = previousNonComment(owner);
-    indicator = previous?.name === "?" ? previous : owner;
-  } else if (owner?.name === "Item" && owner.parent?.name === "BlockSequence") {
-    indicator = previousNonComment(owner);
+    return previous?.name === "?" ? previous : owner;
   }
+  if (owner?.name === "Item" && owner.parent?.name === "BlockSequence") {
+    return previousNonComment(owner);
+  }
+  return null;
+}
+
+function hasValidPlainContinuation(node: SyntaxNode, content: string): boolean {
+  const source = content.slice(node.from, node.to);
+  if (!source.includes("\n")) return true;
+  const indicator = blockValueIndicator(node);
+  if (!indicator) return true;
+  const indent = indicator.from - lineStartAt(content, indicator.from);
+  const lines = source.split(/\r?\n/u);
+  // Lezer can fold a tab-indented block entry or a tab-separated comment into a plain token.
+  return lines.every((line, index) => {
+    if (/[ \t]#/u.test(line)) return false;
+    if (index === 0 || !line.trim()) return true;
+    const spaces = line.match(/^ */u)?.[0].length ?? 0;
+    return spaces > indent && line[spaces] !== "\t";
+  });
+}
+
+function hasValidFlowContinuation(node: SyntaxNode, content: string): boolean {
+  // Nested flow nodes share the outer flow's block indentation and are checked with it.
+  const indicator = blockValueIndicator(node);
   if (!indicator) return true;
   const indent = indicator.from - lineStartAt(content, indicator.from);
   let lineEnd = content.indexOf("\n", node.from);
@@ -398,6 +413,11 @@ function plainScalarType(source: string): PlainScalarType {
     (/^[-+]?0\d+$/u.test(source) && !/^[-+]?0+[0-7]?$/u.test(source))
   )
     return "ambiguous";
+  // PyYAML's YAML 1.1 resolver requires a decimal point and an explicit exponent sign.
+  // It also accepts a leading decimal point only when the mantissa has no sign.
+  if (core === "float" && !/^(?:[-+]?\d+\.\d*|\.\d+)(?:[eE][-+]\d+)?$/u.test(source)) {
+    return "ambiguous";
+  }
   if (core !== "string") return core;
   // Some YAML 1.1 readers resolve these plain tokens differently. Leave them in source.
   if (

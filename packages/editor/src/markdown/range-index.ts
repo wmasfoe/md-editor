@@ -139,6 +139,8 @@ export class MarkdownRangeIndex {
   /** 已排序记录中的 MDX 组件记录子集（增量更新避免每键全表扫描 kind）。 */
   readonly mdxRecords: readonly MarkdownRangeRecord[];
   readonly mdxSourceOnlyCallouts: readonly SourceRange[];
+  /** Existing footnote definitions, collected during indexing without a second document pass. */
+  readonly footnoteDefinitions: readonly MarkdownRangeRecord[];
   constructor(
     records: readonly MarkdownRangeRecord[],
     coverage: MarkdownParseCoverage,
@@ -171,14 +173,19 @@ export class MarkdownRangeIndex {
     this.mdxContextRanges = Object.freeze(contextRanges.map((range) => Object.freeze(range)));
     const prefixMaximumEnds: number[] = [];
     const recordsById = new Map<string, MarkdownRangeRecord>();
+    const footnoteDefinitions: MarkdownRangeRecord[] = [];
     let maximumEnd = 0;
     for (const record of this.records) {
       maximumEnd = Math.max(maximumEnd, record.fullRange.to);
       prefixMaximumEnds.push(maximumEnd);
       recordsById.set(record.id, record);
+      if (record.kind === "footnote" && record.nodeName === "FootnoteDefinition") {
+        footnoteDefinitions.push(record);
+      }
     }
     this.#prefixMaximumEnds = Object.freeze(prefixMaximumEnds);
     this.#recordsById = recordsById;
+    this.footnoteDefinitions = Object.freeze(footnoteDefinitions);
     Object.freeze(this);
   }
 

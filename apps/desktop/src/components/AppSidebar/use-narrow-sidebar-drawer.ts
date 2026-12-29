@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isComposingKeyboardEvent } from "../../lib/keyboard";
 
 /**
  * 窄窗（<960px）抽屉断点的**唯一数值来源**（前端侧）。
@@ -39,7 +40,13 @@ export function useNarrowSidebarDrawer(open: boolean, onClose: () => void): bool
   useEffect(() => {
     if (!isDrawerOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.repeat ||
+        isComposingKeyboardEvent(event)
+      )
+        return;
       // 抽屉内部的局部浮层（行内改名、搜索框）先消费 Escape：它们会 preventDefault，
       // 这里就不再连带关闭抽屉，保持「先关最内层」的层级语义。
       // 叠在抽屉之上的模态对话框（设置 / 命令面板 / 媒体查看器）各自接管 Escape，

@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyE2eWorkspaceTextEdits,
   checkE2eWorkspacePathsExist,
+  createE2eRuntimeFileService,
   readE2eMarkdown,
   setE2eWorkspaceFiles,
 } from "../../src/testing/e2e-platform";
@@ -37,6 +38,50 @@ describe("e2e workspace path existence fixture", () => {
       false,
       true,
     ]);
+  });
+});
+
+describe("e2e workspace tree mutation names", () => {
+  const rootPath = "/fixtures";
+  const markdown = "/fixtures/note.md";
+  const image = "/fixtures/cover.PNG";
+  const fileService = createE2eRuntimeFileService({ id: 1, epoch: 1, sequenceSeed: 0 });
+
+  it("rejects multi-segment and empty names before creating or renaming", async () => {
+    setE2eWorkspaceFiles({ [markdown]: "# Note" });
+    for (const name of [".", "..", "../other", "parent/child", "parent\\child", " "]) {
+      const message = name.trim() ? /single file or folder name/u : /Name cannot be empty/u;
+      await expect(
+        fileService.createTreeItem({ rootPath, parentPath: rootPath, name, kind: "markdown" }),
+      ).rejects.toThrow(message);
+      await expect(fileService.renameTreeItem({ rootPath, path: markdown, name })).rejects.toThrow(
+        message,
+      );
+    }
+    expect(readE2eMarkdown(markdown)).toBe("# Note");
+  });
+
+  it("preserves image format and handles native dotfile and Markdown suffixes", async () => {
+    setE2eWorkspaceFiles({ [markdown]: "# Note", [image]: "" });
+    await expect(
+      fileService.renameTreeItem({ rootPath, path: image, name: "photo.jpg" }),
+    ).rejects.toThrow("Images must keep their file extension (.PNG).");
+    await expect(
+      fileService.renameTreeItem({ rootPath, path: image, name: "photo." }),
+    ).resolves.toMatchObject({ affectedPath: "/fixtures/photo.PNG" });
+    await expect(
+      fileService.renameTreeItem({ rootPath, path: markdown, name: "note" }),
+    ).rejects.toThrow("/fixtures/note.md already exists.");
+    await expect(
+      fileService.renameTreeItem({ rootPath, path: markdown, name: ".hidden" }),
+    ).resolves.toMatchObject({ affectedPath: "/fixtures/.hidden.md" });
+    await expect(
+      fileService.renameTreeItem({
+        rootPath,
+        path: "/fixtures/.hidden.md",
+        name: "visible.markdown",
+      }),
+    ).resolves.toMatchObject({ affectedPath: "/fixtures/visible.markdown" });
   });
 });
 

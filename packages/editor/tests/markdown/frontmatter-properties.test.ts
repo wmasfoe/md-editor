@@ -86,6 +86,8 @@ describe("frontmatter properties", () => {
     ["published: TRUE", "False", "False"],
     ["count: 0xA", "90071992547409931235", "90071992547409931235"],
     ["rating: 2.0", "10.0", "10.0"],
+    ["rating: 2.0", "1.e+3", "1.e+3"],
+    ["rating: 2.0", ".5e+3", ".5e+3"],
     ["note: null", "~", "~"],
   ])("preserves scalar types and quoting for %s", (source, input, insert) => {
     const frontmatter = enclosed(source);
@@ -105,14 +107,15 @@ describe("frontmatter properties", () => {
     });
   });
 
-  it("preserves the source and scalar classification of the original property parser", () => {
+  it("preserves source and exposes scalars with compatible schema resolution", () => {
     const lines = [
       '"quoted\\u0020key": "ink\\x21 \\U0001F63A" # note',
       "literal: 'It''s \"paper\"'",
       "bool: False",
       "ambiguous: YES",
       "decimal: -42",
-      "float: 2e3",
+      "ambiguousExponent: 2e3",
+      "float: 2.0e+3",
       "hex: 0xF",
       "zero: 03",
       "nil: NULL",
@@ -128,13 +131,12 @@ describe("frontmatter properties", () => {
     ];
     const frontmatter = enclosed(lines.join("\n"));
     const properties = readFrontmatterProperties(frontmatter);
-    // Expected values and eligibility captured from the yaml@2.9.1 implementation.
     expect(properties.map(({ key, kind, value }) => [key, kind, value])).toEqual([
       ["quoted key", "string", "ink! 😺"],
       ["literal", "string", 'It\'s "paper"'],
       ["bool", "boolean", "False"],
       ["decimal", "number", "-42"],
-      ["float", "number", "2e3"],
+      ["float", "number", "2.0e+3"],
       ["hex", "number", "0xF"],
       ["zero", "number", "03"],
       ["nil", "null", "NULL"],
@@ -148,6 +150,21 @@ describe("frontmatter properties", () => {
       source.replace('"ink\\x21 \\U0001F63A"', '"new \\"ink\\" # 紙"'),
     );
   });
+
+  // yaml@2.9.1 resolves each as a number. PyYAML 6.0.3's safe_load keeps it a string.
+  it.each(["1e3", "2e3", "1.5e3", "1e+3", "1.e3", "+.5", "-.5"])(
+    "keeps schema-ambiguous float %s in source and rejects it as a replacement",
+    (input) => {
+      expect(readFrontmatterProperties(enclosed(`rating: ${input}\nlabel: draft`))).toMatchObject([
+        { key: "label", value: "draft" },
+      ]);
+      const frontmatter = enclosed("rating: 2.0");
+      const [property] = readFrontmatterProperties(frontmatter);
+      expect(validateFrontmatterPropertyEdit(frontmatter, property, input)).toEqual({
+        status: "invalid",
+      });
+    },
+  );
 
   it.each([
     ["title: draft", ""],
@@ -199,6 +216,9 @@ describe("frontmatter properties", () => {
     "title: draft\nother: *later\nlast: &later value",
     "title: draft\nmeta: { a: one, a: two }",
     "title: draft\nmeta:\n  a: one\n  a: two",
+    "title: draft\nitems:\n- a\n\t- b",
+    "title: draft\nitems:\n  - a\n  \t- b",
+    "title: draft\nitems:\n- &anchor a\n \t- b",
     "title: draft\nneighbor:\nnot-indented",
     "title: draft\nother: a\u0000b",
     "title: draft\n# a\u0000b",
@@ -256,6 +276,10 @@ describe("frontmatter properties", () => {
         "items:",
         '  - "first',
         '   second"',
+        "  - first",
+        "    second",
+        "    - plain continuation",
+        "\t# a comment may contain tab indentation",
         'escape: "a\\0b"',
         "# permitted text \t\u0085🌸",
       ].join("\n"),

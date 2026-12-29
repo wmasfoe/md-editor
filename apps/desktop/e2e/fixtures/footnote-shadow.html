@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Footnote inside a clipped shadow editor</title>
+  <main style="margin: 220px auto 0; width: 680px"></main>
+  <script type="module">
+    import { createDocumentState } from "@md-editor/core";
+    import { createCodeMirrorEditorBridge } from "@md-editor/editor";
+
+    const shadow = document.querySelector("main").attachShadow({ mode: "open" });
+    const clip = document.createElement("div");
+    clip.id = "clip";
+    clip.style.cssText = "height: 240px; overflow: auto";
+    const parent = document.createElement("div");
+    parent.style.height = "600px";
+    shadow.append(clip);
+    clip.append(parent);
+    const doc = createDocumentState({
+      markdown: "First [^note]\n\n[^note]: Body",
+      mode: "wysiwyg",
+    });
+    const bridge = createCodeMirrorEditorBridge({
+      document: doc,
+      parent,
+      onSyncError: console.error,
+      onQueuedExternalEditResult() {},
+    });
+    shadow.prepend(document.getElementById("md-editor-renderer-style").cloneNode(true));
+    window.addEventListener("pagehide", () => bridge.destroy(), { once: true });
+  </script>
+</html>

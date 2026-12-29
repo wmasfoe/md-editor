@@ -26,9 +26,14 @@ export function isDesktopNativeFileTreeContextMenuAvailable(): boolean {
 }
 
 export async function showNativeFileTreeContextMenu(input: {
+  readonly menuInstance: string;
   readonly x: number;
   readonly y: number;
   readonly hasNode: boolean;
+  readonly canCreate: boolean;
+  readonly canRename: boolean;
+  readonly canDelete: boolean;
+  readonly renameLabel?: string;
   /** 风格学习开启且选中节点时显示对应的排除或恢复项 */
   readonly styleLearning?: "exclude" | "restore" | null;
 }): Promise<void> {
@@ -36,15 +41,34 @@ export async function showNativeFileTreeContextMenu(input: {
     return;
   }
 
+  const {
+    menuInstance,
+    x,
+    y,
+    hasNode,
+    canCreate,
+    canRename,
+    canDelete,
+    renameLabel,
+    styleLearning,
+  } = input;
   await invoke("show_file_tree_context_menu", {
-    x: input.x,
-    y: input.y,
-    hasNode: input.hasNode,
-    styleLearning: input.styleLearning ?? null,
+    request: {
+      menuInstance,
+      x,
+      y,
+      hasNode,
+      canCreate,
+      canRename,
+      canDelete,
+      renameLabel,
+      styleLearning,
+    },
   });
 }
 
-export async function writeTextToClipboard(text: string): Promise<void> {
+async function writeTextToClipboard(text: string, isCurrent: () => boolean): Promise<void> {
+  if (!isCurrent()) return;
   if (typeof window !== "undefined") {
     window.focus();
   }
@@ -58,7 +82,8 @@ export async function writeTextToClipboard(text: string): Promise<void> {
     }
   }
 
-  if (typeof document !== "undefined") {
+  if (typeof document !== "undefined" && isCurrent()) {
+    const origin = document.activeElement;
     const textarea = document.createElement("textarea");
     textarea.value = text;
     textarea.setAttribute("readonly", "");
@@ -71,7 +96,10 @@ export async function writeTextToClipboard(text: string): Promise<void> {
     try {
       document.execCommand("copy");
     } finally {
+      const hadFocus = document.activeElement === textarea;
       document.body.removeChild(textarea);
+      if (hadFocus && origin instanceof HTMLElement && origin.isConnected)
+        origin.focus({ preventScroll: true });
     }
   }
 }
@@ -80,6 +108,7 @@ export async function copyNativeFileTreePath(input: {
   readonly rootPath: string;
   readonly path: string;
   readonly relative: boolean;
+  readonly isCurrent: () => boolean;
 }): Promise<void> {
   if (!isTauri()) {
     return;
@@ -90,7 +119,7 @@ export async function copyNativeFileTreePath(input: {
     path: input.path,
     relative: input.relative,
   });
-  await writeTextToClipboard(text);
+  await writeTextToClipboard(text, input.isCurrent);
 }
 
 export async function revealNativeFileTreeItemInFinder(input: {
@@ -108,16 +137,16 @@ export async function revealNativeFileTreeItemInFinder(input: {
 }
 
 export function listenToNativeFileTreeContextMenuActions(
-  handler: (action: FileTreeContextMenuAction) => void,
+  handler: (menuInstance: string, action: FileTreeContextMenuAction) => void,
 ): (() => void) | undefined {
   return listenToDesktopMenuActions((action) => {
     if (!action.startsWith(FILE_TREE_MENU_ACTION_PREFIX)) {
       return;
     }
 
-    const menuAction = action.slice(FILE_TREE_MENU_ACTION_PREFIX.length);
-    if (isFileTreeContextMenuAction(menuAction)) {
-      handler(menuAction);
+    const [menuInstance, menuAction] = action.slice(FILE_TREE_MENU_ACTION_PREFIX.length).split(":");
+    if (menuInstance && menuAction && isFileTreeContextMenuAction(menuAction)) {
+      handler(menuInstance, menuAction);
     }
   });
 }

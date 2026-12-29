@@ -1,9 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
+import { FileTreeContextMenu } from "../FileTreePanel/FileTreeContextMenu";
+import { useFileTreeContextMenu } from "../FileTreePanel/use-file-tree-context-menu";
+import { useSidebarTreeReveal } from "./use-sidebar-tree-reveal";
+import type { FileTreeFocusMemory } from "../FileTreePanel/use-file-tree-focus";
 import { startTitleBarDrag } from "../../app/AppWindowChrome";
 import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../app/window-chrome-metrics";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
@@ -65,6 +77,29 @@ export function AppSidebar({
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [fileSearchQuery, setFileSearchQuery] = useState("");
+  const fileSearchInputRef = useRef<HTMLInputElement>(null);
+  const showTreeForReveal = useCallback(() => {
+    const restoreSearch = isFileSearchOpen;
+    setSidebarMode("files");
+    if (!isSidebarVisible) setSidebarVisible(true, "file-tree");
+    setIsFileSearchOpen(false);
+    return () => setIsFileSearchOpen(restoreSearch);
+  }, [isFileSearchOpen, isSidebarVisible, setSidebarMode]);
+  const { revealTreeMember, pendingTreeReveal } = useSidebarTreeReveal(showTreeForReveal);
+  const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
+  const {
+    contextMenu,
+    contextMenuOpenRef,
+    openContextMenu,
+    closeContextMenu,
+    runContextMenuAction,
+    bindContextMenuFocus,
+    dismissContextMenu,
+    isContextMenuCurrent,
+  } = useFileTreeContextMenu();
+  useLayoutEffect(() => {
+    if (!isSidebarVisible || sidebarMode !== "files") closeContextMenu();
+  }, [closeContextMenu, isSidebarVisible, sidebarMode]);
 
   // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
   // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
@@ -239,6 +274,7 @@ export function AppSidebar({
             >
               <MagnifyingGlassIcon aria-hidden="true" />
               <input
+                ref={fileSearchInputRef}
                 type="search"
                 className="h-6 min-w-0 border-0 bg-transparent font-sans text-[13px] leading-none text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
                 value={fileSearchQuery}
@@ -271,11 +307,26 @@ export function AppSidebar({
             {sidebarMode === "files" ? (
               <FileTreePanel
                 fileService={fileService}
+                focusMemory={fileTreeFocusMemory}
+                showContextMenu={openContextMenu}
+                contextMenuOpenRef={contextMenuOpenRef}
+                revealTreeMember={revealTreeMember}
+                pendingTreeReveal={isSidebarVisible && !isPanelAnimating ? pendingTreeReveal : null}
                 searchQuery={showFileSearch ? fileSearchQuery : ""}
+                searchInputRef={fileSearchInputRef}
               />
             ) : (
               <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
             )}
+            {isSidebarVisible && sidebarMode === "files" && contextMenu ? (
+              <FileTreeContextMenu
+                menu={contextMenu}
+                onClose={dismissContextMenu}
+                onRunAction={runContextMenuAction}
+                onBindElement={bindContextMenuFocus}
+                isCurrent={isContextMenuCurrent}
+              />
+            ) : null}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-[52px] bg-[linear-gradient(to_bottom,transparent_0%,var(--theme-chrome)_86%)]"

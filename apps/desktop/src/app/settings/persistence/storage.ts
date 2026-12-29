@@ -19,6 +19,12 @@ import {
   DEFAULT_ERROR_REPORTING_SETTINGS,
   normalizeErrorReportingSettings,
 } from "../error-reporting/index.ts";
+import {
+  applyCommandPin,
+  normalizeCommandPaletteSettings,
+  normalizePinnedCommandIds,
+  type CommandPinChange,
+} from "../command-palette/index.ts";
 import { DEFAULT_DICTATION_SETTINGS, normalizeDictationSettings } from "../dictation/index.ts";
 import { DEFAULT_MCP_BRIDGE_SETTINGS, normalizeMcpBridgeSettings } from "../mcp/index.ts";
 import {
@@ -50,6 +56,7 @@ export interface PersistedSettings {
   readonly errorReporting?: unknown;
   readonly mcpBridge?: unknown;
   readonly dictation?: unknown;
+  readonly commandPalette?: unknown;
 }
 
 /**
@@ -71,6 +78,7 @@ export function createDefaultSettings(): AppSettings {
     errorReporting: DEFAULT_ERROR_REPORTING_SETTINGS,
     mcpBridge: DEFAULT_MCP_BRIDGE_SETTINGS,
     dictation: DEFAULT_DICTATION_SETTINGS,
+    commandPalette: normalizeCommandPaletteSettings(undefined),
   };
 }
 
@@ -100,8 +108,13 @@ interface SettingsSaveOptions {
 }
 
 type SettingsWriteReceipt =
-  | { readonly status: "saved" }
-  | { readonly status: "writeFailed" | "menuRefreshFailed"; readonly message: string };
+  | { readonly status: "saved"; readonly pinnedCommandIds: unknown }
+  | {
+      readonly status: "menuRefreshFailed";
+      readonly message: string;
+      readonly pinnedCommandIds: unknown;
+    }
+  | { readonly status: "writeFailed"; readonly message: string };
 
 export class SettingsWriteUnconfirmedError extends Error {}
 
@@ -124,8 +137,7 @@ export async function saveAppSettings(
   settings: AppSettings,
   options?: SettingsSaveOptions,
 ): Promise<AppSettings> {
-  const normalized = normalizeSettings(settings);
-  const persisted = toPersistedSettings(normalized);
+  let normalized = normalizeSettings(settings);
 
   console.info("[Settings] saveAppSettings:", {
     isTauri: isTauri(),
@@ -139,7 +151,9 @@ export async function saveAppSettings(
   if (isTauri()) {
     let result: SettingsWriteReceipt | null | undefined;
     try {
-      result = await invoke("save_app_settings_and_update_menu", { settings: persisted });
+      result = await invoke("save_app_settings_and_update_menu", {
+        settings: toPersistedSettings(normalized),
+      });
     } catch (cause) {
       throw new SettingsWriteUnconfirmedError(
         "无法确认设置是否已保存。请重新打开设置以读取磁盘状态。",
@@ -148,14 +162,30 @@ export async function saveAppSettings(
     }
     if (result?.status === "writeFailed") throw new Error(result.message);
     if (result?.status === "menuRefreshFailed") menuError = result.message;
-    // The previous command returned void on success.
     if (result && result.status !== "saved" && result.status !== "menuRefreshFailed") {
       throw new SettingsWriteUnconfirmedError(
         "无法确认设置是否已保存。请重新打开设置以读取磁盘状态。",
       );
     }
+    if (result && Array.isArray(result.pinnedCommandIds)) {
+      normalized = {
+        ...normalized,
+        commandPalette: { pinnedCommandIds: normalizePinnedCommandIds(result.pinnedCommandIds) },
+      };
+    }
   } else {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(persisted));
+    normalized = await writeLocalSettings((latest) => {
+      const commandPalette = normalizeCommandPaletteSettings(latest.commandPalette);
+      const saved = { ...normalized, commandPalette };
+      return {
+        next: {
+          ...latest,
+          ...toPersistedSettings(saved),
+          commandPalette: latest.commandPalette,
+        },
+        result: saved,
+      };
+    });
   }
 
   if (!options && menuError) throw new Error(menuError);
@@ -169,6 +199,30 @@ export async function saveAppSettings(
     throw error;
   }
   return normalized;
+}
+
+/** Only the main editor writes pins. Avoid a settings broadcast that could reset an open draft. */
+export async function commandPalettePins(change?: CommandPinChange): Promise<readonly string[]> {
+  if (isTauri()) return invoke("command_palette_pins", { change });
+  if (!change) {
+    return normalizeCommandPaletteSettings(readLocalSettingsForWrite().commandPalette)
+      .pinnedCommandIds;
+  }
+  return writeLocalSettings((latest) => {
+    const palette = latest.commandPalette;
+    const { pinnedCommandIds } = normalizeCommandPaletteSettings(palette);
+    const result = applyCommandPin(pinnedCommandIds, change);
+    return {
+      next: {
+        ...latest,
+        commandPalette: {
+          ...(isSettingsObject(palette) ? palette : {}),
+          pinnedCommandIds: result,
+        },
+      },
+      result,
+    };
+  });
 }
 
 /**
@@ -316,6 +370,7 @@ export function normalizeSettings(
     errorReporting: normalizeErrorReportingSettings(input?.errorReporting),
     mcpBridge: normalizeMcpBridgeSettings(input?.mcpBridge),
     dictation: normalizeDictationSettings(input?.dictation),
+    commandPalette: normalizeCommandPaletteSettings(input?.commandPalette),
   };
 }
 
@@ -338,17 +393,39 @@ export function toPersistedSettings(settings: AppSettings): PersistedSettings {
     errorReporting: settings.errorReporting,
     mcpBridge: settings.mcpBridge,
     dictation: settings.dictation,
+    commandPalette: settings.commandPalette,
   };
 }
 
 function readLocalSettings(): Partial<PersistedSettings> {
   try {
-    return JSON.parse(
-      localStorage.getItem(LOCAL_STORAGE_KEY) ?? "{}",
-    ) as Partial<PersistedSettings>;
+    return readLocalSettingsForWrite();
   } catch {
     return {};
   }
+}
+
+function isSettingsObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readLocalSettingsForWrite(): Partial<PersistedSettings> {
+  const saved: unknown = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEY) ?? "{}");
+  if (!isSettingsObject(saved)) throw new Error("Existing settings must be an object");
+  return saved;
+}
+
+async function writeLocalSettings<T>(
+  update: (latest: Partial<PersistedSettings>) => { next: Partial<PersistedSettings>; result: T },
+): Promise<T> {
+  const write = () => {
+    const { next, result } = update(readLocalSettingsForWrite());
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(next));
+    return result;
+  };
+  // A single synchronous write also covers the browser fallback without Web Locks (and unit tests).
+  const locks = window.navigator?.locks;
+  return locks ? locks.request(LOCAL_STORAGE_KEY, write) : write();
 }
 
 export async function publishAppSettingsChanged(settings: AppSettings): Promise<void> {

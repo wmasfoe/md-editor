@@ -8,6 +8,11 @@ export interface FileTreeContextMenuState {
   readonly x: number;
   readonly y: number;
   readonly node: MarkdownFileTreeNode | null;
+  readonly canCreate: boolean;
+  readonly canRename: boolean;
+  readonly canDelete: boolean;
+  readonly renameLabel?: string;
+  readonly styleLearning?: "exclude" | "restore" | null;
 }
 
 export interface PastedImageInput {

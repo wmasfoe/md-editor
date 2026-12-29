@@ -84,6 +84,8 @@ export interface CodeMirrorEditorProps {
   readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(宿主决策:文档内锚点跳转、内部 markdown 文件、资产与外部链接) */
   readonly openLinkTarget?: (url: string) => void;
+  /** Set false if the host reserves Mod+Enter for its own action. Only read on mount. */
+  readonly footnoteNavigationShortcut?: boolean;
   readonly onCursorLineChange?: (line: number) => void;
   /** 声明式语法扩展插件列表（纯增量加载）。 */
   readonly plugins?: readonly MarkdownSyntaxPlugin[];
@@ -118,6 +120,7 @@ export function CodeMirrorEditor({
   mdxMode = false,
   mdxComponents,
   openLinkTarget,
+  footnoteNavigationShortcut,
   onCursorLineChange,
   plugins,
   suggestionLabels,
@@ -140,6 +143,7 @@ export function CodeMirrorEditor({
     mdxMode,
     mdxComponents,
     openLinkTarget,
+    footnoteNavigationShortcut,
     onCursorLineChange,
     plugins,
     suggestionLabels,
@@ -160,6 +164,7 @@ export function CodeMirrorEditor({
     mdxMode,
     mdxComponents,
     openLinkTarget,
+    footnoteNavigationShortcut,
     onCursorLineChange,
     plugins,
     suggestionLabels,
@@ -221,6 +226,7 @@ export function CodeMirrorEditor({
       mdxMode: callbacksRef.current.mdxMode,
       mdxComponents: callbacksRef.current.mdxComponents,
       openLinkTarget: callbacksRef.current.openLinkTarget,
+      footnoteNavigationShortcut: callbacksRef.current.footnoteNavigationShortcut,
       plugins: callbacksRef.current.plugins,
       suggestionLabels: callbacksRef.current.suggestionLabels,
       enableMarkdownLint: callbacksRef.current.enableMarkdownLint,

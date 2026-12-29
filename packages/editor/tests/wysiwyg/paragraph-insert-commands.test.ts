@@ -690,4 +690,46 @@ describe("门控与既有快捷键优先级", () => {
     expect(fallbackResult.handled).toBe(false);
     expect(fallbackResult.state.doc.toString()).toBe(mermaidDoc);
   });
+
+  it("含行内脚注引用的正文/软换行段落/列表/引用仍正常执行 Mod-Enter / Mod-Shift-Enter，脚注定义保持让路", () => {
+    const cases = [
+      {
+        doc: "First [^note] prose\n\n[^note]: body",
+        head: 2,
+        chord: "Mod-Enter",
+        expected: "First [^note] prose\n\n\n\n[^note]: body",
+      },
+      {
+        doc: "Line1\nLine2 [^note]\n\n[^note]: body",
+        head: 2,
+        chord: "Mod-Enter",
+        expected: "Line1\nLine2 [^note]\n\n\n\n[^note]: body",
+      },
+      {
+        doc: "- Item [^note]\n\n[^note]: body",
+        head: 3,
+        chord: "Mod-Enter",
+        expected: "- Item [^note]\n\n\n\n[^note]: body",
+      },
+      {
+        doc: "> Quote [^note]\n\n[^note]: body",
+        head: 3,
+        chord: "Mod-Shift-Enter",
+        expected: "\n\n> Quote [^note]\n\n[^note]: body",
+      },
+    ] as const;
+    for (const { doc, head, chord, expected } of cases) {
+      const result = dispatchChord(createEditorState(doc, head), chord);
+      expect(result.handled, `${doc} ${chord}`).toBe(true);
+      expect(result.state.doc.toString()).toBe(expected);
+    }
+
+    const defDoc = "First [^note]\n\n[^note]: body";
+    const defHead = defDoc.indexOf("[^note]:");
+    for (const chord of ["Mod-Enter", "Mod-Shift-Enter"]) {
+      const result = dispatchChord(createEditorState(defDoc, defHead), chord);
+      expect(result.handled, `FootnoteDefinition ${chord}`).toBe(false);
+      expect(result.state.doc.toString()).toBe(defDoc);
+    }
+  });
 });

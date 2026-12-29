@@ -487,6 +487,9 @@ export const zh = {
     openFolder: "打开文件夹",
     searchPlaceholder: "搜索文件...",
     noResults: "没有匹配的文件。",
+    newFileInRoot: "在{{name}}中新建文件",
+    keyboardHintMac: "方向键浏览；Return 重命名；⌘↓ 打开；Esc 返回正文",
+    keyboardHintOther: "方向键浏览；Enter 打开；F2 重命名；Esc 返回正文",
     contextMenu: {
       newFile: "新建文件",
       newMdxFile: "新建 MDX 文件",
@@ -496,13 +499,16 @@ export const zh = {
       revealInFinder: "在访达中显示",
       revealInExplorer: "在文件资源管理器中显示",
       rename: "重命名",
+      renameInTree: "在文件树中重命名",
       delete: "删除",
     },
     errors: {
       nameEmpty: "文件名不能为空",
       alreadyExists: "已存在同名文件或文件夹",
       deleteFailed: "删除失败: {{error}}",
+      renameConflict: "同一文件夹已有 {{name}}，请换个名称",
       renameFailed: "重命名失败: {{error}}",
+      revealMissing: "无法在文件树中定位此项目。",
       createFailed: "创建失败: {{error}}",
     },
     drag: {
@@ -774,6 +780,16 @@ export const zh = {
       unsafeSource: "此更改包含无法安全编辑的 Mermaid 语法",
       unsupportedChange: "此更改不支持图形编辑",
     },
+    footnote: {
+      preview: "脚注预览",
+      navigation: "脚注导航",
+      jump: "跳转到定义",
+      back: "返回引用",
+      missing: "未找到脚注定义。",
+      conflict: "此脚注有多个匹配的定义。",
+      empty: "此脚注没有正文。",
+      stale: "脚注已变更，请重新选择引用。",
+    },
     suggestion: {
       originalTextAria: "建议替换的原文",
       accept: "接受",
@@ -926,6 +942,9 @@ export const zh = {
     navigate: "↑↓ 导航",
     run: "Enter 执行",
     commandCount: "{{count}} 个命令",
+    pinned: "已固定",
+    pinCommand: "固定命令：{{title}}",
+    pinSaveFailed: "固定命令保存失败，已恢复原状态。",
   },
   dialogs: {
     unsavedTitle: "未保存的更改",

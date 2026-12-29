@@ -22,7 +22,7 @@ declare global {
   }
 }
 
-async function openSelection(page: Page, fixture: Platform): Promise<Locator> {
+async function openSelection(page: Page, fixture: Platform, markdown?: string): Promise<Locator> {
   const origin = new URL(test.info().project.use.baseURL!).origin;
   await page.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
@@ -59,8 +59,12 @@ async function openSelection(page: Page, fixture: Platform): Promise<Locator> {
   }, fixture);
   await page.goto("/");
   await page.waitForFunction(() => Boolean(window.pasteBackTest.enter));
-  await page.evaluate(() => window.pasteBackTest.enter?.({ code: "edit", text: "selection" }));
+  await page.evaluate(
+    (text) => window.pasteBackTest.enter?.({ code: "edit", text }),
+    markdown ?? "selection",
+  );
   const content = page.locator(".cm-content");
+  if (markdown !== undefined) return content;
   await expect(content).toHaveText("selection");
   await content.click();
   await page.keyboard.press(fixture.mod + "+a");
@@ -120,6 +124,128 @@ function sendImeEnter(content: Locator, input: { mod: Platform["mod"]; signal: I
 for (const platform of platforms) {
   const { os, mod } = platform;
   test.describe(os, () => {
+    for (const prefix of ["- Item", "> Quote"]) {
+      test(`footnote focus mode preserves editing and paste-back in ${prefix}`, async ({
+        page,
+      }) => {
+        const source = `First [^note]\n\n${prefix} [^note]\n\n[^note]: Local definition`;
+        const content = await openSelection(page, platform, source);
+        const refs = content.locator(
+          '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)',
+        );
+        const go = page.getByRole("button", { name: "跳转到定义" });
+        const back = page.getByRole("button", { name: "返回引用" });
+        await refs.nth(1).click();
+        await expect(go.locator("kbd")).toHaveText("Esc → Tab");
+        await page.keyboard.press("Tab");
+        await expect(content).toBeFocused();
+        await page.keyboard.press(mod + "+z");
+        await refs.nth(1).click();
+        await expect(go).toBeVisible();
+        await expect(refs.nth(1)).toHaveAttribute("aria-selected", "true");
+        await page.keyboard.press("Escape");
+        await expect(go).toBeVisible();
+        await page.keyboard.press("Tab");
+        await expect(go).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(back).toBeVisible();
+        await page.keyboard.press("Tab");
+        await expect(back).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(content).toBeFocused();
+        await expect(refs.nth(1)).toHaveAttribute("aria-selected", "true");
+        await expect(refs.first()).toHaveAttribute("aria-selected", "false");
+        await page.keyboard.press(mod + "+Enter");
+        expect(await page.evaluate(() => window.pasteBackTest.calls)).toEqual([["paste", source]]);
+      });
+    }
+
+    for (const [container, prefix] of [
+      ["quote", "> "],
+      ["list", "- "],
+    ]) {
+      test(`returns by Escape then Tab from a definition in a ${container}`, async ({ page }) => {
+        const source = `First [^note]\n\nSecond [^note]\n\n${prefix}[^note]: Local definition`;
+        const content = await openSelection(page, platform, source);
+        const refs = content.locator(
+          '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)',
+        );
+        await refs.nth(1).click();
+        const go = page.getByRole("button", { name: "跳转到定义" });
+        await expect(go).toBeVisible();
+        await page.keyboard.press("Tab");
+        await expect(go).toBeFocused();
+        await page.keyboard.press("Enter");
+        const back = page.getByRole("button", { name: "返回引用" });
+        await expect(back.locator("kbd")).toHaveText("Esc → Tab");
+        await expect(back).not.toHaveAttribute("aria-keyshortcuts");
+        await page.keyboard.press("Escape");
+        await page.keyboard.press("Tab");
+        await expect(back).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(content).toBeFocused();
+        await expect(refs.nth(1)).toHaveAttribute("aria-selected", "true");
+        await expect(refs.first()).toHaveAttribute("aria-selected", "false");
+        await page.keyboard.press(mod + "+Enter");
+        expect(await page.evaluate(() => window.pasteBackTest.calls)).toEqual([["paste", source]]);
+      });
+    }
+
+    test("narrow footnote return stays reachable by Tab without taking over paste-back", async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width: 420, height: 520 });
+      const body = "Long definitions leave no spare room on the writing line. ".repeat(15);
+      const source = `First [^note]\n\nSecond [^note]\n\n[^before]: ${body}\n[^note]: Local definition ${body}\n[^after]: ${body}`;
+      const content = await openSelection(page, platform, source);
+      const references = content.locator(
+        '.cm-md-default-atom[data-syntax-kind="footnote"]:not(.cm-md-default-atom--block)',
+      );
+      const preview = page.getByRole("dialog", { name: "脚注预览" });
+      const go = preview.getByRole("button", { name: "跳转到定义" });
+      const back = page.getByRole("button", { name: "返回引用" });
+      await references.nth(1).click();
+      await expect(go).toBeVisible();
+      await expect(go).not.toHaveAttribute("aria-keyshortcuts");
+      await expect(go.locator("kbd")).toHaveText("Tab");
+      await page.keyboard.press("Tab");
+      await expect(go).toBeFocused();
+      expect(await go.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+      await page.keyboard.press("Enter");
+      await expect(back).toBeVisible();
+      await page.keyboard.press("Tab");
+      await expect(back).toBeFocused();
+      expect(await back.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+      await page.screenshot({ path: info.outputPath("footnote-narrow-return-focus.png") });
+      await page.keyboard.press("Shift+Tab");
+      await expect(content).toBeFocused();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Space");
+      await expect(references.nth(1)).toHaveAttribute("aria-selected", "true");
+      await expect(references.first()).toHaveAttribute("aria-selected", "false");
+      await expect(preview).toBeVisible();
+      const gap = await preview.evaluate((card) => {
+        const anchor = document.querySelector(
+          '.cm-md-default-atom--selected[data-syntax-kind="footnote"]',
+        )!;
+        const rect = anchor.getBoundingClientRect();
+        const outline = getComputedStyle(anchor);
+        const outset = parseFloat(outline.outlineWidth) + parseFloat(outline.outlineOffset);
+        const bounds = card.getBoundingClientRect();
+        return card.getAttribute("data-side") === "above"
+          ? rect.top - outset - bounds.bottom
+          : bounds.top - rect.bottom - outset;
+      });
+      expect(gap).toBeGreaterThanOrEqual(3.9);
+      expect(await page.evaluate(() => window.pasteBackTest.calls)).toEqual([]);
+      await page.screenshot({ path: info.outputPath("footnote-returned.png") });
+      await page.keyboard.press(mod + "+Enter");
+      expect(await page.evaluate(() => window.pasteBackTest.calls)).toContainEqual([
+        "paste",
+        source,
+      ]);
+    });
+
     for (const signal of ["isComposing", "compositionstart", "229"] as const) {
       test(`IME ${signal} preserves text, selection and history before paste-back`, async ({
         page,

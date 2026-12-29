@@ -109,6 +109,9 @@ function render(
         onOpenContextMenu: vi.fn(),
         onCommitEdit: vi.fn(),
         onCancelEdit: vi.fn(),
+        registerRow: vi.fn(),
+        onRowFocus: vi.fn(),
+        onRowKeyDown: vi.fn(),
       }),
     ),
   );
@@ -120,17 +123,24 @@ function row(path: string): HTMLElement {
   return element;
 }
 
-/** 节点的外层 div：`<div>[行包装][子节点容器]</div>`。 */
+function treeItem(path: string): HTMLElement {
+  const element = container.querySelector<HTMLElement>(`[data-file-tree-item="${path}"]`);
+  if (!element) throw new Error(`missing treeitem: ${path}`);
+  return element;
+}
+
+/** 节点的 treeitem 外层：`<div role="treeitem">[实际行][子 group]</div>`。 */
 function nodeRoot(element: HTMLElement): HTMLElement {
-  const wrapper = element.parentElement;
-  const rootElement = wrapper?.parentElement;
-  if (!rootElement) throw new Error("node root is missing");
+  const rootElement = element.parentElement;
+  if (!rootElement || rootElement.getAttribute("role") !== "treeitem") {
+    throw new Error("node root is missing");
+  }
   return rootElement;
 }
 
 function childrenContainer(element: HTMLElement): HTMLElement | null {
-  const candidate = Array.from(nodeRoot(element).children).find((child) =>
-    child.classList.contains("relative"),
+  const candidate = Array.from(nodeRoot(element).children).find(
+    (child) => child.getAttribute("role") === "group",
   );
   return candidate instanceof HTMLElement ? candidate : null;
 }
@@ -249,7 +259,7 @@ describe("file tree indent guides", () => {
   it("does not render a guide inside a collapsed folder", () => {
     render({ collapsedPaths: new Set([IMG_PATH]) });
 
-    expect(row(IMG_PATH).getAttribute("aria-expanded")).toBe("false");
+    expect(treeItem(IMG_PATH).getAttribute("aria-expanded")).toBe("false");
     expect(childrenContainer(row(IMG_PATH))).toBeNull();
     expect(guideOf(row(IMG_PATH))).toBeNull();
     expect(container.querySelector(`[data-file-tree-node="${IMAGE_PATH}"]`)).toBeNull();
@@ -257,7 +267,13 @@ describe("file tree indent guides", () => {
 
   it("renders a guide for an expanded empty folder that is being created into", () => {
     render({
-      editing: { mode: "create", parentPath: SUB_PATH, kind: "markdown", defaultName: "untitled" },
+      editing: {
+        mode: "create",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
+        parentPath: SUB_PATH,
+        kind: "markdown",
+        defaultName: "untitled",
+      },
     });
 
     // 空目录默认没有子节点，但新建行本身就在子节点容器里，需要引导线承载层级。
@@ -270,6 +286,7 @@ describe("file tree inline editors", () => {
     render({
       editing: {
         mode: "rename",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
         node: { kind: "markdown", name: "001test.md", path: SIBLING_FILE_PATH },
       },
     });
@@ -284,7 +301,11 @@ describe("file tree inline editors", () => {
 
   it("aligns a renamed folder input with the folder icon column", () => {
     render({
-      editing: { mode: "rename", node: { kind: "directory", name: "img", path: IMG_PATH } },
+      editing: {
+        mode: "rename",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
+        node: { kind: "directory", name: "img", path: IMG_PATH },
+      },
     });
 
     const input = container.querySelector<HTMLElement>('input[type="text"]');
@@ -295,7 +316,13 @@ describe("file tree inline editors", () => {
 
   it("aligns the create-inside input with the child icon column", () => {
     render({
-      editing: { mode: "create", parentPath: IMG_PATH, kind: "markdown", defaultName: "untitled" },
+      editing: {
+        mode: "create",
+        workspace: { rootPath: ROOT_PATH, workspaceSession: 0 },
+        parentPath: IMG_PATH,
+        kind: "markdown",
+        defaultName: "untitled",
+      },
     });
 
     const inputs = container.querySelectorAll<HTMLElement>('input[type="text"]');
