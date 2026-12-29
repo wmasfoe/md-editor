@@ -4,6 +4,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -54,8 +55,12 @@ import { openAboutWindowWithToast } from "../desktop/about-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { safeUnlisten } from "../desktop/safe-unlisten";
 import { isDictationPlatformSupported } from "../dictation/platform";
-import { McpBridgeSettings } from "./settings/McpBridgeSettings";
-import { AiSettingsPanel } from "./settings/AiSettingsPanel";
+import { createLazySettingsSurface } from "./settings/SettingsSurface";
+
+// AI and MCP share one chunk because they are disclosed by the same tab.
+const AiSettingsTab = createLazySettingsSurface(() =>
+  import("./settings/AiSettingsPanel").then((module) => module.AiSettingsTab),
+);
 
 // 「语音输入」卡片只在 macOS 桌面端（或 e2e 桥启用）出现，因此整块按需加载：
 // 其他平台既不渲染也不下载听写相关代码。
@@ -143,25 +148,30 @@ export function SettingsPage({
     },
     [cloudEnabled, localEnabled, notifyEngineToggle, setLocalAiEnabled],
   );
+  const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const hideSettingsRef = useRef<() => Promise<void>>(async () => {});
   hideSettingsRef.current = async () => {
     clearCardTriggers();
+    setScrollTarget(null);
     await hideSettingsWindowAfterRollback();
   };
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
   const handleSelectTab = useCallback(
     (index: number) => {
       clearCardTriggers();
+      setScrollTarget(null);
       setSelectedTabIndex(index);
     },
     [clearCardTriggers],
   );
   const handleCloseSettings = useCallback(() => {
     clearCardTriggers();
+    setScrollTarget(null);
     closeSettings();
   }, [clearCardTriggers, closeSettings]);
   const handleSaveSettings = useCallback(() => {
     clearCardTriggers();
+    setScrollTarget(null);
     void saveSettings();
   }, [clearCardTriggers, saveSettings]);
 
@@ -338,41 +348,38 @@ export function SettingsPage({
         label: t("settings.tabs.ai"),
         icon: <SparklesIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
-          <>
-            <AiSettingsPanel
-              aiSettingsDraft={ctrl.aiSettingsDraft}
-              isLocalModelActionPending={ctrl.isLocalModelActionPending}
-              allModelStatuses={ctrl.allModelStatuses}
-              systemSpecs={ctrl.systemSpecs}
-              isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
-              onChangeAiSettings={ctrl.setAiSettingsDraft}
-              onDownloadLocalModel={ctrl.downloadLocalModel}
-              onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
-              onDeleteLocalModel={ctrl.deleteLocalModel}
-              onCheckModelUpdates={ctrl.checkLocalModelUpdates}
-              localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
-              isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
-              isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
-              isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
-              onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
-              onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
-              onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
-              onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
-              onToggleCloudAi={handleToggleCloudAi}
-              onToggleLocalAi={handleToggleLocalAi}
-              cloudBeamTrigger={aiBeam.cloudTrigger}
-              localBeamTrigger={aiBeam.localTrigger}
-              beamCancelToken={aiBeam.cancelToken}
-              onCloudBeamComplete={aiBeam.handleCloudComplete}
-              onLocalBeamComplete={aiBeam.handleLocalComplete}
-              beamTheme={beamTheme}
-              localDataSummary={ctrl.localDataSummary}
-              isClearingLocalData={ctrl.isClearingLocalData}
-              onClearLocalData={ctrl.clearLocalData}
-            />
-            {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
-            <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
-          </>
+          <AiSettingsTab
+            aiSettingsDraft={ctrl.aiSettingsDraft}
+            isLocalModelActionPending={ctrl.isLocalModelActionPending}
+            allModelStatuses={ctrl.allModelStatuses}
+            systemSpecs={ctrl.systemSpecs}
+            isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
+            onChangeAiSettings={ctrl.setAiSettingsDraft}
+            onDownloadLocalModel={ctrl.downloadLocalModel}
+            onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
+            onDeleteLocalModel={ctrl.deleteLocalModel}
+            onCheckModelUpdates={ctrl.checkLocalModelUpdates}
+            localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
+            isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
+            isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
+            isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
+            onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
+            onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
+            onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
+            onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
+            onToggleCloudAi={handleToggleCloudAi}
+            onToggleLocalAi={handleToggleLocalAi}
+            cloudBeamTrigger={aiBeam.cloudTrigger}
+            localBeamTrigger={aiBeam.localTrigger}
+            beamCancelToken={aiBeam.cancelToken}
+            onCloudBeamComplete={aiBeam.handleCloudComplete}
+            onLocalBeamComplete={aiBeam.handleLocalComplete}
+            beamTheme={beamTheme}
+            localDataSummary={ctrl.localDataSummary}
+            isClearingLocalData={ctrl.isClearingLocalData}
+            onClearLocalData={ctrl.clearLocalData}
+            mcp={{ settings: ctrl.mcpBridgeDraft, onChange: ctrl.setMcpBridgeDraft }}
+          />
         ),
       },
       {
@@ -473,23 +480,23 @@ export function SettingsPage({
 
   // 跨窗口跳转到指定设置卡片（AI 运行时 / 编辑器语音输入）。导航模块按需加载。
   // 用标签 id 而不是索引定位：标签顺序变化时跳转不会默默指向错误的页。
-  const selectTabById = useCallback(
-    (tabId: string) => {
-      const index = tabs.findIndex((tab) => tab.id === tabId);
-      if (index >= 0) {
-        clearCardTriggers();
-        setSelectedTabIndex(index);
-      }
-    },
-    [clearCardTriggers, tabs],
-  );
+  const selectTarget = useEffectEvent((tabId: string, elementId: string) => {
+    const index = tabs.findIndex((tab) => tab.id === tabId);
+    if (index >= 0) {
+      handleSelectTab(index);
+      setScrollTarget(elementId);
+    }
+  });
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
     void import("../app/settings/settings-target-navigation")
       .then((module) => {
         if (disposed) return;
-        stop = module.subscribeToSettingsTarget({ surface, onSelectTab: selectTabById });
+        stop = module.subscribeToSettingsTarget({
+          surface,
+          onSelectTarget: (tabId, elementId) => selectTarget(tabId, elementId),
+        });
       })
       .catch((error: unknown) => {
         console.debug("[tauri] load settings target navigation failed:", error);
@@ -498,7 +505,26 @@ export function SettingsPage({
       disposed = true;
       stop?.();
     };
-  }, [selectTabById, surface]);
+  }, [surface]);
+
+  const { refractionTargetRef } = aiBeam;
+  useEffect(() => {
+    const root = refractionTargetRef.current;
+    if (!scrollTarget || !root) return;
+
+    // A cold panel (or a retry) may take longer than a fixed number of frames.
+    const scroll = () => {
+      const element = root.querySelector(`#${scrollTarget}`);
+      if (!element) return;
+      observer.disconnect();
+      element.scrollIntoView({ block: "center", behavior: "smooth" });
+      setScrollTarget(null);
+    };
+    const observer = new MutationObserver(scroll);
+    observer.observe(root, { childList: true, subtree: true });
+    scroll();
+    return () => observer.disconnect();
+  }, [refractionTargetRef, scrollTarget]);
 
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">

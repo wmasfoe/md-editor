@@ -8,6 +8,7 @@
  * 3. 本地 MCP 连接 — 由 SettingsDialog 在面板下方作为独立分组沉底渲染。
  */
 
+import type { ComponentProps } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import type { AiSettings } from "@md-editor/ai";
 import type { AiActivationBeamTrigger } from "@md-editor/app-ui/ai-beam";
@@ -26,6 +27,20 @@ import type { AiEngineToggleSource } from "../../app/ai/ai-settings-beam-types";
 import { AiCapabilitiesSection } from "./AiCapabilitiesSection";
 import { CloudAiEngineCard } from "./CloudAiEngineCard";
 import { LocalAiEngineCard } from "./LocalAiEngineCard";
+import { McpBridgeSettings } from "./McpBridgeSettings";
+
+export function AiSettingsTab({
+  mcp,
+  ...ai
+}: AiSettingsPanelProps & { readonly mcp: ComponentProps<typeof McpBridgeSettings> }) {
+  return (
+    <>
+      <AiSettingsPanel {...ai} />
+      {/* 本地 MCP 与 AI 提供商、密钥和本地模型开关无关。 */}
+      <McpBridgeSettings {...mcp} />
+    </>
+  );
+}
 
 export interface AiSettingsPanelProps {
   readonly aiSettingsDraft: AiSettings;
