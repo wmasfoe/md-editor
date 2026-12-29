@@ -14,7 +14,7 @@ import {
   isWorkspaceUserNavigationCurrent,
   useFileTreeStore,
 } from "../stores/file-tree-store";
-import { useWorkspaceSearchUiStore } from "../stores/workspace-search-ui-store";
+import { searchMatchKey, useWorkspaceSearchUiStore } from "../stores/workspace-search-ui-store";
 import { useDocumentUiStore } from "../stores/document-ui-store";
 import { desktopPathStyle, workspacePathIdentity } from "../files/workspace-path";
 import { expectedVersionFor } from "./document-disk-sync";
@@ -60,10 +60,9 @@ interface Dependencies {
   readonly commitNavigation: (action: () => boolean) => boolean;
 }
 
-function isMember(path: string | null, session: number): boolean {
-  const { folder, workspaceSession } = useFileTreeStore.getState();
-  if (!folder || workspaceSession !== session) return false;
-  if (path === null) return true;
+type WorkspaceFolder = NonNullable<ReturnType<typeof useFileTreeStore.getState>["folder"]>;
+
+function folderContains(folder: WorkspaceFolder, path: string): boolean {
   const expected = workspacePathIdentity(path, desktopPathStyle());
   const visit = (node: typeof folder.tree): boolean =>
     node.kind === "directory"
@@ -71,6 +70,13 @@ function isMember(path: string | null, session: number): boolean {
       : node.kind === "markdown" &&
         workspacePathIdentity(node.path, desktopPathStyle()) === expected;
   return visit(folder.tree);
+}
+
+function isMember(path: string | null, session: number): boolean {
+  const { folder, workspaceSession } = useFileTreeStore.getState();
+  return Boolean(
+    folder && workspaceSession === session && (path === null || folderContains(folder, path)),
+  );
 }
 
 function cancelNavigationForTrustedEvent(event: Event): void {
@@ -85,6 +91,17 @@ function sameDocument(
     a.filePath === b.filePath &&
     a.documentGeneration === b.documentGeneration &&
     a.contentRevision === b.contentRevision
+  );
+}
+
+function matchIsAt(markdown: string, match: WorkspaceTextMatch): boolean {
+  const text = normalizeLineEndings(markdown);
+  const { from, to, context } = match;
+  return (
+    from >= context.from &&
+    to > from &&
+    to <= text.length &&
+    text.slice(context.from, context.from + context.text.length) === context.text
   );
 }
 
@@ -143,10 +160,12 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
   const navigate = useCallback(
     async (generation: number, group: WorkspaceSearchGroup, match: WorkspaceTextMatch) => {
       const { search, getRendererPorts } = latest.current;
-      if (!search || !search.isCurrent(generation)) return false;
+      if (!search) return false;
       const request = useWorkspaceSearchUiStore.getState().beginNavigation();
+      if (!search.isCurrent(generation) || !group.matches.includes(match)) return false;
       const inputVersion = useWorkspaceSearchUiStore.getState().inputVersion;
-      const session = useFileTreeStore.getState().workspaceSession;
+      const { workspaceSession: session, folder: originalFolder } = useFileTreeStore.getState();
+      const key = searchMatchKey(group, match);
       const userNavigationVersion = getWorkspaceUserNavigationVersion();
       const access = getRendererPorts();
       if (access.status !== "available" || access.ports.isComposing()) return false;
@@ -158,6 +177,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
         const renderer = getRendererPorts();
         return (
           !request.signal.aborted &&
+          latest.current.search === search &&
           ui.navigationSequence === request.sequence &&
           ui.inputVersion === inputVersion &&
           isWorkspaceUserNavigationCurrent(session, userNavigationVersion) &&
@@ -166,26 +186,43 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           !renderer.ports.isComposing()
         );
       };
-      const still = (snapshot: typeof before) => {
-        const current = getRendererPorts();
-        const ui = useWorkspaceSearchUiStore.getState();
-        return (
-          !request.signal.aborted &&
-          ui.navigationSequence === request.sequence &&
-          ui.inputVersion === inputVersion &&
-          isWorkspaceUserNavigationCurrent(session, userNavigationVersion) &&
-          current.status === "available" &&
-          current.ports === access.ports &&
-          !current.ports.isComposing() &&
-          sameDocument(snapshot, runtime.document.getSnapshot())
-        );
-      };
+      const still = (snapshot: typeof before) =>
+        intentCurrent() && sameDocument(snapshot, runtime.document.getSnapshot());
       if (!still(before)) return false;
       let authorized = before;
       let provisional: WorkspaceSearchOrigin | null = null;
       let candidateViewport = initialViewport;
+      let savingOrConfirming = false;
+      let slowHint: ReturnType<typeof setTimeout> | undefined;
+      let savedSource: { path: string; version: string; checkpoint: string } | null = null;
+      let positioned = false;
       const cancelForUser = (event: Event) => {
-        if (event.isTrusted) useWorkspaceSearchUiStore.getState().cancelNavigation();
+        if (
+          savingOrConfirming &&
+          event.target instanceof Element &&
+          event.target.closest('[role="dialog"], [role="alertdialog"]')
+        )
+          return;
+        cancelNavigationForTrustedEvent(event);
+      };
+      const startSlowHint = () => {
+        slowHint = setTimeout(
+          () =>
+            useWorkspaceSearchUiStore.getState().showMatchNavigation(request.sequence, key, true),
+          300,
+        );
+      };
+      const savedSourceIsCurrent = () => {
+        if (!savedSource || !still(authorized)) return false;
+        const snapshot = runtime.document.getSnapshot();
+        return (
+          !snapshot.isDirty &&
+          snapshot.filePath === savedSource.path &&
+          isMember(savedSource.path, session) &&
+          snapshot.persistenceStatus.kind === "verified" &&
+          snapshot.persistenceStatus.checkpointId === savedSource.checkpoint &&
+          expectedVersionFor(savedSource.path) === savedSource.version
+        );
       };
       const eventTypes = ["keydown", "pointerdown", "wheel", "touchstart", "compositionstart"];
       let tracking = false;
@@ -199,28 +236,52 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
         tracking = false;
         for (const type of eventTypes) window.removeEventListener(type, cancelForUser, true);
       };
+      useWorkspaceSearchUiStore.getState().showMatchNavigation(request.sequence, key, false);
+      startTracking();
       try {
-        if (group.source.kind === "disk") {
+        if (group.source.kind === "disk" && group.source.filePath !== before.filePath) {
+          savingOrConfirming = true;
           const decision = await latest.current.decideDiscard(undefined, intentCurrent);
+          savingOrConfirming = false;
           if (!("document" in decision)) return false;
           authorized = runtime.document.getSnapshot();
-          startTracking();
-          if (
-            !still(authorized) ||
-            decision.document.documentGeneration !== authorized.documentGeneration ||
-            decision.document.contentRevision !== authorized.contentRevision ||
-            decision.document.filePath !== authorized.filePath ||
-            !search.isCurrent(generation)
-          )
-            return false;
+          if (!still(authorized) || !sameDocument(decision.document, authorized)) return false;
+
+          if (decision.kind === "saved" && before.filePath === null) {
+            const folder = useFileTreeStore.getState().folder;
+            const { filePath, persistenceStatus } = authorized;
+            const version = filePath && expectedVersionFor(filePath);
+            // Only the successful first save of the original draft may carry an intent
+            // across the membership change it caused. The old hit still needs a fresh read.
+            if (
+              authorized.documentGeneration === before.documentGeneration &&
+              authorized.contentRevision === before.contentRevision &&
+              !authorized.isDirty &&
+              filePath &&
+              version &&
+              originalFolder &&
+              folder &&
+              folder !== originalFolder &&
+              originalFolder.rootPath === folder.rootPath &&
+              isMember(filePath, session) &&
+              persistenceStatus.kind === "verified" &&
+              persistenceStatus.checkpointId &&
+              (search.isCurrent(generation) || !folderContains(originalFolder, filePath))
+            ) {
+              savedSource = { path: filePath, version, checkpoint: persistenceStatus.checkpointId };
+            }
+          }
+          if (!savedSource && !search.isCurrent(generation)) return false;
+          startSlowHint();
           if (!attempted.current || (originRef.current && !originRef.current.token)) {
             const initial = originRef.current;
+            const originDocument = savedSource ? before : authorized;
             if (
               !initial ||
               (initial.session === session &&
-                initial.generation === authorized.documentGeneration &&
-                initial.revision === authorized.contentRevision &&
-                initial.filePath === authorized.filePath)
+                initial.generation === originDocument.documentGeneration &&
+                initial.revision === originDocument.contentRevision &&
+                initial.filePath === originDocument.filePath)
             ) {
               candidateViewport =
                 decision.kind === "discarded"
@@ -235,24 +296,43 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
                 });
             }
           }
-          if (!still(authorized) || !search.isCurrent(generation)) {
-            if (provisional) search.releaseOrigin(provisional);
-            return false;
-          }
         } else {
-          startTracking();
+          startSlowHint();
         }
-        const resolved = await search.resolve(generation, group, request.signal);
-        if (!still(authorized) || !search.isCurrent(generation) || resolved.kind === "stale") {
-          if (provisional) search.releaseOrigin(provisional);
+        const sourceIsCurrent = () =>
+          still(authorized) &&
+          (savedSource ? savedSourceIsCurrent() : search.isCurrent(generation));
+        if (!sourceIsCurrent()) return false;
+
+        const refreshed =
+          savedSource && group.path
+            ? await search.resolveTreeMember({
+                workspaceSession: session,
+                path: group.path,
+                signal: request.signal,
+              })
+            : null;
+        const resolved = refreshed ?? (await search.resolve(generation, group, request.signal));
+        const targetIsCurrent = () =>
+          sourceIsCurrent() &&
+          isMember(group.path, session) &&
+          resolved.kind !== "stale" &&
+          resolved.isCurrent();
+        if (
+          !targetIsCurrent() ||
+          resolved.kind === "stale" ||
+          (savedSource && resolved.kind !== "disk")
+        ) {
+          if (savedSource && sourceIsCurrent() && latest.current.staleMessage)
+            latest.current.showToast(latest.current.staleMessage);
           return false;
         }
         if (resolved.kind === "live") {
-          if (provisional) search.releaseOrigin(provisional);
           if (
             authorized.filePath !== resolved.path ||
             authorized.documentGeneration !== resolved.revision.documentGeneration ||
-            authorized.contentRevision !== resolved.revision.contentRevision
+            authorized.contentRevision !== resolved.revision.contentRevision ||
+            !matchIsAt(authorized.markdown, match)
           )
             return false;
           const viewport = sameDocument(before, authorized)
@@ -262,10 +342,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
             expectedWorkspaceSession: session,
             commit: latest.current.commitNavigation,
             isCurrent: () =>
-              still(authorized) &&
-              canCommitWorkspaceSearch(session, userNavigationVersion) &&
-              search.isCurrent(generation) &&
-              isMember(group.path, session),
+              targetIsCurrent() && canCommitWorkspaceSearch(session, userNavigationVersion),
             replace: () => {
               useDocumentUiStore.getState().closeAssetPreview();
               access.ports.setSelection(match.from, match.to);
@@ -292,14 +369,17 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           stopTracking();
           if (window.innerWidth < 960) setSidebarVisible(false, "search-navigation");
           access.ports.scrollToLine(match.line, { select: false, focus: true });
+          positioned = true;
           return true;
         }
         if (
           group.source.kind !== "disk" ||
           resolved.document.filePath !== group.source.filePath ||
-          resolved.document.version !== group.source.version
+          resolved.document.version !== group.source.version ||
+          !matchIsAt(resolved.document.markdown, match)
         ) {
-          if (provisional) search.releaseOrigin(provisional);
+          if (savedSource && sourceIsCurrent() && latest.current.staleMessage)
+            latest.current.showToast(latest.current.staleMessage);
           return false;
         }
         const originSourcePath = latest.current.getOpenedSource();
@@ -309,10 +389,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           expectedWorkspaceSession: session,
           commit: latest.current.commitNavigation,
           isCurrent: () =>
-            still(authorized) &&
-            canCommitWorkspaceSearch(session, userNavigationVersion) &&
-            search.isCurrent(generation) &&
-            isMember(group.path, session),
+            targetIsCurrent() && canCommitWorkspaceSearch(session, userNavigationVersion),
           replace: () => {
             const applied = latest.current.replaceDocument(
               resolved.document,
@@ -343,7 +420,6 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           },
         });
         if (result !== "applied") {
-          if (provisional) search.releaseOrigin(provisional);
           return false;
         }
         if (!attempted.current || (originRef.current && !originRef.current.token)) {
@@ -359,9 +435,11 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
               viewport: candidateViewport,
               token: provisional,
             };
-            originRef.current = previous
-              ? { ...previous, token: provisional, viewport: candidateViewport }
-              : next;
+            originRef.current =
+              previous && !savedSource
+                ? { ...previous, token: provisional, viewport: candidateViewport }
+                : next;
+            provisional = null;
             setOrigin(originRef.current);
           } else {
             originRef.current = null;
@@ -394,7 +472,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
             filePath: snapshot.filePath,
             version: snapshot.filePath ? expectedVersionFor(snapshot.filePath) : undefined,
             clientId: selection.clientId,
-            samePort: current.ports === access.ports,
+            samePort: current.ports === access.ports && !current.ports.isComposing(),
             rendererGeneration: selection.documentGeneration,
             rendererRevision: selection.contentRevision,
             rendererMarkdown: view?.state.doc.toString() ?? "",
@@ -402,7 +480,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           };
         };
         try {
-          return await waitForCommittedSearchPosition(
+          positioned = await waitForCommittedSearchPosition(
             committed,
             readCurrent,
             () => new Promise((resolve) => requestAnimationFrame(() => resolve())),
@@ -416,11 +494,17 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
               return true;
             },
           );
+          return positioned;
         } finally {
           stopTracking();
         }
       } finally {
+        clearTimeout(slowHint);
         stopTracking();
+        if (provisional) search.releaseOrigin(provisional);
+        useWorkspaceSearchUiStore
+          .getState()
+          .settleMatchNavigation(request.sequence, positioned ? key : undefined);
       }
     },
     [],

@@ -11,12 +11,19 @@ import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-
 
 interface SearchView {
   readonly generation: number | null;
+  readonly revision: number;
   readonly groups: readonly WorkspaceSearchGroup[];
   readonly progress: WorkspaceSearchProgress | null;
   readonly status: "idle" | "loading" | WorkspaceSearchResult["status"];
 }
 
-const emptyView: SearchView = { generation: null, groups: [], progress: null, status: "idle" };
+const emptyView: SearchView = {
+  generation: null,
+  revision: 0,
+  groups: [],
+  progress: null,
+  status: "idle",
+};
 
 interface ControlledWorkspaceSearchInput {
   readonly query: string;
@@ -58,7 +65,6 @@ export function useWorkspaceSearch(
   useEffect(() => {
     const instance = workspaceSearch;
     if (!instance) return;
-    instance.cancel();
     const version = ++requestVersion.current;
     const inputVersion = useWorkspaceSearchUiStore.getState().inputVersion;
     const isCurrent = (generation: number) =>
@@ -73,30 +79,51 @@ export function useWorkspaceSearch(
     if (renderer.status === "available" && !renderer.ports.isComposing()) {
       renderer.ports.flushPendingEdits?.();
     }
-    // Flushing may itself publish a newer scope; let that notification run the query once.
-    if (requestVersion.current !== version) return;
+    if (
+      requestVersion.current !== version ||
+      useWorkspaceSearchUiStore.getState().inputVersion !== inputVersion
+    )
+      return;
     setView({ ...emptyView, status: "loading" });
-    const run = instance.start({ query, caseSensitive }, (batch) => {
-      if (!isCurrent(batch.generation)) return;
-      setView((previous) => {
-        if (!isCurrent(batch.generation)) return previous;
-        return {
-          generation: batch.generation,
-          groups: [...previous.groups, ...batch.groups],
-          progress: batch.progress,
-          status: "loading",
-        };
-      });
-    });
+    const run = instance.start(
+      {
+        query,
+        caseSensitive,
+        isComposing: () => {
+          const access = getRendererPorts();
+          return access.status === "available" && access.ports.isComposing();
+        },
+      },
+      (batch) => {
+        if (!isCurrent(batch.generation)) return;
+        setView((previous) => {
+          if (!isCurrent(batch.generation) || batch.revision < previous.revision) return previous;
+          return {
+            generation: batch.generation,
+            revision: batch.revision,
+            groups: batch.replace ? batch.groups : [...previous.groups, ...batch.groups],
+            progress: batch.progress,
+            status: previous.status,
+          };
+        });
+      },
+      (error) => {
+        if (!isCurrent(error.generation)) return;
+        setView((previous) =>
+          isCurrent(error.generation) ? { ...previous, status: "failed" } : previous,
+        );
+      },
+    );
     setView((previous) => ({ ...previous, generation: run.generation }));
     void run.done.then((result) => {
       if (!isCurrent(result.generation)) return;
       setView((previous) =>
-        isCurrent(result.generation)
+        isCurrent(result.generation) && previous.status !== "failed"
           ? {
               ...previous,
               generation: result.generation,
-              progress: result.progress,
+              revision: Math.max(previous.revision, result.revision),
+              progress: result.revision < previous.revision ? previous.progress : result.progress,
               status: result.status,
             }
           : previous,

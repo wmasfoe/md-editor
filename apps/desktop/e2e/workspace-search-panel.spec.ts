@@ -251,3 +251,425 @@ test("superseded delayed reads do not change the active query, counts, focus or 
   await expect(page.getByRole("button", { name: /正文.*1 个文件.*2 处/ })).toBeVisible();
   expect(await scroller.evaluate((element) => element.scrollTop)).toBe(before);
 });
+
+test("editing and result navigation keep the current search generation and list", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSyntheticApp(page);
+  const documents = {
+    "/fixtures/first.md": "needle first",
+    "/fixtures/second-needle.md": "needle second",
+    "/fixtures/tail.md": "unrelated",
+  };
+  await page.evaluate(async (files) => {
+    const app = window.__MD_EDITOR_E2E__!;
+    app.setWorkspaceFiles(files);
+    await app.openFolder();
+    await app.openFixture("/fixtures/first.md");
+    await app.setMode("source");
+  }, documents);
+  await page.evaluate(
+    async ({ modulePath, files }) => {
+      const adapter = await import(modulePath);
+      const probe = window as unknown as {
+        refreshReads: string[];
+        refreshStates: string[];
+      };
+      probe.refreshReads = [];
+      probe.refreshStates = [];
+      adapter.setWorkspaceSearchReaderOverride(
+        async (_root: string, path: keyof typeof files, _metadata: boolean, livePath: string) => {
+          probe.refreshReads.push(path);
+          if (path === livePath) return { kind: "eligible", filePath: path };
+          const markdown = files[path];
+          let hash = 0x811c9dc5;
+          for (let index = 0; index < markdown.length; index += 1) {
+            hash = Math.imul(hash ^ markdown.charCodeAt(index), 0x01000193) >>> 0;
+          }
+          return {
+            kind: "read",
+            document: {
+              filePath: path,
+              markdown,
+              version: `e2e:${markdown.length}:${hash.toString(16)}`,
+            },
+          };
+        },
+      );
+    },
+    { modulePath: "/src/desktop/file-adapter.ts", files: documents },
+  );
+  await page.keyboard.press(`${MOD_KEY}+Shift+F`);
+  await page.getByRole("searchbox", { name: "搜索工作区" }).fill("needle");
+  await expect(page.getByRole("button", { name: /正文.*2 个文件.*2 处/ })).toBeVisible();
+  await page.evaluate(() => {
+    const root = document.querySelector(".file-tree-scrollbar")!;
+    const probe = window as unknown as { refreshStates: string[]; refreshReads: string[] };
+    probe.refreshReads.length = 0;
+    new MutationObserver(() => {
+      const state = root.textContent ?? "";
+      const next = state.includes("正在搜索…")
+        ? "loading"
+        : state.includes("正文")
+          ? "results"
+          : "empty";
+      if (probe.refreshStates.at(-1) !== next) probe.refreshStates.push(next);
+    }).observe(root, { childList: true, subtree: true, characterData: true });
+  });
+  const sample = () =>
+    page.evaluate(() => {
+      const probe = window as unknown as { refreshStates: string[]; refreshReads: string[] };
+      return { states: probe.refreshStates.splice(0), reads: probe.refreshReads.splice(0) };
+    });
+
+  await page.getByRole("button", { name: /needle first/ }).click();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  const sameFile = await sample();
+  await page.getByRole("button", { name: "second-needle.md · 1" }).click();
+  await page.getByRole("button", { name: /needle second/ }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().snapshot.filePath))
+    .toBe("/fixtures/second-needle.md");
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await page.waitForTimeout(350);
+  const crossFile = await sample();
+  await page.keyboard.insertText("gone");
+  await expect(page.getByRole("button", { name: /正文.*1 个文件.*1 处/ })).toBeVisible();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await expect(page.locator('[data-search-path="/fixtures/second-needle.md"]')).toBeVisible();
+  await expect.poll(() => searchSelection(page)).toEqual([4, 4]);
+  const edit = await sample();
+  expect(sameFile.reads).toEqual([]);
+  expect(crossFile.reads).toEqual(["/fixtures/second-needle.md"]);
+  expect(edit.reads).toEqual([]);
+  const states = [...sameFile.states, ...crossFile.states, ...edit.states];
+  expect(states).not.toContain("empty");
+  expect(states).not.toContain("loading");
+});
+
+const savedSearchDraft = "/fixtures/saved-search-draft.md";
+const searchTarget = "/fixtures/target.md";
+const draftWithHit = "original draft before\n\nneedle in draft";
+const targetWithHit = "target before\n\nneedle in target";
+
+async function openSearchOnUntitled(page: Page) {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSyntheticApp(page);
+  await page.evaluate(
+    async ({ target, draft, markdown }) => {
+      const app = window.__MD_EDITOR_E2E__!;
+      app.setWorkspaceFiles({ [target]: markdown });
+      await app.openFolder();
+      await app.createNewDocument();
+      await app.setMode("source");
+      app.applyExternalEdit(draft);
+      app.setSelection(2, 5);
+    },
+    { target: searchTarget, draft: draftWithHit, markdown: targetWithHit },
+  );
+  const input = page.getByRole("searchbox", { name: "搜索工作区" });
+  await page.getByRole("button", { name: "搜索文件", exact: true }).click();
+  await input.fill("needle");
+  await expect(page.getByRole("button", { name: /正文.*2 个文件.*2 处/ })).toBeVisible();
+  return input;
+}
+
+async function clickSavedSearchTarget(page: Page) {
+  await page.getByRole("button", { name: "target.md · 1" }).click();
+  await page.getByRole("button", { name: /needle in target/ }).click();
+  return page.getByRole("button", { name: "保存并继续", exact: true });
+}
+
+const searchSnapshot = (page: Page) =>
+  page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().snapshot);
+const searchSelection = (page: Page) =>
+  page.evaluate(() => {
+    const { renderer } = window.__MD_EDITOR_E2E__!.getDiagnostics();
+    return [renderer?.selectionAnchor, renderer?.selectionHead];
+  });
+
+test("first save continues the requested hit and binds the untitled return viewport to the saved file", async ({
+  page,
+}) => {
+  await openSearchOnUntitled(page);
+  await page.getByRole("button", { name: /needle in draft/ }).click();
+  await expect
+    .poll(() => searchSelection(page))
+    .toEqual([draftWithHit.indexOf("needle"), draftWithHit.indexOf("needle") + 6]);
+  const session = await page.evaluate(
+    () => window.__MD_EDITOR_E2E__!.getDiagnostics().workspaceSession,
+  );
+  await page.evaluate(
+    (path) =>
+      window.__MD_EDITOR_E2E__!.enqueueSaveBehavior({ status: "success", actualPath: path }),
+    savedSearchDraft,
+  );
+  const save = await clickSavedSearchTarget(page);
+  await expect(save).toBeVisible();
+  await expect(page.locator("[data-search-row][aria-busy=true]")).toHaveCount(0);
+  await save.click();
+  await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(searchTarget);
+  await expect
+    .poll(() => searchSelection(page))
+    .toEqual([targetWithHit.indexOf("needle"), targetWithHit.indexOf("needle") + 6]);
+  await expect(page.locator(".cm-content")).toBeFocused();
+  expect(
+    await page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().workspaceSession),
+  ).toBe(session);
+  await page.getByRole("button", { name: /返回原文，saved-search-draft.md/ }).click();
+  await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(savedSearchDraft);
+  await expect.poll(() => searchSelection(page)).toEqual([2, 5]);
+  await expect(page.locator(".cm-content")).toBeFocused();
+});
+
+for (const status of ["cancel", "failure"] as const) {
+  test(`an untitled native save ${status} retains the draft and the hit`, async ({ page }) => {
+    await openSearchOnUntitled(page);
+    await page.evaluate(
+      (result) => window.__MD_EDITOR_E2E__!.enqueueSaveBehavior({ status: result }),
+      status,
+    );
+    const save = await clickSavedSearchTarget(page);
+    await save.click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => window.__MD_EDITOR_E2E__!.getDiagnostics().platform.saveLog.at(-1)?.status,
+        ),
+      )
+      .toBe(status);
+    await expect(page.getByRole("button", { name: /needle in target/ })).toBeVisible();
+    await expect(page.locator("[data-search-row][aria-busy=true]")).toHaveCount(0);
+    expect(await searchSnapshot(page)).toMatchObject({
+      filePath: null,
+      markdown: draftWithHit,
+      isDirty: true,
+    });
+  });
+}
+
+for (const invalidate of [
+  "query",
+  "edit",
+  "version",
+  "second click",
+  "same-root reopen",
+] as const) {
+  test(`first save does not land an older search hit after ${invalidate}`, async ({ page }) => {
+    const input = await openSearchOnUntitled(page);
+    await page.evaluate(
+      async ({ pathname, saved, target, markdown, mode }) => {
+        const app = window.__MD_EDITOR_E2E__!;
+        app.enqueueSaveBehavior({ status: "success", actualPath: saved, delayMs: 700 });
+        const adapter = await import(pathname);
+        const holder = window as unknown as {
+          searchReadPending: boolean;
+          releaseSearchRead?: () => void;
+        };
+        adapter.setWorkspaceSearchReaderOverride(
+          async (_root: string, path: string, _metadata: boolean, live: string | null) => {
+            if (path === live) return { kind: "eligible", filePath: path };
+            const text = app.readPersistedMarkdown(path);
+            if (text === null) return { kind: "skipped", reason: "missing" };
+            let hash = 0x811c9dc5;
+            for (let index = 0; index < text.length; index += 1)
+              hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
+            const savedSource = app.getDiagnostics().snapshot.filePath === saved;
+            if (
+              savedSource &&
+              path === target &&
+              (mode === "same-root reopen" || mode === "second click")
+            ) {
+              holder.searchReadPending = true;
+              await new Promise<void>((resolve) => {
+                const previous = holder.releaseSearchRead;
+                holder.releaseSearchRead = () => {
+                  previous?.();
+                  resolve();
+                };
+              });
+            }
+            return {
+              kind: "read",
+              document: {
+                filePath: path,
+                markdown:
+                  savedSource && path === target && mode === "version"
+                    ? markdown.replace("needle", "gone!!")
+                    : text,
+                version:
+                  savedSource && path === target && mode === "version"
+                    ? "new-same-length-version"
+                    : `e2e:${text.length}:${hash.toString(16)}`,
+              },
+            };
+          },
+        );
+      },
+      {
+        pathname: "/src/desktop/file-adapter.ts",
+        saved: savedSearchDraft,
+        target: searchTarget,
+        markdown: targetWithHit,
+        mode: invalidate,
+      },
+    );
+    const save = await clickSavedSearchTarget(page);
+    await save.click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().platform.nativeSaveCount),
+      )
+      .toBe(1);
+    if (invalidate === "query") {
+      await input.fill("different");
+      await input.fill("needle");
+    } else if (invalidate === "edit") {
+      await page.evaluate(
+        (text) => window.__MD_EDITOR_E2E__!.applyExternalEdit(text),
+        `${draftWithHit} later`,
+      );
+    } else if (invalidate === "second click" || invalidate === "same-root reopen") {
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (window as unknown as { searchReadPending: boolean }).searchReadPending,
+          ),
+        )
+        .toBe(true);
+      if (invalidate === "same-root reopen") {
+        const session = await page.evaluate(
+          () => window.__MD_EDITOR_E2E__!.getDiagnostics().workspaceSession,
+        );
+        await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFolder());
+        await expect
+          .poll(() =>
+            page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().workspaceSession),
+          )
+          .toBeGreaterThan(session);
+      } else {
+        const draftGroup = page.getByRole("button", { name: "saved-search-draft.md · 1" });
+        await expect(draftGroup).toBeVisible();
+        if ((await draftGroup.getAttribute("aria-expanded")) === "false") await draftGroup.click();
+        await page.getByRole("button", { name: /needle in draft/ }).click();
+      }
+      await page.evaluate(() =>
+        (window as unknown as { releaseSearchRead?: () => void }).releaseSearchRead?.(),
+      );
+    }
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (path) => window.__MD_EDITOR_E2E__!.readPersistedMarkdown(path),
+          savedSearchDraft,
+        ),
+      )
+      .toBe(draftWithHit);
+    if (invalidate === "version")
+      await expect(page.getByText("搜索结果已失效，请重新选择")).toBeVisible();
+    if (invalidate === "edit") {
+      expect((await searchSnapshot(page)).markdown).toBe(`${draftWithHit} later`);
+    } else if (invalidate !== "same-root reopen") {
+      expect((await searchSnapshot(page)).filePath).toBe(savedSearchDraft);
+    }
+    expect(await searchSelection(page)).not.toEqual([
+      targetWithHit.indexOf("needle"),
+      targetWithHit.indexOf("needle") + 6,
+    ]);
+  });
+}
+
+test("a slow result shows row-local feedback and lets the editor take focus back", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSyntheticApp(page);
+  const source = "/fixtures/origin.md";
+  await page.evaluate(
+    async ({ from, to, markdown }) => {
+      const app = window.__MD_EDITOR_E2E__!;
+      app.setWorkspaceFiles({ [from]: "origin body", [to]: markdown });
+      await app.openFolder();
+      await app.openFixture(from);
+      await app.setMode("source");
+    },
+    { from: source, to: searchTarget, markdown: targetWithHit },
+  );
+  await page.getByRole("button", { name: "搜索文件", exact: true }).click();
+  await page.getByRole("searchbox").fill("needle");
+  const row = page.getByRole("button", { name: /needle in target/ });
+  await expect(row).toBeVisible();
+
+  await page.evaluate(async (path) => {
+    const adapter = await import(path);
+    const holder = window as unknown as { releaseSearchRead?: () => void };
+    adapter.setWorkspaceSearchReaderOverride(async (_root: string, filePath: string) => {
+      await new Promise<void>((resolve) => {
+        holder.releaseSearchRead = resolve;
+      });
+      return {
+        kind: "read",
+        document: { filePath, markdown: "needle moved", version: "new-version" },
+      };
+    });
+  }, "/src/desktop/file-adapter.ts");
+  const height = (await row.boundingBox())?.height;
+  await row.focus();
+  await page.keyboard.press("Enter");
+  await expect(row).toHaveAttribute("aria-busy", "true");
+  expect((await row.boundingBox())?.height).toBe(height);
+  await expect(page.getByText("正在搜索…", { exact: true })).toHaveCount(0);
+
+  const editor = page.locator(".cm-content");
+  await editor.click();
+  await page.keyboard.insertText("typed ");
+  await page.evaluate(() =>
+    (window as unknown as { releaseSearchRead?: () => void }).releaseSearchRead?.(),
+  );
+  await expect(row).not.toHaveAttribute("aria-busy", "true");
+  await expect(editor).toBeFocused();
+  expect(await searchSnapshot(page)).toMatchObject({ filePath: source, isDirty: true });
+});
+
+test("a removed result above the viewport keeps the first visible match in place", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSyntheticApp(page);
+  const markdown = Array.from(
+    { length: 60 },
+    (_, index) => `needle ${String(index + 1).padStart(2, "0")}`,
+  ).join("\n");
+  await page.evaluate(async (text) => {
+    const app = window.__MD_EDITOR_E2E__!;
+    app.setWorkspaceFiles({ "/fixtures/source.md": text });
+    await app.openFolder();
+    await app.setMode("source");
+  }, markdown);
+  await page.getByRole("button", { name: "搜索文件", exact: true }).click();
+  await page.getByRole("searchbox").fill("needle");
+  const anchor = page.getByRole("button", { name: /needle 21$/ });
+  await expect(anchor).toBeVisible();
+  const topWithinList = () =>
+    anchor.evaluate(
+      (row) =>
+        row.getBoundingClientRect().top -
+        row.closest(".file-tree-scrollbar")!.getBoundingClientRect().top,
+    );
+  await anchor.evaluate((row) => {
+    const list = row.closest(".file-tree-scrollbar")!;
+    list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top + 2;
+  });
+  await expect.poll(topWithinList).toBeCloseTo(-2, 0);
+
+  await page.locator(".cm-content").focus();
+  const changed = await page.evaluate(
+    (text) => window.__MD_EDITOR_E2E__!.applyExternalEdit(text).status,
+    markdown.replace("needle 01", "hidden 01"),
+  );
+  expect(changed).toBe("applied");
+  await expect(page.getByRole("button", { name: /正文.*1 个文件.*59 处/ })).toBeVisible();
+  await expect.poll(topWithinList).toBeCloseTo(-2, 0);
+  await expect(page.locator(".cm-content")).toBeFocused();
+});

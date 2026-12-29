@@ -88,11 +88,9 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
       rootPath: folder.rootPath,
       session,
       tree: folder,
-      candidates: {
-        *[Symbol.iterator]() {
-          if (untitled) yield untitled;
-          yield* membersForTree().values();
-        },
+      untitled,
+      members: {
+        [Symbol.iterator]: () => membersForTree().values(),
       },
       getCandidate: (id) => (untitled?.id === id ? untitled : membersForTree().get(id)),
       getMemberByPath: (path) => membersForTree().get(memberId(path)),
@@ -102,8 +100,7 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
   }
 
   function liveIdentity() {
-    const { filePath, documentGeneration, contentRevision } = host.getDocument();
-    return { filePath, documentGeneration, contentRevision };
+    return host.getDocument();
   }
 
   return {
@@ -126,7 +123,7 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
       });
       const unsubscribeDocument = host.subscribeToDocument(() => {
         const next = liveIdentity();
-        if (sameLiveRevision(next, live)) return;
+        if (sameLiveRevision(next, live) && next.isDirty === live.isDirty) return;
         live = next;
         callback();
       });

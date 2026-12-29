@@ -4,7 +4,7 @@
 
 ## 接入
 
-从 `apps/desktop/src/app/search/desktop-workspace-search.ts` 导入 `createDesktopWorkspaceSearch`。窗口持有一个服务实例，在窗口卸载时调用 `dispose()`，收起搜索侧栏时可只取消查询。查询换词或重新启动时复用服务。显式打开工作区（包括重开同根）、关闭及切根会轮换文件树会话。普通刷新保留会话，并使旧查询的分组和累计计数失效。窗口可以用 `search.subscribeToScopeChange(onScopeChange)` 响应工作区、树或实时稿修订变化，清除失效批次并重查。通过现有编辑器端口提交待同步输入后再查询。
+从 `apps/desktop/src/app/search/desktop-workspace-search.ts` 导入 `createDesktopWorkspaceSearch`。窗口持有一个服务实例，在窗口卸载时调用 `dispose()`，收起搜索侧栏时可只取消查询。查询换词或重新启动时复用服务。显式打开工作区（包括重开同根）、关闭及切根会轮换文件树会话。有序 Markdown 成员变更时，窗口通过 `search.subscribeToScopeChange(onScopeChange)` 废止旧批次并重新查询。相同成员的目录刷新在当前代次复核规范路径与磁盘字节版本，未变化的文件复用原命中。首次查询前通过编辑器端口提交待同步输入。
 
 ```ts
 const search = createDesktopWorkspaceSearch();
@@ -13,7 +13,8 @@ function runSearch(query: string, caseSensitive: boolean) {
   clearDisplayedResults();
   const run = search.start({ query, caseSensitive }, (batch) => {
     if (!search.isCurrent(batch.generation)) return;
-    appendGroupsAndIssues(batch.groups, batch.issues);
+    if (batch.replace) replaceGroupsAndIssues(batch.groups, batch.issues);
+    else appendGroupsAndIssues(batch.groups, batch.issues);
     updateProgress(batch.progress);
   });
   void run.done.then((result) => {
@@ -23,7 +24,9 @@ function runSearch(query: string, caseSensitive: boolean) {
 }
 ```
 
-批次携带根目录、代次、增量分组、问题样本和累计计数。有界的六文件窗口并行读取，按已确认的树序前缀递交。指向同一工作区内规范路径的多个树成员共享一个正文分组和计数，展示用首个有效成员。文件名和资产路径匹配继续按树成员逐条处理。单份文档的命中按偏移排序，范围是换行归一后的 UTF-16 半开范围，行号从 1 开始。上下文携带原文 UTF-16 起点和裁剪标志，可用范围与上下文交集做高亮。未命名实时稿的 `path` 为 `null`。具名分组的 `path` 是展示用树路径，`source.filePath` 是受限句柄核验的规范目标。
+批次携带根目录、代次、代次内的结果修订号、增量分组、问题样本和累计计数。初扫结算时，客户端沿用已到达的较新修订的计数。有界的六文件窗口并行读取，按已确认的树序前缀递交。指向同一工作区内规范路径的多个树成员共享一个正文分组和计数，展示用首个有效成员。文件名和资产路径匹配继续按树成员逐条处理。单份文档的命中按偏移排序，范围是换行归一后的 UTF-16 半开范围，行号从 1 开始。上下文携带原文 UTF-16 起点和裁剪标志，可用范围与上下文交集做高亮。未命名实时稿的 `path` 为 `null`。具名分组的 `path` 是展示用树路径，`source.filePath` 是受限句柄核验的规范目标。
+
+活动稿的修订、文档切换与保存回执不改变查询代次。服务在约 200ms 未收到正文变化且编辑器退出 IME 合成后，重算最新活动稿的贡献。离开旧稿时恢复其已验证的磁盘贡献，缺少该贡献时仅重读受影响成员。未打开的恢复草稿不参与。每个候选项保留精确计数、问题及至多每文件配额的短预览，以便按树序重算全局配额，补足前面分组删除后能显示的预览，无需重扫未变化的文件。首次扫描仍实时递交流式前缀。文件修订与目录复验的结果提交前核对各自时序。切稿或输入期间已陈旧的范围不可跳转，视图直到静默更新结算才替换相应结果。
 
 普通查询支持跨行、空格和大小写开关。大小写不敏感时使用 Unicode 简单折叠，连续命中采用不重叠计数。每文件最多返回 100 条预览，全局最多 1,000 条，问题样本最多 100 条。已识别规范目标的问题在查询结束时结算。任一别名可读（含零命中时），该目标只计一次扫描。全部跳过时，按树序第一项的问题计一次。未识别目标的问题仍按树成员计。完成时总命中数、命中文档数和问题计数覆盖整轮已扫描范围，包括因预览配额而未显示的结果。查询超过 4,096 个 LF UTF-16 单元时返回 `query-too-long`。
 
@@ -35,12 +38,12 @@ function runSearch(query: string, caseSensitive: boolean) {
 
 显式激活文件名结果中的 Markdown 条目时，先调用 `await search.resolveTreeMember({ workspaceSession, path: entry.path, signal })`，再决定是否需要保存确认。`path` 取真实树条目的原样路径，树没有独立条目 ID。`disk.document` 是本次受限读取的完整文档及原始字节版本，可直接提交。`live` 是已打开文档且支持别名，不重复装载。两者都须在宿主提交入口同步检查 `result.isCurrent()`。`stale.reason` 提供失效、取消或读取原因。文件名激活没有正文命中范围，也不改变工作区。确认或捕获原点导致等待后，磁盘目标需再次受限复核同一规范路径和原始版本；中途变为实时稿时重新按 live 处理。图片继续用既有预览入口。
 
-点击结果时，宿主先刷新编辑器的待提交改动。对需要切换文档的磁盘结果，沿用桌面保存确认，并在确认完成后调用 `await search.resolve(generation, group, signal)`。遇到 `stale` 时刷新结果。服务在检查前后核对当前代次、工作区会话及最新树成员。实时稿检查当前文档代际与正文版本，磁盘结果使用同一受限读取复核规范路径与原始字节版本。
+点击结果时，宿主先刷新编辑器的待提交改动。对需要切换文档的磁盘结果，沿用桌面保存确认，并在确认完成后调用 `await search.resolve(generation, group, signal)`。遇到 `stale` 时拒绝该次跳转。服务在检查前后核对当前代次、工作区会话及最新树成员。实时稿检查当前文档代际与正文版本，磁盘结果使用同一受限读取复核规范路径与原始字节版本。
 
 - `live` 的文档已打开。提交选区前再次确认当前路径、文档代际与正文版本。
-- `disk` 返回本次通过复核的文件快照，包含规范路径、原始正文和磁盘版本。显式打开流程可用它交给既有文档替换与基线接线。提交前最后一次同步检查 `search.isCurrent(generation)`、输入版本、会话、成员、目标和离开授权。切稿会使原查询代次自然失效，因此提交后绑定实际 `applied.snapshot` 的代际、修订、规范路径和原始版本，以独立输入版本与导航序号跟踪用户意图；自动重扫不算用户取消。等待 renderer 时反复核对端口、客户端、完整 LF 正文和命中范围，只有仍匹配才定位一次。换词、明确取消、再次导航、手动操作、切会话或修订改变均废止迟到定位，不能撤销已成功的切稿或丢失返回原点。
+- `disk` 返回本次通过复核的文件快照，包含规范路径、原始正文和磁盘版本。显式打开流程可用它交给既有文档替换与基线接线。提交前最后一次同步检查 `search.isCurrent(generation)`、输入版本、会话、成员、目标和离开授权。提交后绑定实际 `applied.snapshot` 的代际、修订、规范路径和原始版本，以独立输入版本与导航序号跟踪用户意图。等待 renderer 时反复核对端口、客户端、完整 LF 正文和命中范围，只有仍匹配才定位一次。换词、明确取消、再次导航、手动操作、切会话或修订改变均废止迟到定位，不能撤销已成功的切稿或丢失返回原点。
 
-跨文件替换在异步确认、受限读取之后执行。集成层通过 `apps/desktop/src/app/runtime/workspace-operations.ts` 的窗口级 `tryAcquireNavigationCommit(expectedWorkspaceSession)` 在同一同步调用内完成最终复核和替换，并在 `finally` 释放；区间内不等待对话框、读取或渲染。
+跨文件替换在异步确认、受限读取之后执行。未命名稿首存改变同一会话的成员时，仅原稿同代同修订且已验证落盘、输入与两类导航意图仍有效，才可按最新树对原目标执行一次受限读取。目标的规范路径、原始字节版本和 LF 命中范围必须仍与点击时一致，目标变为当前稿也会拒绝替换。集成层通过 `apps/desktop/src/app/runtime/workspace-operations.ts` 的窗口级 `tryAcquireNavigationCommit(expectedWorkspaceSession)` 在同一同步调用内完成最终复核和替换，并在 `finally` 释放；区间内不等待对话框、读取或渲染。
 
 后台扫描和复核只用 `read_workspace_search_file`。原生层用工作区与目标的实际句柄约束边界，只读取受支持的普通 Markdown 文件。句柄规范路径等于当前稿时先返回元信息，实时稿参与匹配，包括通过可见别名找到的当前稿。空稿和超限稿仍占据覆盖位置。磁盘上限为 2 MiB，多读一字节用于区分增长与恰达上限，再解码和计算版本。六个读取额度供扫描、导航复核和原点复核共用，已发出 IPC 在返回时释放额度。取消或销毁会即时结算调用方，已在执行的读取依然计入额度。
 
@@ -56,7 +59,7 @@ const provisionalOrigin =
     : null);
 ```
 
-紧接着由宿主完成文档替换，只有实际成功的跳转才保留该不透明引用。确认放弃的具名稿只保留已验证的磁盘身份，宿主不保存放弃稿的位置。未命名稿、无可信版本或只有隐藏目标且没有可信成员路径时，捕获返回 `null`。中间跳转保持首个原点，取消、换词和收起侧栏保留它。请求路径可以来自窗口记录的实际打开来源，服务重验同次句柄的目标、工作区会话及实时稿修订。
+紧接着由宿主完成文档替换，只有实际成功的跳转才保留该不透明引用。确认放弃的具名稿只保留已验证的磁盘身份，宿主不保存放弃稿的位置。未命名稿、无可信版本或只有隐藏目标且没有可信成员路径时，捕获返回 `null`。首次点击未命名稿时可先保留视口，该稿首存且跨文件跳转成功后，原点绑定已验证的保存路径与版本。中间跳转保持首个原点，取消、换词和收起侧栏保留它。请求路径可以来自窗口记录的实际打开来源，服务重验同次句柄的目标、工作区会话及实时稿修订。
 
 ```ts
 const result = await search.resolveOrigin({ origin, signal });

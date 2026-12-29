@@ -1,5 +1,6 @@
 /** Same hard ceiling as the native bounded reader, measured in UTF-8 bytes. */
 export const WORKSPACE_SEARCH_MAX_BYTES = 2 * 1024 * 1024;
+export const WORKSPACE_SEARCH_READ_CONCURRENCY = 6;
 
 export type WorkspaceSearchIssueReason =
   | "too-large"
@@ -42,13 +43,15 @@ export interface WorkspaceSearchCandidate {
 export interface WorkspaceSearchLiveDocument extends LiveSearchRevision {
   readonly filePath: string | null;
   readonly markdown: string;
+  readonly isDirty?: boolean;
 }
 
 export interface WorkspaceSearchScope {
   readonly rootPath: string;
   readonly session: number;
   readonly tree: object;
-  readonly candidates: Iterable<WorkspaceSearchCandidate>;
+  readonly members: Iterable<WorkspaceSearchCandidate>;
+  readonly untitled: WorkspaceSearchCandidate | null;
   readonly getCandidate: (id: string) => WorkspaceSearchCandidate | undefined;
   readonly getMemberByPath: (path: string) => WorkspaceSearchCandidate | undefined;
 }
@@ -70,6 +73,7 @@ export interface WorkspaceSearchPorts {
 export interface WorkspaceSearchRequest {
   readonly query: string;
   readonly caseSensitive?: boolean;
+  readonly isComposing?: () => boolean;
 }
 
 export interface WorkspaceTextMatch {
@@ -115,12 +119,15 @@ export interface WorkspaceSearchProgress {
 
 interface WorkspaceSearchEvent {
   readonly generation: number;
+  /** Monotonic projection version within this query. */
+  readonly revision: number;
   readonly rootPath: string | null;
   readonly progress: WorkspaceSearchProgress;
 }
 
 export interface WorkspaceSearchBatch extends WorkspaceSearchEvent {
-  /** Append these groups and issue samples to the current generation. */
+  /** Incremental document updates replace the visible projection of this generation. */
+  readonly replace?: boolean;
   readonly groups: readonly WorkspaceSearchGroup[];
   readonly issues: readonly WorkspaceSearchIssue[];
 }
@@ -136,16 +143,18 @@ export interface WorkspaceSearchRun {
   readonly done: Promise<WorkspaceSearchResult>;
 }
 
-export type WorkspaceSearchResolution =
+type VerifiedSearchDocument = (
   | { readonly kind: "live"; readonly path: string | null; readonly revision: LiveSearchRevision }
   | { readonly kind: "disk"; readonly document: WorkspaceSearchDiskDocument }
-  | { readonly kind: "stale" };
+) & {
+  /** Check inside the host navigation guard immediately before landing the result. */
+  readonly isCurrent: () => boolean;
+};
+
+export type WorkspaceSearchResolution = VerifiedSearchDocument | { readonly kind: "stale" };
 
 export type WorkspaceSearchTreeMemberResolution =
-  | (Exclude<WorkspaceSearchResolution, { kind: "stale" }> & {
-      /** Check inside the host navigation guard immediately before landing the result. */
-      readonly isCurrent: () => boolean;
-    })
+  | VerifiedSearchDocument
   | {
       readonly kind: "stale";
       readonly reason: WorkspaceSearchIssueReason | "workspace-changed" | "cancelled";
@@ -168,6 +177,7 @@ export interface WorkspaceTextSearch {
   start(
     request: WorkspaceSearchRequest,
     onBatch?: (batch: WorkspaceSearchBatch) => void,
+    onError?: (result: WorkspaceSearchResult) => void,
   ): WorkspaceSearchRun;
   isCurrent(generation: number): boolean;
   cancel(): void;
@@ -193,7 +203,7 @@ export interface WorkspaceTextSearch {
     readonly signal?: AbortSignal;
   }): Promise<WorkspaceSearchOriginResolution>;
   releaseOrigin(origin: WorkspaceSearchOrigin): void;
-  /** Subscribe to a workspace session, displayed tree, or live revision change. */
+  /** Subscribe to changes in workspace session or ordered Markdown membership. */
   subscribeToScopeChange(callback: () => void): () => void;
   dispose(): void;
 }

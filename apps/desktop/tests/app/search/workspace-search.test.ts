@@ -55,6 +55,7 @@ function fixture(root = "/notes") {
   let live = {
     filePath: null as string | null,
     markdown: "",
+    isDirty: undefined as boolean | undefined,
     documentGeneration: 1,
     contentRevision: 1,
   };
@@ -62,7 +63,10 @@ function fixture(root = "/notes") {
   const host = {
     getFolder: () => folder,
     getWorkspaceSession: () => session,
-    getDocument: () => live,
+    getDocument: () => {
+      const { isDirty, ...document } = live;
+      return isDirty === undefined ? document : { ...document, isDirty };
+    },
     subscribeToDocument(listener: () => void) {
       documentListeners.add(listener);
       return () => {
@@ -1109,7 +1113,7 @@ describe("desktop workspace body search", () => {
     search.dispose();
   });
 
-  it("notifies subscribeToScopeChange on tree refresh, root switch, and live revision changes only", () => {
+  it("notifies query consumers only on ordered Markdown membership or session changes", () => {
     const fx = fixture();
     addFiles(fx, "/notes", { "/notes/a.md": "hello" });
     fx.setLive({ filePath: "/notes/a.md", markdown: "hello", contentRevision: 1 });
@@ -1123,21 +1127,19 @@ describe("desktop workspace body search", () => {
     fx.setLive({ filePath: "/notes/a.md", markdown: "hello", contentRevision: 1 });
     expect(notifications).toBe(0);
 
-    // 实时稿内容修订变化触发通知。
     fx.setLive({ filePath: "/notes/a.md", markdown: "hello world", contentRevision: 2 });
+    fx.setTree(folderWith("/notes", "/notes/a.md"));
+    expect(notifications).toBe(0);
+
+    fx.setTree(folderWith("/notes", "/notes/a.md", "/notes/b.md"));
     expect(notifications).toBe(1);
 
-    // 同根树刷新触发通知。
-    fx.setTree(folderWith("/notes", "/notes/a.md", "/notes/b.md"));
-    expect(notifications).toBe(2);
-
-    // 切换工作区触发通知。
     fx.setTree(folderWith("/other", "/other/c.md"));
-    expect(notifications).toBe(3);
+    expect(notifications).toBe(2);
 
     unsubscribe();
     fx.setTree(null);
-    expect(notifications).toBe(3);
+    expect(notifications).toBe(2);
     search.dispose();
   });
 
@@ -1212,11 +1214,231 @@ describe("desktop workspace body search", () => {
       source: { kind: "live", filePath: livePath, documentGeneration: 3, contentRevision: 5 },
       totalMatches: 1,
     });
-    expect(await search.resolve(result.generation, groups[0]!)).toEqual({
+    expect(await search.resolve(result.generation, groups[0]!)).toMatchObject({
       kind: "live",
       path: livePath,
       revision: { documentGeneration: 3, contentRevision: 5 },
     });
     search.dispose();
   });
+});
+
+describe("incremental workspace search", () => {
+  it("edits a streamed prefix in place and fills preview quota in tree order", async () => {
+    const fx = fixture();
+    const a = "/notes/a.md";
+    const b = "/notes/b.md";
+    const tail = "/notes/tail.md";
+    addFiles(fx, "/notes", { [a]: "needle needle", [b]: "needle needle", [tail]: "needle" });
+    fx.setBaseline(a, `v:${a}`);
+    fx.setLive({ filePath: a, markdown: "needle needle", isDirty: false });
+    const end = deferred<WorkspaceSearchRead>();
+    const read = vi.fn<typeof fx.host.read>((...args) =>
+      args[1] === tail ? end.promise : fx.host.read(...args),
+    );
+    const ports = createWorkspaceSearchPorts({ ...fx.host, read });
+    const limits = { totalPreviews: 2, previewsPerFile: 2 };
+    const search = createWorkspaceTextSearch(ports, limits);
+    const scope = vi.fn();
+    search.subscribeToScopeChange(scope);
+    let groups: WorkspaceSearchBatch["groups"] = [];
+    const batches: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle" }, (batch) => {
+      batches.push(batch);
+      groups = batch.replace ? batch.groups : [...groups, ...batch.groups];
+    });
+    try {
+      await vi.waitFor(() => expect(groups.map(({ path }) => path)).toEqual([a]));
+      const stale = groups[0]!;
+      const before = read.mock.calls.length;
+      fx.setLive({ markdown: "intermediate needle", contentRevision: 2, isDirty: true });
+      fx.setLive({ markdown: "gone", contentRevision: 3 });
+      expect(await search.resolve(run.generation, stale)).toEqual({ kind: "stale" });
+      expect(groups.map(({ path }) => path)).toEqual([a]);
+      await vi.waitFor(() => expect(groups.map(({ path }) => path)).toEqual([b]));
+      expect(batches.filter((batch) => batch.replace)).toHaveLength(1);
+      expect(batches.at(-1)?.progress).toMatchObject({
+        scannedFiles: 2,
+        matchedFiles: 1,
+        totalMatches: 2,
+        returnedMatches: 2,
+        truncated: false,
+      });
+      expect(read).toHaveBeenCalledTimes(before);
+      end.resolve(diskRead(tail, "needle", `v:${tail}`));
+      const completed = await run.done;
+      const fresh = createWorkspaceTextSearch(ports, limits);
+      try {
+        const comparison = await collect(fresh, "needle");
+        expect(groups).toEqual(comparison.groups);
+        expect(completed.progress).toEqual(comparison.result.progress);
+      } finally {
+        fresh.dispose();
+      }
+      expect(scope).not.toHaveBeenCalled();
+      expect(search.isCurrent(run.generation)).toBe(true);
+    } finally {
+      end.resolve(diskRead(tail, "needle"));
+      search.dispose();
+    }
+  });
+
+  it("waits for IME, overlays empty/oversized active drafts, and restores only the closed file's disk matches", async () => {
+    const fx = fixture();
+    const a = "/notes/a.md";
+    const b = "/notes/b.md";
+    addFiles(fx, "/notes", { [a]: "needle on disk", [b]: "needle other" });
+    fx.setLive({ filePath: a, markdown: "needle draft", isDirty: true });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+    let composing = false;
+    const patched: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle", isComposing: () => composing }, (batch) => {
+      if (batch.replace) patched.push(batch);
+    });
+    try {
+      await run.done;
+      fx.resetReads();
+      composing = true;
+      fx.setLive({ markdown: "x".repeat(WORKSPACE_SEARCH_MAX_BYTES + 1), contentRevision: 2 });
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      expect(patched).toEqual([]);
+      composing = false;
+      await vi.waitFor(() => expect(patched.at(-1)?.progress.issueCounts["too-large"]).toBe(1));
+      expect(patched.at(-1)?.groups.map(({ path }) => path)).toEqual([b]);
+      fx.setLive({ markdown: "", contentRevision: 3 });
+      await vi.waitFor(() => expect(patched.at(-1)?.progress.issueCounts["too-large"]).toBe(0));
+      expect(patched.at(-1)?.groups.map(({ path }) => path)).toEqual([b]);
+      expect(fx.reads()).toEqual([]);
+
+      fx.setBaseline(b, `v:${b}`);
+      fx.setLive({
+        filePath: b,
+        markdown: "needle other",
+        documentGeneration: 2,
+        contentRevision: 4,
+        isDirty: false,
+      });
+      await vi.waitFor(() =>
+        expect(patched.at(-1)?.groups.map(({ path }) => path)).toEqual([a, b]),
+      );
+      expect(patched.at(-1)?.groups[0]?.matches[0]?.context.text).toBe("needle on disk");
+      expect(fx.reads().map(({ path }) => path)).toEqual([a]);
+      expect(search.isCurrent(run.generation)).toBe(true);
+    } finally {
+      search.dispose();
+    }
+  });
+
+  it("verifies same-membership refreshes by bytes and canonical identity and cancels on same-root reopen", async () => {
+    const fx = fixture();
+    const alias = "/notes/alias.md";
+    const a = "/notes/a.md";
+    const b = "/notes/b.md";
+    addFiles(fx, "/notes", { [alias]: "needle", [a]: "needle", [b]: "______" });
+    fx.disk.set(alias, { markdown: "needle", version: "same", target: a });
+    fx.disk.set(a, { markdown: "needle", version: "same" });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+    const batches: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
+    try {
+      expect((await run.done).progress.totalMatches).toBe(1);
+      const old = batches[0]!.groups[0]!;
+      fx.disk.set(alias, { markdown: "needle", version: "same", target: b });
+      fx.disk.set(a, { markdown: "______", version: "updated" });
+      fx.disk.set(b, { markdown: "needle", version: "same" });
+      fx.setTree(folderWith("/notes", alias, a, b));
+      await vi.waitFor(() => expect(batches.at(-1)?.replace).toBe(true));
+      expect(batches.at(-1)?.groups).toMatchObject([{ path: alias, source: { filePath: b } }]);
+      expect(batches.at(-1)?.progress).toMatchObject({
+        totalMatches: 1,
+        matchedFiles: 1,
+        scannedFiles: 3,
+      });
+      expect(await search.resolve(run.generation, old)).toEqual({ kind: "stale" });
+      fx.setTree(folderWith("/notes", alias, a, b), true);
+      expect(search.isCurrent(run.generation)).toBe(false);
+    } finally {
+      search.dispose();
+    }
+  });
+});
+
+it("reuses a matching draft and disk proof when saving or opening unchanged content", async () => {
+  const fx = fixture();
+  const path = "/notes/draft.md";
+  const other = "/notes/other.md";
+  addFiles(fx, "/notes", { [path]: "", [other]: "other needle" });
+  fx.setLive({ filePath: path, markdown: "new needle", isDirty: true });
+  const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+  const patches: WorkspaceSearchBatch[] = [];
+  const run = search.start({ query: "needle" }, (batch) => {
+    if (batch.replace) patches.push(batch);
+  });
+  try {
+    await run.done;
+    fx.resetReads();
+    fx.disk.set(path, { markdown: "new needle", version: "saved" });
+    fx.setBaseline(path, "saved");
+    fx.setLive({ isDirty: false });
+    await vi.waitFor(() =>
+      expect(patches.at(-1)?.groups[0]?.source).toEqual({
+        kind: "disk",
+        filePath: path,
+        version: "saved",
+      }),
+    );
+    const hit = patches.at(-1)?.groups[0];
+    const resolved = await search.resolve(run.generation, hit!);
+    expect(resolved.kind).toBe("live");
+    fx.setBaseline(other, `v:${other}`);
+    fx.setLive({
+      filePath: other,
+      markdown: "other needle",
+      documentGeneration: 2,
+      contentRevision: 2,
+    });
+    expect(resolved.kind === "live" && resolved.isCurrent()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 230));
+    expect(patches).toHaveLength(1);
+    expect(fx.reads()).toEqual([]);
+    expect(search.isCurrent(run.generation)).toBe(true);
+  } finally {
+    search.dispose();
+  }
+});
+
+it("rechecks the former file if a named save and departure overtake the debounce", async () => {
+  const fx = fixture();
+  const path = "/notes/draft.md";
+  const other = "/notes/other.md";
+  addFiles(fx, "/notes", { [path]: "old needle", [other]: "other needle" });
+  fx.setBaseline(path, `v:${path}`);
+  fx.setLive({ filePath: path, markdown: "old needle", isDirty: false });
+  const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+  const patches: WorkspaceSearchBatch[] = [];
+  const run = search.start({ query: "needle" }, (batch) => {
+    if (batch.replace) patches.push(batch);
+  });
+  try {
+    await run.done;
+    fx.resetReads();
+    fx.setLive({ markdown: "changed", contentRevision: 2, isDirty: true });
+    fx.disk.set(path, { markdown: "changed", version: "saved" });
+    fx.setBaseline(path, "saved");
+    fx.setLive({ isDirty: false });
+    fx.setBaseline(other, `v:${other}`);
+    fx.setLive({
+      filePath: other,
+      markdown: "other needle",
+      documentGeneration: 2,
+      contentRevision: 3,
+    });
+    await vi.waitFor(() =>
+      expect(patches.at(-1)?.groups.map((entry) => entry.path)).toEqual([other]),
+    );
+    expect(fx.reads().map((entry) => entry.path)).toEqual([path]);
+    expect(search.isCurrent(run.generation)).toBe(true);
+  } finally {
+    search.dispose();
+  }
 });
