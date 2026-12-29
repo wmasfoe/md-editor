@@ -210,8 +210,13 @@ for (const change of ["query", "case sensitivity"] as const) {
     );
     expect(beforePath).toBe("/fixtures/active.md");
 
-    if (change === "query") await input.fill("new");
-    else await matchCase.click();
+    if (change === "query") {
+      await input.fill("new");
+    } else {
+      // WebKit may keep focus on the search input after a mouse click on the button.
+      await matchCase.focus();
+      await page.keyboard.press("Space");
+    }
     await expect(oldRows).toHaveCount(0);
     for (const row of visibleRows) {
       expect(
