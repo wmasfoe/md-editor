@@ -1,5 +1,4 @@
 import { Dialog, DialogBackdrop, DialogPanel } from "@headlessui/react";
-import { MapPinIcon } from "@heroicons/react/24/outline";
 import {
   useCallback,
   useEffect,
@@ -15,6 +14,7 @@ import type { CommandContext, CommandDescriptor } from "@md-editor/core";
 import { runtime } from "../app/runtime/editor-runtime";
 import { useDocumentSnapshot } from "../app/document-store";
 import { useOptionalDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
+import { CommandPalettePinIcon } from "./CommandPalettePinIcon";
 
 const NO_PINS: readonly string[] = [];
 
@@ -370,7 +370,7 @@ function CommandPaletteContent({
                                 onTogglePinnedCommand(item.command.id);
                               }}
                             >
-                              <MapPinIcon className="size-3.5" />
+                              <CommandPalettePinIcon pinned={isPinned} />
                             </button>
                           )}
                         </li>

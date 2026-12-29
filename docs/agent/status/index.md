@@ -13,6 +13,7 @@
 - 本地小模型多档位、硬件检测与生命周期管理状态记录： [local_ai_model_multi_tier_and_lifecycle_status.md](./local_ai_model_multi_tier_and_lifecycle_status.md)
 - 移动/改名后的链接修复（二期）实现状态与边界：[link_updates_progress.md](./link_updates_progress.md)
 - 文档引用关系一期（主编辑区图谱、工作区总览与局部图）的契约落地进度： [reference_graph_progress.md](./reference_graph_progress.md)
+- 桌面工作区正文搜索 A2 的合成基准、平台覆盖和复验命令见 [workspace_text_search_verification.md](./workspace_text_search_verification.md)。
 
 ## 使用规则
 

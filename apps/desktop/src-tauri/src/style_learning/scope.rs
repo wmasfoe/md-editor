@@ -2,25 +2,77 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 
 use crate::file_commands::path_utils::{
-    canonicalize_existing_path, ensure_path_inside_root, path_to_string,
+    canonicalize_existing_path, ensure_path_inside_root, normalize_workspace_root_path,
+    path_to_string, workspace_root_paths_match,
 };
+use crate::file_commands::tree::canonical_workspace_directory;
 
 /// 记录用户当前在文件树中打开的工作区根目录。学习只允许读取这个目录内的文件。
 #[derive(Default)]
 pub(crate) struct StyleLearningScope {
-    root: Mutex<Option<PathBuf>>,
+    workspace: Mutex<(u64, RootAuthorization)>,
+}
+
+#[derive(Default)]
+enum RootAuthorization {
+    #[default]
+    Closed,
+    Pending(PathBuf),
+    Ready(PathBuf),
 }
 
 impl StyleLearningScope {
-    /// 用户打开或刷新工作区时登记根目录（必须是已规范化的现存目录）。
-    pub(crate) fn set_root(&self, root: &Path) {
-        if let Ok(mut current) = self.root.lock() {
-            *current = Some(root.to_path_buf());
+    fn workspace(&self) -> Result<MutexGuard<'_, (u64, RootAuthorization)>, String> {
+        self.workspace
+            .lock()
+            .map_err(|_| "风格学习范围状态锁已损坏。".to_string())
+    }
+
+    pub(super) fn set_workspace(&self, session: u64, root: Option<&str>) -> Result<(), String> {
+        let stale = || "The workspace authorization has changed".to_string();
+        let normalized = root.map(normalize_workspace_root_path);
+        {
+            let mut current = self.workspace()?;
+            if session < current.0 {
+                return Err(stale());
+            }
+            if session > current.0 {
+                // Revoke the old authorization before touching the candidate directory.
+                *current = (
+                    session,
+                    normalized
+                        .clone()
+                        .map_or(RootAuthorization::Closed, RootAuthorization::Pending),
+                );
+            }
+            match (&current.1, normalized.as_deref()) {
+                (RootAuthorization::Closed, None) => return Ok(()),
+                (RootAuthorization::Ready(path), Some(candidate)) if path == candidate => {
+                    return Ok(())
+                }
+                (RootAuthorization::Pending(pending), Some(candidate)) if pending == candidate => {}
+                _ => return Err(stale()),
+            }
         }
+        let root = root.ok_or_else(stale)?;
+        let expected_pending = normalized.as_deref().ok_or_else(stale)?;
+        let canonical = canonical_workspace_directory(root)?;
+        let mut current = self.workspace()?;
+        if current.0 != session {
+            return Err(stale());
+        }
+        match &current.1 {
+            RootAuthorization::Pending(pending) if pending == expected_pending => {
+                current.1 = RootAuthorization::Ready(canonical)
+            }
+            RootAuthorization::Ready(path) if path == &canonical => {}
+            _ => return Err(stale()),
+        }
+        Ok(())
     }
 
     /// 返回当前工作区根目录，并确认它与调用方期望的根目录一致。
@@ -29,7 +81,7 @@ impl StyleLearningScope {
     /// 必须拒绝读取新工作区，避免把新目录的内容记到旧画像上或绕过新目录的排除列表。
     pub(crate) fn expect_root(&self, expected: &str) -> Result<PathBuf, String> {
         let root = self.root()?;
-        if path_to_string(&root) != expected {
+        if !workspace_root_paths_match(&root, expected) {
             return Err("工作区已切换，本轮风格学习已停止。".to_string());
         }
         Ok(root)
@@ -37,12 +89,25 @@ impl StyleLearningScope {
 
     /// 返回当前工作区根目录；未打开任何工作区时拒绝一切学习读取。
     pub(crate) fn root(&self) -> Result<PathBuf, String> {
-        self.root
-            .lock()
-            .map_err(|_| "风格学习范围状态锁已损坏。".to_string())?
-            .clone()
-            .ok_or_else(|| "当前没有打开的工作区，无法进行风格学习。".to_string())
+        match &self.workspace()?.1 {
+            RootAuthorization::Ready(root) => Ok(root.clone()),
+            _ => Err("当前没有打开的工作区，无法进行风格学习。".into()),
+        }
     }
+}
+
+/// Only the editor's committed workspace may change the learning scope.
+#[tauri::command]
+pub(crate) fn set_workspace_style_scope(
+    window: tauri::WebviewWindow,
+    scope: tauri::State<'_, StyleLearningScope>,
+    workspace_session: u64,
+    root_path: Option<String>,
+) -> Result<(), String> {
+    if !crate::platform_contract::is_main_webview(window.label()) {
+        return Err("Only the editor window can commit the workspace learning scope".into());
+    }
+    scope.set_workspace(workspace_session, root_path.as_deref())
 }
 
 /// 当前风格学习范围（主窗口打开的工作区根目录）；独立设置窗口据此展示当前工作区的数据。

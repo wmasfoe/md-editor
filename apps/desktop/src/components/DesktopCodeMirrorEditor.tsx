@@ -68,7 +68,7 @@ export function DesktopCodeMirrorEditor({
   const { t } = useTranslation();
   const { settings } = useAppSettings();
   const snapshot = useDocumentSnapshot();
-  const { openWysiwygLink, dispatchCommand, refreshFolderForDocumentPath } =
+  const { openWysiwygLink, dispatchCommand, prepareWorkspaceImageRefresh } =
     useDesktopEditorActions();
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
 
@@ -149,11 +149,7 @@ export function DesktopCodeMirrorEditor({
       },
       assetsDirectory: settings.assetsDirectory,
       requestConfirmation: (state) => useConfirmationStore.getState().requestConfirmation(state),
-      afterSaveImage: async (documentPath) => {
-        if (documentPath) {
-          await refreshFolderForDocumentPath(documentPath);
-        }
-      },
+      prepareWorkspaceRefresh: prepareWorkspaceImageRefresh,
     };
 
     const cleanupDrop = bindDropImageListener(pasteRuntime);
@@ -163,7 +159,7 @@ export function DesktopCodeMirrorEditor({
       cleanupDrop();
       cleanupPaste();
     };
-  }, [settings.assetsDirectory, dispatchCommand, ports, refreshFolderForDocumentPath, showToast]);
+  }, [settings.assetsDirectory, dispatchCommand, ports, prepareWorkspaceImageRefresh, showToast]);
 
   // 链接打开:内部文档 / 锚点 / 资产 / 外部 URL 的判定全部收敛在 controller
   // (`openWysiwygLink`)，渲染层只把通过协议白名单的 URL 交回宿主。
