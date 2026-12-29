@@ -37,7 +37,7 @@ export function SearchResultRow({
           // 条件背景，当前命中行就拿不到 `--theme-primary-soft` 底胶囊（只读体检 #2）。
           "group relative flex min-h-9 w-full min-w-0 select-none items-center gap-2 rounded-lg border-0 px-2.5 py-1.5 text-left text-[13px] leading-[1.3] transition-colors duration-120 ease-out focus-visible:outline-none",
           isActive
-            ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]"
+            ? "bg-[var(--theme-primary-soft)] text-[var(--sidebar-accent-ink,var(--theme-primary))] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]"
             : "bg-transparent text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] focus-visible:bg-[var(--theme-control-hover)] focus-visible:text-[var(--theme-title)]",
         )}
         title={node.path}
@@ -49,7 +49,9 @@ export function SearchResultRow({
           <span
             className={cx(
               "block truncate font-medium",
-              isActive ? "text-[var(--theme-primary)]" : "text-[var(--theme-title)]",
+              isActive
+                ? "text-[var(--sidebar-accent-ink,var(--theme-primary))]"
+                : "text-[var(--theme-title)]",
             )}
           >
             {node.name}

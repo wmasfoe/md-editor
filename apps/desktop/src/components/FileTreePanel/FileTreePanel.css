@@ -42,11 +42,27 @@
 }
 
 .file-tree-icon svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 1.6;
+  stroke-width: 1.5;
+}
+
+.file-tree-current {
+  background-color: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+  color: var(--sidebar-accent-ink, var(--theme-primary));
+}
+
+.file-tree-treeitem[aria-expanded="true"] > [data-file-tree-root-row] .file-tree-root-chevron {
+  opacity: 0.55;
+}
+
+.file-tree-treeitem:focus-visible > [data-file-tree-root-row] .file-tree-root-chevron,
+.file-tree-treeitem[aria-expanded="true"]
+  > [data-file-tree-root-row]:hover
+  .file-tree-root-chevron {
+  opacity: 1;
 }

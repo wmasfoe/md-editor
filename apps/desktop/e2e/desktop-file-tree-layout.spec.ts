@@ -122,6 +122,85 @@ async function textContrast(text: Locator, surfaceToken: string, overlays: reado
   );
 }
 
+async function dragSidebarTo(page: Page, width: number) {
+  const resizer = page.getByRole("separator", { name: "调整侧栏宽度" });
+  const handle = (await resizer.boundingBox())!;
+  const y = handle.y + 120;
+  await page.mouse.move(handle.x + handle.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(width, y, { steps: 10 });
+  await page.mouse.up();
+}
+
+test("长工作区标题保持独立的折叠箭头和新建入口，侧栏顶行与文件树按参考对齐", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openWorkspace(page, "light");
+
+  const sidebar = page.locator("[data-sidebar-surface]");
+  const header = row(page, ROOT);
+  const title = header.locator(":scope > span").first();
+  const arrowSlot = header.locator(":scope > span").last();
+  const newFile = plus(page);
+  const current = row(page, ACTIVE);
+  const tools = page.getByTestId("sidebar-top-tools").getByRole("button");
+
+  for (const width of [272, 220]) {
+    if (width === 220) await dragSidebarTo(page, width);
+    await expect(sidebar).toHaveAttribute("data-sidebar-width", String(width));
+    const sidebarBox = (await sidebar.boundingBox())!;
+    const roots = [
+      (await title.boundingBox())!,
+      (await arrowSlot.boundingBox())!,
+      (await newFile.boundingBox())!,
+    ];
+    const boxes = await Promise.all(
+      (await tools.all()).map(async (tool) => (await tool.boundingBox())!),
+    );
+    const centers = boxes.map((box) => box.x + box.width / 2 - sidebarBox.x);
+    expect(centers).toEqual([width - 77.5, width - 50.5, width - 23.5]);
+    expect(boxes.map((box) => [box.width, box.height])).toEqual([
+      [26, 28],
+      [26, 28],
+      [26, 28],
+    ]);
+    expect(roots[0].x - sidebarBox.x).toBe(18);
+    expect(roots[0].y + roots[0].height / 2 - sidebarBox.y).toBeCloseTo(65, 0);
+    expect(roots[0].x + roots[0].width).toBeLessThan(roots[1].x);
+    expect(roots[1].x + roots[1].width).toBeLessThan(roots[2].x);
+    expect(await title.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    await expect(title).toHaveCSS("text-overflow", "ellipsis");
+    await expect(title).toHaveCSS("font-size", "12px");
+    await expect(title).toHaveCSS("font-weight", "600");
+    const currentBox = (await current.boundingBox())!;
+    expect(currentBox.x - sidebarBox.x).toBe(10);
+    expect(sidebarBox.x + width - (currentBox.x + currentBox.width)).toBe(10);
+    expect(currentBox.y - (await header.boundingBox())!.y).toBe(32);
+    await expect(current).toHaveCSS("border-radius", "8px");
+    await expect(current).toHaveCSS("font-weight", "600");
+    await expectNoSidebarOverflow(page);
+  }
+
+  const arrowBox = (await arrowSlot.boundingBox())!;
+  const plusBox = (await newFile.boundingBox())!;
+  await item(page, ROOT).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(item(page, ROOT)).toBeFocused();
+  await expect(item(page, ROOT)).toHaveAttribute("aria-expanded", "false");
+  await expect(item(page, ACTIVE)).toHaveCount(0);
+  await expect(arrowSlot.locator("svg")).toBeVisible();
+  expect((await arrowSlot.boundingBox())!.x).toBeCloseTo(arrowBox.x, 0);
+  expect(await newFile.boundingBox()).toEqual(plusBox);
+  await page.keyboard.press("ArrowRight");
+  await expect(item(page, ROOT)).toHaveAttribute("aria-expanded", "true");
+  await expect(item(page, ACTIVE)).toHaveAttribute("aria-selected", "true");
+
+  await newFile.click();
+  await expect(input(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(newFile).toBeFocused();
+  await expectNoSidebarOverflow(page);
+});
+
 for (const theme of ["light", "dark"] as const) {
   test(`220px ${theme} 文件树双向 Tab、焦点和当前文件、空目录、末行及命名`, async ({
     page,
@@ -130,13 +209,7 @@ for (const theme of ["light", "dark"] as const) {
     const { tab, backTab } = tabKeys(browserName);
     await page.setViewportSize({ width: 1280, height: 720 });
     await openWorkspace(page, theme);
-    const resizer = page.getByRole("separator", { name: "调整侧栏宽度" });
-    const handle = (await resizer.boundingBox())!;
-    const dragY = handle.y + 120;
-    await page.mouse.move(handle.x + handle.width / 2, dragY);
-    await page.mouse.down();
-    await page.mouse.move(220, dragY, { steps: 10 });
-    await page.mouse.up();
+    await dragSidebarTo(page, 220);
     await expect(page.locator("aside")).toHaveAttribute("data-sidebar-width", "220");
     await expectNoSidebarOverflow(page);
 
@@ -158,7 +231,10 @@ for (const theme of ["light", "dark"] as const) {
     expect(currentAndFocus.currentBackground).not.toBe(currentAndFocus.focusedBackground);
     for (const path of [ACTIVE, OTHER, EMPTY]) {
       const name = row(page, path).locator(":scope > span").last();
-      const contrast = await textContrast(name, "--theme-chrome", ["[data-file-tree-node]"]);
+      const contrast = await textContrast(name, "--theme-surface", [
+        "[data-sidebar-surface]",
+        "[data-file-tree-node]",
+      ]);
       console.log(`TREE_CONTRAST ${theme} ${path} ${contrast.toFixed(2)}`);
       expect(contrast).toBeGreaterThanOrEqual(4.5);
     }
@@ -168,7 +244,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(item(page, EMPTY)).toBeFocused();
     const slot = row(page, EMPTY).locator(":scope > span").first();
     await expect(slot.locator("svg")).toHaveCount(0);
-    await expect(slot).toHaveCSS("width", "16px");
+    await expect(slot).toHaveCSS("width", "15px");
     await expect(item(page, EMPTY)).not.toHaveAttribute("aria-expanded");
     await capture(page, `220-${theme}-empty-focus`);
     await page.keyboard.press("End");
@@ -240,7 +316,7 @@ test("空目录鼠标和键盘不折叠，首项与末项双向切换语义，�
   await expect(directory).toHaveAttribute("aria-expanded", "true");
   await expect(slot.locator("svg")).toBeVisible();
   // The rotating chevron changes its bounding box during the transition, not the layout slot.
-  await expect(slot).toHaveCSS("width", "16px");
+  await expect(slot).toHaveCSS("width", "15px");
   await capture(page, "empty-first-child");
 
   await row(page, created).click({ button: "right" });
@@ -249,7 +325,7 @@ test("空目录鼠标和键盘不折叠，首项与末项双向切换语义，�
   await expect(item(page, created)).toHaveCount(0);
   await expect(directory).not.toHaveAttribute("aria-expanded");
   await expect(slot.locator("svg")).toHaveCount(0);
-  await expect(slot).toHaveCSS("width", "16px");
+  await expect(slot).toHaveCSS("width", "15px");
   // 保留删除后的下一行焦点回退，再用键盘回到空目录检查持焦和占位。
   await expect(item(page, NOTES)).toBeFocused();
   await page.keyboard.press("ArrowUp");

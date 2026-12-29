@@ -712,7 +712,7 @@ test.describe("显现 / 消失时序与命中", () => {
 });
 
 test.describe("顶行按钮家族", () => {
-  test("四颗按钮同基线（中心差 ≤0.5px）、28×28 槽位未被裁、收起后顶栏不再渲染展开图标", async ({
+  test("四颗按钮同基线（中心差 ≤0.5px）、各按钮命中区未被裁、收起后顶栏不再渲染展开图标", async ({
     page,
   }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
@@ -756,7 +756,8 @@ test.describe("顶行按钮家族", () => {
     const collapseCenterY = metrics.collapse.y + metrics.collapse.height / 2;
     expect(metrics.siblings).toHaveLength(3);
     for (const sibling of metrics.siblings) {
-      expect(sibling.width).toBe(28);
+      expect(sibling.width).toBe(26);
+      expect(sibling.height).toBe(28);
       expect(Math.abs(sibling.centerY - collapseCenterY)).toBeLessThanOrEqual(0.5);
     }
 
@@ -783,7 +784,7 @@ test.describe("顶行按钮家族", () => {
       };
     }, COLLAPSE_BUTTON);
     expect(narrowRow.asideWidth).toBe(220);
-    // 无横向溢出（发丝线/渐隐层都在 overflow-hidden 内）
+    // 无横向溢出。
     expect(narrowRow.scrollWidth).toBeLessThanOrEqual(narrowRow.clientWidth);
     // 侧栏内最后一颗工具按钮不出侧栏右缘，且与顶栏收起按钮不重叠
     expect(narrowRow.lastToolRight).toBeLessThanOrEqual(narrowRow.asideRight);
