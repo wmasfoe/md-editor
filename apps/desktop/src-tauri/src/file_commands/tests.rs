@@ -16,7 +16,7 @@ use super::{
     },
     bulk_edit::{
         apply_workspace_text_edits, apply_workspace_text_edits_blocking,
-        apply_workspace_text_edits_with, restore_previous_bytes, WorkspaceTextEdit,
+        apply_workspace_text_edits_with, prepare_workspace_text_edit_blocking, WorkspaceTextEdit,
     },
     document::{
         commit_markdown_save_with, read_workspace_markdown_file_blocking, write_atomically,
@@ -1486,25 +1486,22 @@ fn workspace_read_allows_internal_symlinks_and_rejects_external_ones() {
 // apply_workspace_text_edits（W1–W12：批量改写与回滚）
 // ---------------------------------------------------------------------------
 
-/// 构造一条批量改写请求。
-fn text_edit(path: &Path, expected_version: Option<&str>, markdown: &str) -> WorkspaceTextEdit {
+fn text_edit(
+    root: &Path,
+    source: &Path,
+    expected_version: Option<&str>,
+    markdown: &str,
+) -> WorkspaceTextEdit {
+    let prepared = prepare_workspace_text_edit_blocking(root, source).unwrap();
     WorkspaceTextEdit {
-        path: path_to_string(path),
-        expected_version: expected_version.map(str::to_string),
+        source_path: (Path::new(&prepared.path) != source).then(|| path_to_string(source)),
+        path: prepared.path,
+        expected_identity: prepared.identity,
+        expected_version: expected_version
+            .map(str::to_string)
+            .or(Some(prepared.version)),
         markdown: markdown.to_string(),
     }
-}
-
-/// 生产同款 commit 闭包：测试在拦截某个文件时用它写其余文件。
-fn commit_like_production(path: &Path, expected: Option<&str>, bytes: &[u8]) -> SaveCommitResult {
-    commit_markdown_save_with(
-        path,
-        expected,
-        bytes,
-        |file| file.sync_all(),
-        |temporary, target| fs::rename(temporary, target),
-        |_| Ok(()),
-    )
 }
 
 #[test]
@@ -1518,8 +1515,8 @@ fn workspace_bulk_edit_writes_every_file_and_reports_new_versions() {
     let result = apply_workspace_text_edits_blocking(
         &path_to_string(&root),
         &[
-            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
-            text_edit(&second, None, "# B2\n"),
+            text_edit(&root, &first, Some(&content_version(b"# A\n")), "# A2\n"),
+            text_edit(&root, &second, None, "# B2\n"),
         ],
     )
     .unwrap();
@@ -1549,9 +1546,9 @@ fn workspace_bulk_edit_rolls_back_every_written_file_when_a_baseline_changed() {
     let result = apply_workspace_text_edits_blocking(
         &path_to_string(&root),
         &[
-            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
+            text_edit(&root, &first, Some(&content_version(b"# A\n")), "# A2\n"),
             // 只有行尾不同（CRLF → LF）也是不同的字节令牌：冲突，不是「等价」。
-            text_edit(&second, Some(&content_version(b"# B\n")), "# B2\n"),
+            text_edit(&root, &second, Some(&content_version(b"# B\n")), "# B2\n"),
         ],
     )
     .unwrap();
@@ -1586,9 +1583,9 @@ fn workspace_bulk_edit_rejects_duplicate_paths_before_writing_anything() {
     let rejected = apply_workspace_text_edits_blocking(
         &path_to_string(&root),
         &[
-            text_edit(&path, None, "# First\n"),
+            text_edit(&root, &path, None, "# First\n"),
             // 同一文件的符号链接别名不能再写一次。
-            text_edit(&root.join("a.md"), None, "# Second\n"),
+            text_edit(&root, &root.join("a.md"), None, "# Second\n"),
         ],
     );
 
@@ -1608,17 +1605,15 @@ fn workspace_bulk_edit_rejects_folders_and_paths_outside_the_workspace() {
     fs::write(root.join("notes/a.md"), "# A\n").unwrap();
     fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
 
-    let folder = apply_workspace_text_edits_blocking(
-        &path_to_string(&root),
-        &[text_edit(&root.join("notes"), None, "boom")],
-    );
-    assert!(folder.is_err());
+    assert!(prepare_workspace_text_edit_blocking(&root, &root.join("notes")).is_err());
 
     let escaped = format!("{}/../outside/secret.md", path_to_string(&root));
     let outside_edit = apply_workspace_text_edits_blocking(
         &path_to_string(&root),
         &[WorkspaceTextEdit {
             path: escaped,
+            source_path: None,
+            expected_identity: String::new(),
             expected_version: None,
             markdown: "# Overwrite\n".to_string(),
         }],
@@ -1643,16 +1638,7 @@ fn workspace_bulk_edit_rejects_symlinks_that_escape_the_workspace() {
     fs::write(outside.join("secret.md"), "# Secret\n").unwrap();
     std::os::unix::fs::symlink(outside.join("secret.md"), root.join("outside-link.md")).unwrap();
 
-    let rejected = apply_workspace_text_edits_blocking(
-        &path_to_string(&root),
-        &[text_edit(
-            &root.join("outside-link.md"),
-            None,
-            "# Overwrite\n",
-        )],
-    );
-
-    assert!(rejected.is_err());
+    assert!(prepare_workspace_text_edit_blocking(&root, &root.join("outside-link.md")).is_err());
     assert_eq!(
         fs::read_to_string(outside.join("secret.md")).unwrap(),
         "# Secret\n"
@@ -1672,19 +1658,15 @@ fn workspace_bulk_edit_reports_unrestored_files_when_rollback_itself_fails() {
     let result = apply_workspace_text_edits_with(
         &root,
         &[
-            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
-            text_edit(&second, None, "# B2\n"),
+            text_edit(&root, &first, Some(&content_version(b"# A\n")), "# A2\n"),
+            text_edit(&root, &second, None, "# B2\n"),
         ],
-        |path, expected, bytes| {
-            if path.ends_with("b.md") {
-                return SaveCommitResult::Failed {
-                    phase: "temp-write",
-                    error_code: "injected-write-failure".to_string(),
-                };
+        |path, rolling_back| {
+            if rolling_back || path.ends_with("b.md") {
+                return Err(std::io::Error::other("injected failure"));
             }
-            commit_like_production(path, expected, bytes)
+            Ok(())
         },
-        |_, _| Err("injected-rollback-failure".to_string()),
     )
     .unwrap();
 
@@ -1692,7 +1674,7 @@ fn workspace_bulk_edit_reports_unrestored_files_when_rollback_itself_fails() {
         .failure
         .expect("the injected failure must be reported");
     assert_eq!(failure.path, path_to_string(&second));
-    assert_eq!(failure.phase, "temp-write");
+    assert_eq!(failure.phase, "temp-sync");
     let rollback = result.rollback.expect("rollback must be reported");
     assert!(rollback.restored.is_empty());
     assert_eq!(rollback.failed, vec![path_to_string(&first)]);
@@ -1716,26 +1698,15 @@ fn workspace_bulk_edit_conflicts_when_the_target_changes_during_sync() {
     let result = apply_workspace_text_edits_with(
         &root,
         &[
-            text_edit(&first, Some(&content_version(b"# A\n")), "# A2\n"),
-            text_edit(&second, Some(&content_version(b"# B\n")), "# B2\n"),
+            text_edit(&root, &first, Some(&content_version(b"# A\n")), "# A2\n"),
+            text_edit(&root, &second, Some(&content_version(b"# B\n")), "# B2\n"),
         ],
-        |path, expected, bytes| {
-            commit_markdown_save_with(
-                path,
-                expected,
-                bytes,
-                |file| {
-                    file.sync_all()?;
-                    if path.ends_with("b.md") {
-                        fs::write(path, b"external during sync\n")?;
-                    }
-                    Ok(())
-                },
-                |temporary, target| fs::rename(temporary, target),
-                |_| Ok(()),
-            )
+        |path, rolling_back| {
+            if !rolling_back && path.ends_with("b.md") {
+                fs::write(path, b"external during sync\n")?;
+            }
+            Ok(())
         },
-        restore_previous_bytes,
     )
     .unwrap();
 
@@ -1763,7 +1734,12 @@ fn workspace_bulk_edit_writes_identical_content_as_a_no_op_success() {
 
     let result = apply_workspace_text_edits_blocking(
         &path_to_string(&root),
-        &[text_edit(&path, Some(&content_version(b"# A\n")), "# A\n")],
+        &[text_edit(
+            &root,
+            &path,
+            Some(&content_version(b"# A\n")),
+            "# A\n",
+        )],
     )
     .unwrap();
 
@@ -1785,6 +1761,7 @@ fn workspace_bulk_edit_preserves_utf8_bom_and_large_bodies() {
     let result = apply_workspace_text_edits_blocking(
         &path_to_string(&root),
         &[text_edit(
+            &root,
             &path,
             Some(&content_version(b"\xef\xbb\xbf# Old\n")),
             &body,
@@ -1811,7 +1788,12 @@ fn workspace_bulk_edit_command_runs_off_the_calling_thread() {
 
     let result = tauri::async_runtime::block_on(apply_workspace_text_edits(
         path_to_string(&root),
-        vec![text_edit(&path, Some(&content_version(b"# A\n")), "# A2\n")],
+        vec![text_edit(
+            &root,
+            &path,
+            Some(&content_version(b"# A\n")),
+            "# A2\n",
+        )],
     ))
     .unwrap();
 
@@ -1896,6 +1878,201 @@ fn workspace_root_presence_distinguishes_directories_files_and_unknowns() {
             WorkspaceRootPresence::Unknown
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_bulk_edit_preserves_other_document_identity_during_same_content_undo() {
+    let root = canonical_test_directory("bulk-edit-expected-identity");
+    let recorded = root.join("original.md");
+    let other = root.join("other.md");
+    let same = b"unchanged bytes\n";
+    fs::write(&recorded, same).unwrap();
+    fs::write(&other, same).unwrap();
+    let undo = text_edit(&root, &recorded, None, "before the repair\n");
+    fs::rename(&recorded, root.join("moved.md")).unwrap();
+    std::os::unix::fs::symlink(&other, &recorded).unwrap();
+    let result = apply_workspace_text_edits_blocking(&path_to_string(&root), &[undo]).unwrap();
+    assert_eq!(result.failure.unwrap().code, "target-changed");
+    assert!(result.applied.is_empty());
+    assert_eq!(fs::read(&other).unwrap(), same);
+    assert_eq!(fs::read(root.join("moved.md")).unwrap(), same);
+    assert!(fs::symlink_metadata(&recorded).unwrap().is_symlink());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_rejects_a_same_name_same_content_replacement() {
+    let root = canonical_test_directory("bulk-edit-replaced-file");
+    let path = root.join("a.md");
+    let replacement = root.join("other.md");
+    fs::write(&path, "after").unwrap();
+    fs::write(&replacement, "after").unwrap();
+    let undo = text_edit(&root, &path, None, "before");
+    fs::rename(&replacement, &path).unwrap();
+
+    let result = apply_workspace_text_edits_blocking(&path_to_string(&root), &[undo]).unwrap();
+    assert_eq!(result.failure.unwrap().code, "target-changed");
+    assert!(result.applied.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), b"after");
+    assert_no_temporary_files(&root);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_bulk_edit_accepts_a_stable_alias_and_undoes_the_actual_file() {
+    let root = canonical_test_directory("bulk-edit-stable-alias");
+    let alias = root.join("alias.md");
+    let path = root.join("actual.md");
+    fs::write(&path, "before").unwrap();
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let edit = text_edit(&root, &alias, None, "after");
+    let before_identity = edit.expected_identity.clone();
+
+    let result = apply_workspace_text_edits_blocking(&path_to_string(&root), &[edit]).unwrap();
+    let receipt = &result.applied[0];
+    assert_eq!(receipt.path, path_to_string(&path));
+    assert_ne!(receipt.identity, before_identity);
+    let undo = WorkspaceTextEdit {
+        path: receipt.path.clone(),
+        source_path: None,
+        expected_identity: receipt.identity.clone(),
+        expected_version: Some(receipt.version.clone()),
+        markdown: "before".into(),
+    };
+    let restored = apply_workspace_text_edits_blocking(&path_to_string(&root), &[undo]).unwrap();
+    assert_ne!(restored.applied[0].identity, receipt.identity);
+    assert_eq!(fs::read(&alias).unwrap(), b"before");
+    assert!(fs::symlink_metadata(&alias).unwrap().is_symlink());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_bulk_edit_rejects_an_alias_that_changes_between_preparation_and_commit() {
+    let root = canonical_test_directory("bulk-edit-prepared-alias");
+    let alias = root.join("alias.md");
+    let first = root.join("first.md");
+    let second = root.join("second.md");
+    fs::write(&first, "same").unwrap();
+    fs::write(&second, "same").unwrap();
+    std::os::unix::fs::symlink(&first, &alias).unwrap();
+    let edit = text_edit(&root, &alias, None, "repaired");
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&second, &alias).unwrap();
+    let result = apply_workspace_text_edits_blocking(&path_to_string(&root), &[edit]).unwrap();
+    assert_eq!(result.failure.unwrap().code, "target-changed");
+    assert!(result.applied.is_empty());
+    assert_eq!(fs::read(&first).unwrap(), b"same");
+    assert_eq!(fs::read(&second).unwrap(), b"same");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_bulk_edit_rejects_a_parent_replaced_during_sync_and_cleans_up_its_own_temp() {
+    let root = canonical_test_directory("bulk-edit-parent-sync");
+    let parent = root.join("notes");
+    let moved = root.join("moved");
+    let other = root.join("other");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&other).unwrap();
+    let path = parent.join("a.md");
+    fs::write(&path, "same").unwrap();
+    fs::write(other.join("a.md"), "same").unwrap();
+    let edit = text_edit(&root, &path, None, "repaired");
+    let result = apply_workspace_text_edits_with(&root, &[edit], |_, _| {
+        fs::rename(&parent, &moved)?;
+        std::os::unix::fs::symlink(&other, &parent)
+    })
+    .unwrap();
+    assert_eq!(result.failure.unwrap().phase, "conflict");
+    assert!(result.applied.is_empty());
+    assert_eq!(fs::read(moved.join("a.md")).unwrap(), b"same");
+    assert_eq!(fs::read(other.join("a.md")).unwrap(), b"same");
+    assert_no_temporary_files(&moved);
+    assert_no_temporary_files(&other);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_reports_only_confirmed_writes_after_partial_rollback() {
+    let root = canonical_test_directory("bulk-edit-rollback-changed");
+    let a = root.join("a.md");
+    let b = root.join("b.md");
+    let c = root.join("c.md");
+    let d = root.join("d.md");
+    for path in [&a, &b, &c, &d] {
+        fs::write(path, "before").unwrap();
+    }
+    let mut rollback_inputs = Vec::new();
+    let edits = [&a, &b, &c, &d].map(|path| text_edit(&root, path, None, "repaired"));
+    let result = apply_workspace_text_edits_with(&root, &edits, |path, rolling_back| {
+        if path == d && !rolling_back {
+            let temp = root.join("replacement");
+            fs::write(&temp, "repaired")?;
+            fs::rename(&temp, &a)?;
+            fs::write(&b, "external edit")?;
+            return Err(std::io::Error::other("injected later failure"));
+        }
+        if rolling_back {
+            rollback_inputs.push(path.to_path_buf());
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    assert!(result.applied.is_empty());
+    let rollback = result.rollback.unwrap();
+    assert_eq!(rollback.restored, vec![path_to_string(&c)]);
+    assert_ne!(
+        rollback.restored_edits[0].identity,
+        edits[2].expected_identity
+    );
+    assert_eq!(
+        rollback.restored_edits[0].version,
+        content_version(b"before")
+    );
+    assert_eq!(
+        rollback.failed,
+        vec![path_to_string(&a), path_to_string(&b)]
+    );
+    assert_eq!(rollback_inputs, std::slice::from_ref(&c));
+    assert_eq!(fs::read(a).unwrap(), b"repaired");
+    assert_eq!(fs::read(b).unwrap(), b"external edit");
+    assert_eq!(fs::read(c).unwrap(), b"before");
+    assert_eq!(fs::read(d).unwrap(), b"before");
+    assert_no_temporary_files(&root);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_checks_the_post_write_identity_again_during_rollback_sync() {
+    let root = canonical_test_directory("bulk-edit-rollback-sync");
+    let a = root.join("a.md");
+    let b = root.join("b.md");
+    fs::write(&a, "before").unwrap();
+    fs::write(&b, "other").unwrap();
+    let edits = [
+        text_edit(&root, &a, None, "after"),
+        text_edit(&root, &b, None, "changed"),
+    ];
+    let result = apply_workspace_text_edits_with(&root, &edits, |path, rolling_back| {
+        if path == b {
+            return Err(std::io::Error::other("injected later failure"));
+        }
+        if rolling_back {
+            fs::write(&a, "external edit during rollback")?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(result.applied.is_empty());
+    assert_eq!(result.rollback.unwrap().failed, vec![path_to_string(&a)]);
+    assert_eq!(fs::read(a).unwrap(), b"external edit during rollback");
+    assert_no_temporary_files(&root);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

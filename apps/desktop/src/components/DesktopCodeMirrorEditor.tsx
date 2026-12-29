@@ -13,6 +13,7 @@ import {
   type SuggestionItem,
   type CodeMirrorEditorPorts,
 } from "@md-editor/editor";
+import { prepareDesktopImageInsertion } from "@md-editor/editor/internals";
 import { createBuiltInKeymaps, resolveKeymaps } from "@md-editor/core";
 import { useTranslation } from "@md-editor/i18n";
 import {
@@ -68,7 +69,7 @@ export function DesktopCodeMirrorEditor({
   const { t } = useTranslation();
   const { settings } = useAppSettings();
   const snapshot = useDocumentSnapshot();
-  const { openWysiwygLink, dispatchCommand, prepareWorkspaceImageRefresh } =
+  const { openWysiwygLink, saveForImageInsertion, prepareWorkspaceImageRefresh } =
     useDesktopEditorActions();
   const [ports, setPorts] = useState<CodeMirrorEditorPorts | null>(null);
 
@@ -84,10 +85,12 @@ export function DesktopCodeMirrorEditor({
   );
   const recordAcceptedAiText = useAcceptedAiTextRecorder();
   const portsRef = useRef<CodeMirrorEditorPorts | null>(null);
-  portsRef.current = ports;
+  const editorRootRef = useRef<HTMLDivElement>(null);
 
   const handlePortsChange = (newPorts: CodeMirrorEditorPorts | null) => {
-    if (ports && ports !== newPorts) clearSuggestionOrigins(ports);
+    const previousPorts = portsRef.current;
+    if (previousPorts && previousPorts !== newPorts) clearSuggestionOrigins(previousPorts);
+    portsRef.current = newPorts;
     setPorts(newPorts);
     onRendererPortsChange?.(newPorts);
   };
@@ -130,12 +133,9 @@ export function DesktopCodeMirrorEditor({
   // 绑定图片粘贴与拖拽导入监听器
   useEffect(() => {
     const pasteRuntime: PasteImageRuntime = {
-      ensureDocumentSaved: async () => {
-        if (!runtime.document.getSnapshot().filePath) {
-          await dispatchCommand("file.save");
-        }
-        return Boolean(runtime.document.getSnapshot().filePath);
-      },
+      ...(ports ? { editor: ports } : {}),
+      isEditorCurrent: () => portsRef.current === ports,
+      ensureDocumentSaved: saveForImageInsertion,
       runFileAction: async (_label, action) => {
         try {
           await action();
@@ -143,23 +143,33 @@ export function DesktopCodeMirrorEditor({
           showToast(error instanceof Error ? error.message : String(error));
         }
       },
-      prepareImageInsertion: () => {
-        if (!ports) throw new Error("编辑器尚未就绪");
-        return ports.prepareImageInsertion();
-      },
+      prepareImageInsertion: (input) =>
+        ports
+          ? prepareDesktopImageInsertion(ports, input)
+          : { status: "unavailable", reason: "stale" },
       assetsDirectory: settings.assetsDirectory,
       requestConfirmation: (state) => useConfirmationStore.getState().requestConfirmation(state),
       prepareWorkspaceRefresh: prepareWorkspaceImageRefresh,
     };
 
     const cleanupDrop = bindDropImageListener(pasteRuntime);
-    const cleanupPaste = bindPasteImageListener(pasteRuntime);
+    const cleanupPaste = bindPasteImageListener(pasteRuntime, () =>
+      ports && portsRef.current === ports
+        ? editorRootRef.current?.querySelector<HTMLElement>(".cm-content")
+        : null,
+    );
 
     return () => {
       cleanupDrop();
       cleanupPaste();
     };
-  }, [settings.assetsDirectory, dispatchCommand, ports, prepareWorkspaceImageRefresh, showToast]);
+  }, [
+    settings.assetsDirectory,
+    saveForImageInsertion,
+    ports,
+    prepareWorkspaceImageRefresh,
+    showToast,
+  ]);
 
   // 链接打开:内部文档 / 锚点 / 资产 / 外部 URL 的判定全部收敛在 controller
   // (`openWysiwygLink`)，渲染层只把通过协议白名单的 URL 交回宿主。
@@ -208,6 +218,7 @@ export function DesktopCodeMirrorEditor({
 
   return (
     <div
+      ref={editorRootRef}
       data-desktop-editor-root
       data-dictation-editor-root
       className="flex min-h-0 flex-1 flex-col"
@@ -479,8 +490,11 @@ function useAutomaticAiEditing({
       }
 
       // 用户停止输入后防抖 650ms (本地) / 1000ms (云端) 触发流水线
+      const editSignal = runtime.document.getEditSignal?.();
+      const canEdit = () =>
+        !editSignal?.aborted && runtime.document.getEditSignal?.() === editSignal;
       timerRef.current = setTimeout(async () => {
-        if (!active) return;
+        if (!active || !canEdit()) return;
         const activePorts = portsRef.current;
         if (!activePorts) {
           return;
@@ -568,6 +582,7 @@ function useAutomaticAiEditing({
 
           if (
             !active ||
+            !canEdit() ||
             abortControllerRef.current !== abortController ||
             abortController.signal.aborted
           ) {

@@ -16,7 +16,8 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import type { DocumentState, SaveOutcome } from "@md-editor/core";
 import type * as FolderWatcherEvents from "../../../src/desktop/folder-watcher-events";
 import { t } from "@md-editor/i18n";
@@ -63,8 +64,13 @@ const OPENED_VERSION = "sha256:opened";
 
 vi.mock("../../../src/app/runtime/editor-runtime", async () => {
   const { createDocumentState } = await import("@md-editor/core");
+  const { createDocumentEditLock } = await import("../../../src/app/runtime/document-edit-lock");
+  const { windowOperations } = await import("../../../src/app/runtime/workspace-operations");
   mocks.document = createDocumentState({ markdown: "" });
-  return { runtime: { document: mocks.document } };
+  return {
+    runtime: { document: mocks.document },
+    documentEditLock: createDocumentEditLock(windowOperations),
+  };
 });
 
 // 端口与生产一致：磁盘读写可控，审阅窗口的开关落在**真实 store** 上。
@@ -276,6 +282,8 @@ async function openViaSystemAccelerator(filePath: string): Promise<void> {
 function openReview(): { readonly filePath: string; readonly reason: string } | null {
   return useExternalConflictStore.getState().review;
 }
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

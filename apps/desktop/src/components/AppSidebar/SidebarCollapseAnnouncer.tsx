@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
+import { canHandOffSidebarFocus, SIDEBAR_EDITOR_REGION_SELECTOR } from "./sidebar-focus";
 
 export interface SidebarCollapseAnnouncerProps {
   /**
@@ -82,7 +83,7 @@ export function SidebarCollapseAnnouncer({ onRestoreEditorFocus }: SidebarCollap
   //
   // 只看 id 变化，不看回调身份：父级重渲染换了一个 `onRestoreEditorFocus` 引用，不应该再抢一次焦点。
   useEffect(() => {
-    if (announcementId === 0 || announcementId === handledFocusId.current) {
+    if (isSidebarVisible || announcementId === 0 || announcementId === handledFocusId.current) {
       return;
     }
     const id = announcementId;
@@ -91,16 +92,31 @@ export function SidebarCollapseAnnouncer({ onRestoreEditorFocus }: SidebarCollap
       handledFocusId.current = id;
       return;
     }
-    const frame = window.requestAnimationFrame(() => {
+    let frame: number;
+    const restore = () => {
+      if (
+        useSidebarStore.getState().isSidebarVisible ||
+        useSidebarChromeStore.getState().announcementId !== id
+      )
+        return;
+      if (!canHandOffSidebarFocus()) {
+        handledFocusId.current = id;
+        return;
+      }
+      if (document.querySelector(`${SIDEBAR_EDITOR_REGION_SELECTOR}[inert]`)) {
+        frame = window.requestAnimationFrame(restore);
+        return;
+      }
       const restored = restoreFocusRef.current?.() ?? false;
       if (!restored) {
         // 没有编辑器接手（欢迎页）：焦点交给刚挂载的左缘把手，不能停在 body。
         useSidebarChromeStore.getState().requestHandleFocus();
       }
       handledFocusId.current = id;
-    });
+    };
+    frame = window.requestAnimationFrame(restore);
     return () => window.cancelAnimationFrame(frame);
-  }, [announcementId, focusVacates]);
+  }, [announcementId, focusVacates, isSidebarVisible]);
 
   return <p ref={liveRegionRef} role="status" aria-live="polite" className="sr-only" />;
 }

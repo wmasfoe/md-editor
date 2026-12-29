@@ -12,7 +12,7 @@ import { useTranslation } from "@md-editor/i18n";
 import { formatKeymapParts } from "@md-editor/app-ui";
 import type { CommandContext, CommandDescriptor } from "@md-editor/core";
 import { runtime } from "../app/runtime/editor-runtime";
-import { useDocumentSnapshot } from "../app/document-store";
+import { useDocumentEditLocked, useDocumentSnapshot } from "../app/document-store";
 import { useOptionalDesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { CommandPalettePinIcon } from "./CommandPalettePinIcon";
 
@@ -98,6 +98,7 @@ function CommandPaletteContent({
     () => runtime.commands.version,
   );
   const documentSnapshot = useDocumentSnapshot();
+  const documentEditLocked = useDocumentEditLocked();
   const [query, setQuery] = useState("");
   // 活动命令用稳定 ID 记录：固定/取消固定、可用性变化或分组重排后，
   // 只要命令仍在列表中就继续高亮同一命令；Enter 永远执行当前高亮的这条。
@@ -123,13 +124,14 @@ function CommandPaletteContent({
     // 这些值只作为刷新触发器：可用性必须直接读取当前的 runtime 文档/注册表，
     // 但快照、注册表版本、面板打开态或 actions 变化时都必须重新求值。
     void documentSnapshot;
+    void documentEditLocked;
     void open;
     void registryVersion;
     const context = resolveCommandContext
       ? resolveCommandContext()
       : { document: runtime.document, actions: {} };
     return runtime.commands.listAvailable(context, "command-palette");
-  }, [documentSnapshot, open, registryVersion, resolveCommandContext]);
+  }, [documentSnapshot, documentEditLocked, open, registryVersion, resolveCommandContext]);
 
   const getCommandTitle = useCallback(
     (command: CommandDescriptor): string => {

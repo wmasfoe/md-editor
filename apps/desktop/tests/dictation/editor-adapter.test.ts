@@ -281,4 +281,36 @@ describe("dictation editor adapter", () => {
     expect(env.adapter.commit(captured.target, "x")).toEqual({ status: "stale" });
     expect(replace).not.toHaveBeenCalled();
   });
+
+  it("forwards editAccessToken when present and invalidates targets when the token rotates", () => {
+    let token = "edit-access-1";
+    const replace = vi.fn(() => ({ status: "applied" as const }));
+    const { ports } = createPorts({
+      getSelectionSnapshot: () => ({
+        clientId: "editor-test",
+        from: 5,
+        to: 5,
+        text: "",
+        head: 5,
+        anchor: 5,
+        editAccessToken: token,
+      }),
+      applySelectionReplacement: replace,
+    });
+    const env = createAdapter(ports);
+    const captured = env.adapter.capture("body");
+    expect(captured.ok).toBe(true);
+    if (!captured.ok) return;
+
+    expect(env.adapter.commit(captured.target, " ok")).toEqual({ status: "applied" });
+    expect(replace).toHaveBeenCalledWith(
+      expect.objectContaining({ editAccessToken: "edit-access-1" }),
+    );
+
+    token = "edit-access-2";
+    replace.mockClear();
+    expect(env.adapter.isTargetValid(captured.target)).toBe(false);
+    expect(env.adapter.commit(captured.target, " stale")).toEqual({ status: "stale" });
+    expect(replace).not.toHaveBeenCalled();
+  });
 });

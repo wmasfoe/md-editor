@@ -690,8 +690,8 @@
     },
     "@md-editor/editor/internals": {
       "budget": {
-        "total": 60,
-        "values": 58
+        "total": 61,
+        "values": 59
       },
       "exports": [
         {
@@ -824,6 +824,10 @@
         },
         {
           "name": "openMediaViewer",
+          "kind": "value"
+        },
+        {
+          "name": "prepareDesktopImageInsertion",
           "kind": "value"
         },
         {

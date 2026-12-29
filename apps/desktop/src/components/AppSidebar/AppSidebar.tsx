@@ -28,7 +28,7 @@ import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
 import { countMatchedFiles } from "./file-search";
-import { SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
+import { canHandOffSidebarFocus, SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -102,14 +102,17 @@ export function AppSidebar({
   }, [closeContextMenu, isSidebarVisible, sidebarMode]);
 
   // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
-  // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
+  // 可聚焦元素上，不能掉回 body。窄窗从编辑区打开时，主区会变为 inert，也需要交接。
   const filesButtonRef = useRef<HTMLButtonElement>(null);
   const revealFocusRequest = useSidebarChromeStore((state) => state.revealFocusRequest);
+  const revealKeyboardFocus = useSidebarChromeStore((state) => state.revealKeyboardFocus);
   const handledRevealFocus = useRef(revealFocusRequest);
   useEffect(() => {
-    if (!isSidebarVisible || revealFocusRequest === handledRevealFocus.current) {
+    if (!isSidebarVisible) {
+      handledRevealFocus.current = revealFocusRequest;
       return;
     }
+    if (revealFocusRequest === handledRevealFocus.current) return;
     // 展开动画期间 aside 是 inert 的，`focus()` 会被浏览器直接吞掉：
     // 等动画真正结束（inert 解除）再把焦点交给「文件」按钮。
     if (isPanelAnimating) {
@@ -117,9 +120,23 @@ export function AppSidebar({
     }
     handledRevealFocus.current = revealFocusRequest;
     // aside 的 inert 已在本帧解除，下一帧才拿得到可聚焦的按钮。
-    const frame = window.requestAnimationFrame(() => filesButtonRef.current?.focus());
+    const requestId = useSidebarMotionStore.getState().request?.id;
+    const frame = window.requestAnimationFrame(() => {
+      const target = filesButtonRef.current;
+      const motion = useSidebarMotionStore.getState();
+      if (
+        !target ||
+        !useSidebarStore.getState().isSidebarVisible ||
+        motion.active ||
+        motion.request?.id !== requestId ||
+        !canHandOffSidebarFocus()
+      )
+        return;
+      if (revealKeyboardFocus) target.setAttribute("data-keyboard-handoff", "");
+      target.focus({ preventScroll: true });
+    });
     return () => window.cancelAnimationFrame(frame);
-  }, [isSidebarVisible, revealFocusRequest, isPanelAnimating]);
+  }, [isSidebarVisible, revealFocusRequest, revealKeyboardFocus, isPanelAnimating]);
 
   const folderTree = useFileTreeStore((s) => s.folder?.tree ?? null);
   const fileSearchResultCount = useMemo(
@@ -139,7 +156,7 @@ export function AppSidebar({
         <button
           type="button"
           {...SIDEBAR_FOCUS_VACATES_ATTRS}
-          className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[959px]:block"
+          className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[960px]:block"
           aria-label={t("sidebar.closeSidebar")}
           onClick={() => setSidebarVisible(false, "drawer")}
         />
@@ -153,10 +170,10 @@ export function AppSidebar({
         className={cx(
           // 宽度 / flex-basis **不再做过渡**（§4.3 红线：布局属性不做动画）：折叠与展开的整段
           // 运动由 `sidebarPanelMotion` 用 transform 编排，DOM 这里只负责两个静态终态。
-          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[959px]:fixed max-[959px]:inset-y-0 max-[959px]:left-0 max-[959px]:z-30 max-[959px]:shadow-[var(--theme-shadow)]",
+          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[960px]:fixed max-[960px]:inset-y-0 max-[960px]:left-0 max-[960px]:z-30 max-[960px]:shadow-[var(--theme-shadow)]",
           isPanelAnimating && "pointer-events-none",
           isSidebarVisible &&
-            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[959px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[959px]:min-w-[min(220px,calc(100vw_-_64px))] max-[959px]:max-w-[calc(100vw_-_64px)] max-[959px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
+            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[960px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[960px]:min-w-[min(220px,calc(100vw_-_64px))] max-[960px]:max-w-[calc(100vw_-_64px)] max-[960px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
           pendingCollapse
             ? "opacity-45 -translate-x-1.5 motion-reduce:translate-x-0"
             : isSidebarVisible
@@ -211,6 +228,7 @@ export function AppSidebar({
                 type="button"
                 className={cx(
                   sidebarIconButtonBaseClassName,
+                  "data-[keyboard-handoff]:focus:outline-2 data-[keyboard-handoff]:focus:outline-offset-1 data-[keyboard-handoff]:focus:outline-[var(--theme-primary)]",
                   sidebarMode === "files"
                     ? sidebarIconButtonActiveClassName
                     : sidebarIconButtonInactiveClassName,
@@ -220,6 +238,7 @@ export function AppSidebar({
                 aria-label={t("sidebar.files")}
                 title={t("sidebar.files")}
                 onClick={() => setSidebarMode("files")}
+                onBlur={(event) => event.currentTarget.removeAttribute("data-keyboard-handoff")}
               >
                 <FolderIcon aria-hidden="true" />
               </button>

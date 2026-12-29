@@ -1,7 +1,18 @@
 import type { TranslationSchema } from "./zh";
+import { imagePasteEn } from "./partials/image-paste/en";
+import { linksRepairEn } from "./partials/links-repair/en";
 import { settingsAiEn } from "./partials/settings-ai/en";
 
 export const en: TranslationSchema = {
+  imagePaste: imagePasteEn,
+  documentEditLock: {
+    locked: "Editing locked.",
+    unlocked: "Editing unlocked.",
+    busy: "Editing could not be locked. Finish the current edit or file operation and try again.",
+    operationBusy: "A file operation is still finishing. Try again when it completes.",
+    unresolvedRetry: "{{count}} link repairs could not be verified. They are available to retry.",
+    windowTitle: "Locked · {{name}}",
+  },
   pluginPreview: {
     title: "Plugin playground",
     intro: "Explore plugins from public GitHub releases. Code runs only after you start the trial.",
@@ -884,6 +895,8 @@ export const en: TranslationSchema = {
       "file.checkLinks": "Check Document Links & Lint",
       "view.toggleFocusMode": "Focus Mode",
       "view.toggleTypewriterMode": "Typewriter Mode",
+      "file.lockEditing": "Lock editing",
+      "file.unlockEditing": "Unlock editing",
       "file.history": "Document History",
       "app.about": "About Inkpoint",
       "block.moveUp": "Move Block Up",
@@ -1006,29 +1019,7 @@ export const en: TranslationSchema = {
     keepDraft: "Keep Draft",
     saveAs: "Save As…",
   },
-  linksRepair: {
-    title: "These links need updating",
-    description:
-      "The files these links point to have moved or been renamed. Pick the addresses to rewrite and apply them in one step; you can undo it at any time and file locations are never rolled back.",
-    toast: "{{edits}} link(s) in {{documents}} document(s) can be repaired",
-    action: "Review and repair links",
-    empty: "No links can be repaired safely",
-    groupCount: "{{total}} link(s)",
-    line: "Line {{line}}",
-    selectedCount: "{{selected}} of {{total}} selected",
-    apply: "Apply",
-    cancel: "Cancel",
-    applied: "Fixed {{fixed}} link(s)",
-    undo: "Undo",
-    result:
-      "Fixed {{fixed}}; {{dropped}} no longer valid or already edited; {{stale}} in the open document were not applied",
-    undoConflict: "{{conflicts}} document(s) changed since then and were not reverted",
-    indexUnavailable:
-      "The reference index failed to refresh, so one link repair could not be calculated",
-    indexTooSlow:
-      "The reference index is taking too long to refresh, so one link repair could not be calculated yet",
-    retry: "Retry",
-  },
+  linksRepair: linksRepairEn,
   toasts: {
     saveSuccess: "Saved successfully",
     saveError: "Failed to save: {{message}}",

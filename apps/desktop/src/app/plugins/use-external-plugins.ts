@@ -54,6 +54,17 @@ export function useExternalPlugins(
       ? invoke<boolean>("external_plugins_safe_start")
       : Promise.resolve(false);
     let chain = Promise.resolve();
+    const editEpochs = new WeakMap<AbortSignal, string>();
+    const pluginClientId = (clientId: string) => {
+      const signal = runtime.document.getEditSignal?.();
+      if (!signal) return clientId;
+      let epoch = editEpochs.get(signal);
+      if (!epoch) {
+        epoch = crypto.randomUUID();
+        editEpochs.set(signal, epoch);
+      }
+      return `${clientId}:${epoch}`;
+    };
     const commandBindings = createDesktopPluginBindings(
       (id) => records.find((plugin) => plugin.id === id)?.keymapOverrides ?? {},
       () => publishStatus(),
@@ -71,7 +82,7 @@ export function useExternalPlugins(
           const selection = portsRef.current?.getSelectionSnapshot();
           if (!selection) throw new Error("No editor is open");
           return {
-            clientId: selection.clientId,
+            clientId: pluginClientId(selection.clientId),
             markdown: state.markdown,
             selection: {
               anchor: selection.anchor,
@@ -86,7 +97,8 @@ export function useExternalPlugins(
           const currentPorts = portsRef.current;
           if (!currentPorts) return { status: "reconcile-required" };
           const { expectedClientId, ...request } = edit;
-          if (expectedClientId !== currentPorts.clientId) return { status: "stale" };
+          if (expectedClientId !== pluginClientId(currentPorts.clientId))
+            return { status: "stale" };
           const submission = currentPorts.applyExternalEdit({
             ...request,
             selection: request.selection ?? "preserve-offset-clamped",

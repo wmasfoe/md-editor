@@ -17,6 +17,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::file_commands::save_target::ConfirmedSave;
 use crate::platform_contract::is_main_webview;
 
 const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -39,6 +40,7 @@ struct SaveGateState {
     poison_recoveries: u64,
     active_critical_jobs: u64,
     max_critical_jobs: u64,
+    confirmed_save: Option<ConfirmedSave>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -182,6 +184,7 @@ impl SaveCommitGate {
                 poison_recoveries: 0,
                 active_critical_jobs: 0,
                 max_critical_jobs: 0,
+                confirmed_save: None,
             })),
         }
     }
@@ -206,6 +209,7 @@ impl SaveCommitGate {
                 state.current_token_id = id;
                 state.highest_admitted_sequence = 0;
                 state.highest_committed_sequence = 0;
+                state.confirmed_save = None;
                 AttachSaveRuntimeResult::Attached {
                     epoch,
                     id,
@@ -220,6 +224,7 @@ impl SaveCommitGate {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn run_save_job<ResolvePath, Commit>(
         &self,
         ordering_token: NativeSaveOrderingToken,
@@ -231,14 +236,23 @@ impl SaveCommitGate {
         ResolvePath: FnOnce() -> SavePathResolution,
         Commit: FnOnce(&PathBuf, Option<&str>, &[u8]) -> SaveCommitResult,
     {
+        self.run_ordered_save(ordering_token, markdown_lf, |_, bytes| {
+            finish_save_job(
+                ordering_token.runtime_sequence,
+                resolve_path,
+                |path, expected| commit(path, expected, bytes),
+            )
+        })
+    }
+
+    pub(crate) fn run_ordered_save(
+        &self,
+        token: NativeSaveOrderingToken,
+        markdown_lf: &str,
+        save: impl FnOnce(&mut Option<ConfirmedSave>, &[u8]) -> NativeSaveResult,
+    ) -> NativeSaveResult {
         let mut state = self.lock_recovering_poison();
-        run_save_job_with_state(
-            &mut state,
-            ordering_token,
-            markdown_lf,
-            resolve_path,
-            commit,
-        )
+        run_save_job_with_state(&mut state, token, markdown_lf, save)
     }
 
     fn lock_recovering_poison(&self) -> MutexGuard<'_, SaveGateState> {
@@ -248,6 +262,7 @@ impl SaveCommitGate {
                 let mut state = poisoned.into_inner();
                 state.poison_recoveries = state.poison_recoveries.saturating_add(1);
                 state.active_critical_jobs = 0;
+                state.confirmed_save = None;
                 self.inner.clear_poison();
                 state
             }
@@ -298,17 +313,12 @@ pub(crate) fn reject_non_main_save(label: &str, runtime_sequence: u64) -> Option
     (!is_main_webview(label)).then(|| NativeSaveResult::rejected_non_main(runtime_sequence))
 }
 
-fn run_save_job_with_state<ResolvePath, Commit>(
+fn run_save_job_with_state(
     state: &mut SaveGateState,
     ordering_token: NativeSaveOrderingToken,
     markdown_lf: &str,
-    resolve_path: ResolvePath,
-    commit: Commit,
-) -> NativeSaveResult
-where
-    ResolvePath: FnOnce() -> SavePathResolution,
-    Commit: FnOnce(&PathBuf, Option<&str>, &[u8]) -> SaveCommitResult,
-{
+    save: impl FnOnce(&mut Option<ConfirmedSave>, &[u8]) -> NativeSaveResult,
+) -> NativeSaveResult {
     if ordering_token.runtime_sequence == 0 {
         return not_committed(
             ordering_token.runtime_sequence,
@@ -349,54 +359,60 @@ where
 
     state.highest_admitted_sequence = ordering_token.runtime_sequence;
     mark_critical_job_started(state);
-    let result = (|| {
-        let (path, expected_version) = match resolve_path() {
-            SavePathResolution::Selected {
-                path,
-                expected_version,
-            } => (path, expected_version),
-            SavePathResolution::Cancelled => {
-                return NativeSaveResult::NotCommitted {
-                    disposition: "cancelled",
-                    runtime_sequence: ordering_token.runtime_sequence,
-                    phase: "dialog",
-                    error_code: None,
-                };
-            }
-            SavePathResolution::Failed { phase, error_code } => {
-                return not_committed(ordering_token.runtime_sequence, phase, error_code);
-            }
-        };
-
-        match commit(&path, expected_version.as_deref(), markdown_lf.as_bytes()) {
-            SaveCommitResult::Committed {
-                file_path,
-                version,
-                warnings,
-            } => {
-                state.highest_committed_sequence = ordering_token.runtime_sequence;
-                NativeSaveResult::Committed {
-                    runtime_sequence: ordering_token.runtime_sequence,
-                    file_path,
-                    version,
-                    warnings,
-                }
-            }
-            SaveCommitResult::Conflict { file_path, reason } => NativeSaveResult::Conflict {
-                runtime_sequence: ordering_token.runtime_sequence,
-                reason,
-                file_path,
-            },
-            SaveCommitResult::Failed { phase, error_code } => {
-                not_committed(ordering_token.runtime_sequence, phase, error_code)
-            }
-        }
-    })();
+    let result = save(&mut state.confirmed_save, markdown_lf.as_bytes());
+    if matches!(result, NativeSaveResult::Committed { .. }) {
+        state.highest_committed_sequence = ordering_token.runtime_sequence;
+    }
     mark_critical_job_finished(state);
     result
 }
 
-fn not_committed(
+pub(crate) fn finish_save_job(
+    runtime_sequence: u64,
+    resolve_path: impl FnOnce() -> SavePathResolution,
+    commit: impl FnOnce(&PathBuf, Option<&str>) -> SaveCommitResult,
+) -> NativeSaveResult {
+    let (path, expected_version) = match resolve_path() {
+        SavePathResolution::Selected {
+            path,
+            expected_version,
+        } => (path, expected_version),
+        SavePathResolution::Cancelled => {
+            return NativeSaveResult::NotCommitted {
+                disposition: "cancelled",
+                runtime_sequence,
+                phase: "dialog",
+                error_code: None,
+            };
+        }
+        SavePathResolution::Failed { phase, error_code } => {
+            return not_committed(runtime_sequence, phase, error_code);
+        }
+    };
+
+    match commit(&path, expected_version.as_deref()) {
+        SaveCommitResult::Committed {
+            file_path,
+            version,
+            warnings,
+        } => NativeSaveResult::Committed {
+            runtime_sequence,
+            file_path,
+            version,
+            warnings,
+        },
+        SaveCommitResult::Conflict { file_path, reason } => NativeSaveResult::Conflict {
+            runtime_sequence,
+            reason,
+            file_path,
+        },
+        SaveCommitResult::Failed { phase, error_code } => {
+            not_committed(runtime_sequence, phase, error_code)
+        }
+    }
+}
+
+pub(crate) fn not_committed(
     runtime_sequence: u64,
     phase: &'static str,
     error_code: impl Into<String>,

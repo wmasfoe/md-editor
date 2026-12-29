@@ -14,7 +14,6 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import {
   executeDocumentSave,
-  isDiscardProtectionRequired,
   resolveReplaceIntent,
   switchEditorModeSafely,
   type DocumentSaveExecution,
@@ -35,9 +34,18 @@ import type {
 import { t } from "@md-editor/i18n";
 import type { OpenedAsset } from "../../types";
 import { iterateMarkdownPaths } from "../files/file-tree-mutations";
-import { runtime } from "../runtime/editor-runtime";
+import { documentEditLock, runtime } from "../runtime/editor-runtime";
+import {
+  applicationWorkspaceOperations,
+  getWorkspaceSession,
+  windowOperations,
+  type WorkspaceFolderPublication,
+  type WorkspaceFolderRefreshProof,
+} from "../runtime/workspace-operations";
+import { registerDesktopSaveRequest } from "../../desktop/ordered-save-context";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
+import { resolveDiscardDecision } from "./discard-decision";
 import {
   createDesktopSavePort,
   desktopSaveDestination,
@@ -66,10 +74,18 @@ import {
   endWorkspaceNavigation,
   ownsWorkspaceNavigation,
   prepareWorkspaceForDocument,
+  useFileTreeStore,
   type CommitWorkspaceNavigation,
   type WorkspaceNavigationIntent,
 } from "../stores/file-tree-store";
 import { desktopPathStyle, workspacePathContains } from "../files/workspace-path";
+import {
+  isImageFirstSaveCurrent,
+  ownImageFirstSavePath,
+  type ImageFirstSaveRequest,
+  type ImageFirstSaveResult,
+  type SaveForImageInsertion,
+} from "./image-first-save";
 
 /**
  * 文档动作控制器入参配置。
@@ -81,7 +97,10 @@ interface UseDocumentActionsControllerOptions {
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
   readonly enableMarkdownLint?: boolean;
   /** 文档保存后触发工作区目录树定向刷新 */
-  readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
+  readonly refreshFolderForDocumentPath: (
+    documentPath: string,
+    proof?: WorkspaceFolderRefreshProof,
+  ) => Promise<void>;
   /** 弹出未保存防丢二次确认弹窗 */
   readonly requestConfirmation: (confirmation: ConfirmationState) => Promise<ConfirmationChoice>;
   /** 包装长耗时文件操作（显示顶部加载状态等） */
@@ -101,8 +120,8 @@ type WorkspaceOpen = {
   readonly folder?: MarkdownFolder;
 };
 
-const commitDirectly: CommitWorkspaceNavigation = (commit) => commit();
-
+const defaultCommitNavigation: CommitWorkspaceNavigation = (commit) =>
+  applicationWorkspaceOperations.commitNavigation(commit);
 let nextDesktopOperationSequence = 1;
 
 /**
@@ -126,7 +145,7 @@ export function useDocumentActionsController({
   runFileAction,
   setHasActiveDocument,
   setOpenedAsset,
-  commitNavigation = commitDirectly,
+  commitNavigation = defaultCommitNavigation,
   showToast,
 }: UseDocumentActionsControllerOptions) {
   /**
@@ -227,7 +246,10 @@ export function useDocumentActionsController({
    */
   const replaceDocument = useCallback(
     (document: MarkdownDocumentFile | null) => {
-      if (!document) return false;
+      if (!document || windowOperations.isSaving()) {
+        if (document) showToast(t("documentEditLock.operationBusy"));
+        return false;
+      }
 
       const currentFilePath = runtime.document.getSnapshot().filePath;
       const replaced = runtime.document.replaceDocument(
@@ -255,17 +277,18 @@ export function useDocumentActionsController({
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
-      rememberRecentDocument(document);
-
-      // 异步检测当前打开文档是否存在未保存草稿（做法 2：提示用户恢复）
-      void checkPendingDraft(document.filePath).then((draft) => {
-        const current = runtime.document.getSnapshot();
-        if (
-          current.documentGeneration === opened.documentGeneration &&
-          current.filePath === opened.filePath
-        ) {
-          useDocumentUiStore.getState().setPendingDraft(draft);
-        }
+      // Start recent-file persistence and draft reads after the synchronous window guard releases.
+      queueMicrotask(() => {
+        rememberRecentDocument(document);
+        void checkPendingDraft(document.filePath).then((draft) => {
+          const current = runtime.document.getSnapshot();
+          if (
+            current.documentGeneration === opened.documentGeneration &&
+            current.filePath === opened.filePath
+          ) {
+            useDocumentUiStore.getState().setPendingDraft(draft);
+          }
+        });
       });
       return true;
     },
@@ -287,11 +310,13 @@ export function useDocumentActionsController({
     setOpenedAsset(null);
     setHasActiveDocument(true);
 
-    void checkPendingDraft(null).then((draft) => {
-      const current = runtime.document.getSnapshot();
-      if (current.documentGeneration === opened.documentGeneration && current.filePath === null) {
-        useDocumentUiStore.getState().setPendingDraft(draft);
-      }
+    queueMicrotask(() => {
+      void checkPendingDraft(null).then((draft) => {
+        const current = runtime.document.getSnapshot();
+        if (current.documentGeneration === opened.documentGeneration && current.filePath === null) {
+          useDocumentUiStore.getState().setPendingDraft(draft);
+        }
+      });
     });
     return true;
   }, [setHasActiveDocument, setOpenedAsset, showToast]);
@@ -365,40 +390,116 @@ export function useDocumentActionsController({
    * @param forceDialog 是否强制弹出“另存为”对话框（默认为 false）
    * @returns 是否成功完成保存且文档处于干净状态（clean/verified）
    */
-  const saveDocument = useCallback(
-    async (forceDialog = false): Promise<boolean> => {
+  const runSave = useCallback(
+    async (
+      forceDialog: boolean,
+      imageSave?: {
+        readonly request: ImageFirstSaveRequest;
+        result: ImageFirstSaveResult;
+      },
+    ): Promise<boolean> => {
       let savedCurrentDocument = false;
-      const access = getRendererPorts();
-      if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
-      }
+      let refreshPath: string | null = null;
+      const imageRequest = imageSave?.request;
+      const refresh: {
+        image?: {
+          readonly checkpointId: string;
+          readonly sequence: number;
+          readonly path: string;
+          readonly editSignal: AbortSignal;
+          readonly stillOwned: () => boolean;
+        };
+        publication?: WorkspaceFolderPublication;
+      } = {};
+      let savedRevision: { generation: number; revision: number; path: string | null } | null =
+        null;
       await runFileAction(
         forceDialog ? "正在另存为" : "正在保存",
         async () => {
+          const initial = runtime.document.getSnapshot();
+          const generation = initial.documentGeneration;
+          const initialRenderer = imageRequest ? getRendererPorts() : null;
+          const stillOwnsImageRequest = (snapshot: DocumentSnapshot) =>
+            !imageRequest ||
+            (snapshot.filePath === null &&
+              snapshot.documentGeneration === imageRequest.documentGeneration &&
+              snapshot.contentRevision === imageRequest.contentRevision &&
+              snapshot.stateRevision === imageRequest.stateRevision &&
+              initialRenderer?.status === "available" &&
+              initialRenderer.ports.clientId === imageRequest.clientId &&
+              documentEditLock.getVersion() === imageRequest.lockVersion &&
+              imageRequest.editSignal !== undefined &&
+              !imageRequest.editSignal.aborted &&
+              runtime.document.getEditSignal?.() === imageRequest.editSignal &&
+              getWorkspaceSession() === imageRequest.workspaceSession);
+          if (imageSave && !stillOwnsImageRequest(initial)) {
+            imageSave.result = { status: "stale" };
+            return;
+          }
+          const admission = windowOperations.tryAcquireSave(generation);
+          if (!admission) {
+            showToast(t("documentEditLock.operationBusy"));
+            return;
+          }
           beginDocumentSave();
           let execution: DocumentSaveExecution;
           let externalChangeDropped = false;
           try {
+            const access = getRendererPorts();
+            if (access.status === "available") access.ports.flushPendingEdits?.();
+            const current = runtime.document.getSnapshot();
+            if (
+              imageSave &&
+              (!stillOwnsImageRequest(current) ||
+                access.status !== "available" ||
+                initialRenderer?.status !== "available" ||
+                access.ports !== initialRenderer.ports)
+            ) {
+              imageSave.result = { status: "stale" };
+              return;
+            }
+            if (current.documentGeneration !== generation) return;
+            const sourcePath = current.filePath;
+            const destination = desktopSaveDestination(sourcePath, forceDialog, expectedVersionFor);
+            const protectedPaths = Object.freeze(documentEditLock.protectedSavePaths(sourcePath));
+            const save = createDesktopSavePort(fileService, {
+              onCommitted: (record) => committedSavesRef.current.set(record.checkpointId, record),
+            });
             execution = await executeDocumentSave(
               runtime.document,
-              createDesktopSavePort(fileService, {
-                onCommitted: (record) => {
-                  committedSavesRef.current.set(record.checkpointId, record);
-                },
-              }),
-              desktopSaveDestination(
-                runtime.document.getSnapshot().filePath,
-                forceDialog,
-                expectedVersionFor,
-              ),
+              async (checkpoint) => {
+                const unregister = registerDesktopSaveRequest(checkpoint.id, {
+                  batchId: admission.batchId,
+                  documentGeneration: generation,
+                  sourcePath,
+                  protectedPaths,
+                  isCurrent: () => {
+                    const latest = runtime.document.getSnapshot();
+                    return (
+                      latest.documentGeneration === generation && latest.filePath === sourcePath
+                    );
+                  },
+                });
+                try {
+                  return await save(checkpoint);
+                } finally {
+                  unregister();
+                }
+              },
+              destination,
             );
+            adoptSettlementBaseline(execution);
           } finally {
             // 保存期间到达的外部变更事件会因为 `save-in-flight` 让路：结算后必须重判一次，
             // 否则编辑器会一直停在改动前的内容上，直到下一次外部写入。
-            externalChangeDropped = endDocumentSave();
+            try {
+              externalChangeDropped = endDocumentSave();
+            } finally {
+              admission.release();
+              if (!windowOperations.isSaving()) committedSavesRef.current.clear();
+            }
           }
           const { checkpoint, outcome, previousPath, settlement } = execution;
-          adoptSettlementBaseline(execution);
           const feedback = getSaveFeedback(outcome, settlement);
           if (feedback) {
             showToast(feedback);
@@ -422,11 +523,20 @@ export function useDocumentActionsController({
 
           const latest = runtime.document.getSnapshot();
           savedCurrentDocument =
+            outcome.status === "succeeded" &&
+            settlement.status === "applied" &&
+            settlement.authoritativeCheckpointId === checkpoint.id &&
             latest.documentGeneration === checkpoint.documentGeneration &&
+            latest.markdown === checkpoint.markdownLf &&
             latest.persistenceStatus.kind === "verified" &&
             !latest.isDirty;
 
           if (savedCurrentDocument) {
+            savedRevision = {
+              generation: latest.documentGeneration,
+              revision: latest.contentRevision,
+              path: latest.filePath,
+            };
             void sessionStore.clearActiveSession();
             useDocumentUiStore.getState().setPendingDraft(null);
           }
@@ -445,13 +555,108 @@ export function useDocumentActionsController({
                 savedPath: authoritativePath,
               })
             ) {
-              await refreshFolderForDocumentPath(authoritativePath);
+              if (!imageRequest) {
+                refreshPath = authoritativePath;
+              } else {
+                const path = ownImageFirstSavePath(imageRequest, execution, latest);
+                const editSignal = runtime.document.getEditSignal?.();
+                if (path && editSignal && initialRenderer?.status === "available") {
+                  const stillOwned = () => {
+                    const renderer = getRendererPorts();
+                    return (
+                      renderer.status === "available" &&
+                      renderer.ports === initialRenderer.ports &&
+                      documentEditLock.getVersion() === imageRequest.lockVersion &&
+                      !editSignal.aborted &&
+                      runtime.document.getEditSignal?.() === editSignal &&
+                      isImageFirstSaveCurrent(
+                        imageRequest,
+                        runtime.document.getSnapshot(),
+                        checkpoint.id,
+                        checkpoint.sequence,
+                        path,
+                      )
+                    );
+                  };
+                  if (getWorkspaceSession() === imageRequest.workspaceSession && stillOwned()) {
+                    refreshPath = path;
+                    refresh.image = {
+                      checkpointId: checkpoint.id,
+                      sequence: checkpoint.sequence,
+                      path,
+                      editSignal,
+                      stillOwned,
+                    };
+                  }
+                }
+              }
             }
+          }
+          if (imageSave && imageSave.result.status !== "saved" && outcome.status === "succeeded") {
+            imageSave.result = { status: "stale" };
           }
         },
         { feedback: "quiet" },
       );
-      return savedCurrentDocument;
+      // The write action has settled before root publication attempts to acquire the window guard.
+      const imageRefresh = refresh.image;
+      if (refreshPath) {
+        try {
+          if (imageRequest && imageRefresh) {
+            await refreshFolderForDocumentPath(refreshPath, {
+              expectedSession: imageRequest.workspaceSession,
+              stillOwned: imageRefresh.stillOwned,
+              onPublished: (receipt) => {
+                refresh.publication = receipt;
+              },
+            });
+          } else if (!imageRequest) {
+            await refreshFolderForDocumentPath(refreshPath);
+          }
+        } catch (error) {
+          delete refresh.publication;
+          showToast(error instanceof Error ? error.message : t("common.error"));
+        }
+      }
+      // Folder refresh and other save effects can yield; re-check after all of them settle.
+      const renderer = getRendererPorts();
+      if (renderer.status === "available") renderer.ports.flushPendingEdits?.();
+      const finalSnapshot = runtime.document.getSnapshot();
+      const publication = refresh.publication;
+      if (
+        imageSave &&
+        imageRequest &&
+        imageRefresh &&
+        publication &&
+        publication.previousSession === imageRequest.workspaceSession &&
+        getWorkspaceSession() === publication.session &&
+        useFileTreeStore.getState().folder?.rootPath === publication.rootPath &&
+        imageRefresh.stillOwned()
+      ) {
+        const { checkpointId, sequence, path, editSignal } = imageRefresh;
+        imageSave.result = {
+          status: "saved",
+          checkpointId,
+          sequence,
+          path,
+          editSignal,
+          publication,
+        };
+      }
+      const settledRevision = savedRevision as {
+        generation: number;
+        revision: number;
+        path: string | null;
+      } | null;
+      return Boolean(
+        savedCurrentDocument &&
+        settledRevision &&
+        finalSnapshot.documentGeneration === settledRevision.generation &&
+        finalSnapshot.contentRevision === settledRevision.revision &&
+        finalSnapshot.filePath === settledRevision.path &&
+        !finalSnapshot.isDirty &&
+        finalSnapshot.persistenceStatus.kind === "verified",
+      );
     },
     [
       adoptSettlementBaseline,
@@ -465,6 +670,15 @@ export function useDocumentActionsController({
       showToast,
     ],
   );
+  const saveDocument = useCallback((forceDialog = false) => runSave(forceDialog), [runSave]);
+  const saveForImageInsertion = useCallback<SaveForImageInsertion>(
+    async (request) => {
+      const proof = { request, result: { status: "did-not-save" } as ImageFirstSaveResult };
+      await runSave(false, proof);
+      return proof.result;
+    },
+    [runSave],
+  );
 
   /**
    * 确保当前未保存的修改已得到妥善处理（引导保存、确认放弃、或取消操作）。
@@ -472,55 +686,52 @@ export function useDocumentActionsController({
    * @param description 弹窗提示的自定义描述
    * @returns 若允许继续关闭或切换文档返回 true；若用户点击取消则返回 false
    */
-  const ensureDiscardAllowed = useCallback(
+  const discardDecisionPending = useRef(false);
+  const decideDiscard = useCallback(
     async (description?: string, isStillCurrent: () => boolean = () => true) => {
-      // OS file opens bypass command dispatch. Commit buffered editor input
-      // before checking dirty state so switching files cannot discard it silently.
-      const access = getRendererPorts();
-      if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
+      if (windowOperations.isSaving()) {
+        showToast(t("documentEditLock.operationBusy"));
+        return { kind: "failed" } as const;
       }
-      const current = runtime.document.getSnapshot();
-      const requiresProtection = isDiscardProtectionRequired(current);
-      if (!requiresProtection) {
-        return true;
+      if (discardDecisionPending.current) return { kind: "failed" } as const;
+      discardDecisionPending.current = true;
+      try {
+        return await resolveDiscardDecision({
+          snapshot: () => {
+            const access = getRendererPorts();
+            if (access.status === "available") access.ports.flushPendingEdits?.();
+            return runtime.document.getSnapshot();
+          },
+          confirm: (current) =>
+            requestConfirmation({
+              title:
+                current.persistenceStatus.kind === "verification-required"
+                  ? t("dialogs.saveUnconfirmedTitle")
+                  : t("dialogs.unsavedTitle"),
+              description:
+                description ??
+                (current.persistenceStatus.kind === "verification-required"
+                  ? t("dialogs.saveUnconfirmedDesc")
+                  : t("dialogs.saveDiscardDesc")),
+              confirmLabel: t("dialogs.saveAndContinue"),
+              secondaryLabel: t("dialogs.dontSave"),
+            }),
+          save: () => saveDocument(false),
+          isCurrent: isStillCurrent,
+        });
+      } finally {
+        discardDecisionPending.current = false;
       }
-
-      const choice = await requestConfirmation({
-        title:
-          current.persistenceStatus.kind === "verification-required"
-            ? t("dialogs.saveUnconfirmedTitle")
-            : t("dialogs.unsavedTitle"),
-        description:
-          description ??
-          (current.persistenceStatus.kind === "verification-required"
-            ? t("dialogs.saveUnconfirmedDesc")
-            : t("dialogs.saveDiscardDesc")),
-        confirmLabel: t("dialogs.saveAndContinue"),
-        secondaryLabel: t("dialogs.dontSave"),
-      });
-
-      const authorized = runtime.document.getSnapshot();
-      if (
-        !isStillCurrent() ||
-        authorized.documentGeneration !== current.documentGeneration ||
-        authorized.contentRevision !== current.contentRevision ||
-        authorized.filePath !== current.filePath
-      )
-        return false;
-
-      if (choice === "secondary") {
-        return true;
-      }
-      if (choice !== "confirm") {
-        return false;
-      }
-
-      await saveDocument(false);
-      const latest = runtime.document.getSnapshot();
-      return !latest.isDirty && latest.persistenceStatus.kind === "verified";
     },
-    [getRendererPorts, requestConfirmation, saveDocument],
+    [getRendererPorts, requestConfirmation, saveDocument, showToast],
+  );
+
+  const ensureDiscardAllowed = useCallback(
+    async (description?: string, isStillCurrent?: () => boolean) => {
+      const result = await decideDiscard(description, isStillCurrent);
+      return result.kind === "clean" || result.kind === "saved" || result.kind === "discarded";
+    },
+    [decideDiscard],
   );
 
   const navigateWorkspace = useCallback(
@@ -609,6 +820,8 @@ export function useDocumentActionsController({
               landed = runtime.document.getSnapshot();
               if (folderFailure)
                 showToast("文件已打开，但无法读取所在文件夹。当前没有打开的工作区。");
+            } else if (windowOperations.isSaving()) {
+              showToast(t("documentEditLock.operationBusy"));
             }
           } catch (error) {
             if (canLand()) throw error;
@@ -712,7 +925,9 @@ export function useDocumentActionsController({
     switchMode,
     replaceDocument,
     saveDocument,
+    saveForImageInsertion,
     ensureDiscardAllowed,
+    decideDiscard,
     createNewDocument,
     openDocument,
     openRecentFile,

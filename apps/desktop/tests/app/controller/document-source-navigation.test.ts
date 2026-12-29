@@ -9,12 +9,18 @@ import {
 } from "../../../src/app/controller/use-document-source-navigation";
 import { extractReferenceSource } from "../../../src/app/references/reference-extraction";
 import type { ReferenceLocation } from "../../../src/app/references/reference-index";
+import {
+  beginWorkspaceNavigation,
+  endWorkspaceNavigation,
+} from "../../../src/app/stores/file-tree-store";
+import { useDocumentUiStore } from "../../../src/app/stores/document-ui-store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root;
 
 beforeEach(() => {
+  useDocumentUiStore.getState().closeAssetPreview();
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
 
@@ -144,6 +150,27 @@ describe("reference source navigation", () => {
     const host = await mountNavigation("/ws/other.md");
     host.refresh.mockImplementationOnce(async () => {
       host.update({ filePath: "/ws/other.md", documentGeneration: 9 });
+    });
+    await host.run(location("/ws/a.md"));
+    expect(host.replace).toHaveBeenCalledTimes(1);
+    expect(host.scrollToLine).not.toHaveBeenCalled();
+  });
+
+  it("does not scroll when a later navigation starts and ends before the open returns", async () => {
+    const host = await mountNavigation("/ws/other.md");
+    host.refresh.mockImplementationOnce(async () => {
+      const newer = beginWorkspaceNavigation();
+      endWorkspaceNavigation(newer);
+    });
+    await host.run(location("/ws/a.md"));
+    expect(host.replace).toHaveBeenCalledTimes(1);
+    expect(host.scrollToLine).not.toHaveBeenCalled();
+  });
+
+  it("does not scroll behind an asset preview opened before the open returns", async () => {
+    const host = await mountNavigation("/ws/other.md");
+    host.refresh.mockImplementationOnce(async () => {
+      useDocumentUiStore.getState().openAssetPath("/ws/image.png");
     });
     await host.run(location("/ws/a.md"));
     expect(host.replace).toHaveBeenCalledTimes(1);

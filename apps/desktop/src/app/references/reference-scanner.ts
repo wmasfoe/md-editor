@@ -25,6 +25,7 @@ import {
   extractReferenceSource,
   LARGE_REFERENCE_DOCUMENT_CHARS,
   type ReferenceExtraction,
+  referenceRetryDigest,
 } from "./reference-extraction";
 import { extractReferenceSourceInWorker } from "./reference-worker";
 import type { ReferenceIndexDocument } from "./reference-index";
@@ -67,6 +68,7 @@ export interface ReferenceScannerPorts {
  * 它为 `null` 表示读回来的内容没有版本，该条目无法证明「未变更」，下一轮按变更处理。
  */
 export interface ReferenceCacheEntry extends ReferenceExtraction {
+  readonly retrySourceDigest?: Promise<string | null>;
   readonly mtimeMs: number | null;
   readonly size: number | null;
   readonly version: string | null;
@@ -235,6 +237,9 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
           references: cached!.references,
           referenceLines: cached!.lines,
           referenceOccurrences: cached!.occurrences,
+          ...(cached!.retrySourceDigest !== undefined
+            ? { retrySourceDigest: cached!.retrySourceDigest }
+            : {}),
           source: "disk",
         });
         return;
@@ -278,6 +283,12 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
       if (cancelled()) return;
 
       const { references, lines, occurrences } = extracted;
+      const retrySourceDigest =
+        version !== null && cached?.version === version
+          ? cached.retrySourceDigest
+          : references.length
+            ? referenceRetryDigest(read.markdown)
+            : undefined;
       cache.set(path, {
         mtimeMs: entry.mtimeMs ?? null,
         size: entry.size ?? null,
@@ -285,12 +296,14 @@ export function createReferenceScanner(options: ReferenceScannerOptions): Refere
         references,
         lines,
         occurrences,
+        ...(retrySourceDigest !== undefined ? { retrySourceDigest } : {}),
       });
       documents.push({
         path,
         references,
         referenceLines: lines,
         referenceOccurrences: occurrences,
+        ...(retrySourceDigest !== undefined ? { retrySourceDigest } : {}),
         source: "disk",
       });
     });

@@ -72,7 +72,6 @@ pub(crate) fn canonical_workspace_directory(root_path: &str) -> Result<PathBuf, 
     }
     Ok(root)
 }
-
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum WorkspaceRootPresence {

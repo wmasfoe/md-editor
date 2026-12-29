@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { StrictMode, act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
 import type { FileSaveJob, MarkdownDocumentFile, RuntimeFileService } from "@md-editor/file-system";
 import type { SaveOutcome } from "@md-editor/core";
@@ -100,6 +101,8 @@ async function mount() {
   await flush();
 }
 
+beforeAll(attachMainWindowWorkspaceSession);
+
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   mocks.queue.length = 0;
@@ -136,6 +139,75 @@ afterEach(() => {
 });
 
 describe("system file open integration", () => {
+  it("opens an empty folder as a blank untitled document", async () => {
+    runtime.document.replaceDocument(
+      { markdown: "old", savedMarkdown: "old", filePath: "/old.md" },
+      { kind: "command", commandId: "fixture.clean" },
+    );
+    const folder = await mocks.refreshFolder("/empty");
+    mocks.openFolder.mockResolvedValue(folder);
+    await mount();
+    await act(async () => actions.openFolder());
+    expect(runtime.document.getSnapshot()).toMatchObject({ filePath: null, markdown: "" });
+    expect(useFileTreeStore.getState().folder).toBe(folder);
+    expect(mocks.openDocumentAtPath).not.toHaveBeenCalled();
+  });
+
+  it("opens the first tree file at its canonical path under the current workspace", async () => {
+    const path = "/notes/alias.md";
+    const folder = {
+      rootPath: "/notes",
+      rootName: "notes",
+      tree: {
+        kind: "directory" as const,
+        path: "/notes",
+        name: "notes",
+        children: [{ kind: "markdown" as const, path, name: "alias.md" }],
+      },
+    };
+    mocks.openFolder.mockResolvedValue(folder);
+    mocks.openDocumentAtPath.mockResolvedValue({
+      filePath: "/notes/canonical.md",
+      markdown: "# open",
+      version: "raw-v1",
+    });
+    await mount();
+    await act(async () => actions.openFolder());
+    const snapshot = runtime.document.getSnapshot();
+    expect(mocks.openDocumentAtPath).toHaveBeenCalledWith(path);
+    expect(snapshot.filePath).toBe("/notes/canonical.md");
+    expect(useFileTreeStore.getState().folder).toBe(folder);
+    expect(snapshot.markdown).toBe("# open");
+  });
+
+  it("does not confirm, save or read for a reentrant open during replacement", async () => {
+    runtime.document.replaceDocument(
+      { filePath: "/before/a.md", markdown: "a", savedMarkdown: "a" },
+      { kind: "command", commandId: "fixture.clean" },
+    );
+    mocks.openDocumentAtPath.mockImplementation(async (path: string) => ({
+      filePath: path,
+      markdown: "b",
+    }));
+    await mount();
+    let nested: Promise<void> | undefined;
+    const unsubscribe = runtime.document.subscribeSnapshot(() => {
+      if (runtime.document.getSnapshot().filePath === "/after/b.md")
+        nested = actions.openRecentFile("/elsewhere/c.md");
+    });
+    try {
+      await act(async () => actions.openRecentFile("/after/b.md"));
+      await nested;
+      expect(mocks.openDocumentAtPath.mock.calls.map(([path]) => path)).toEqual(["/after/b.md"]);
+      expect(mocks.confirmation).not.toHaveBeenCalled();
+      expect(mocks.enqueueSaveJob).not.toHaveBeenCalled();
+      expect(runtime.document.getSnapshot().filePath).toBe("/after/b.md");
+      expect(useFileTreeStore.getState().folder?.rootPath).toBe("/after");
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("ignores a superseded save confirmation even if the newer navigation cancels", async () => {
     runtime.document.replaceDocument(
       { markdown: "edited", savedMarkdown: "old", filePath: "/a/current.md" },
@@ -203,7 +275,8 @@ describe("system file open integration", () => {
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("当前没有打开的工作区"));
   });
 
-  it("loads the cold-start file into the editor document", async () => {
+  it("loads the cold-start file once through the live guard at workspace session zero", async () => {
+    useFileTreeStore.setState({ workspaceSession: 0 });
     mocks.queue.push("/notes/startup.md");
     mocks.openDocumentAtPath.mockResolvedValue({
       filePath: "/notes/startup.md",
@@ -215,7 +288,9 @@ describe("system file open integration", () => {
       markdown: "# Startup",
     });
     expect(hasActiveDocument).toBe(true);
-    expect(mocks.refreshFolder).toHaveBeenCalledWith("/notes");
+    expect(mocks.openDocumentAtPath.mock.calls).toEqual([["/notes/startup.md"]]);
+    expect(mocks.refreshFolder.mock.calls).toEqual([["/notes"]]);
+    expect(useFileTreeStore.getState().workspaceSession).toBe(1);
   });
 
   it("honors cancel when opening a system file would discard unsaved edits", async () => {

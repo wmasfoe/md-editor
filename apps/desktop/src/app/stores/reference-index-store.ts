@@ -54,6 +54,7 @@ import {
   extractReferenceSource,
   LARGE_REFERENCE_DOCUMENT_CHARS,
   type ReferenceExtraction,
+  referenceRetryDigest,
 } from "../references/reference-extraction";
 import { extractReferenceSourceInWorker } from "../references/reference-worker";
 import { useFileTreeStore } from "./file-tree-store";
@@ -267,6 +268,9 @@ export function createReferenceIndexStore(
           references: extraction.references,
           referenceLines: extraction.lines,
           referenceOccurrences: extraction.occurrences,
+          ...(extraction.references.length
+            ? { retrySourceDigest: referenceRetryDigest(input.markdown) }
+            : {}),
           source: "buffer",
         },
       };

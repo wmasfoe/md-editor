@@ -5,7 +5,10 @@ import { normalizePath } from "@md-editor/file-system";
 import {
   beginWorkspaceNavigation,
   endWorkspaceNavigation,
+  getWorkspaceUserNavigationVersion,
+  isWorkspaceUserNavigationCurrent,
   ownsWorkspaceNavigation,
+  useFileTreeStore,
   type WorkspaceNavigationIntent,
 } from "../stores/file-tree-store";
 import {
@@ -13,6 +16,7 @@ import {
   LARGE_REFERENCE_DOCUMENT_CHARS,
 } from "../references/reference-extraction";
 import type { ReferenceLocation } from "../references/reference-index";
+import { useDocumentUiStore } from "../stores/document-ui-store";
 import { extractReferenceSourceInWorker } from "../references/reference-worker";
 
 export interface DocumentSourceNavigationDeps {
@@ -64,6 +68,9 @@ export function useDocumentSourceNavigation(
     async (location: ReferenceLocation) => {
       pending.current?.abort();
       const intent = beginWorkspaceNavigation();
+      const userNavigationVersion = getWorkspaceUserNavigationVersion();
+      let session = useFileTreeStore.getState().workspaceSession;
+      let asset = useDocumentUiStore.getState().openedAsset;
       const controller = new AbortController();
       pending.current = controller;
       const { signal } = controller;
@@ -76,12 +83,15 @@ export function useDocumentSourceNavigation(
         const current = flushEdits();
         return (
           !signal.aborted &&
+          isWorkspaceUserNavigationCurrent(session, userNavigationVersion) &&
+          useDocumentUiStore.getState().openedAsset === asset &&
           isSameDocumentRevision(snapshot, current) &&
           snapshot.filePath === current.filePath
         );
       }
 
       try {
+        if (!ownsWorkspaceNavigation(intent)) return;
         const before = flushEdits();
         const sourcePath = location.sourcePath;
         const alreadyOpen =
@@ -93,8 +103,15 @@ export function useDocumentSourceNavigation(
         let target = before;
         if (!alreadyOpen) {
           const opened = await openWorkspaceDocumentAtPath(sourcePath, { intent, signal });
-          if (!opened) return;
+          if (
+            !opened ||
+            getWorkspaceUserNavigationVersion() !== userNavigationVersion ||
+            useDocumentUiStore.getState().openedAsset !== null
+          )
+            return;
           target = opened;
+          session = useFileTreeStore.getState().workspaceSession;
+          asset = null;
         }
         if (!isCurrent(target)) return;
         // Read positions from the live LF buffer. Indexed disk offsets may use CRLF or predate edits.
@@ -104,7 +121,8 @@ export function useDocumentSourceNavigation(
         const access = getRendererPorts();
         if (access.status === "available") access.ports.scrollToLine(line);
       } catch (error) {
-        if (!signal.aborted) throw error;
+        if (!signal.aborted && isWorkspaceUserNavigationCurrent(session, userNavigationVersion))
+          throw error;
       } finally {
         endWorkspaceNavigation(intent);
         if (pending.current === controller) pending.current = null;

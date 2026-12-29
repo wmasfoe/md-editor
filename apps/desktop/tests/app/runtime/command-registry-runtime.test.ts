@@ -2,10 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
 
 describe("desktop command runtime registry", () => {
-  it("keeps the 52 exact built-in and host command ids without the orphan link id", () => {
+  it("registers both document lock commands without restoring the orphan link id", () => {
     const ids = runtime.commands.list().map((command) => command.id);
-    expect(ids).toHaveLength(52);
-    expect(new Set(ids).size).toBe(52);
+    expect(ids).toHaveLength(54);
+    expect(new Set(ids).size).toBe(54);
+    expect(ids).toEqual(expect.arrayContaining(["file.lockEditing", "file.unlockEditing"]));
     expect(ids).not.toContain("format.link");
   });
 
@@ -61,6 +62,8 @@ describe("desktop command runtime registry", () => {
       "block.moveUp",
       "lint.run",
       "file.save",
+      "file.lockEditing",
+      "file.unlockEditing",
       "table.insert",
       "mdx.openComponentMenu",
       "insert.mermaid.flowchart",

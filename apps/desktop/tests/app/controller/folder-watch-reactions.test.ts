@@ -50,6 +50,20 @@ function fixture() {
 }
 
 describe("folder watcher ownership", () => {
+  it("rechecks after a busy result and clears once after confirmed absence", async () => {
+    const { reactions, ports } = fixture();
+    const idle = deferred();
+    ports.whenIdle.mockReturnValueOnce(idle.promise);
+    ports.clearFolder.mockReturnValueOnce("busy");
+    reactions.onFolderMissing(owner);
+    reactions.onFolderMissing(owner);
+    await vi.waitFor(() => expect(ports.clearFolder).toHaveBeenCalledTimes(1));
+    idle.release();
+    await vi.waitFor(() => expect(ports.notify).toHaveBeenCalledWith("folder-missing"));
+    expect(ports.inspectRoot.mock.calls).toEqual([[owner], [owner]]);
+    expect(ports.stopWatching.mock.calls).toEqual([[owner]]);
+  });
+
   it("revalidates a failed refresh even if the native missing event arrives later", async () => {
     const { reactions, ports } = fixture();
     ports.refreshFolder.mockRejectedValueOnce(new Error("root disappeared"));

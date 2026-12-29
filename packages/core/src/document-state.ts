@@ -263,6 +263,8 @@ export function createDocumentState(
     origin: DocumentMutationOrigin,
     operationId: string,
   ): DocumentMutationResult {
+    const readOnly = editProtection();
+    if (readOnly) return readOnly;
     const blocked = blockedMutation();
     if (blocked) {
       return blocked;
@@ -284,6 +286,12 @@ export function createDocumentState(
       sync: "already-applied",
     });
     return { status: "applied", snapshot: nextSnapshot, event };
+  }
+
+  function editProtection(): MutationBusyResult | null {
+    return input.getEditSignal?.(currentSnapshot).aborted
+      ? { status: "busy", activeOperationId: "document-read-only" }
+      : null;
   }
 
   /**
@@ -366,6 +374,9 @@ export function createDocumentState(
     getSnapshot() {
       return currentSnapshot;
     },
+    getEditSignal() {
+      return input.getEditSignal?.(currentSnapshot);
+    },
     isMutationBusy() {
       return notifying || activeReservation !== null;
     },
@@ -373,6 +384,8 @@ export function createDocumentState(
       return applyContent(markdown, origin, mutationOriginOperationId(origin));
     },
     reserveExternalEdit(request) {
+      const readOnly = editProtection();
+      if (readOnly) return readOnly;
       if (notifying) {
         return { status: "rejected", reason: "listener-reentrancy" };
       }

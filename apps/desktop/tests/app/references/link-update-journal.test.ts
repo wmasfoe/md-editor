@@ -360,3 +360,127 @@ describe("撤销：诊断日志", () => {
     expect(debugSpy.mock.calls.flat().join(" ")).toContain(B_PATH);
   });
 });
+
+it("keeps a locked residue below newer batches and consumes each successful restoration once", async () => {
+  const harness = createHarness({
+    files: { [A_PATH]: "a-new", [B_PATH]: "b-new", [C_PATH]: "c-new" },
+  });
+  const journal = createLinkUpdateJournal();
+  let locked = new AbortController();
+  const unlocked = new AbortController();
+  locked.abort();
+  const ports = {
+    ...harness.ports,
+    getWriteSignal: (path: string) => (path === B_PATH ? locked.signal : unlocked.signal),
+  };
+  journal.commit([diskEntry(A_PATH, "a-old", "a-new")]);
+  journal.commit([diskEntry(B_PATH, "b-old", "b-new"), diskEntry(C_PATH, "c-old", "c-new")]);
+  const batch = journal.peek();
+  const pending = journal.undoLast(ports);
+  expect(await journal.undoLast(ports)).toBeNull();
+  expect(await pending).toMatchObject({ restored: [C_PATH], locked: [B_PATH], lockedEdits: 1 });
+  expect(journal.peek()).toBe(batch);
+  expect(journal.peek()?.map(({ path }) => path)).toEqual([B_PATH]);
+  expect((await journal.undoLast(ports))?.locked).toEqual([B_PATH]);
+  expect(journal.peek()).toBe(batch);
+  harness.files.set(C_PATH, "c-later");
+  journal.commit([diskEntry(C_PATH, "c-old", "c-later")]);
+  expect((await journal.undoLast(ports))?.restored).toEqual([C_PATH]);
+  expect(journal.peek()).toBe(batch);
+  locked = new AbortController();
+  expect((await journal.undoLast(ports))?.restored).toEqual([B_PATH]);
+  expect((await journal.undoLast(ports))?.restored).toEqual([A_PATH]);
+  expect(journal.size()).toBe(0);
+  expect(harness.changedBatches).toEqual([[C_PATH], [C_PATH], [B_PATH], [A_PATH]]);
+});
+
+it("does not write a formerly closed target when a differently cased Windows path is now dirty", async () => {
+  const path = "C:/Notes/Draft.md";
+  const harness = createHarness({ files: { [path]: "disk after" } });
+  const journal = createLinkUpdateJournal();
+  journal.commit([diskEntry(path, "disk before", "disk after")]);
+  const result = await journal.undoLast({
+    ...harness.ports,
+    getOpenDocument: () => ({
+      path: "c:/notes/DRAFT.md",
+      markdown: "unsaved draft",
+      generation: 1,
+      contentRevision: 1,
+      isDirty: true,
+    }),
+  });
+  expect(result?.conflicts).toEqual([path]);
+  expect(harness.writeBatches).toEqual([]);
+  expect(harness.files.get(path)).toBe("disk after");
+});
+
+it("retains a dirty-draft conflict at the top until that disk target can be retried", async () => {
+  const harness = createHarness({ files: { [A_PATH]: "a-new", [B_PATH]: "b-new" } });
+  const journal = createLinkUpdateJournal();
+  journal.commit([diskEntry(A_PATH, "a-old", "a-new")]);
+  journal.commit([diskEntry(B_PATH, "b-old", "b-new")]);
+  const ports: LinkUpdateUndoPorts = {
+    ...harness.ports,
+    getOpenDocument: () => ({
+      path: B_PATH,
+      markdown: "draft",
+      generation: 1,
+      contentRevision: 1,
+      isDirty: true,
+    }),
+  };
+  expect(await journal.undoLast(ports)).toMatchObject({ temporarilyBlocked: [B_PATH] });
+  expect(await journal.undoLast(ports)).toMatchObject({ temporarilyBlocked: [B_PATH] });
+  expect(harness.writeBatches).toHaveLength(0);
+  expect((await journal.undoLast(harness.ports))?.restored).toEqual([B_PATH]);
+  expect((await journal.undoLast(harness.ports))?.restored).toEqual([A_PATH]);
+});
+
+it("consumes and invalidates only native-confirmed restorations after failed rollback", async () => {
+  const harness = createHarness({ files: { [A_PATH]: "a-new", [B_PATH]: "b-new" } });
+  const journal = createLinkUpdateJournal();
+  journal.commit([diskEntry(A_PATH, "a-old", "a-new"), diskEntry(B_PATH, "b-old", "b-new")]);
+  expect(
+    await journal.undoLast({
+      ...harness.ports,
+      writeClosedDocuments: async () => {
+        harness.files.set(A_PATH, "a-old");
+        return {
+          applied: [{ path: A_PATH, version: versionOf("a-old") }],
+          failure: { path: B_PATH, phase: "rename", code: "injected-write-failure" },
+          rollback: { restored: [], failed: [A_PATH] },
+        };
+      },
+    }),
+  ).toMatchObject({ restored: [A_PATH], failed: [B_PATH] });
+  expect(harness.changedBatches).toEqual([[A_PATH]]);
+  expect(journal.peek()?.map(({ path }) => path)).toEqual([B_PATH]);
+  expect((await journal.undoLast(harness.ports))?.restored).toEqual([B_PATH]);
+});
+
+it("keeps the original journal's native receipt if a forced disconnect cancels later fallbacks", async () => {
+  const harness = createHarness({ files: { [A_PATH]: "a-new", [B_PATH]: "b-new" } });
+  const journal = createLinkUpdateJournal();
+  const operation = new AbortController();
+  journal.commit([diskEntry(A_PATH, "a-old", "a-new"), diskEntry(B_PATH, "b-old", "b-new")]);
+  const result = await journal.undoLast(
+    {
+      ...harness.ports,
+      writeClosedDocuments: async (edits) => {
+        if (edits.length > 1)
+          return {
+            applied: [],
+            failure: { path: B_PATH, phase: "rename", code: "retry-singly" },
+            rollback: { restored: [], failed: [] },
+          };
+        const receipt = await harness.ports.writeClosedDocuments(edits);
+        operation.abort();
+        return receipt;
+      },
+    },
+    operation.signal,
+  );
+  expect(result).toMatchObject({ restored: [A_PATH], failed: [B_PATH] });
+  expect(journal.peek()?.map(({ path }) => path)).toEqual([B_PATH]);
+  expect(harness.changedBatches).toEqual([[A_PATH]]);
+});

@@ -269,6 +269,7 @@ describe("reference scanner", () => {
       "mtimeMs",
       "occurrences",
       "references",
+      "retrySourceDigest",
       "size",
       "version",
     ]);

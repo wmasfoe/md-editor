@@ -8,21 +8,29 @@
  */
 import { dirname, type FileService, type MarkdownFileTreeNode } from "@md-editor/file-system";
 import { t } from "@md-editor/i18n";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import { create } from "zustand";
-import { extractReferenceSource } from "../../../src/app/references/reference-extraction";
+import {
+  extractReferenceSource,
+  referenceRetryDigest,
+} from "../../../src/app/references/reference-extraction";
 import type { ReferenceIndexDocument } from "../../../src/app/references/reference-index";
 import {
+  buildLinkUpdatePlan,
   linkUpdateEditKey,
   type PathMoveMapping,
 } from "../../../src/app/references/link-update-plan";
 import type { ReferenceScannerPorts } from "../../../src/app/references/reference-scanner";
-import { runtime } from "../../../src/app/runtime/editor-runtime";
+import { documentEditLock, runtime } from "../../../src/app/runtime/editor-runtime";
+import * as workspaceOperations from "../../../src/app/runtime/workspace-operations";
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 import {
+  captureRetryRemoval,
   captureScanGeneration,
   connectLinkUpdate,
   disconnectLinkUpdate,
+  publishLinkWorkspaceSession,
   scheduleLinkUpdateAfterPathChange,
   useLinkUpdateStore,
   type LinkUpdateIndexPort,
@@ -32,7 +40,7 @@ import {
 import type { ReferenceIndexStatus } from "../../../src/app/stores/reference-index-store";
 import { createReferenceIndexStore } from "../../../src/app/stores/reference-index-store";
 import { useToastStore } from "../../../src/app/stores/toast-store";
-import type { WorkspaceTextEditPayload } from "../../../src/types";
+import type { WorkspaceTextEditPayload, WorkspaceTextEditResult } from "../../../src/types";
 
 const ROOT = "/ws";
 
@@ -61,6 +69,7 @@ function document(path: string, markdown: string): ReferenceIndexDocument {
     references: extraction.references,
     referenceLines: extraction.lines,
     referenceOccurrences: extraction.occurrences,
+    ...(extraction.references.length ? { retrySourceDigest: referenceRetryDigest(markdown) } : {}),
     source: "disk",
   };
 }
@@ -216,6 +225,8 @@ function pendingPlans() {
 
 /** 静默路径的诊断日志钩子（S9）：每次都拦下，既断言存在也不污染测试输出。 */
 let debugSpy: ReturnType<typeof vi.spyOn>;
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(() => {
   disconnectLinkUpdate();
@@ -925,7 +936,7 @@ function createApplyPorts(files: Readonly<Record<string, string>>) {
       readClosedDocument: async (path: string) => {
         const markdown = contents.get(path);
         if (markdown === undefined) throw new Error(`ENOENT: ${path}`);
-        return { markdown, version: `v:${markdown}` };
+        return { path, markdown, version: `v:${markdown}` };
       },
       writeClosedDocuments: async (edits: readonly WorkspaceTextEditPayload[]) => {
         writeBatches.push(edits.map((edit) => ({ ...edit })));
@@ -953,7 +964,7 @@ function createApplyPorts(files: Readonly<Record<string, string>>) {
 
 describe("link update store 应用与撤销", () => {
   /** 排一次移动（计划：a.md 的 `b.md` → `c.md`）并让假索引走完一轮扫描。 */
-  async function queueOnePlan() {
+  async function queueOnePlan(custom: Partial<Parameters<typeof connectLinkUpdate>[0]> = {}) {
     const index = createFakeIndexStore({
       workspaceRoot: ROOT,
       documents: renamedDocuments(),
@@ -965,11 +976,200 @@ describe("link update store 应用与撤销", () => {
       getWorkspaceRoot: () => ROOT,
       checkWorkspacePathsExist: existingPaths(`${ROOT}/docs/c.md`),
       ...host.ports,
+      ...custom,
     });
     await runMove(index, MOVE_B_TO_C, 1);
     await vi.waitFor(() => expect(pendingPlans()).toHaveLength(1));
-    return host;
+    return { ...host, index };
   }
+
+  it("retains an all-locked plan for explicit retry without leaving an undo action", async () => {
+    const host = await queueOnePlan();
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({
+        fixed: 0,
+        lockedDocuments: 1,
+      });
+      expect(host.writeBatches).toEqual([]);
+      expect(useLinkUpdateStore.getState().lockedPlan?.edits).toHaveLength(1);
+      expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+      expect(useToastStore.getState().toast?.action?.label).not.toBe("撤销");
+      documentEditLock.setLocked(source, false);
+      expect(host.writeBatches).toEqual([]);
+      useLinkUpdateStore.getState().openLockedPlan();
+      const lockedPlan = useLinkUpdateStore.getState().lockedPlan;
+      const unbound = vi
+        .spyOn(workspaceOperations, "getWorkspaceSession")
+        .mockReturnValue(undefined);
+      try {
+        expect(await useLinkUpdateStore.getState().applyPlan()).toBeNull();
+        expect(useLinkUpdateStore.getState().lockedPlan).toBe(lockedPlan);
+        expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+        expect(host.writeBatches).toEqual([]);
+      } finally {
+        unbound.mockRestore();
+      }
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({ fixed: 1 });
+      expect(useLinkUpdateStore.getState().lockedPlan).toBeNull();
+      expect(useLinkUpdateStore.getState().canUndo).toBe(true);
+      expect(host.writeBatches).toHaveLength(1);
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("fences a locked retry across a subsequent lock and unlock during target validation", async () => {
+    let block = false;
+    let complete: ((value: boolean[]) => void) | undefined;
+    const host = await queueOnePlan({
+      checkWorkspacePathsExist: async (_root, paths) =>
+        block
+          ? new Promise<boolean[]>((resolve) => {
+              complete = resolve;
+            })
+          : paths.map(() => true),
+    });
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      documentEditLock.setLocked(source, false);
+      useLinkUpdateStore.getState().openLockedPlan();
+      block = true;
+      const pending = useLinkUpdateStore.getState().applyPlan();
+      expect(complete).toBeTypeOf("function");
+      documentEditLock.setLocked(source, true);
+      documentEditLock.setLocked(source, false);
+      complete?.([true]);
+      expect(await pending).toMatchObject({ fixed: 0, lockedDocuments: 1 });
+      expect(host.writeBatches).toHaveLength(0);
+      expect(useLinkUpdateStore.getState().lockedPlan?.edits).toHaveLength(1);
+      block = false;
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({ fixed: 1 });
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("follows a second rename of the retained destination and keeps the original selection ID", async () => {
+    const host = await queueOnePlan({
+      checkWorkspacePathsExist: async (_root, paths) => paths.map(() => true),
+    });
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      const first = useLinkUpdateStore.getState().lockedPlan!.edits[0]!;
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: captureScanGeneration(),
+        workspaceRoot: ROOT,
+        mapping: MOVE_C_TO_Y,
+      });
+      const next = useLinkUpdateStore.getState().lockedPlan!.edits[0]!;
+      expect(linkUpdateEditKey(next)).toBe(linkUpdateEditKey(first));
+      expect(next.newRawTarget).toBe("y.md");
+      documentEditLock.setLocked(source, false);
+      useLinkUpdateStore.getState().openLockedPlan();
+      expect(
+        await useLinkUpdateStore.getState().applyPlan([linkUpdateEditKey(first)]),
+      ).toMatchObject({ fixed: 1 });
+      expect(host.contents.get(source.filePath)).toContain("(y.md)");
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("rejects workspace publication through index invalidation after a successful native write", async () => {
+    const commitDocument = vi.fn();
+    const host = await queueOnePlan({
+      markDocumentsChanged: () => {
+        expect(
+          useFileTreeStore.getState().showOpenedFolder(
+            {
+              rootPath: "/next",
+              rootName: "next",
+              tree: { kind: "directory", name: "next", path: "/next", children: [] },
+            },
+            commitDocument,
+          ),
+        ).toBe(false);
+      },
+    });
+    expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({ fixed: 1 });
+    expect(commitDocument).not.toHaveBeenCalled();
+    expect(useLinkUpdateStore.getState().canUndo).toBe(true);
+    expect(host.writeBatches).toHaveLength(1);
+  });
+
+  it("retires a verified manual repair exactly once, without a write or undo record", async () => {
+    const host = await queueOnePlan();
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      documentEditLock.setLocked(source, false);
+      useLinkUpdateStore.getState().openLockedPlan();
+      host.contents.set(source.filePath, "见 [b](./c.md)\n");
+      expect(await useLinkUpdateStore.getState().applyPlan()).toMatchObject({
+        fixed: 0,
+        alreadyCompliant: 1,
+      });
+      expect(useLinkUpdateStore.getState().lockedPlan).toBeNull();
+      expect(await useLinkUpdateStore.getState().applyPlan()).toBeNull();
+      expect(host.writeBatches).toHaveLength(0);
+      expect(host.changed).toHaveLength(0);
+      expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("removes only confirmed row receipts, retains a changed selection, and ignores newly queued rows", async () => {
+    const host = await queueOnePlan();
+    const source = { filePath: `${ROOT}/docs/a.md`, documentGeneration: 1 };
+    documentEditLock.setLocked(source, true);
+    try {
+      await useLinkUpdateStore.getState().applyPlan();
+      useLinkUpdateStore.getState().openLockedPlan();
+      const initial = useLinkUpdateStore.getState().lockedPlan!;
+      const edit = initial.edits[0]!;
+      const remove = captureRetryRemoval();
+      const key = linkUpdateEditKey(edit);
+      const selection = new Map([[key, edit]]);
+      const newItem = { ...edit, retainedId: "arrived-while-reviewing" };
+      useLinkUpdateStore.setState({ lockedPlan: { ...initial, edits: [edit, newItem] } });
+      scheduleLinkUpdateAfterPathChange({
+        baselineScanGeneration: captureScanGeneration(),
+        workspaceRoot: ROOT,
+        mapping: MOVE_C_TO_Y,
+      });
+      expect(remove(selection)).toEqual({ removed: 0, rejected: [key] });
+      const changed = useLinkUpdateStore.getState().lockedPlan!.edits[0]!;
+      expect(remove(new Map([[key, changed]]))).toEqual({ removed: 1, rejected: [] });
+      expect(useLinkUpdateStore.getState().lockedPlan?.edits.map(linkUpdateEditKey)).toEqual([
+        "arrived-while-reviewing",
+      ]);
+      expect(host.writeBatches).toEqual([]);
+      expect(host.changed).toEqual([]);
+      expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+    } finally {
+      documentEditLock.setLocked(source, false);
+    }
+  });
+
+  it("drops the undo stack and invalidates an old toast even if the queue is already empty", async () => {
+    const host = await queueOnePlan();
+    await useLinkUpdateStore.getState().applyPlan();
+    const oldUndo = useToastStore.getState().toast!.action!;
+    expect(pendingPlans()).toHaveLength(0);
+    host.index.setWorkspaceRoot("/another-workspace");
+    expect(useLinkUpdateStore.getState().canUndo).toBe(false);
+    oldUndo.run();
+    expect(await useLinkUpdateStore.getState().undoLast()).toBeNull();
+    expect(host.writeBatches).toHaveLength(1);
+  });
 
   it("applyPlan 只清理已应用的队列项：未提示过的失败记录保留，收起清单后补弹重试入口", async () => {
     vi.useFakeTimers();
@@ -1126,5 +1326,516 @@ describe("link update store 应用与撤销", () => {
 
     expect(second).toBeNull();
     expect(host.contents.get(`${ROOT}/docs/a.md`)).toBe("见 [b](b.md)\n");
+  });
+});
+
+describe("retained link receipts", () => {
+  const a = `${ROOT}/docs/a.md`;
+  const z = `${ROOT}/docs/z.md`;
+  const target = `${ROOT}/docs/longer.md`;
+  const old = "[same](b.md)\n";
+  const fixed = "[same](longer.md)\n";
+  const mapping = { ...MOVE_B_TO_C, to: target };
+  const current = useLinkUpdateStore.getState;
+
+  function fixture(files: Record<string, string>) {
+    const host = createApplyPorts(files);
+    const read = vi.fn(host.ports.readClosedDocument);
+    const check = vi.fn(existingPaths(target));
+    const write = vi.fn<
+      (edits: readonly WorkspaceTextEditPayload[]) => Promise<WorkspaceTextEditResult>
+    >(host.ports.writeClosedDocuments);
+    const documents = Object.entries(files).map(([path, markdown]) => document(path, markdown));
+    const plan = buildLinkUpdatePlan({
+      mapping,
+      workspaceRoot: ROOT,
+      documents,
+      existingMappedPaths: new Set([target]),
+    });
+    connectLinkUpdate({
+      ...host.ports,
+      indexStore: createFakeIndexStore({ workspaceRoot: ROOT, documents }).port,
+      fileService: {} as FileService,
+      getWorkspaceRoot: () => ROOT,
+      readClosedDocument: read,
+      writeClosedDocuments: write,
+      checkWorkspacePathsExist: check,
+    });
+    useLinkUpdateStore.setState({ lockedPlan: plan });
+    current().openLockedPlan();
+    return { ...host, read, write, check, plan };
+  }
+
+  it("rebases the exact duplicate range after a length change, and restores it on undo", async () => {
+    const host = fixture({ [a]: old + old, [z]: old });
+    const [first, second, other] = host.plan.edits;
+    const keys = [first!, second!, other!].map(linkUpdateEditKey);
+    const retry = (index: number) => current().applyPlan([keys[index]!]);
+    expect(await retry(0)).toMatchObject({ fixed: 1 });
+    expect(host.contents.get(a)).toBe(fixed + old);
+    expect(host.contents.get(z)).toBe(old);
+    const remaining = current().lockedPlan!.edits;
+    expect(remaining.map(linkUpdateEditKey)).toEqual(keys.slice(1));
+    expect(remaining[0]!.targetRange.from).toBe(
+      second!.targetRange.from + fixed.length - old.length,
+    );
+    expect(remaining[1]).toBe(other);
+
+    expect(await current().undoLast()).toMatchObject({ restored: [a] });
+    expect(host.contents.get(a)).toBe(old + old);
+    expect(current().lockedPlan!.edits[0]!.targetRange).toEqual(second!.targetRange);
+    expect(await retry(1)).toMatchObject({ fixed: 1 });
+    expect(host.contents.get(a)).toBe(old + fixed);
+    expect(await retry(2)).toMatchObject({ fixed: 1 });
+    expect(host.writeBatches.map((batch) => batch.map(({ path }) => path))).toEqual([
+      [a],
+      [a],
+      [a],
+      [z],
+    ]);
+  });
+
+  it("keeps a drifted duplicate even when it retains the old ordinal", async () => {
+    const host = fixture({ [a]: old + old });
+    host.contents.set(a, "Outside edit\n" + old + old);
+    expect(await current().applyPlan([linkUpdateEditKey(host.plan.edits[1]!)])).toMatchObject({
+      fixed: 0,
+    });
+    expect(current().lockedPlan!.edits).toHaveLength(2);
+    expect(host.write).not.toHaveBeenCalled();
+    expect(current().canUndo).toBe(false);
+  });
+
+  it("retires the uniquely hand-fixed second link without a second write or undo entry", async () => {
+    const host = fixture({ [a]: old + "[other](b.md?q=1#part)\n" });
+    const [first, second] = host.plan.edits.map(linkUpdateEditKey);
+    expect(await current().applyPlan([first!])).toMatchObject({ fixed: 1 });
+    const compliant = fixed + "[other](./longer.md?q=1#part)\n";
+    host.contents.set(a, compliant);
+    expect(await current().applyPlan([second!])).toMatchObject({ fixed: 0, alreadyCompliant: 1 });
+    expect(current().lockedPlan).toBeNull();
+    expect(host.write).toHaveBeenCalledTimes(1);
+    expect(await current().undoLast()).toMatchObject({ conflicts: [a], restored: [] });
+    expect(await current().undoLast()).toBeNull();
+    expect(host.contents.get(a)).toBe(compliant);
+  });
+
+  it("keeps the pending write when the destination disappears during source preparation", async () => {
+    const host = fixture({ [a]: old });
+    host.check.mockResolvedValueOnce([true]).mockResolvedValueOnce([false]);
+    expect(await current().applyPlan()).toMatchObject({ fixed: 0 });
+    expect(current().lockedPlan!.edits).toHaveLength(1);
+    expect(host.write).not.toHaveBeenCalled();
+    expect(host.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains an entire destination probe with no reliable result pairing", async () => {
+    const host = fixture({ [a]: old });
+    host.contents.set(a, fixed);
+    host.check.mockResolvedValueOnce([true]).mockResolvedValueOnce([]);
+    expect((await current().applyPlan())?.alreadyCompliant).toBeUndefined();
+    expect(current().lockedPlan!.edits).toHaveLength(1);
+    expect(host.write).not.toHaveBeenCalled();
+  });
+
+  it("keeps a newer target plan if the old target is renamed during the last probe", async () => {
+    const host = fixture({ [a]: old });
+    host.contents.set(a, fixed);
+    host.check.mockResolvedValueOnce([true]).mockImplementationOnce(async (_root, paths) => {
+      scheduleLinkUpdateAfterPathChange({
+        workspaceRoot: ROOT,
+        baselineScanGeneration: 1,
+        mapping: { kind: "file", from: target, to: `${ROOT}/docs/latest.md` },
+      });
+      return paths.map(() => true);
+    });
+    expect((await current().applyPlan())?.alreadyCompliant).toBeUndefined();
+    expect(current().lockedPlan!.edits[0]!.newRawTarget).toBe("latest.md");
+    expect(host.write).not.toHaveBeenCalled();
+  });
+
+  it("keeps one real write and one no-write retirement in a single undo batch", async () => {
+    const host = fixture({ [a]: old, [z]: old });
+    host.contents.set(z, fixed);
+    expect(await current().applyPlan()).toMatchObject({ fixed: 1, alreadyCompliant: 1 });
+    expect(current().lockedPlan).toBeNull();
+    expect(host.write).toHaveBeenCalledTimes(1);
+    expect(await current().undoLast()).toMatchObject({ entries: 1, restored: [a] });
+    expect(host.contents.get(z)).toBe(fixed);
+    expect(await current().undoLast()).toBeNull();
+  });
+
+  it("keeps a source opened after its disk confirmation", async () => {
+    const host = fixture({ [a]: old });
+    host.contents.set(a, fixed);
+    host.check.mockResolvedValueOnce([true]).mockImplementationOnce(async () => {
+      runtime.document.replaceDocument(
+        { filePath: a, markdown: old, savedMarkdown: fixed },
+        { kind: "command", commandId: "test.open-during-confirmation" },
+      );
+      return [true];
+    });
+    expect((await current().applyPlan())?.alreadyCompliant).toBeUndefined();
+    expect(current().lockedPlan!.edits).toHaveLength(1);
+    expect(host.write).not.toHaveBeenCalled();
+  });
+
+  it("keeps the losing destination when two retained rows share a definition", async () => {
+    const markdown = "[use][id]\n\n[id]: b.md\n";
+    const host = fixture({ [a]: markdown });
+    const definition = host.plan.edits[0]!;
+    const extraction = extractReferenceSource(markdown);
+    const use = extraction.references.findIndex(({ kind }) => kind === "reference-use");
+    const winner = {
+      ...definition,
+      kind: "reference-use" as const,
+      occurrence: extraction.occurrences[use]!,
+      newRawTarget: "latest.md",
+      newAbsolute: `${ROOT}/docs/latest.md`,
+    };
+    useLinkUpdateStore.setState({ lockedPlan: { ...host.plan, edits: [definition, winner] } });
+    host.check.mockImplementation(async (_root, paths) => paths.map(() => true));
+    expect(await current().applyPlan()).toMatchObject({ fixed: 1 });
+    expect(host.contents.get(a)).toBe("[use][id]\n\n[id]: latest.md\n");
+    expect(current().lockedPlan!.edits).toEqual([definition]);
+    expect(host.write).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not count or rebase using a native receipt from a different path", async () => {
+    const host = fixture({ [a]: old + old });
+    host.write.mockResolvedValueOnce({
+      applied: [{ path: z, version: "other" }],
+      failure: null,
+      rollback: null,
+    });
+    expect(await current().applyPlan([linkUpdateEditKey(host.plan.edits[0]!)])).toMatchObject({
+      fixed: 0,
+    });
+    expect(current().lockedPlan!.edits).toEqual(host.plan.edits);
+    expect(current().canUndo).toBe(false);
+    expect(host.write).toHaveBeenCalledTimes(1);
+    expect(host.writeBatches).toHaveLength(0);
+  });
+
+  it("counts only exactly paired writes that survived partial rollback", async () => {
+    const host = fixture({ [a]: old + "[other](b.md)\n", [z]: old });
+    const [first, second, other] = host.plan.edits.map(linkUpdateEditKey);
+    host.write.mockImplementationOnce(async (edits) => {
+      const committed = edits.find(({ path }) => path === a)!;
+      host.contents.set(a, committed.markdown);
+      return {
+        applied: [{ path: a, version: `v:${committed.markdown}` }],
+        failure: { path: z, phase: "write", code: "fixture" },
+        rollback: { restored: [z], failed: [a] },
+      };
+    });
+    expect(await current().applyPlan([first!, other!])).toMatchObject({
+      fixed: 1,
+      rolledBack: true,
+    });
+    expect(current().lockedPlan!.edits.map(linkUpdateEditKey)).toEqual([second, other]);
+    expect(host.contents.get(z)).toBe(old);
+    expect(await current().applyPlan([second!])).toMatchObject({ fixed: 1 });
+    expect(host.contents.get(a)).toBe(fixed + "[other](longer.md)\n");
+    expect(host.write).toHaveBeenCalledTimes(2);
+    expect(await current().undoLast()).toMatchObject({ entries: 1, restored: [a] });
+    expect(await current().undoLast()).toMatchObject({ entries: 1, restored: [a] });
+  });
+
+  it("freezes unrecovered ordinary-failure sources so resubmitting the old checklist cannot rewrite an unchecked duplicate link", async () => {
+    const duplicate = "[x](b.md)\n[x](b.md)\n";
+    const otherDoc = "[x](b.md)\n";
+    const files = new Map([
+      [a, { identity: "orig-a", markdown: duplicate }],
+      [z, { identity: "orig-z", markdown: otherDoc }],
+    ]);
+    const changed: string[][] = [];
+    const write = vi.fn<
+      (edits: readonly WorkspaceTextEditPayload[]) => Promise<WorkspaceTextEditResult>
+    >(async (edits) => {
+      const editA = edits.find(({ path }) => path === a)!;
+      files.set(a, { identity: "unrecovered-a", markdown: editA.markdown });
+      return {
+        applied: [{ path: a, version: `v:${editA.markdown}`, identity: "unrecovered-a" }],
+        failure: { path: z, phase: "rename", code: "injected-failure" },
+        rollback: { restored: [], failed: [a], restoredEdits: [] },
+      };
+    });
+    const docs = [document(a, duplicate), document(z, otherDoc)];
+    const plan = buildLinkUpdatePlan({
+      mapping: MOVE_B_TO_C,
+      workspaceRoot: ROOT,
+      documents: docs,
+      existingMappedPaths: new Set([`${ROOT}/docs/c.md`]),
+    });
+    connectLinkUpdate({
+      indexStore: createFakeIndexStore({ workspaceRoot: ROOT, documents: docs }).port,
+      fileService: {} as FileService,
+      getWorkspaceRoot: () => ROOT,
+      checkWorkspacePathsExist: existingPaths(`${ROOT}/docs/c.md`),
+      readClosedDocument: async (path) => {
+        const file = files.get(path)!;
+        return {
+          path,
+          identity: file.identity,
+          markdown: file.markdown,
+          version: `v:${file.markdown}`,
+        };
+      },
+      writeClosedDocuments: write,
+      markDocumentsChanged: (paths) => changed.push([...paths]),
+    });
+    useLinkUpdateStore.setState({ pendingPlans: [plan], mergedPlan: plan, dialogOpen: true });
+
+    const [firstA, secondA, onlyZ] = plan.edits.map(linkUpdateEditKey);
+    expect(secondA).toBeTruthy();
+    // User selects ONLY line 1 of a.md + z.md (line 2 of a.md is unchecked).
+    const firstStats = await current().applyPlan([firstA!, onlyZ!]);
+    expect(firstStats).toMatchObject({ fixed: 0, rolledBack: true });
+    expect(files.get(a)?.markdown).toBe("[x](c.md)\n[x](b.md)\n");
+    expect(files.get(z)?.markdown).toBe(otherDoc);
+    expect(current().canUndo).toBe(false);
+    expect(current().pendingPlans).toHaveLength(1);
+    expect(changed).toEqual([[a]]);
+    expect(current().frozenSourcePaths.size).toBeGreaterThan(0);
+    expect(useToastStore.getState().toast?.message).toContain(
+      t("linksRepair.unrecoveredDiskChanges", { documents: 1 }),
+    );
+
+    // Resubmitting the exact old checklist MUST NOT match the unchecked 2nd [x](b.md) by ordinal.
+    const secondStats = await current().applyPlan([firstA!, onlyZ!]);
+    expect(secondStats).toMatchObject({ fixed: 0, rolledBack: true });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(files.get(a)?.markdown).toBe("[x](c.md)\n[x](b.md)\n");
+    expect(files.get(z)?.markdown).toBe(otherDoc);
+    expect(current().canUndo).toBe(false);
+    expect(useToastStore.getState().toast?.message).toBe(t("linksRepair.reconfirmUnrecovered"));
+  });
+
+  it("tracks native identities across staged length-changing retries on the same source and sequential undos", async () => {
+    let seq = 0;
+    const files = new Map([[a, { identity: "id-0", markdown: old + old }]]);
+    const write = vi.fn<
+      (edits: readonly WorkspaceTextEditPayload[]) => Promise<WorkspaceTextEditResult>
+    >(async (edits) => {
+      for (const edit of edits) {
+        const file = files.get(edit.path);
+        if (
+          !file ||
+          file.identity !== edit.expectedIdentity ||
+          `v:${file.markdown}` !== edit.expectedVersion
+        ) {
+          return {
+            applied: [],
+            failure: { path: edit.path, phase: "conflict", code: "target-changed" },
+            rollback: null,
+          };
+        }
+      }
+      const applied = edits.map((edit) => {
+        const identity = `id-${++seq}`;
+        files.set(edit.path, { identity, markdown: edit.markdown });
+        return { path: edit.path, version: `v:${edit.markdown}`, identity };
+      });
+      return { applied, failure: null, rollback: null };
+    });
+    const docs = [document(a, old + old)];
+    const plan = buildLinkUpdatePlan({
+      mapping,
+      workspaceRoot: ROOT,
+      documents: docs,
+      existingMappedPaths: new Set([target]),
+    });
+    connectLinkUpdate({
+      indexStore: createFakeIndexStore({ workspaceRoot: ROOT, documents: docs }).port,
+      fileService: {} as FileService,
+      getWorkspaceRoot: () => ROOT,
+      checkWorkspacePathsExist: existingPaths(target),
+      readClosedDocument: async (path) => {
+        const file = files.get(path)!;
+        return {
+          path,
+          identity: file.identity,
+          markdown: file.markdown,
+          version: `v:${file.markdown}`,
+        };
+      },
+      writeClosedDocuments: write,
+    });
+    useLinkUpdateStore.setState({ lockedPlan: plan });
+    current().openLockedPlan();
+
+    const [first, second] = plan.edits.map(linkUpdateEditKey);
+    expect(await current().applyPlan([first!])).toMatchObject({ fixed: 1 });
+    expect(files.get(a)).toEqual({ identity: "id-1", markdown: fixed + old });
+    expect(await current().applyPlan([second!])).toMatchObject({ fixed: 1 });
+    expect(files.get(a)).toEqual({ identity: "id-2", markdown: fixed + fixed });
+    expect(current().lockedPlan).toBeNull();
+
+    // Sequential undos rebase batch 1's afterIdentity to the identity produced by undoing batch 2.
+    expect(await current().undoLast()).toMatchObject({ restored: [a], conflicts: [], failed: [] });
+    expect(files.get(a)).toEqual({ identity: "id-3", markdown: fixed + old });
+    expect(await current().undoLast()).toMatchObject({ restored: [a], conflicts: [], failed: [] });
+    expect(files.get(a)).toEqual({ identity: "id-4", markdown: old + old });
+    expect(current().canUndo).toBe(false);
+  });
+
+  it("ignores late receipts after same-root reopen and releases write leases on exceptions", async () => {
+    const host = fixture({ [a]: old });
+    let finishWrite!: (result: WorkspaceTextEditResult) => void;
+    const changed: string[][] = [];
+    connectLinkUpdate({
+      ...host.ports,
+      indexStore: createFakeIndexStore({ workspaceRoot: ROOT, documents: [document(a, old)] }).port,
+      fileService: {} as FileService,
+      getWorkspaceRoot: () => ROOT,
+      readClosedDocument: host.read,
+      writeClosedDocuments: () =>
+        new Promise<WorkspaceTextEditResult>((resolve) => {
+          finishWrite = resolve;
+        }),
+      checkWorkspacePathsExist: host.check,
+      markDocumentsChanged: (paths) => changed.push([...paths]),
+    });
+    useLinkUpdateStore.setState({ lockedPlan: host.plan });
+    current().openLockedPlan();
+
+    const pending = current().applyPlan();
+    await vi.waitFor(() => expect(finishWrite).toBeTypeOf("function"));
+    // Same-root reopen replaces workspace session while write is in flight.
+    publishLinkWorkspaceSession(true);
+    finishWrite({
+      applied: [{ path: a, version: `v:${fixed}` }],
+      failure: null,
+      rollback: null,
+    });
+    expect(await pending).toBeNull();
+    // Late receipt did not consume the retained row, create undo history, or rescan the new session.
+    expect(current().lockedPlan?.edits).toHaveLength(1);
+    expect(current().canUndo).toBe(false);
+    expect(changed).toEqual([]);
+    // Write lease was released in finally so locking succeeds immediately.
+    const targetDoc = { filePath: a, documentGeneration: 1 };
+    expect(documentEditLock.setLocked(targetDoc, true)).toBe(true);
+    documentEditLock.setLocked(targetDoc, false);
+
+    // Throwing write also releases leases and settlement guard cleanly.
+    const host2 = fixture({ [a]: old });
+    host2.write.mockRejectedValueOnce(new Error("native-crash"));
+    expect(await current().applyPlan()).toMatchObject({ fixed: 0, rolledBack: true });
+    expect(documentEditLock.setLocked(targetDoc, true)).toBe(true);
+    documentEditLock.setLocked(targetDoc, false);
+
+    // Session 0 is a valid bound session; undefined session is rejected for undo as well.
+    const zeroSession = vi.spyOn(workspaceOperations, "getWorkspaceSession").mockReturnValue(0);
+    try {
+      expect(await current().applyPlan()).toMatchObject({ fixed: 1 });
+      zeroSession.mockReturnValue(undefined);
+      expect(await current().undoLast()).toBeNull();
+      expect(current().canUndo).toBe(true);
+      zeroSession.mockReturnValue(0);
+      expect(await current().undoLast()).toMatchObject({
+        restored: [a],
+        conflicts: [],
+        failed: [],
+      });
+      expect(current().canUndo).toBe(false);
+    } finally {
+      zeroSession.mockRestore();
+    }
+  });
+
+  it("blocks link-update apply and undo while queued saves are active, then allows them after all saves settle", async () => {
+    const host = fixture({ [a]: old });
+    const firstSave = workspaceOperations.windowOperations.tryAcquireSave(1)!;
+    const secondSave = workspaceOperations.windowOperations.tryAcquireSave(1)!;
+    expect(secondSave.batchId).toBe(firstSave.batchId);
+    try {
+      expect(await current().applyPlan()).toBeNull();
+      expect(host.write).not.toHaveBeenCalled();
+      expect(useToastStore.getState().toast?.message).toBe(t("documentEditLock.operationBusy"));
+      expect(current().lockedPlan?.edits).toHaveLength(1);
+
+      firstSave.release();
+      expect(await current().applyPlan()).toBeNull();
+      expect(host.write).not.toHaveBeenCalled();
+    } finally {
+      firstSave.release();
+      secondSave.release();
+    }
+
+    expect(await current().applyPlan()).toMatchObject({ fixed: 1 });
+    expect(current().canUndo).toBe(true);
+
+    const thirdSave = workspaceOperations.windowOperations.tryAcquireSave(1)!;
+    try {
+      expect(await current().undoLast()).toBeNull();
+      expect(useToastStore.getState().toast?.message).toBe(t("documentEditLock.operationBusy"));
+      expect(current().canUndo).toBe(true);
+    } finally {
+      thirdSave.release();
+    }
+
+    expect(await current().undoLast()).toMatchObject({
+      restored: [a],
+      conflicts: [],
+      failed: [],
+    });
+    expect(current().canUndo).toBe(false);
+  });
+
+  it("blocks queued saves, navigation, and new locks on canonical and alias paths while a bulk link write lease is held", async () => {
+    const alias = `${ROOT}/docs/alias-a.md`;
+    const docs = [document(alias, old)];
+    const aliasPlan = buildLinkUpdatePlan({
+      mapping,
+      workspaceRoot: ROOT,
+      documents: docs,
+      existingMappedPaths: new Set([target]),
+    });
+    let finishWrite!: (result: WorkspaceTextEditResult) => void;
+    connectLinkUpdate({
+      indexStore: createFakeIndexStore({ workspaceRoot: ROOT, documents: docs }).port,
+      fileService: {} as FileService,
+      getWorkspaceRoot: () => ROOT,
+      checkWorkspacePathsExist: existingPaths(target),
+      readClosedDocument: async () => ({
+        path: a,
+        identity: "id-a-0",
+        markdown: old,
+        version: `v:${old}`,
+      }),
+      writeClosedDocuments: () =>
+        new Promise<WorkspaceTextEditResult>((resolve) => {
+          finishWrite = resolve;
+        }),
+    });
+    useLinkUpdateStore.setState({ lockedPlan: aliasPlan });
+    current().openLockedPlan();
+
+    const pending = current().applyPlan();
+    await vi.waitFor(() => expect(finishWrite).toBeTypeOf("function"));
+    const session = workspaceOperations.getWorkspaceSession()!;
+    expect(workspaceOperations.windowOperations.tryAcquireSave(1)).toBeNull();
+    expect(workspaceOperations.windowOperations.tryAcquireNavigationCommit(session)).toBeNull();
+    expect(documentEditLock.setLocked({ filePath: a, documentGeneration: 1 }, true)).toBe(false);
+    expect(documentEditLock.setLocked({ filePath: alias, documentGeneration: 1 }, true)).toBe(
+      false,
+    );
+
+    finishWrite({
+      applied: [{ path: a, version: `v:${fixed}`, identity: "id-a-1" }],
+      failure: null,
+      rollback: null,
+    });
+    expect(await pending).toMatchObject({ fixed: 1 });
+    expect(current().canUndo).toBe(true);
+
+    const postSave = workspaceOperations.windowOperations.tryAcquireSave(1);
+    expect(postSave).not.toBeNull();
+    postSave?.release();
+    const canonicalDoc = { filePath: a, documentGeneration: 1 };
+    expect(documentEditLock.setLocked(canonicalDoc, true)).toBe(true);
+    documentEditLock.setLocked(canonicalDoc, false);
   });
 });

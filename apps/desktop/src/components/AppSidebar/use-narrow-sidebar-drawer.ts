@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
+import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
+import { useSidebarStore } from "../../app/stores/sidebar-store";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
+import { SIDEBAR_EDITOR_REGION_SELECTOR } from "./sidebar-focus";
+import { isNarrowSidebarViewport, NARROW_SIDEBAR_MEDIA_QUERY } from "./sidebar-reveal-geometry";
 
-/**
- * 窄窗（<960px）抽屉断点的**唯一数值来源**（前端侧）。
- *
- * 与 `AppSidebar` 的 `max-[959px]:*` 工具类、`useDesktopEditorController` 的
- * `matchMedia("(max-width: 959px)")` 表达同一个断点；改动时三处必须一起改。
- */
-export const NARROW_SIDEBAR_MEDIA_QUERY = "(max-width: 959px)";
+export { NARROW_SIDEBAR_MEDIA_QUERY };
 
 /**
  * 窄窗抽屉的交互契约（<960px 专用，≥960px 的分栏模式完全不参与）。
@@ -23,10 +21,10 @@ export const NARROW_SIDEBAR_MEDIA_QUERY = "(max-width: 959px)";
  * 「焦点在侧栏里 || 在 `data-sidebar-focus-vacates` 控件上」的判据交给
  * `SidebarCollapseAnnouncer`（编辑器接手，欢迎页落到左缘把手，永不落 body）。
  *
- * 卸载/关闭时移除监听，所以中途缩放到 ≥960px 也不会残留键盘封锁。
+ * 监听随工作区挂载，按键时读取最新侧栏状态和媒体查询。
  */
 export function useNarrowSidebarDrawer(open: boolean, onClose: () => void): boolean {
-  const [isNarrow, setIsNarrow] = useState(isNarrowViewport);
+  const [isNarrow, setIsNarrow] = useState(isNarrowSidebarViewport);
   const isDrawerOpen = open && isNarrow;
 
   useEffect(() => {
@@ -34,29 +32,52 @@ export function useNarrowSidebarDrawer(open: boolean, onClose: () => void): bool
     const sync = () => setIsNarrow(media.matches);
     sync();
     media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
-  }, []);
 
-  useEffect(() => {
-    if (!isDrawerOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
+    const canClose = (event: KeyboardEvent) =>
+      event.key === "Escape" &&
+      !event.defaultPrevented &&
+      !event.repeat &&
+      !isComposingKeyboardEvent(event) &&
+      media.matches &&
+      useSidebarStore.getState().isSidebarVisible &&
+      !hasOpenModalDialog();
+
+    const onKeyDownCapture = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const { active, request } = useSidebarMotionStore.getState();
+      const { target } = event;
+      // Chromium can still dispatch to the old focus in the inert main region
+      // during slide-in. Keep this one stale event away from the editor keymap.
       if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        event.repeat ||
-        isComposingKeyboardEvent(event)
-      )
+        !active ||
+        request?.direction !== "expand" ||
+        !request.snapshot.isDrawer ||
+        !(target instanceof Element) ||
+        !target.closest(`${SIDEBAR_EDITOR_REGION_SELECTOR}[inert]`) ||
+        (document.activeElement !== target && document.activeElement !== document.body) ||
+        !canClose(event)
+      ) {
         return;
-      // 抽屉内部的局部浮层（行内改名、搜索框）先消费 Escape：它们会 preventDefault，
-      // 这里就不再连带关闭抽屉，保持「先关最内层」的层级语义。
-      // 叠在抽屉之上的模态对话框（设置 / 命令面板 / 媒体查看器）各自接管 Escape，
-      // 抽屉不越过它们关闭。
-      if (hasOpenModalDialog()) return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
       onClose();
     };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Search, rename and other inner controls get the first chance on the
+      // normal path. A BODY target during handoff can also use this path.
+      if (canClose(event)) onClose();
+    };
+
+    window.addEventListener("keydown", onKeyDownCapture, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDrawerOpen, onClose]);
+    return () => {
+      media.removeEventListener("change", sync);
+      window.removeEventListener("keydown", onKeyDownCapture, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onClose]);
 
   return isDrawerOpen;
 }
@@ -64,9 +85,4 @@ export function useNarrowSidebarDrawer(open: boolean, onClose: () => void): bool
 /** 页面里是否已有声明 `aria-modal` 的对话框（含媒体查看器等 body 级浮层）。 */
 function hasOpenModalDialog(): boolean {
   return document.querySelector('[aria-modal="true"]') !== null;
-}
-
-function isNarrowViewport(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.matchMedia(NARROW_SIDEBAR_MEDIA_QUERY).matches;
 }

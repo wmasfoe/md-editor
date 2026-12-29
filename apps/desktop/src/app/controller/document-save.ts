@@ -155,7 +155,12 @@ export function getSaveFeedback(outcome: SaveOutcome, settlement: SettleSaveResu
     return t("toasts.saveUncertain");
   }
   if (outcome.status === "failed") {
-    return t("toasts.saveFailed", { error: outcome.errorCode });
+    return t("toasts.saveFailed", {
+      error:
+        outcome.errorCode === "save-target-locked"
+          ? t("documentEditLock.locked")
+          : outcome.errorCode,
+    });
   }
   if (settlement.status !== "applied" && settlement.status !== "promoted") {
     return null;

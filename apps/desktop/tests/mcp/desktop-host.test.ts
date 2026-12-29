@@ -21,7 +21,7 @@ interface HarnessState {
   filePath: string | null;
   documentGeneration: number;
   contentRevision: number;
-  selection: { from: number; to: number; text: string };
+  selection: { from: number; to: number; text: string; editAccessToken?: string };
 }
 
 interface Harness {
@@ -43,7 +43,10 @@ interface Harness {
  */
 const DECISION_TIMEOUT_MS = 50;
 
-function createHarness(initial: Partial<HarnessState> = {}): Harness {
+function createHarness(
+  initial: Partial<HarnessState> = {},
+  getEditSignal?: () => AbortSignal,
+): Harness {
   const state: HarnessState = {
     clientId: "editor-test",
     markdown: "# Title\n\noriginal paragraph\n",
@@ -71,6 +74,9 @@ function createHarness(initial: Partial<HarnessState> = {}): Harness {
       text: state.selection.text,
       head: state.selection.to,
       anchor: state.selection.from,
+      ...(state.selection.editAccessToken !== undefined
+        ? { editAccessToken: state.selection.editAccessToken }
+        : {}),
     }),
     applySelectionReplacement: (request: SelectionReplacementRequest) =>
       applySelectionReplacement(request),
@@ -95,6 +101,7 @@ function createHarness(initial: Partial<HarnessState> = {}): Harness {
   let issued = 0;
   const host = createDesktopInkpointMcpHost({
     getSnapshot: snapshot,
+    getEditSignal,
     getEditorPorts: () => ({ status: "available", ports }),
     dialogs,
     authorizations,
@@ -245,6 +252,26 @@ describe("read_active_selection", () => {
 });
 
 describe("submit_selection_replacement", () => {
+  it("rejects an approved preview across a lock cycle and accepts a newly authorized request", async () => {
+    let editAccess = new AbortController();
+    const harness = createHarness({}, () => editAccess.signal);
+    const authorizationId = await authorize(harness);
+    const old = harness.host.submitReplacement({ authorizationId, replacement: "stale" });
+    editAccess.abort();
+    editAccess = new AbortController();
+    harness.dialogs.decide("accepted");
+    expect((await old).status).toBe("stale");
+    expect(harness.applySelectionReplacement).not.toHaveBeenCalled();
+
+    const fresh = harness.host.submitReplacement({
+      authorizationId: await authorize(harness),
+      replacement: "fresh",
+    });
+    harness.dialogs.decide("accepted");
+    expect((await fresh).status).toBe("accepted");
+    expect(harness.applySelectionReplacement).toHaveBeenCalledTimes(1);
+  });
+
   it("未知授权 id 被拒绝", async () => {
     const harness = createHarness();
     const outcome = await harness.host.submitReplacement({
@@ -596,5 +623,33 @@ describe("submit_selection_replacement", () => {
     await submitting;
     // 再加上提交入口与接受落地各一次。
     expect(harness.flushPendingEdits).toHaveBeenCalledTimes(4);
+  });
+
+  it("启用编辑锁时透传 selection 快照上的 editAccessToken，令牌变化时拒绝旧授权", async () => {
+    const controller = new AbortController();
+    const harness = createHarness(
+      { selection: { from: 9, to: 17, text: "original", editAccessToken: "edit-access-1" } },
+      () => controller.signal,
+    );
+    const authorizationId = await authorize(harness);
+    const submitting = harness.host.submitReplacement({
+      authorizationId,
+      replacement: "rewritten",
+    });
+    await flush();
+    harness.dialogs.decide("accepted");
+    const outcome = await submitting;
+
+    expect(outcome.status).toBe("accepted");
+    expect(harness.applySelectionReplacement).toHaveBeenCalledWith({
+      clientId: "editor-test",
+      documentGeneration: 2,
+      contentRevision: 7,
+      from: 9,
+      to: 17,
+      originalText: "original",
+      replacement: "rewritten",
+      editAccessToken: "edit-access-1",
+    });
   });
 });

@@ -15,14 +15,13 @@ import { showHostContinuationSuggestion, showHostSuggestion } from "../ai/sugges
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
-import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
 import { useSystemFileOpen } from "./use-system-file-open";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
-import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
 import { mdxComponents, runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
+import { useWysiwygLinkNavigation } from "./use-wysiwyg-link-navigation";
 import { recentFilesStore } from "./recent-files-store";
 import { desktopAiService } from "../ai/desktop-ai-service.ts";
 import { isDiscardProtectionRequired } from "@md-editor/core";
@@ -51,12 +50,7 @@ import { useConfirmationStore } from "../stores/confirmation-store";
 import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
-import {
-  beginWorkspaceNavigation,
-  endWorkspaceNavigation,
-  ownsWorkspaceNavigation,
-  useFileTreeStore,
-} from "../stores/file-tree-store";
+import { useFileTreeStore } from "../stores/file-tree-store";
 import {
   useWorkspaceFolderWatch,
   type WorkspaceFolderOperations,
@@ -69,6 +63,7 @@ import {
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useDocumentWatcher } from "./use-document-watcher";
 import { useExternalConflictStore } from "../stores/external-conflict-store";
+import { NARROW_SIDEBAR_MEDIA_QUERY } from "../../components/AppSidebar/sidebar-reveal-geometry";
 import { setSidebarVisible, toggleSidebarVisible } from "./sidebar-visibility";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
 import { listenUpdateCommands } from "../updates/update-bridge";
@@ -76,6 +71,12 @@ import type { DesktopEditorActions } from "../context/DesktopEditorActionsContex
 import type { ToastAction } from "../stores/toast-store";
 import { dispatchDiagramCommand } from "./diagram-commands";
 import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
+import { LOCK_DOCUMENT, UNLOCK_DOCUMENT } from "../runtime/document-lock-commands";
+import { useDocumentEditLock, withDocumentLockCommands } from "./use-document-edit-lock";
+import {
+  applicationWorkspaceOperations,
+  type WorkspaceFolderRefreshProof,
+} from "../runtime/workspace-operations";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
@@ -99,6 +100,7 @@ export function useDesktopEditorController({
   const snapshot = useDocumentSnapshot();
   const { t, i18n } = useTranslation();
   const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
+  const setDocumentEditLocked = useDocumentEditLock(getRendererPorts, showToast);
 
   // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
   // 绝不自动下载运行时；错误提示与设置页导航按需加载，避免压入首屏启动包。
@@ -127,7 +129,8 @@ export function useDesktopEditorController({
     (state) => state.refreshFolderForDocumentPath,
   );
   const refreshFolderForDocumentPath = useCallback(
-    (documentPath: string) => refreshFolderForDocumentPathWithService(fileService, documentPath),
+    (documentPath: string, proof?: WorkspaceFolderRefreshProof) =>
+      refreshFolderForDocumentPathWithService(fileService, documentPath, proof),
     [fileService, refreshFolderForDocumentPathWithService],
   );
   const docActions = useDocumentActionsController({
@@ -153,6 +156,7 @@ export function useDesktopEditorController({
     openRecentFile,
     openWorkspaceDocumentAtPath,
     saveDocument,
+    saveForImageInsertion,
     switchMode: switchDocumentMode,
   } = docActions;
 
@@ -178,7 +182,8 @@ export function useDesktopEditorController({
   useEffect(() => () => manualAiRequestController.cancelActive(), [manualAiRequestController]);
 
   const isManualAiRequestCurrent = useCallback(
-    (request: AiSuggestionRequest): boolean => {
+    (request: AiSuggestionRequest, editSignal: AbortSignal | undefined): boolean => {
+      if (editSignal?.aborted || runtime.document.getEditSignal?.() !== editSignal) return false;
       const access = getRendererPorts();
       const currentPorts = access.status === "available" ? access.ports : null;
       return manualAiRequestController.isCurrent(
@@ -462,6 +467,7 @@ export function useDesktopEditorController({
           return false;
         }
         const requestDocument = runtime.document.getSnapshot();
+        const editSignal = runtime.document.getEditSignal?.();
         const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
         const selection = request.selection;
         const markdown = requestDocument.markdown;
@@ -478,7 +484,7 @@ export function useDesktopEditorController({
           // 写作偏好：云端首次使用需手动授权；是否附带由服务内闸门决定。
           const profile = getStyleProfileForRequest(settings.ai);
           const requestSettings = await ensureStyleCloudConsent(settings, profile);
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           showToast("AI 续写思考中...");
@@ -497,7 +503,7 @@ export function useDesktopEditorController({
             { isGhostText: false, signal: request.signal, profile },
           );
 
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
 
@@ -517,7 +523,7 @@ export function useDesktopEditorController({
           showToast("未能生成有效续写建议。");
           return false;
         } catch (error) {
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           if (import.meta.env.DEV) {
@@ -539,6 +545,7 @@ export function useDesktopEditorController({
           return false;
         }
         const requestDocument = runtime.document.getSnapshot();
+        const editSignal = runtime.document.getEditSignal?.();
         const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
         const selection = request.selection;
         const markdown = requestDocument.markdown;
@@ -568,7 +575,7 @@ export function useDesktopEditorController({
           // 与手动续写一致：云端首次使用写作偏好需要授权。
           const gecProfile = getStyleProfileForRequest(settings.ai);
           const gecSettings = await ensureStyleCloudConsent(settings, gecProfile);
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           showToast("AI 语法修复分析中...");
@@ -591,7 +598,7 @@ export function useDesktopEditorController({
             },
           );
 
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
 
@@ -622,7 +629,7 @@ export function useDesktopEditorController({
           );
           return true;
         } catch (error) {
-          if (!isManualAiRequestCurrent(request)) {
+          if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           if (import.meta.env.DEV) {
@@ -725,15 +732,21 @@ export function useDesktopEditorController({
   // 宿主命令描述符只注册一次，处理器随这次 dispatch 的 context 一起传下去 ——
   // 命令永远用发起分发的这一份，而不是模块里「最后发布的那一份」。
   const getCommandContext = useCallback<() => CommandContext>(
-    () => ({ document: runtime.document, actions: commandActions }),
-    [commandActions],
+    () =>
+      withDocumentLockCommands(
+        runtime.document,
+        commandActions,
+        getRendererPorts(),
+        setDocumentEditLocked,
+      ),
+    [commandActions, getRendererPorts, setDocumentEditLocked],
   );
 
   const dispatchCommand = useCallback(
     async (id: string) => {
       if (hasPendingConfirmation()) return;
       const access = getRendererPorts();
-      if (access.status === "available") {
+      if (access.status === "available" && id !== LOCK_DOCUMENT && id !== UNLOCK_DOCUMENT) {
         access.ports.flushPendingEdits?.();
       }
       const dispatched = await runtime.commands.dispatch(id, getCommandContext());
@@ -805,103 +818,14 @@ export function useDesktopEditorController({
     if (result.state === "installed") await relaunchUpdate();
   }, [applyDownloadedUpdate, downloadUpdate, relaunchUpdate, requestConfirmation, updateStatus]);
 
-  // --- openWysiwygLink ---
-  // 所见即所得模式下 Cmd/Ctrl+点击（或 Mod+Enter）的唯一链接入口：
-  // 文档内锚点 `#fragment` 交给 app-ui 解析并滚动；本地目标先用共享的
-  // resolveReferenceTarget 解析（工作区根、query、百分号解码），再交给 Rust 的
-  // inspect_resolved_path 做存在性与资产授权，Rust 不再截断或二次解码。
-  const openWysiwygLink = useCallback(
-    async (href: string) => {
-      const parts = splitLinkHref(href);
-      if (parts.path === "" && parts.fragment !== null) {
-        if (parts.fragment) {
-          jumpToMarkdownFragment(runtime.document.getSnapshot().markdown, parts.fragment);
-          return;
-        }
-        // 空片段（`[回到顶部](#)`）：按浏览器语义滚到文档顶部。
-        const access = getRendererPorts();
-        if (access.status === "available") {
-          access.ports.scrollToLine(1);
-        }
-        return;
-      }
-
-      if (
-        isHttpLink(href) ||
-        (isExternalSchemeLink(href) && !href.trim().toLowerCase().startsWith("file:"))
-      ) {
-        await runFileAction("正在打开链接", async () => {
-          await openExternalTarget(href);
-        });
-        return;
-      }
-
-      const current = runtime.document.getSnapshot();
-      if (!current.filePath) {
-        showToast("请先保存当前文档，再打开相对链接。");
-        return;
-      }
-
-      const intent = beginWorkspaceNavigation();
-      try {
-        const linked = await inspectLocalLinkTarget(
-          current.filePath!,
-          href,
-          useFileTreeStore.getState().folder?.rootPath ?? null,
-        );
-        const latest = runtime.document.getSnapshot();
-        if (
-          !ownsWorkspaceNavigation(intent) ||
-          latest.documentGeneration !== current.documentGeneration ||
-          latest.filePath !== current.filePath ||
-          latest.contentRevision !== current.contentRevision
-        )
-          return;
-        if (!linked) {
-          showToast("无法解析链接目标。");
-          return;
-        }
-
-        if (linked.kind === "asset") {
-          openAssetPath(linked.path);
-          return;
-        }
-
-        if (linked.kind === "markdown") {
-          const opened = await openWorkspaceDocumentAtPath(linked.path, { intent });
-          const displayed = runtime.document.getSnapshot();
-          if (
-            opened &&
-            parts.fragment &&
-            opened.filePath === displayed.filePath &&
-            opened.documentGeneration === displayed.documentGeneration &&
-            opened.contentRevision === displayed.contentRevision
-          ) {
-            jumpToMarkdownFragment(opened.markdown, parts.fragment);
-          }
-          return;
-        }
-
-        await openExternalTarget(linked.path);
-      } catch (error) {
-        if (ownsWorkspaceNavigation(intent)) {
-          await runFileAction("正在打开链接", () => {
-            throw error;
-          });
-        }
-      } finally {
-        endWorkspaceNavigation(intent);
-      }
-    },
-    [
-      getRendererPorts,
-      jumpToMarkdownFragment,
-      openAssetPath,
-      openWorkspaceDocumentAtPath,
-      runFileAction,
-      showToast,
-    ],
-  );
+  const openWysiwygLink = useWysiwygLinkNavigation({
+    getRendererPorts,
+    jumpToMarkdownFragment,
+    openAssetPath,
+    openWorkspaceDocumentAtPath,
+    runFileAction,
+    showToast,
+  });
 
   // --- lifecycle bindings ---
   useSystemFileOpen(openRecentFile, showToast);
@@ -970,7 +894,7 @@ export function useDesktopEditorController({
   );
 
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 959px)");
+    const media = window.matchMedia(NARROW_SIDEBAR_MEDIA_QUERY);
     const collapse = (event: MediaQueryListEvent) => {
       // 窗口缩到 <960px：布局自己切成抽屉模式，同样从唯一入口收起（§5.2.1）。
       if (event.matches) setSidebarVisible(false, "viewport");
@@ -978,19 +902,6 @@ export function useDesktopEditorController({
     media.addEventListener("change", collapse);
     return () => media.removeEventListener("change", collapse);
   }, []);
-
-  useEffect(() => {
-    const fileName = snapshot.filePath?.split(/[\\/]/).pop() || APP_DISPLAY_NAME;
-    const title = `${fileName}${snapshot.isDirty ? "*" : ""}`;
-    document.title = title;
-    if (isTauri()) {
-      void getCurrentWindow()
-        .setTitle(title)
-        .catch((error: unknown) => {
-          console.warn("窗口标题同步失败", error);
-        });
-    }
-  }, [snapshot.filePath, snapshot.isDirty]);
 
   // S1(b)/MED-4（architect 终审驱动项 ②）：**文档边界后从 renderer 端口回读真实视图轴状态并重建镜像**。
   //
@@ -1155,6 +1066,7 @@ export function useDesktopEditorController({
     [saveDocument, showToast, t],
   );
 
+  // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
     openWorkspaceDocumentAtPath,
     getRendererPorts,
@@ -1164,11 +1076,12 @@ export function useDesktopEditorController({
   const prepareWorkspaceImageRefresh = useWorkspaceFolderWatch(
     fileService,
     showToast,
-    workspaceOperations,
+    workspaceOperations ?? applicationWorkspaceOperations,
   );
 
   return {
     dispatchCommand,
+    saveForImageInsertion,
     getCommandContext,
     openDocumentFromTree,
     openDocumentAtSourceLine,

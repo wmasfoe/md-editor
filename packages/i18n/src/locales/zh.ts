@@ -1,6 +1,16 @@
+import { imagePasteZh } from "./partials/image-paste/zh";
 import { settingsAiZh } from "./partials/settings-ai/zh";
 
 export const zh = {
+  imagePaste: imagePasteZh,
+  documentEditLock: {
+    locked: "已锁定编辑。",
+    unlocked: "已解锁编辑。",
+    busy: "暂时无法锁定编辑。请完成当前编辑或文件操作后重试。",
+    operationBusy: "文件操作尚未完成，请稍后重试。",
+    unresolvedRetry: "有 {{count}} 处链接修复尚无法验证，可以稍后重试。",
+    windowTitle: "已锁定 · {{name}}",
+  },
   pluginPreview: {
     title: "插件体验场",
     intro: "浏览公开 GitHub Release 中的插件。点击开始试用后才会运行插件代码。",
@@ -857,6 +867,8 @@ export const zh = {
       "file.checkLinks": "检查文档链接与规范",
       "view.toggleFocusMode": "专注模式",
       "view.toggleTypewriterMode": "打字机模式",
+      "file.lockEditing": "锁定编辑",
+      "file.unlockEditing": "解锁编辑",
       "file.history": "文档历史",
       "app.about": "关于 Inkpoint",
       "block.moveUp": "上移块",
@@ -968,6 +980,27 @@ export const zh = {
     saveAs: "另存为…",
   },
   linksRepair: {
+    lockedResult: "已跳过 {{documents}} 篇锁定文档中的 {{edits}} 处链接。",
+    alreadyCompliant: "有 {{count}} 处链接已指向正确目标。",
+    retryLocked: "查看待重试的链接修复",
+    retryTitle: "待重试的链接修复",
+    removalEntry: "从重试列表移除…",
+    removalTitle: "从重试列表移除",
+    removalDescription: "只移除提醒。正文、磁盘文件和撤销历史保持原样。",
+    removeSelected: "移除 {{count}} 项",
+    removedCount: "已从重试列表移除 {{count}} 项。",
+    removalChanged: "部分项目已变化，请重新选择。",
+    closeRetry: "关闭",
+    repairSelected: "修复所选",
+    retryStatus: {
+      compliant: "已指向目标",
+      edited: "用户已改动",
+      unverified: "无法确认目标或引用",
+      locked: "源文档已锁定",
+      temporary: "暂时无法核实",
+    },
+    undoRecent: "撤销最近一次链接修复",
+    undoFailed: "{{documents}} 篇文档的链接修复未能撤销，请重试。",
     title: "这些链接需要更新",
     description:
       "链接指向的文件已移动或改名。勾选要改写的地址后一次性应用；任何时候都可以撤销，文件位置不会被回退。",
@@ -983,7 +1016,14 @@ export const zh = {
     undo: "撤销",
     result:
       "已修复 {{fixed}} 处；{{dropped}} 处已失效或已手动修改；{{stale}} 处打开文档已变化未应用",
+    undoDirtyDraft: "{{documents}} 篇文档含未保存的修改，请保存或关闭后重试。",
+    undoRemaining: "还可撤销 {{batches}} 批修复，最近一批剩余 {{documents}} 篇文档。",
     undoConflict: "{{conflicts}} 个文档已被修改，未撤销",
+    unrecoveredDiskChanges:
+      "{{documents}} 篇文档可能保留了未恢复的磁盘改动，旧勾选已冻结，请重新确认。",
+    reconfirmUnrecovered:
+      "部分文档可能仍有未恢复的磁盘改动，无法直接沿用旧勾选，请先核对文档并重新确认。",
+    unrecoveredFrozen: "磁盘可能残留未恢复改动，旧勾选已冻结，请核对后重新确认",
     indexUnavailable: "引用索引刷新失败，有一次移动的链接修复没有算出来",
     indexTooSlow: "引用索引刷新太慢，有一次移动的链接修复还没能算出来",
     retry: "重试",

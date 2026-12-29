@@ -1,11 +1,12 @@
 /** Document synchronization, external edits and their transaction publication protocol. */
-import type { ViewUpdate } from "@codemirror/view";
+import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
 
 import {
-  type Compartment,
+  Compartment,
+  Prec,
   EditorSelection,
-  type EditorState,
+  EditorState,
   Transaction,
   type StateEffect,
 } from "@codemirror/state";
@@ -49,6 +50,38 @@ import type {
   RendererViewAdapter,
   ViewAxisState,
 } from "../types.ts";
+
+const documentReadOnly = new Compartment();
+const readOnlyExtension = [
+  Prec.highest(EditorState.readOnly.of(true)),
+  Prec.highest(EditorView.editable.of(false)),
+  EditorView.contentAttributes.of({ tabindex: "0" }),
+];
+
+export function documentEditPolicyExtension(signal: AbortSignal | undefined) {
+  // Remove our facet contribution on unlock. A false value at high precedence
+  // would override another host restriction instead of revealing it.
+  return documentReadOnly.of(signal?.aborted ? readOnlyExtension : []);
+}
+
+export function cancelPendingExternalEdit(context: DocumentProtocolContext): void {
+  const queued = context.queuedExternalEdit;
+  if (!queued) return;
+  context.queuedExternalEdit = null;
+  context.notifyCancellation(queued.operationId, "aborted");
+}
+
+export function refreshDocumentEditPolicy(
+  context: DocumentProtocolContext,
+  signal: AbortSignal | undefined,
+): boolean {
+  if (context.destroyed) return false;
+  const locked = signal?.aborted === true;
+  if ((documentReadOnly.get(context.view.state) === readOnlyExtension) === locked) return false;
+  context.view.dispatch({ effects: documentReadOnly.reconfigure(locked ? readOnlyExtension : []) });
+  if (locked) cancelPendingExternalEdit(context);
+  return locked;
+}
 
 /** Live accessors preserve controller ownership and synchronous callback ordering. */
 export interface DocumentProtocolContext {
@@ -416,6 +449,7 @@ export function applyReservedExternalEdit(
   if (request.signal?.aborted) {
     return { status: "cancelled", operationId: request.operationId, reason: "aborted" };
   }
+  if (context.view.state.readOnly) return { status: "reconcile-required" };
   if (
     request.expectedGeneration !== context.documentGeneration ||
     request.expectedContentRevision !== context.contentRevision

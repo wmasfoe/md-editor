@@ -55,6 +55,7 @@ export interface InkpointEditorAccess {
 
 export interface DesktopInkpointMcpHostDeps {
   readonly getSnapshot: () => DocumentSnapshot;
+  readonly getEditSignal?: () => AbortSignal | undefined;
   readonly getEditorPorts: () => InkpointEditorAccess;
   readonly dialogs: McpDialogBroker;
   readonly authorizations: SelectionAuthorizations;
@@ -203,6 +204,12 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
   const newId = deps.newId ?? (() => globalThis.crypto.randomUUID());
   const decisionTimeoutMs = deps.decisionTimeoutMs ?? HUMAN_DECISION_TIMEOUT_MS;
   const documentIdentities = deps.documentIdentities ?? createDocumentIdentities();
+  const authorizationSignals = new WeakMap<SelectionAuthorization, AbortSignal>();
+  const authorizationEditTokens = new WeakMap<SelectionAuthorization, string>();
+
+  function canWrite(signal: AbortSignal | undefined): boolean {
+    return !signal?.aborted && signal === deps.getEditSignal?.();
+  }
 
   function documentIdFor(snapshot: DocumentSnapshot): string {
     return documentIdentities.idFor(snapshot);
@@ -228,10 +235,18 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
     authorization: SelectionAuthorization,
     replacement: string,
   ): Promise<InkpointToolOutcome> {
+    if (!canWrite(authorizationSignals.get(authorization))) {
+      return {
+        status: "stale",
+        message:
+          "Editing was locked after authorization. Request fresh approval before proposing another edit.",
+      };
+    }
     const access = flushEditor();
     if (access.status !== "available" || !access.ports) {
       return editorUnavailable();
     }
+    const editAccessToken = authorizationEditTokens.get(authorization);
     const result = access.ports.applySelectionReplacement({
       clientId: authorization.clientId,
       documentGeneration: authorization.documentGeneration,
@@ -240,6 +255,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       to: authorization.to,
       originalText: authorization.originalText,
       replacement,
+      ...(editAccessToken !== undefined ? { editAccessToken } : {}),
     });
     switch (result.status) {
       case "applied":
@@ -284,6 +300,7 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
         return noSelection();
       }
       const requestedScope = buildScope(documentIdFor(snapshot), selection);
+      const editSignal = deps.getEditSignal?.();
 
       const opened = deps.dialogs.open<"allowed" | "denied">({
         request: {
@@ -332,12 +349,23 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       const approvedSnapshot = deps.getSnapshot();
       const approvedSelection = approvedAccess.ports.getSelectionSnapshot();
       const approvedScope = buildScope(documentIdFor(approvedSnapshot), approvedSelection);
-      if (!sameScope(requestedScope, approvedScope) || approvedSelection.text.length === 0) {
+      if (
+        !sameScope(requestedScope, approvedScope) ||
+        selection.editAccessToken !== approvedSelection.editAccessToken ||
+        approvedSelection.text.length === 0
+      ) {
         return staleAfterApproval();
       }
 
       const authorizationId = newId();
-      deps.authorizations.grant(approvedScope, { id: authorizationId, now: now() });
+      const authorization = deps.authorizations.grant(approvedScope, {
+        id: authorizationId,
+        now: now(),
+      });
+      if (editSignal) authorizationSignals.set(authorization, editSignal);
+      if (approvedSelection.editAccessToken !== undefined) {
+        authorizationEditTokens.set(authorization, approvedSelection.editAccessToken);
+      }
       const context: InkpointSelectionContext = {
         documentId: approvedScope.documentId,
         documentTitle: documentTitle(approvedSnapshot),
@@ -388,6 +416,13 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
         return {
           status: "authorization-invalid",
           message: messageForSelectionRejection(check.reason),
+        };
+      }
+      if (!canWrite(authorizationSignals.get(check.authorization))) {
+        return {
+          status: "authorization-invalid",
+          message:
+            "Editing is locked or its authorization expired. Unlock editing and request fresh approval.",
         };
       }
       if (input.replacement === check.authorization.originalText) {

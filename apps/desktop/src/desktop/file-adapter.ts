@@ -21,9 +21,11 @@ import type {
 import type {
   DocumentDiskSnapshot,
   PastedImageFile,
+  PreparedWorkspaceTextEdit,
   WorkspaceTextEditPayload,
   WorkspaceTextEditResult,
 } from "../types";
+import { createOrderedDesktopSaveAdapter } from "./ordered-save-context";
 import type {
   WorkspaceSearchPorts,
   WorkspaceSearchRead,
@@ -103,16 +105,15 @@ export function createDesktopFileAdapter(): FileServiceAdapter {
  * 将携带了 `NativeSaveOrderingToken` 的任务转发至 Rust 后端的 `save_markdown_document_ordered` 命令。
  */
 export function createDesktopNativeSaveAdapter(): NativeSaveAdapter {
-  return {
-    saveMarkdownJob(job) {
-      assertDesktopRuntime();
-      return invoke("save_markdown_document_ordered", {
-        orderingToken: job.orderingToken,
-        markdownLf: job.markdownLf,
-        destination: job.destination,
-      });
-    },
-  };
+  return createOrderedDesktopSaveAdapter((job, context) => {
+    assertDesktopRuntime();
+    return invoke("save_markdown_document_ordered", {
+      orderingToken: job.orderingToken,
+      markdownLf: job.markdownLf,
+      destination: job.destination,
+      context,
+    });
+  });
 }
 
 let workspaceSearchReaderOverride: WorkspaceSearchPorts["read"] | undefined;
@@ -231,6 +232,13 @@ export function setWorkspacePathsExistOverride(checker: WorkspacePathsExistCheck
   workspacePathsExistOverride = checker;
 }
 
+export function prepareWorkspaceTextEdit(
+  rootPath: string,
+  path: string,
+): Promise<PreparedWorkspaceTextEdit> | null {
+  return isTauri() ? invoke("prepare_workspace_text_edit", { rootPath, path }) : null;
+}
+
 /**
  * 批量改写工作区内一批 Markdown 文件（链接修复的磁盘写入端口）。
  *
@@ -255,11 +263,7 @@ export async function applyWorkspaceTextEdits(
   }
   return invoke<WorkspaceTextEditResult>("apply_workspace_text_edits", {
     rootPath,
-    edits: edits.map((edit) => ({
-      path: edit.path,
-      expectedVersion: edit.expectedVersion ?? null,
-      markdown: edit.markdown,
-    })),
+    edits,
   });
 }
 

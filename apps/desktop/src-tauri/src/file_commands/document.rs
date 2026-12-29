@@ -11,11 +11,15 @@ use std::{
 use tauri::{Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::document_sync::{content_version, verify_expected_version, DiskGuardVerdict};
+use crate::document_sync::content_version;
+#[cfg(test)]
+use crate::document_sync::{verify_expected_version, DiskGuardVerdict};
+#[cfg(test)]
+use crate::save_runtime::SaveWarning;
 use crate::save_runtime::{
-    reject_non_main_attach, reject_non_main_save, AttachSaveRuntimeResult, NativeSaveDestination,
-    NativeSaveOrderingToken, NativeSaveResult, SaveCommitGate, SaveCommitResult,
-    SavePathResolution, SaveWarning,
+    finish_save_job, not_committed, reject_non_main_attach, reject_non_main_save,
+    AttachSaveRuntimeResult, NativeSaveDestination, NativeSaveOrderingToken, NativeSaveResult,
+    SaveCommitGate, SaveCommitResult, SavePathResolution,
 };
 
 use super::{
@@ -23,6 +27,7 @@ use super::{
         canonicalize_existing_path, ensure_markdown_extension, is_markdown_path, path_to_string,
         strip_verbatim_prefix, MARKDOWN_EXTENSIONS,
     },
+    save_target::{commit_ordered_save, OrderedSaveContext, SaveProtection},
     tree::allow_asset_directory,
     types::MarkdownDocumentFile,
     workspace_access::WorkspaceAccess,
@@ -162,23 +167,40 @@ pub(crate) async fn save_markdown_document_ordered(
     ordering_token: NativeSaveOrderingToken,
     markdown_lf: String,
     destination: NativeSaveDestination,
+    context: OrderedSaveContext,
 ) -> Result<NativeSaveResult, String> {
     if let Some(rejection) = reject_non_main_save(window.label(), ordering_token.runtime_sequence) {
         return Ok(rejection);
     }
 
     let gate = gate.inner().clone();
-    let resolver_app = app.clone();
     let runtime_sequence = ordering_token.runtime_sequence;
     match tauri::async_runtime::spawn_blocking(move || {
-        gate.run_save_job(
-            ordering_token,
-            &markdown_lf,
-            move || resolve_native_save_destination(&resolver_app, destination),
-            move |path, expected_version, bytes| {
-                commit_markdown_save(&app, path, expected_version, bytes)
-            },
-        )
+        gate.run_ordered_save(ordering_token, &markdown_lf, |previous, bytes| {
+            let Ok(protection) = SaveProtection::capture(&context) else {
+                return not_committed(runtime_sequence, "validation", "save-target-unverifiable");
+            };
+            if let NativeSaveDestination::CurrentPath { path, .. } = &destination {
+                if context.source_path.as_deref() != Some(Path::new(path)) {
+                    return not_committed(runtime_sequence, "validation", "save-document-changed");
+                }
+            }
+            let (resolution, extension_added) = resolve_native_save_destination(&app, destination);
+            finish_save_job(
+                runtime_sequence,
+                || resolution,
+                |path, expected_version| {
+                    commit_ordered_save(
+                        (path, expected_version, extension_added),
+                        bytes,
+                        &protection,
+                        (&context, runtime_sequence, previous),
+                        |file| file.sync_all(),
+                        |committed_path| allow_asset_directory_for_file(&app, committed_path),
+                    )
+                },
+            )
+        })
     })
     .await
     {
@@ -190,60 +212,79 @@ pub(crate) async fn save_markdown_document_ordered(
     }
 }
 
-pub(crate) fn resolve_native_save_destination(
+fn resolve_native_save_destination(
     app: &tauri::AppHandle,
     destination: NativeSaveDestination,
-) -> SavePathResolution {
+) -> (SavePathResolution, bool) {
     match destination {
         NativeSaveDestination::CurrentPath {
             path,
             expected_version,
         } => {
             if path.trim().is_empty() {
-                return SavePathResolution::Failed {
-                    phase: "validation",
-                    error_code: "empty-current-path".to_string(),
-                };
+                return (
+                    SavePathResolution::Failed {
+                        phase: "validation",
+                        error_code: "empty-current-path".to_string(),
+                    },
+                    false,
+                );
             }
-            SavePathResolution::Selected {
-                path: ensure_markdown_extension(PathBuf::from(path)),
-                expected_version,
-            }
+            (
+                SavePathResolution::Selected {
+                    path: PathBuf::from(path),
+                    expected_version,
+                },
+                false,
+            )
         }
         NativeSaveDestination::Prompt { suggested_path } => {
             match choose_save_path(app, suggested_path.as_deref()) {
                 // 另存为对话框的「覆盖」是用户当面确认过的目标，因此不带基线保护：
                 // 期望基线只约束「写回当前已打开路径」这条隐式覆盖路径。
-                Ok(Some(path)) => SavePathResolution::Selected {
-                    path: ensure_markdown_extension(path),
-                    expected_version: None,
-                },
-                Ok(None) => SavePathResolution::Cancelled,
-                Err(error) => SavePathResolution::Failed {
-                    phase: "dialog",
-                    error_code: error,
-                },
+                Ok(Some(path)) => selected_prompt_path(path),
+                Ok(None) => (SavePathResolution::Cancelled, false),
+                Err(error) => (
+                    SavePathResolution::Failed {
+                        phase: "dialog",
+                        error_code: error,
+                    },
+                    false,
+                ),
             }
         }
     }
 }
 
-pub(crate) fn commit_markdown_save(
-    app: &tauri::AppHandle,
-    path: &Path,
-    expected_version: Option<&str>,
-    bytes: &[u8],
-) -> SaveCommitResult {
-    commit_markdown_save_with(
-        path,
-        expected_version,
-        bytes,
-        |file| file.sync_all(),
-        |temporary_path, target_path| fs::rename(temporary_path, target_path),
-        |committed_path| allow_asset_directory_for_file(app, committed_path),
+pub(super) fn selected_prompt_path(path: PathBuf) -> (SavePathResolution, bool) {
+    let selected = ensure_markdown_extension(path.clone());
+    let extension_added = selected != path;
+    (
+        SavePathResolution::Selected {
+            path: selected,
+            expected_version: None,
+        },
+        extension_added,
     )
 }
 
+pub(super) fn write_save_temporary(
+    file: &mut fs::File,
+    bytes: &[u8],
+    sync: impl FnOnce(&fs::File) -> std::io::Result<()>,
+) -> Result<(), SaveCommitResult> {
+    file.write_all(bytes)
+        .map_err(|error| SaveCommitResult::Failed {
+            phase: "temp-write",
+            error_code: format!("temp-write-failed:{error}"),
+        })?;
+    sync(file).map_err(|error| SaveCommitResult::Failed {
+        phase: "temp-sync",
+        error_code: format!("temp-sync-failed:{error}"),
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn commit_markdown_save_with<Sync, Rename, Allow>(
     path: &Path,
     expected_version: Option<&str>,
@@ -285,16 +326,7 @@ where
                 phase: "temp-write",
                 error_code: format!("temp-create-failed:{error}"),
             })?;
-        temporary_file
-            .write_all(bytes)
-            .map_err(|error| SaveCommitResult::Failed {
-                phase: "temp-write",
-                error_code: format!("temp-write-failed:{error}"),
-            })?;
-        sync(&temporary_file).map_err(|error| SaveCommitResult::Failed {
-            phase: "temp-sync",
-            error_code: format!("temp-sync-failed:{error}"),
-        })?;
+        write_save_temporary(&mut temporary_file, bytes, sync)?;
         drop(temporary_file);
         // 基线比对放在 rename **紧前面**：文件系统层面这是最后一次能看到「将被覆盖的内容」的时机，
         // 之前任何一次比对都可能被外部写入抢先。

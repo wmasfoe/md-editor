@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import type { FolderWatchOwner } from "../../../src/desktop/folder-watcher-events";
 import type { WorkspaceRootPresence } from "../../../src/desktop/workspace-root-presence";
 import {
@@ -64,6 +65,7 @@ function folder(rootPath: string, ...members: string[]): MarkdownFolder {
 }
 
 let root: Root | undefined;
+beforeAll(attachMainWindowWorkspaceSession);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   native.inspect.mockReset().mockResolvedValue("missing");

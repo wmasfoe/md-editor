@@ -645,3 +645,54 @@ describe("apply：勾选与合并", () => {
     expect(harness.journal.peek()).toHaveLength(1);
   });
 });
+
+it("keeps selected locked source edits pending while recording only the writable files", async () => {
+  const harness = createHarness({
+    files: { [A_PATH]: GLYPH_FIRST, [B_PATH]: GLYPH_SECOND, [C_PATH]: GLYPH_FIRST },
+  });
+  const locked = new AbortController();
+  locked.abort();
+  const writable = new AbortController();
+  const edits = [
+    editFrom(GLYPH_FIRST, A_PATH, "b.md", "c.md"),
+    editFrom(GLYPH_SECOND, B_PATH, "b.md", "c.md"),
+    editFrom(GLYPH_FIRST, C_PATH, "b.md", "c.md"),
+  ];
+  const result = await applyLinkUpdatePlan({
+    plan: planOf(...edits),
+    journal: harness.journal,
+    selectedEditIds: new Set(edits.slice(0, 2).map(linkUpdateEditKey)),
+    ports: {
+      ...harness.ports,
+      getWriteSignal: (path) => (path === B_PATH ? writable.signal : locked.signal),
+    },
+  });
+  expect(result.stats).toMatchObject({ fixed: 1, lockedDocuments: 1, lockedEdits: 1 });
+  expect(result.lockedEditIds).toEqual(new Set([linkUpdateEditKey(edits[0]!)]));
+  expect(harness.files.get(A_PATH)).toBe(GLYPH_FIRST);
+  expect(harness.files.get(B_PATH)).toBe(GLYPH_SECOND.replace("b.md", "c.md"));
+  expect(harness.files.get(C_PATH)).toBe(GLYPH_FIRST);
+  expect(harness.journal.peek()?.map(({ path }) => path)).toEqual([B_PATH]);
+  expect(harness.changedBatches).toEqual([[B_PATH]]);
+});
+
+it("does not write or add undo entries when a source locks and unlocks during a pending read", async () => {
+  const beforeLock = new AbortController();
+  const afterUnlock = new AbortController();
+  let active = beforeLock.signal;
+  const harness = createHarness({
+    files: { [A_PATH]: GLYPH_FIRST },
+    onRead() {
+      beforeLock.abort();
+      active = afterUnlock.signal;
+    },
+  });
+  const result = await applyLinkUpdatePlan({
+    plan: planOf(editFrom(GLYPH_FIRST, A_PATH, "b.md", "c.md")),
+    journal: harness.journal,
+    ports: { ...harness.ports, getWriteSignal: () => active },
+  });
+  expect(result.stats).toMatchObject({ fixed: 0, lockedDocuments: 1, lockedEdits: 1 });
+  expect(harness.writeBatches).toEqual([]);
+  expect(harness.journal.size()).toBe(0);
+});

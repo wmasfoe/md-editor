@@ -8,7 +8,8 @@
  * 而不是走 260ms 的展开编排（`data-panel-motion` 永远停在 idle）。
  */
 import type { MarkdownFolder, RuntimeFileService } from "@md-editor/file-system";
-import { describe, expect, it, beforeEach, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import {
   beginWorkspaceNavigation,
   endWorkspaceNavigation,
@@ -32,6 +33,8 @@ const folder: MarkdownFolder = {
     children: [{ kind: "markdown", name: "open.md", path: "/docs/open.md" }],
   },
 };
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(() => {
   useFileTreeStore.setState({ folder: null });

@@ -10,8 +10,19 @@
 import type { EditorState, StateEffect, Transaction, TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { flushActiveTableCell } from "../wysiwyg/widgets/table/index.ts";
+import {
+  settleActiveTableCells,
+  startTableCellComposition,
+} from "../wysiwyg/widgets/table/commit.ts";
+import { setTableCellsReadOnly } from "../wysiwyg/widgets/table/dom.ts";
+import { readRendererTransactionOrigin } from "../origin.ts";
 import type { CodeMirrorRendererController } from "./controller.ts";
 import type { CodeMirrorRenderer, RendererViewAdapter, RendererViewFactoryInput } from "./types.ts";
+
+export type DomRendererViewFactoryInput = RendererViewFactoryInput & {
+  /** Widget-owned IME is isolated from CodeMirror's native text input events. */
+  readonly onWidgetCompositionSettled?: (canApply: boolean) => void;
+};
 
 /** Installs the exact transaction whose change set was checked by the caller. */
 export function dispatchViewTransaction(view: EditorView, transaction: Transaction): void {
@@ -20,10 +31,93 @@ export function dispatchViewTransaction(view: EditorView, transaction: Transacti
 
 export class DomRendererViewAdapter implements RendererViewAdapter {
   readonly #view: EditorView;
+  readonly #onWidgetCompositionSettled: DomRendererViewFactoryInput["onWidgetCompositionSettled"];
+  #widgetComposition: { editor: Element; finish: () => void; observer: MutationObserver } | null =
+    null;
 
-  constructor(input: RendererViewFactoryInput) {
-    this.#view = new EditorView({ state: input.state, parent: input.parent });
+  constructor(input: DomRendererViewFactoryInput) {
+    this.#onWidgetCompositionSettled = input.onWidgetCompositionSettled;
+    this.#view = new EditorView({
+      state: input.state,
+      parent: input.parent,
+      dispatchTransactions(transactions, view) {
+        // Undo/redo can bypass transaction filters. Reject before updating either
+        // the Markdown or CodeMirror's history. Disk reconciliation is authorized separately.
+        if (
+          transactions.some((transaction) => {
+            if (!transaction.docChanged || !transaction.startState.readOnly) return false;
+            const kind = readRendererTransactionOrigin(transaction)?.kind;
+            return kind !== "reconcile" && kind !== "external-reconcile";
+          })
+        )
+          return;
+        const readOnly = view.state.readOnly;
+        view.update(transactions);
+        if (readOnly !== view.state.readOnly) setTableCellsReadOnly(view.dom, view.state.readOnly);
+      },
+    });
     this.#view.contentDOM.addEventListener("keydown", this.#guardImeModifiedEnter, true);
+    this.#view.dom.addEventListener("compositionstart", this.#startWidgetComposition, true);
+    this.#view.dom.addEventListener("compositionend", this.#endWidgetComposition, true);
+    this.#view.dom.addEventListener("focusout", this.#blurWidgetComposition, true);
+  }
+
+  #startWidgetComposition = (event: CompositionEvent): void => {
+    const editor =
+      event.target instanceof Element && event.target.closest(".cm-md-table-widget__cell-editor");
+    if (editor) {
+      if (this.#widgetComposition?.editor === editor) return;
+      this.#finishWidgetComposition(false);
+      const observer = new MutationObserver(() => {
+        if (!this.#view.dom.contains(editor)) this.#finishWidgetComposition(false);
+      });
+      observer.observe(this.#view.dom, { childList: true, subtree: true });
+      this.#widgetComposition = { editor, finish: startTableCellComposition(editor), observer };
+    }
+  };
+
+  #endWidgetComposition = (event: CompositionEvent): void => {
+    const composing = this.#widgetComposition;
+    if (
+      composing !== null &&
+      event.target instanceof Node &&
+      composing.editor.contains(event.target)
+    ) {
+      queueMicrotask(() =>
+        queueMicrotask(() => {
+          if (this.#widgetComposition !== composing) return;
+          this.#finishWidgetComposition(this.#view.dom.contains(composing.editor));
+        }),
+      );
+    }
+  };
+
+  #blurWidgetComposition = (event: FocusEvent): void => {
+    const composing = this.#widgetComposition;
+    if (
+      composing &&
+      event.target instanceof Node &&
+      composing.editor.contains(event.target) &&
+      !(event.relatedTarget instanceof Node && composing.editor.contains(event.relatedTarget))
+    ) {
+      // A final IME event can still arrive after focus leaves. Keep the draft and
+      // reject the queued replacement so it cannot outlive the cell's editing session.
+      this.#onWidgetCompositionSettled?.(false);
+    }
+  };
+
+  #finishWidgetComposition(commit: boolean): void {
+    const composing = this.#widgetComposition;
+    if (!composing) return;
+    this.#widgetComposition = null;
+    composing.observer.disconnect();
+    let settled = false;
+    try {
+      composing.finish();
+      settled = commit && this.settlePendingEdits();
+    } finally {
+      this.#onWidgetCompositionSettled?.(settled);
+    }
   }
 
   #guardImeModifiedEnter = (event: KeyboardEvent): void => {
@@ -48,7 +142,7 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
   }
 
   get isComposing(): boolean {
-    return this.#view.compositionStarted;
+    return this.#view.compositionStarted || this.#widgetComposition?.editor.isConnected === true;
   }
 
   dispatch(spec: TransactionSpec): void {
@@ -179,8 +273,17 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
     return flushActiveTableCell(this.#view);
   }
 
+  settlePendingEdits(): boolean {
+    return settleActiveTableCells(this.#view);
+  }
+
   destroy(): void {
     this.#view.contentDOM.removeEventListener("keydown", this.#guardImeModifiedEnter, true);
+    this.#view.dom.removeEventListener("compositionstart", this.#startWidgetComposition, true);
+    this.#view.dom.removeEventListener("compositionend", this.#endWidgetComposition, true);
+    this.#view.dom.removeEventListener("focusout", this.#blurWidgetComposition, true);
+    this.#widgetComposition?.observer.disconnect();
+    this.#widgetComposition = null;
     this.#view.destroy();
   }
 }

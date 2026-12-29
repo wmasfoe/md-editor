@@ -33,6 +33,7 @@ import type {
 } from "@md-editor/core";
 import { WysiwygDiagnostics } from "../diagnostics.ts";
 import type { RendererTransactionOrigin } from "../origin.ts";
+
 import {
   syntaxPluginHostPortsFacet,
   syntaxPluginTranslatorFacet,
@@ -122,7 +123,7 @@ import {
 import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
 import { disposeInsertionHighlight } from "./controller/selection-replacement.ts";
-import { ExternalEditSlot, startComposition, finishComposition } from "./controller/composition.ts";
+import { createCompositionBindings, ExternalEditSlot } from "./controller/composition.ts";
 import { cancelDocumentLint } from "../lint/pending-document-lint.ts";
 import {
   executeDocumentLint,
@@ -131,6 +132,7 @@ import {
   type MarkdownLintFixAllResult,
 } from "../lint/index.ts";
 import { type Diagnostic } from "@codemirror/lint";
+
 let nextRendererId = 1;
 export class CodeMirrorRendererController {
   readonly clientId: string;
@@ -229,14 +231,16 @@ export class CodeMirrorRendererController {
         documentGeneration: this.#documentGeneration,
         contentRevision: this.#contentRevision,
         stateRevision: this.#stateRevision,
+        editSignal: options.getEditSignal?.(),
       }),
       isBusy: () => this.#isGraphicalEditBusy(),
       isComposing: () => this.isComposing,
       isDestroyed: () => this.#destroyed,
     });
+    const composition = createCompositionBindings(() => this.#documentProtocolContext());
     this.#rootExtensions = createRootExtensions({
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
-      finishComposition: () => finishComposition(this.#documentProtocolContext()),
+      finishComposition: composition.onCompositionEnd,
       commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
       runPropertyHistory: (direction) =>
         executeViewHistory(this.#documentProtocolContext(), direction),
@@ -245,7 +249,7 @@ export class CodeMirrorRendererController {
       editorKeymapCompartment: this.#editorKeymapCompartment,
       handleViewUpdate: (update) => this.#handleViewUpdate(update),
       options,
-      startComposition: () => startComposition(this.#documentProtocolContext()),
+      startComposition: composition.onCompositionStart,
       syntaxRegistry: this.#syntaxRegistry,
       syntaxRegistryCompartment: this.#syntaxRegistryCompartment,
       wysiwygDiagnostics: this.#wysiwygDiagnostics,
@@ -253,12 +257,7 @@ export class CodeMirrorRendererController {
 
     // 会话初始：尚无「上一次视图轴状态」⇒ 两开关均关（宿主持久化偏好不属本批范围）
     const initialState = this.#createState(initialSnapshot, { focus: false, typewriter: false });
-    this.#view = viewFactory({
-      parent: options.parent,
-      state: initialState,
-      onCompositionStart: () => startComposition(this.#documentProtocolContext()),
-      onCompositionEnd: () => finishComposition(this.#documentProtocolContext()),
-    });
+    this.#view = viewFactory({ ...composition, parent: options.parent, state: initialState });
   }
 
   /**
@@ -536,6 +535,7 @@ export class CodeMirrorRendererController {
       viewAxis: viewAxisAlignment,
       selection,
       rootExtensions: this.#rootExtensions,
+      editSignal: this.#options.getEditSignal?.(),
       codeBlockLineNumbers: this.#codeBlockLineNumbers,
       inlineStyleMarkers: this.#inlineStyleMarkers,
       modeCompartment: this.#modeCompartment,

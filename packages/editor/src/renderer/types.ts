@@ -61,6 +61,7 @@ export interface CodeMirrorRendererOptions {
   /** Per-editor lint language; omitted values follow the host document. */
   readonly language?: string;
   readonly initialSnapshot: DocumentSnapshot;
+  readonly getEditSignal?: () => AbortSignal | undefined;
   /** Host mutation-lock probe; used to refuse editor-owned local transactions while reserved. */
   readonly isDocumentBusy?: () => boolean;
   /** A document-backed host reserves the current revision, installs the edit, then finalizes it. */
@@ -373,6 +374,8 @@ export interface RendererViewAdapter {
   requestMeasure(afterMeasure?: () => void): void;
   clearDomSelection(): void;
   flushPendingEdits?(): boolean;
+  /** True only if every pending widget edit could be committed safely. */
+  settlePendingEdits?(): boolean;
   destroy(): void;
 }
 

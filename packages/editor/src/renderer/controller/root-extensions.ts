@@ -66,6 +66,7 @@ import type { MarkdownLintEngine } from "../../lint/engine.ts";
 import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "../types.ts";
 import { isolatedViewEditFacet, type IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
+import { documentEditPolicyExtension } from "./document-protocol.ts";
 import {
   createPropertyHistoryKeymap,
   propertyEditRevisionField,
@@ -171,6 +172,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
 }
 
 export function createInitialEditorState(input: {
+  readonly editSignal?: AbortSignal | undefined;
   readonly snapshot: DocumentSnapshot;
   readonly viewAxis: ViewAxisState;
   readonly selection: EditorSelection;
@@ -216,6 +218,7 @@ export function createInitialEditorState(input: {
     selection: input.selection,
     extensions: [
       ...input.rootExtensions,
+      documentEditPolicyExtension(input.editSignal),
       syntaxPluginHostPortsCompartment.of(
         syntaxPluginHostPortsFacet.of(input.syntaxPluginHostPorts),
       ),

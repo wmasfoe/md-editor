@@ -11,6 +11,7 @@ import type {
   ExternalEditRequest,
   RendererViewAdapter,
 } from "../types.ts";
+import { cancelPendingExternalEdit, type DocumentProtocolContext } from "./document-protocol.ts";
 export interface CompositionContext {
   readonly view: RendererViewAdapter;
   readonly destroyed: boolean;
@@ -58,6 +59,10 @@ export function finishComposition(context: CompositionContext): void {
         : { effects: guardEffects, annotations: [Transaction.addToHistory.of(false)] },
     );
   }
+  releaseCompositionEdit(context);
+}
+
+export function releaseCompositionEdit(context: CompositionContext): void {
   const request = context.queuedExternalEdit;
   context.queuedExternalEdit = null;
   if (request === null || context.destroyed) {
@@ -68,6 +73,17 @@ export function finishComposition(context: CompositionContext): void {
   } catch {
     context.lastErrorCode = "QUEUED_READY_CALLBACK_FAILED";
   }
+}
+
+export function createCompositionBindings(getContext: () => DocumentProtocolContext) {
+  return {
+    onCompositionStart: () => startComposition(getContext()),
+    onCompositionEnd: () => finishComposition(getContext()),
+    onWidgetCompositionSettled: (canApply: boolean) => {
+      if (canApply) releaseCompositionEdit(getContext());
+      else cancelPendingExternalEdit(getContext());
+    },
+  };
 }
 /** Owns a deferred request and its abort subscription. Empty the slot before calling its host. */
 export class ExternalEditSlot {

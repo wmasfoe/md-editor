@@ -10,7 +10,8 @@ import type {
   MarkdownFolder,
   RuntimeFileService,
 } from "@md-editor/file-system";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
 import { useConfirmationStore } from "../../../src/app/stores/confirmation-store";
 import { useDocumentUiStore } from "../../../src/app/stores/document-ui-store";
@@ -25,6 +26,7 @@ const linkUpdate = vi.hoisted(() => ({
 
 vi.mock("../../../src/app/stores/link-update-store", () => ({
   captureScanGeneration: linkUpdate.captureScanGeneration,
+  publishLinkWorkspaceSession: vi.fn(),
   scheduleLinkUpdateAfterPathChange: linkUpdate.scheduleLinkUpdateAfterPathChange,
 }));
 
@@ -70,6 +72,8 @@ function treeNode(path: string) {
 function fileServiceWith(overrides: Partial<RuntimeFileService>): RuntimeFileService {
   return overrides as unknown as RuntimeFileService;
 }
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(() => {
   linkUpdate.captureScanGeneration.mockReset();

@@ -8,6 +8,7 @@
  * 满足晋级规则（≥2 个真实外部需求）后会被提升为语义化的正式 API。
  */
 export { createCodeMirrorRenderer } from "./renderer/index.ts";
+export { prepareDesktopImageInsertion } from "./desktop-image-insertion.ts";
 export {
   suggestionExtension,
   acceptSuggestion,
