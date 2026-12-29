@@ -161,6 +161,10 @@ export function createWorkspaceTextSearch(
       origins = new WeakMap();
     }
     if (treeChanged || scopeChanged) liveMember = null;
+    // Ordering contract: the saved document snapshot callback must be observed while the old
+    // tree is still current so the same-tree branch can record handoff.saved. The folder
+    // publication then supplies the savePublication receipt. Reversed, coalesced or late
+    // notifications fail inspection and safely fall back to invalidation instead of guessing.
     observedScope = latest;
     observedDocument = ports.getDocument();
     const handoff = firstSave;

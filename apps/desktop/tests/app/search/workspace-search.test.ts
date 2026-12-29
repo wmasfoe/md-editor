@@ -1502,7 +1502,11 @@ describe("first-save search handoff", () => {
       ...(options.unstamped ? {} : { searchStamp: "file2:c1" }),
       ...(options.alias ? { target: "/notes/physical.md" } : {}),
     });
-    function publish(paths: readonly string[], firstSavePath?: string) {
+    function publish(
+      paths: readonly string[],
+      firstSavePath?: string,
+      publishOptions?: { checkpointId?: string; reopen?: boolean; notify?: boolean },
+    ) {
       const folder = folderWith("/notes", ...paths);
       const children = folder.tree.children!.map((node) => ({
         ...node,
@@ -1510,7 +1514,12 @@ describe("first-save search handoff", () => {
         size: 12,
         searchStamp: fx.disk.get(node.path)?.searchStamp,
       }));
-      fx.setTree({ ...folder, tree: { ...folder.tree, children } }, false, firstSavePath);
+      fx.setTree(
+        { ...folder, tree: { ...folder.tree, children } },
+        publishOptions?.reopen ?? false,
+        firstSavePath,
+        publishOptions,
+      );
     }
     publish([targetPath, otherPath]);
     fx.setLive({ markdown: "needle draft needle", isDirty: true, contentRevision: 2 });
@@ -1540,19 +1549,41 @@ describe("first-save search handoff", () => {
       draft,
       batches,
       changes,
-      landSave(publication = true) {
+      landSave(
+        publication = true,
+        order: "document-first" | "folder-first" | "merged" = "document-first",
+        reopen = false,
+      ) {
         fx.disk.set(savedPath, {
           markdown: "needle draft needle",
           version: "saved-version",
           ...(fx.disk.get(targetPath)?.searchStamp ? { searchStamp: "file3:c1" } : {}),
         });
         fx.setBaseline(savedPath, "saved-version");
-        fx.setLive({
+        const savedDocument = {
           filePath: savedPath,
           isDirty: false,
-          persistenceStatus: { kind: "verified", checkpointId: "first-save" },
+          persistenceStatus: { kind: "verified" as const, checkpointId: "first-save" },
+        };
+        const savePublication = publication ? { checkpointId: "first-save" } : {};
+        if (order === "folder-first") {
+          publish([targetPath, savedPath, otherPath], publication ? savedPath : undefined, {
+            ...savePublication,
+            reopen,
+          });
+          fx.setLive(savedDocument);
+          return;
+        }
+        if (order === "merged") {
+          // Both stores update before a single folder notification: no separate snapshot event.
+          fx.setLive(savedDocument, false);
+        } else {
+          fx.setLive(savedDocument);
+        }
+        publish([targetPath, savedPath, otherPath], publication ? savedPath : undefined, {
+          ...savePublication,
+          reopen,
         });
-        publish([targetPath, savedPath, otherPath], publication ? savedPath : undefined);
       },
       publish,
     };
@@ -1667,6 +1698,66 @@ describe("first-save search handoff", () => {
       expect(next.groups.map(({ path }) => path)).toEqual([targetPath, savedPath]);
       expect(next.groups.every(({ presentationId }) => presentationId === undefined)).toBe(true);
       expect(fx.reads().map(({ path }) => path)).toEqual([targetPath, savedPath, otherPath]);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it.each(["folder-first", "merged"] as const)(
+    "safely falls back when folder publication arrives without a prior saved snapshot (%s)",
+    async (order) => {
+      const prepared = await prepare();
+      try {
+        const { fx, run, search, changes } = prepared;
+        const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+        prepared.landSave(true, order);
+        expect(changes).toHaveBeenCalledWith({ kind: "invalidate" });
+        expect(changes).toHaveBeenCalledOnce();
+        expect(search.isCurrent(run.generation)).toBe(false);
+        await finish(true);
+        expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+        expect(fx.reads()).toEqual([]);
+
+        const next = await collect(search, "needle");
+        expect(next.result.status).toBe("complete");
+        expect(next.groups.map(({ path }) => path)).toEqual([targetPath, savedPath]);
+        expect(fx.reads().map(({ path }) => path)).toEqual([targetPath, savedPath, otherPath]);
+      } finally {
+        prepared.search.dispose();
+      }
+    },
+  );
+
+  it("ignores a late saved document snapshot after folder publication already invalidated", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave(true, "folder-first");
+      expect(changes).toHaveBeenCalledWith({ kind: "invalidate" });
+      expect(changes).toHaveBeenCalledOnce();
+      fx.setLive({ markdown: "needle late snapshot", isDirty: false });
+      expect(changes).toHaveBeenCalledOnce();
+      await finish(true);
+      expect(fx.reads()).toEqual([]);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it("safely falls back when first-save folder publication crosses a workspace session", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave(true, "document-first", true);
+      expect(changes).toHaveBeenCalledWith({ kind: "invalidate" });
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      await finish(true);
+      expect(fx.reads()).toEqual([]);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
     } finally {
       prepared.search.dispose();
     }

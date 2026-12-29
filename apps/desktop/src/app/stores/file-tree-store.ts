@@ -326,6 +326,13 @@ export function noteWorkspaceExternalChange(): void {
   workspaceExternalChangeRevision++;
 }
 
+/**
+ * First-save search handoff proof scoped to one synchronous folder publication window.
+ * Populated immediately before `set({ folder })` below, visible only to subscribers that
+ * zustand notifies synchronously during that exact set, and deleted in `finally` right after
+ * the notification returns. Async, batched or later notifications observe undefined and
+ * must fall back to full invalidation instead of retaining an unproven view.
+ */
 const searchSavePublications = new WeakMap<MarkdownFolder, WorkspaceSearchSavePublication>();
 
 export const getWorkspaceSearchSavePublication = (folder: MarkdownFolder) =>
@@ -612,6 +619,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         });
       }
       try {
+        // Sync subscribers (including workspace-search scope listeners) read the proof here.
         set({ folder: refreshed });
       } finally {
         searchSavePublications.delete(refreshed);
