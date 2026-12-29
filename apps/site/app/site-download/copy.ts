@@ -18,6 +18,7 @@ export interface SiteDownloadCopy {
   readonly confirmCompatibility: string;
   readonly macCompatibility: string;
   readonly version: string;
+  readonly iosSigningRequired: string;
   readonly mobileHint: string;
   readonly mobileGuide: string;
   readonly releaseHistory: string;
@@ -53,6 +54,7 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     confirmCompatibility: "确认兼容并继续",
     macCompatibility: "仅支持 {arch}",
     version: "v{version}",
+    iosSigningRequired: "签名后才能安装。",
     mobileHint: "更新版本需自行编译。",
     mobileGuide: "编译方法",
     releaseHistory: "历史版本",
@@ -87,6 +89,7 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     confirmCompatibility: "Confirm compatibility",
     macCompatibility: "{arch} only",
     version: "v{version}",
+    iosSigningRequired: "Signing is required before installation.",
     mobileHint: "Newer versions require building from source.",
     mobileGuide: "Build guide",
     releaseHistory: "Release history",

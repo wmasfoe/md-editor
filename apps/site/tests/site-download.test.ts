@@ -155,6 +155,16 @@ describe("site-download format labels", () => {
     expect(getMobileFormatDetail("ios", "iOS 17.0+ · 未签名 IPA")).toBe("17.0+ · 未签名 IPA");
     expect(getMobileFormatDetail("macos", "Apple Silicon · DMG")).toBe("Apple Silicon · DMG");
   });
+
+  it.each([
+    ["zh", "未签名 IPA", "签名后才能安装。"],
+    ["en", "Unsigned IPA", "Signing is required before installation."],
+  ] as const)("describes the iOS signing requirement in %s", (locale, format, reminder) => {
+    const { ios } = buildDownloadCatalog(undefined, locale);
+    expect(ios.format).toContain(format);
+    expect(getSiteDownloadCopy(locale).iosSigningRequired).toBe(reminder);
+    expect(ios.primary.fileName).toMatch(/-unsigned\.ipa$/);
+  });
 });
 
 describe("site-download real catalog options", () => {

@@ -151,14 +151,19 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
   const displayVersion =
     platformDownload?.version ?? (platform && !mobile ? latestVersion : undefined);
   const versionLabel = displayVersion ? copy.version.replace("{version}", displayVersion) : "";
-  const formatDetail =
+  const mobileFormat =
     mobile && platformDownload && platform
       ? getMobileFormatDetail(platform, platformDownload.format)
-      : (selectedOption?.detail ??
-        (architectureOptions.length > 0 &&
-        architectureOptions.every((option) => option.detail === architectureOptions[0]?.detail)
-          ? (architectureOptions[0]?.detail ?? "")
-          : ""));
+      : undefined;
+  const showIosSigningNotice = platform === "ios" && activeAsset !== null;
+  const formatDetail = showIosSigningNotice
+    ? ""
+    : (mobileFormat ??
+      selectedOption?.detail ??
+      (architectureOptions.length > 0 &&
+      architectureOptions.every((option) => option.detail === architectureOptions[0]?.detail)
+        ? (architectureOptions[0]?.detail ?? "")
+        : ""));
   const macCompatibility =
     macCompatibilityOption && platform
       ? copy.macCompatibility.replace("{arch}", copy.arch[macCompatibilityOption.labelKey])
@@ -295,12 +300,19 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
               </fieldset>
             ) : null}
 
+            {showIosSigningNotice ? (
+              <p id="site-download-ios-signing" className={styles.mobileHint}>
+                <strong>{mobileFormat}</strong> {copy.iosSigningRequired}
+              </p>
+            ) : null}
+
             <div className={styles.actionRow}>
               {activeAsset ? (
                 <a
                   className={styles.primary}
                   href={activeAsset.href}
                   download={activeAsset.fileName}
+                  aria-describedby={showIosSigningNotice ? "site-download-ios-signing" : undefined}
                 >
                   {copy.downloadButton}
                 </a>
