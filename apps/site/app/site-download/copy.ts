@@ -14,7 +14,9 @@ export interface SiteDownloadCopy {
   readonly windowsArmChecking: string;
   readonly windowsArmMissing: string;
   readonly noBuild: string;
-  readonly downloadFor: string;
+  readonly downloadButton: string;
+  readonly confirmCompatibility: string;
+  readonly macCompatibility: string;
   readonly version: string;
   readonly mobileHint: string;
   readonly mobileGuide: string;
@@ -42,15 +44,17 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     architectureLabel: "架构",
     choosePlatform: "请选择平台。",
     chooseArchitecture: "请选择架构。",
-    architectureHint: "未能识别设备架构，请手动选择匹配的安装包。",
+    architectureHint: "未能识别设备架构，请确认下方版本与设备兼容。",
     macosIntel: "暂未提供 Intel 版安装包。",
     windowsArmChecking: "正在确认 ARM64 安装包…",
     windowsArmMissing: "此版本暂无 ARM64 安装包。",
     noBuild: "当前暂无可用安装包。",
-    downloadFor: "下载 {target}",
+    downloadButton: "下载",
+    confirmCompatibility: "确认兼容并继续",
+    macCompatibility: "仅支持 {arch}",
     version: "v{version}",
-    mobileHint: "移动端最后发布版本为 {version}，更新版本需自行编译。",
-    mobileGuide: "查看编译方法",
+    mobileHint: "更新版本需自行编译。",
+    mobileGuide: "编译方法",
     releaseHistory: "历史版本",
     allReleases: "全部版本",
     copy: "复制",
@@ -73,15 +77,18 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     architectureLabel: "Architecture",
     choosePlatform: "Choose a platform.",
     chooseArchitecture: "Choose an architecture.",
-    architectureHint: "We couldn't identify your device architecture. Choose the matching build.",
+    architectureHint:
+      "We couldn't identify your device architecture. Check the compatibility note below before continuing.",
     macosIntel: "No Intel build is available yet.",
     windowsArmChecking: "Checking for the ARM64 build…",
     windowsArmMissing: "No ARM64 build is available for this version.",
     noBuild: "No build is available right now.",
-    downloadFor: "Download {target}",
+    downloadButton: "Download",
+    confirmCompatibility: "Confirm compatibility",
+    macCompatibility: "{arch} only",
     version: "v{version}",
-    mobileHint: "The last mobile release is {version}. Newer versions must be built from source.",
-    mobileGuide: "Build from source",
+    mobileHint: "Newer versions require building from source.",
+    mobileGuide: "Build guide",
     releaseHistory: "Release history",
     allReleases: "All releases",
     copy: "Copy",

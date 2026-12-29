@@ -12,7 +12,7 @@
   --sd-muted: var(--site-muted, light-dark(#686158, #a69e94));
   --sd-line: var(--site-line, light-dark(rgb(36 33 30 / 0.12), rgb(244 239 230 / 0.14)));
   --sd-wash: color-mix(in srgb, var(--sd-ink) 5%, transparent);
-  --sd-soft: color-mix(in srgb, var(--sd-ink) 4%, var(--sd-bg));
+  --sd-paper: color-mix(in srgb, var(--sd-surface) 78%, var(--sd-bg));
   --sd-mono:
     "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
 
@@ -61,30 +61,28 @@
   text-wrap: balance;
 }
 
-/* 平台切换 */
+/* 轻文字平台 Tab */
 
 .tabs {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 2px;
   width: 100%;
-  max-width: 560px;
-  margin-top: clamp(20px, 3vw, 28px);
-  padding: 4px;
-  border-radius: 999px;
-  background: var(--sd-wash);
+  max-width: 520px;
+  margin-top: clamp(18px, 2.5vw, 24px);
 }
 
 .tab {
+  position: relative;
   appearance: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 0;
   min-height: 44px;
-  padding: 0 6px;
+  padding: 0 4px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   background: transparent;
   color: var(--sd-muted);
   font: inherit;
@@ -95,16 +93,24 @@
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color 140ms ease-out,
-    color 140ms ease-out,
-    box-shadow 140ms ease-out,
+    color 120ms ease-out,
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tab[aria-selected="true"] {
-  background: var(--sd-surface);
   color: var(--sd-ink);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--sd-ink) 12%, transparent);
+}
+
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  width: 16px;
+  height: 2px;
+  margin-left: -8px;
+  border-radius: 999px;
+  background: var(--sd-accent);
 }
 
 .tab:active {
@@ -141,7 +147,7 @@
 .legend {
   display: block;
   width: 100%;
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   padding: 0;
   color: var(--sd-muted);
   font-size: 12px;
@@ -151,11 +157,14 @@
 }
 
 .archOptions {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  gap: 8px;
-  width: 100%;
+  gap: 2px;
+  max-width: 100%;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--sd-wash);
 }
 
 .archOption {
@@ -179,53 +188,27 @@
 .archCard {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 8px 14px;
-  border-radius: 12px;
-  background: var(--sd-surface);
-  color: var(--sd-ink);
-  box-shadow: 0 0 0 1px var(--sd-line);
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sd-muted);
   font-size: 13px;
-  line-height: 1.2;
+  font-weight: 500;
+  line-height: 1;
   white-space: nowrap;
   transition:
     background-color 140ms ease-out,
-    box-shadow 140ms ease-out,
     color 140ms ease-out,
+    box-shadow 140ms ease-out,
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.radioMark {
-  position: relative;
-  flex: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px var(--sd-muted);
-}
-
-.radioMark::after {
-  content: "";
-  position: absolute;
-  inset: 4px;
-  border-radius: 50%;
-  background: var(--sd-accent);
-  transform: scale(0);
-  transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 .radioInput:checked + .archCard {
-  background: color-mix(in srgb, var(--sd-accent) 9%, var(--sd-surface));
-  box-shadow: 0 0 0 1.5px var(--sd-accent);
-}
-
-.radioInput:checked + .archCard .radioMark {
-  box-shadow: inset 0 0 0 1.5px var(--sd-accent);
-}
-
-.radioInput:checked + .archCard .radioMark::after {
-  transform: scale(1);
+  background: var(--sd-surface);
+  color: var(--sd-ink);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--sd-ink) 12%, transparent);
 }
 
 .radioInput:focus-visible + .archCard {
@@ -237,21 +220,7 @@
   transform: scale(0.97);
 }
 
-.archLabel {
-  font-weight: 500;
-}
-
-.archDetail {
-  color: var(--sd-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.radioInput:checked + .archCard .archDetail {
-  color: color-mix(in srgb, var(--sd-ink) 72%, var(--sd-accent));
-}
-
-/* 主下载按钮与状态 */
+/* 主下载操作 */
 
 .actionRow {
   display: flex;
@@ -268,7 +237,7 @@
   justify-content: center;
   max-width: 100%;
   min-height: 48px;
-  padding: 0 22px;
+  padding: 0 24px;
   border-radius: 999px;
   background: var(--sd-accent);
   color: var(--sd-bg);
@@ -293,14 +262,22 @@
   outline-offset: 3px;
 }
 
+.gateGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
 .gate {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   max-width: 100%;
-  min-height: 48px;
+  min-height: 44px;
   margin: 24px 0 0;
-  padding: 8px 18px;
+  padding: 8px 16px;
   border-radius: 999px;
   background: var(--sd-wash);
   color: var(--sd-muted);
@@ -312,6 +289,38 @@
 
 .actionRow .gate {
   margin-top: 0;
+}
+
+.confirmButton {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--sd-paper);
+  color: var(--sd-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 140ms ease-out,
+    color 140ms ease-out,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.confirmButton:active {
+  transform: scale(0.97);
+}
+
+.confirmButton:focus-visible {
+  outline: 2px solid var(--sd-accent);
+  outline-offset: 2px;
 }
 
 .meta {
@@ -330,7 +339,7 @@
 
 .mobileHint {
   max-width: 52ch;
-  margin: 16px auto 0;
+  margin: 12px auto 0;
   color: var(--sd-muted);
   font-size: 13px;
   line-height: 1.7;
@@ -348,84 +357,41 @@
   text-underline-offset: 3px;
 }
 
-/* 命令行安装折叠项 */
+/* 终端安装：纸色等宽代码条 + 静默复制；附加故障说明折叠 */
 
 .installArea {
   width: 100%;
   margin: clamp(24px, 3vw, 32px) auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   text-align: left;
 }
 
-.details {
-  overflow: hidden;
-  border-radius: 14px;
-  background: var(--sd-surface);
-  color: var(--sd-ink);
-  box-shadow: 0 0 0 1px var(--sd-line);
-}
-
-.summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 48px;
-  padding: 4px 16px;
-  list-style: none;
-  color: var(--sd-ink);
-  font-size: 13px;
+.installTitle {
+  margin: 0;
+  color: var(--sd-muted);
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.5;
-  cursor: pointer;
-  user-select: none;
-  touch-action: manipulation;
-  transition: background-color 120ms ease-out;
 }
 
-.summary::-webkit-details-marker {
-  display: none;
-}
-
-.summary:focus-visible,
-.subSummary:focus-visible {
-  outline: 2px solid var(--sd-accent);
-  outline-offset: -2px;
-}
-
-.summaryTitle {
-  min-width: 0;
-  text-wrap: pretty;
-}
-
-.chevron {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-left: auto;
-  border-right: 1.5px solid var(--sd-muted);
-  border-bottom: 1.5px solid var(--sd-muted);
-  transform: rotate(-45deg);
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.details[open] > .summary .chevron {
-  transform: rotate(45deg);
-}
-
-.commandRow {
+.commandBar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 8px 12px;
-  padding: 0 14px 14px;
+  align-items: center;
+  gap: 8px 10px;
+  min-height: 44px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 10px;
+  background: var(--sd-paper);
+  color: var(--sd-ink);
 }
 
-.command {
+.commandText {
+  display: block;
   min-width: 0;
   max-width: 100%;
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--sd-soft);
   color: var(--sd-ink);
   font-family: var(--sd-mono);
   font-size: 12px;
@@ -438,13 +404,13 @@
 
 .copyButton {
   appearance: none;
-  min-width: 68px;
-  min-height: 40px;
-  padding: 0 12px;
+  min-width: 44px;
+  min-height: 36px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--sd-ink) 7%, var(--sd-surface));
-  color: var(--sd-ink);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--sd-muted);
   font: inherit;
   font-size: 12px;
   font-weight: 500;
@@ -453,8 +419,8 @@
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color 140ms ease-out,
-    color 140ms ease-out,
+    background-color 120ms ease-out,
+    color 120ms ease-out,
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -467,19 +433,16 @@
   outline-offset: 2px;
 }
 
-.subDetails {
-  margin: 0 14px 14px;
-  overflow: hidden;
-  border-radius: 10px;
-  background: var(--sd-soft);
+.extra {
+  width: 100%;
 }
 
-.subSummary {
+.extraSummary {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0 4px;
   list-style: none;
   color: var(--sd-muted);
   font-size: 12px;
@@ -488,37 +451,37 @@
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
-  transition:
-    color 120ms ease-out,
-    background-color 120ms ease-out;
+  transition: color 120ms ease-out;
 }
 
-.subSummary::-webkit-details-marker {
+.extraSummary::-webkit-details-marker {
   display: none;
 }
 
-.subSummary::before {
-  content: "";
-  display: inline-block;
+.extraSummary:focus-visible {
+  outline: 2px solid var(--sd-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.chevron {
   flex: none;
   width: 6px;
   height: 6px;
+  margin-left: auto;
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: rotate(-45deg);
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.subDetails[open] > .subSummary::before {
+.extra[open] > .extraSummary .chevron {
   transform: rotate(45deg);
 }
 
-.subDetails .commandRow {
-  padding: 0 12px 12px;
-}
-
-.subDetails .command {
-  background: color-mix(in srgb, var(--sd-ink) 5%, var(--sd-bg));
+.extra .commandBar {
+  margin-top: 4px;
+  background: color-mix(in srgb, var(--sd-paper) 70%, var(--sd-bg));
 }
 
 /* 历史版本 / 全部版本 */
@@ -571,30 +534,25 @@
     color: var(--sd-ink);
   }
 
-  .tab[aria-selected="true"]:hover {
-    color: var(--sd-ink);
-  }
-
-  .summary:hover,
-  .subSummary:hover {
-    background: var(--sd-wash);
-    color: var(--sd-ink);
-  }
-
   .archOption:hover .archCard {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--sd-ink) 22%, transparent);
-  }
-
-  .radioInput:checked + .archCard:hover {
-    box-shadow: 0 0 0 1.5px var(--sd-accent);
+    color: var(--sd-ink);
   }
 
   .primary:hover {
     background: color-mix(in srgb, var(--sd-accent) 88%, var(--sd-ink));
   }
 
+  .confirmButton:hover {
+    background: color-mix(in srgb, var(--sd-accent) 10%, var(--sd-paper));
+  }
+
+  .extraSummary:hover {
+    color: var(--sd-ink);
+  }
+
   .copyButton:hover {
-    background: color-mix(in srgb, var(--sd-accent) 10%, var(--sd-surface));
+    background: var(--sd-wash);
+    color: var(--sd-ink);
   }
 
   .mobileHint a:hover,
@@ -605,31 +563,17 @@
 }
 
 @media (max-width: 479px) {
-  .tabs {
-    font-size: 12px;
-  }
-
   .tab {
     font-size: 12px;
-    padding: 0 3px;
+    padding: 0 2px;
   }
 
-  .commandRow {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-  }
-
-  .copyButton {
-    justify-self: start;
+  .archCard {
     min-height: 44px;
   }
 
-  .summary {
-    padding-inline: 14px;
-  }
-
-  .commandRow {
-    padding-inline: 12px;
+  .copyButton {
+    min-height: 44px;
   }
 }
 
@@ -643,13 +587,11 @@
 @media (prefers-reduced-motion: reduce) {
   .tab,
   .archCard,
-  .radioMark::after,
   .primary,
-  .summary,
-  .subSummary,
+  .confirmButton,
+  .extraSummary,
   .chevron,
   .copyButton,
-  .subSummary::before,
   .links a {
     transition: none;
   }
@@ -657,6 +599,7 @@
   .tab:active,
   .archOption:active .archCard,
   .primary:active,
+  .confirmButton:active,
   .copyButton:active {
     transform: none;
   }

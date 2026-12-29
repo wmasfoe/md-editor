@@ -16,6 +16,7 @@ import {
   detectPlatformFromUserAgent,
   getArchitectureNotice,
   getArchitectureOptions,
+  getMobileFormatDetail,
   getPlatformHistoryUrl,
   getPrimaryDownloadAsset,
   parseHighEntropyArchitecture,
@@ -137,15 +138,31 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
       ? getPrimaryDownloadAsset(platformDownload, platform, selectedOption)
       : null;
 
-  const activeFormat = platformDownload
-    ? mobile
-      ? platformDownload.format
-      : selectedOption
-        ? `${copy.arch[selectedOption.labelKey]} · ${selectedOption.detail}`
-        : ""
-    : "";
+  // macOS 只有 Apple Silicon 一个真实构建：不显示多余单选框，只展示兼容性说明。
+  const macCompatibilityOption =
+    platform === "macos" && architectureOptions.length === 1 ? architectureOptions[0] : null;
+  const showArchitectureSwitch =
+    platform !== null && !mobile && platform !== "macos" && architectureOptions.length > 0;
+  const confirmCompatibility =
+    macCompatibilityOption && !selectedOption && detectedArch === "unknown"
+      ? macCompatibilityOption
+      : null;
+
   const displayVersion =
     platformDownload?.version ?? (platform && !mobile ? latestVersion : undefined);
+  const versionLabel = displayVersion ? copy.version.replace("{version}", displayVersion) : "";
+  const formatDetail =
+    mobile && platformDownload && platform
+      ? getMobileFormatDetail(platform, platformDownload.format)
+      : (selectedOption?.detail ??
+        (architectureOptions.length > 0 &&
+        architectureOptions.every((option) => option.detail === architectureOptions[0]?.detail)
+          ? (architectureOptions[0]?.detail ?? "")
+          : ""));
+  const macCompatibility =
+    macCompatibilityOption && platform
+      ? copy.macCompatibility.replace("{arch}", copy.arch[macCompatibilityOption.labelKey])
+      : "";
   const install = platform ? getPlatformInstall(platform, uiLocale) : null;
   const historyUrl = platform ? getPlatformHistoryUrl(catalog, platform) : null;
 
@@ -159,19 +176,13 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
       if (notice === "macosIntel") gateText = copy.macosIntel;
       else if (notice === "windowsArmChecking") gateText = copy.windowsArmChecking;
       else if (notice === "windowsArmMissing") gateText = copy.windowsArmMissing;
+      else if (confirmCompatibility) gateText = copy.architectureHint;
       else if (detectedArch === "unknown") gateText = copy.architectureHint;
       else gateText = copy.chooseArchitecture;
     } else if (!activeAsset) {
       gateText = copy.noBuild;
     }
   }
-
-  const target = platform
-    ? selectedOption && !mobile
-      ? `${SITE_PLATFORM_LABELS[platform]} · ${copy.arch[selectedOption.labelKey]}`
-      : SITE_PLATFORM_LABELS[platform]
-    : "";
-  const downloadLabel = copy.downloadFor.replace("{target}", target);
 
   const chooseArchitecture = useCallback((nextPlatform: SitePlatform, id: ArchitectureId) => {
     setSelectedArchByPlatform((current) => ({ ...current, [nextPlatform]: id }));
@@ -258,7 +269,7 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
             aria-labelledby={`site-download-tab-${platform}`}
             className={styles.panel}
           >
-            {!mobile && architectureOptions.length > 0 ? (
+            {showArchitectureSwitch ? (
               <fieldset
                 className={styles.architecture}
                 aria-labelledby="site-download-architecture-label"
@@ -277,11 +288,7 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
                         checked={selectedOption?.id === option.id}
                         onChange={() => chooseArchitecture(platform, option.id)}
                       />
-                      <span className={styles.archCard}>
-                        <span className={styles.radioMark} aria-hidden="true" />
-                        <span className={styles.archLabel}>{copy.arch[option.labelKey]}</span>
-                        <span className={styles.archDetail}>{option.detail}</span>
-                      </span>
+                      <span className={styles.archCard}>{copy.arch[option.labelKey]}</span>
                     </label>
                   ))}
                 </div>
@@ -295,30 +302,41 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
                   href={activeAsset.href}
                   download={activeAsset.fileName}
                 >
-                  {downloadLabel}
+                  {copy.downloadButton}
                 </a>
               ) : (
-                <p className={styles.gate} role="status">
-                  {gateText}
-                </p>
+                <div className={styles.gateGroup}>
+                  <p className={styles.gate} role="status">
+                    {gateText}
+                  </p>
+                  {confirmCompatibility && platform ? (
+                    <button
+                      type="button"
+                      className={styles.confirmButton}
+                      onClick={() => chooseArchitecture(platform, confirmCompatibility.id)}
+                    >
+                      {copy.confirmCompatibility}
+                    </button>
+                  ) : null}
+                </div>
               )}
             </div>
 
-            {displayVersion || (activeAsset && activeFormat) ? (
+            {macCompatibility || formatDetail || versionLabel ? (
               <p className={styles.meta}>
-                {activeAsset && activeFormat ? <span>{activeFormat}</span> : null}
-                {activeAsset && activeFormat && displayVersion ? (
+                {macCompatibility ? <span>{macCompatibility}</span> : null}
+                {macCompatibility && formatDetail ? <span aria-hidden="true">·</span> : null}
+                {formatDetail ? <span>{formatDetail}</span> : null}
+                {(macCompatibility || formatDetail) && versionLabel ? (
                   <span aria-hidden="true">·</span>
                 ) : null}
-                {displayVersion ? (
-                  <span>{copy.version.replace("{version}", displayVersion)}</span>
-                ) : null}
+                {versionLabel ? <span>{versionLabel}</span> : null}
               </p>
             ) : null}
 
             {mobile && platformDownload.version ? (
               <p className={styles.mobileHint}>
-                {copy.mobileHint.replace("{version}", platformDownload.version)}{" "}
+                {copy.mobileHint}{" "}
                 <a
                   href={platform === "ios" ? IOS_SOURCE_GUIDE_URL : ANDROID_SOURCE_GUIDE_URL}
                   target="_blank"
@@ -331,33 +349,27 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
 
             {install ? (
               <div className={styles.installArea}>
-                <details key={platform} className={styles.details}>
-                  <summary className={styles.summary}>
-                    <span className={styles.summaryTitle}>{install.title}</span>
-                    <span className={styles.chevron} aria-hidden="true" />
-                  </summary>
-                  <div className={styles.commandRow}>
-                    <pre className={styles.command}>
-                      <code>{install.command}</code>
-                    </pre>
-                    <CopyButton value={install.command} label={install.title} copy={copy} />
-                  </div>
-                  {install.extra ? (
-                    <details className={styles.subDetails}>
-                      <summary className={styles.subSummary}>{install.extra.title}</summary>
-                      <div className={styles.commandRow}>
-                        <pre className={styles.command}>
-                          <code>{install.extra.command}</code>
-                        </pre>
-                        <CopyButton
-                          value={install.extra.command}
-                          label={install.extra.title}
-                          copy={copy}
-                        />
-                      </div>
-                    </details>
-                  ) : null}
-                </details>
+                <p className={styles.installTitle}>{install.title}</p>
+                <div className={styles.commandBar}>
+                  <code className={styles.commandText}>{install.command}</code>
+                  <CopyButton value={install.command} label={install.title} copy={copy} />
+                </div>
+                {install.extra ? (
+                  <details key={platform} className={styles.extra}>
+                    <summary className={styles.extraSummary}>
+                      <span>{install.extra.title}</span>
+                      <span className={styles.chevron} aria-hidden="true" />
+                    </summary>
+                    <div className={styles.commandBar}>
+                      <code className={styles.commandText}>{install.extra.command}</code>
+                      <CopyButton
+                        value={install.extra.command}
+                        label={install.extra.title}
+                        copy={copy}
+                      />
+                    </div>
+                  </details>
+                ) : null}
               </div>
             ) : null}
 

@@ -1,5 +1,10 @@
 import type { DownloadAsset, DownloadCatalog, PlatformDownload } from "../../lib/downloads";
-import { isMobilePlatform, detectSitePlatform, type SitePlatform } from "../../lib/platform";
+import {
+  isMobilePlatform,
+  detectSitePlatform,
+  SITE_PLATFORM_LABELS,
+  type SitePlatform,
+} from "../../lib/platform";
 import { GITHUB_RELEASES_URL } from "../../lib/site-links";
 
 /** 仅当 Chromium 的 userAgentData 给出可靠架构时才预选，其余情况保持 unknown。 */
@@ -207,6 +212,13 @@ export function getArchitectureNotice({
     return windowsChecked ? "windowsArmMissing" : "windowsArmChecking";
   }
   return "choose";
+}
+
+/** 移动端格式文案去掉平台前缀，避免与平台 Tab 重复展示同一系统名。 */
+export function getMobileFormatDetail(platform: SitePlatform, format: string): string {
+  if (!isMobilePlatform(platform)) return format;
+  const prefix = `${SITE_PLATFORM_LABELS[platform]} `;
+  return format.startsWith(prefix) ? format.slice(prefix.length) : format;
 }
 
 /** 桌面端的不同平台共用桌面版本中心，移动端指向各自已发布归档页。 */

@@ -15,6 +15,7 @@ import {
   getArchitectureNotice,
   getArchitectureOptions,
   getPlatformArchitecture,
+  getMobileFormatDetail,
   getPlatformHistoryUrl,
   getPrimaryDownloadAsset,
   parseHighEntropyArchitecture,
@@ -77,16 +78,22 @@ describe("site-download copy", () => {
     expect(en.locale).toBe("en");
     expect(zh.title).toBe("下载 Inkpoint");
     expect(en.title).toBe("Download Inkpoint");
+    expect(zh.downloadButton).toBe("下载");
+    expect(en.downloadButton).toBe("Download");
+    expect(zh.downloadButton).not.toBe(zh.title);
+    expect(en.downloadButton).not.toBe(en.title);
     expect(zh.architectureLabel).toBe("架构");
     expect(en.architectureLabel).toBe("Architecture");
+    expect(zh.macCompatibility).toContain("{arch}");
+    expect(en.macCompatibility).toContain("{arch}");
     expect(zh).not.toHaveProperty("lead");
     expect(en).not.toHaveProperty("lead");
     expect(zh).not.toHaveProperty("recommended");
     expect(en).not.toHaveProperty("recommended");
-    expect(zh.downloadFor).toContain("{target}");
-    expect(en.downloadFor).toContain("{target}");
-    expect(zh.mobileHint).toContain("{version}");
-    expect(en.mobileHint).toContain("{version}");
+    expect(zh).not.toHaveProperty("downloadFor");
+    expect(en).not.toHaveProperty("downloadFor");
+    expect(zh.mobileHint).not.toContain("{version}");
+    expect(en.mobileHint).not.toContain("{version}");
     expect(zh.arch.appleSilicon).toBe("Apple Silicon");
     expect(en.arch.appleSilicon).toBe("Apple Silicon");
   });
@@ -139,6 +146,14 @@ describe("site-download platform and architecture detection", () => {
     expect(getPlatformArchitecture("windows", "arm64")).toBe("arm64");
     expect(getPlatformArchitecture("macos", "unknown")).toBeNull();
     expect(getPlatformArchitecture("android", "arm64")).toBeNull();
+  });
+});
+
+describe("site-download format labels", () => {
+  it("avoids repeating the platform name in mobile format details", () => {
+    expect(getMobileFormatDetail("android", "Android 8.0+ · APK")).toBe("8.0+ · APK");
+    expect(getMobileFormatDetail("ios", "iOS 17.0+ · 未签名 IPA")).toBe("17.0+ · 未签名 IPA");
+    expect(getMobileFormatDetail("macos", "Apple Silicon · DMG")).toBe("Apple Silicon · DMG");
   });
 });
 
@@ -301,7 +316,19 @@ describe("site-download module guards", () => {
     expect(panelSource).toContain("<details");
     expect(panelSource).toContain("<summary");
     expect(panelSource).toContain("install.extra");
+    expect(panelSource).toContain("styles.commandBar");
+    expect(panelSource.indexOf("install.command")).toBeLessThan(panelSource.indexOf("<details"));
     expect(copyButtonSource).toContain("navigator.clipboard?.writeText");
+  });
+
+  it("keeps the single-architecture macOS path explicit and multi-arch compact", () => {
+    expect(panelSource).toContain("macCompatibilityOption");
+    expect(panelSource).toContain("showArchitectureSwitch");
+    expect(panelSource).toContain("copy.macCompatibility");
+    expect(panelSource).toContain("copy.confirmCompatibility");
+    expect(panelSource).not.toContain("radioMark");
+    expect(cssSource).toContain(".archOptions");
+    expect(cssSource).not.toContain(".archDetail");
   });
 
   it("omits the repeated slogan and decorative brand icons", () => {
