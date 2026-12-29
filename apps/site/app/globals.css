@@ -14,7 +14,6 @@
   --site-line: color-mix(in srgb, var(--site-ink) 8%, transparent);
   --site-blot: light-dark(#5a4336, #bd9478);
   --site-seal: light-dark(#b23b2c, #e28d82);
-  --site-primary-text: light-dark(#fcfaf5, #191715);
   --site-hover: color-mix(in srgb, var(--site-ink) 6%, transparent);
   --site-gutter: clamp(1rem, 5vw, 3rem);
   --site-nav-height: 3.5rem;
@@ -203,42 +202,6 @@ html[data-theme="dark"] {
     padding-block: 1.5rem;
     color: var(--site-muted);
     font-size: 0.875rem;
-  }
-
-  .site-download-description {
-    max-width: 54ch;
-    margin: 1rem auto 0;
-    color: var(--site-muted);
-    font-size: clamp(1rem, 1.6vw, 1.125rem);
-    line-height: 1.65;
-    text-wrap: pretty;
-  }
-
-  .site-primary-action {
-    padding-inline: 1.125rem;
-    background: var(--site-accent);
-    color: var(--site-primary-text);
-  }
-
-  @media (hover: hover) {
-    .site-primary-action:hover {
-      background: color-mix(in srgb, var(--site-accent) 95%, var(--site-primary-text));
-      color: var(--site-primary-text);
-    }
-  }
-
-  .site-download {
-    padding-block: clamp(4rem, 9vw, 8rem);
-    background: var(--site-surface);
-    text-align: center;
-  }
-
-  .site-download h2 {
-    font-size: clamp(1.75rem, 4vw, 2.75rem);
-    font-weight: 500;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
-    text-wrap: balance;
   }
 
   .inkpoint-wordmark,

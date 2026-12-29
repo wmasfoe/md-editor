@@ -1,12 +1,8 @@
-import { headers } from "next/headers";
 import { HomeContent } from "../components/home-content";
-import { getChangelogEntries } from "../lib/changelog";
-import { detectSitePlatform } from "../lib/platform";
+import { getSiteRequestLocale } from "../lib/i18n/request";
+import SiteDownload from "./site-download";
 
 export default async function HomePage() {
-  const [latest] = getChangelogEntries();
-  const userAgent = (await headers()).get("user-agent") ?? "";
-  const initialPlatform = detectSitePlatform(userAgent);
-
-  return <HomeContent latest={latest} initialPlatform={initialPlatform} />;
+  const locale = await getSiteRequestLocale();
+  return <HomeContent download={<SiteDownload locale={locale} />} />;
 }
