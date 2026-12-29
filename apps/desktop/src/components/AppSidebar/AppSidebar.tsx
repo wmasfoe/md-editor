@@ -124,39 +124,36 @@ export function AppSidebar({
     return () => setIsFileSearchOpen(restoreSearch);
   }, [isFileSearchOpen, isSidebarVisible, setSidebarMode]);
   const { revealTreeMember, pendingTreeReveal } = useSidebarTreeReveal(showTreeForReveal);
+  const { bindRevealTreeMember } = workspaceNavigation;
   useEffect(
     () =>
-      workspaceNavigation.bindRevealTreeMember(
-        revealTreeMember,
-        t("sidebar.workspaceRevealInTree"),
-        (isCurrent) => {
-          const lease = captureSidebarFocusOwner();
-          const lifetime = new AbortController();
-          let userTookOver = false;
-          const cancel = (event: Event) => {
-            if (event.isTrusted) userTookOver = true;
-          };
-          for (const type of ["keydown", "wheel", "touchstart", "compositionstart"])
-            window.addEventListener(type, cancel, { capture: true, signal: lifetime.signal });
-          requestAnimationFrame(() => {
-            try {
-              const input = searchInputRef.current;
-              if (
-                !userTookOver &&
-                isCurrent() &&
-                lease.ownsFocus() &&
-                showSearchRef.current &&
-                input?.isConnected
-              )
-                input.focus();
-            } finally {
-              lifetime.abort();
-              lease.release();
-            }
-          });
-        },
-      ),
-    [revealTreeMember, t, workspaceNavigation.bindRevealTreeMember],
+      bindRevealTreeMember(revealTreeMember, t("sidebar.workspaceRevealInTree"), (isCurrent) => {
+        const lease = captureSidebarFocusOwner();
+        const lifetime = new AbortController();
+        let userTookOver = false;
+        const cancel = (event: Event) => {
+          if (event.isTrusted) userTookOver = true;
+        };
+        for (const type of ["keydown", "wheel", "touchstart", "compositionstart"])
+          window.addEventListener(type, cancel, { capture: true, signal: lifetime.signal });
+        requestAnimationFrame(() => {
+          try {
+            const input = searchInputRef.current;
+            if (
+              !userTookOver &&
+              isCurrent() &&
+              lease.ownsFocus() &&
+              showSearchRef.current &&
+              input?.isConnected
+            )
+              input.focus();
+          } finally {
+            lifetime.abort();
+            lease.release();
+          }
+        });
+      }),
+    [bindRevealTreeMember, revealTreeMember, t],
   );
   const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
   const {
@@ -534,7 +531,7 @@ export function AppSidebar({
                         const orderedPaths = [
                           node.path,
                           ...sourcePaths.slice(sourceIndex + 1),
-                          ...sourcePaths.slice(0, sourceIndex).reverse(),
+                          ...sourcePaths.slice(0, sourceIndex).toReversed(),
                         ];
                         const path = orderedPaths.find((candidate) => rowsByPath.has(candidate));
                         const destination =
