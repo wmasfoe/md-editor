@@ -151,3 +151,49 @@ describe("home drawing lifecycle", () => {
     expect(hero.dataset.drawState).toBeUndefined();
   });
 });
+
+describe("MDX drawing projection", () => {
+  it("draws the outer frame before late mounting, then annotates the formatted editor from the overlay", async () => {
+    const { main, layer, moveHero, frame } = fixture();
+    moveHero(-900);
+    const scene = document.createElement("section");
+    scene.dataset.drawScene = "mdx";
+    scene.innerHTML = '<div data-draw="frame" data-draw-mdx-stage="true"></div>';
+    const stage = scene.firstElementChild!;
+    for (const node of [scene, stage]) {
+      vi.spyOn(node, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 110, 400, 350));
+    }
+    main.append(scene);
+    await Promise.resolve();
+    frame(100);
+    frame(360);
+    expect(layer.querySelectorAll("[data-draw-selection]")).toHaveLength(1);
+    expect(layer.querySelector("[data-draw-type-cover]")).toBeNull();
+    frame(1450);
+    expect(scene.dataset.drawState).toBe("complete");
+
+    stage.innerHTML =
+      '<div class="cm-editor cm-md-editor--wysiwyg"><div class="cm-scroller"><div class="cm-line cm-md-heading">Title</div><div class="cm-line">Paragraph</div><div class="cm-md-mdx-widget--callout">Callout</div></div></div>';
+    const scroller = stage.querySelector(".cm-scroller")!;
+    const paragraph = scroller.children[1];
+    const callout = scroller.children[2];
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 125, 400, 310));
+    vi.spyOn(paragraph, "getBoundingClientRect").mockReturnValue(new DOMRect(60, 170, 320, 25));
+    vi.spyOn(callout, "getBoundingClientRect").mockReturnValue(new DOMRect(60, 215, 320, 95));
+    vi.stubGlobal("Range", document.createRange().constructor);
+    Object.defineProperty(Range.prototype, "getClientRects", {
+      configurable: true,
+      value: () => [],
+    });
+    disposers.push(() => Reflect.deleteProperty(Range.prototype, "getClientRects"));
+    await Promise.resolve();
+    frame(1540);
+    frame(1710);
+    expect(layer.querySelector("[data-draw-type-cover]")).not.toBeNull();
+    expect(layer.querySelectorAll("[data-draw-selection]")).toHaveLength(1);
+    expect(stage.querySelector("[data-drawing]")).toBeNull();
+    paragraph.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(layer.childElementCount).toBe(0);
+    expect(paragraph.textContent).toBe("Paragraph");
+  });
+});

@@ -9,6 +9,7 @@ type SceneName = keyof typeof dwell | "hero";
 const controls =
   "a, button, input, textarea, select, summary, [role='button'], [role='tab'], [contenteditable], .cm-editor";
 const sceneSelector = "[data-draw-scene]";
+const formattedEditor = ".cm-md-editor--wysiwyg";
 
 // The hero has a directed sequence. Subsequent scenes are driven solely by their markers.
 const heroShots = [
@@ -75,17 +76,28 @@ function drawTargets({ element, name, played, projected }: Scene, viewport: View
     if (!needsProjection) return outer;
     const innerStart = outer.length ? end : start;
 
-    // Read only existing editor geometry. The ranges, text and widget nodes stay owned by CM.
-    const paragraph = [...node.querySelectorAll<HTMLElement>(".cm-line")].find((line) => {
+    // A projected line must belong to the formatted editor and be exposed by its scrollport.
+    // A line outside that clip can still report an on-screen client rectangle.
+    const editor = node.querySelector(formattedEditor);
+    const scrollport = editor?.querySelector(".cm-scroller")?.getBoundingClientRect();
+    if (!editor || !scrollport) return outer;
+    const contentView = {
+      ...viewport,
+      top: Math.max(viewport.top, scrollport.top),
+      height: Math.min(viewport.height, scrollport.bottom),
+    };
+    const paragraph = [
+      ...editor.querySelectorAll<HTMLElement>(".cm-line:not(.cm-md-heading, .cm-md-code-line)"),
+    ].find((line) => {
       const bounds = line.getBoundingClientRect();
       return (
         line.textContent?.trim() &&
-        visibleHeight(bounds, viewport) >= Math.min(bounds.height, 24) &&
-        bounds.height > 0
+        bounds.height > 0 &&
+        visibleHeight(bounds, contentView) >= Math.min(bounds.height, 24)
       );
     });
-    const callout = [...node.querySelectorAll<HTMLElement>(".cm-md-mdx-widget--callout")].find(
-      (widget) => visibleHeight(widget.getBoundingClientRect(), viewport) >= 24,
+    const callout = [...editor.querySelectorAll<HTMLElement>(".cm-md-mdx-widget--callout")].find(
+      (widget) => visibleHeight(widget.getBoundingClientRect(), contentView) >= 24,
     );
     return [
       ...outer,
@@ -285,7 +297,13 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     if (!motion.matches || document.visibilityState !== "visible") return;
     const view = viewport();
     if (active) {
+      // CodeMirror can replace a projected node without changing the surrounding layout.
       if (
+        active.targets.some(({ node, projection }) => projection && !node.closest(formattedEditor))
+      )
+        finish();
+      if (
+        active &&
         dirty &&
         (!visibleHeight(active.scene.element.getBoundingClientRect(), view) ||
           active.targets.some(({ node }) => !node.isConnected) ||
@@ -375,7 +393,16 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   window.addEventListener(
     "scroll",
     (event) => {
-      if (event.target !== document && event.target !== window) return;
+      if (event.target !== document && event.target !== window) {
+        if (
+          active &&
+          event.target instanceof Element &&
+          active.scene.element.contains(event.target) &&
+          isControl(event.target)
+        )
+          finish();
+        return;
+      }
       lastScroll = performance.now();
       stopBonus();
       refresh();
