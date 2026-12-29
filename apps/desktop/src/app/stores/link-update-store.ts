@@ -242,21 +242,17 @@ async function activate(): Promise<LinkUpdateRuntimeBridge | null> {
   let runtime: LinkUpdateRuntimeBridge;
   try {
     runtime = await loadLinkUpdateRuntime();
-  } catch (error) {
+  } catch {
+    if (import.meta.env.DEV) console.debug("[Links] Repair runtime load failed");
     const owner = host;
     if (owner?.requested) {
       // Keep pending moves so retry can replay their original scan baselines.
-      useToastStore.getState().showToast(
-        t("toasts.saveFailed", { error: String(error) }),
-        owner.pending.length
-          ? {
-              label: t("linksRepair.retry"),
-              run: () => {
-                if (host === owner) useLinkUpdateStore.getState().retry();
-              },
-            }
-          : undefined,
-      );
+      useToastStore.getState().showToast(t("common.loadFailed"), {
+        label: t("linksRepair.retry"),
+        run: () => {
+          if (host === owner) useLinkUpdateStore.getState().retry();
+        },
+      });
     }
     return null;
   } finally {

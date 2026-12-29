@@ -201,6 +201,7 @@ export function useDesktopEditorController({
 
   const requestManualAi = useCallback(
     async (intent: "continuation" | "editing") => {
+      if (!settings.ai) return false;
       const access = getRendererPorts();
       if (access.status !== "available") {
         showToast("当前编辑器未就绪。");
