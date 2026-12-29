@@ -615,7 +615,16 @@ export function FileTreePanel({
         );
         if (!navigation) return;
         if (navigation.kind === "focus") {
-          moveFocusTo(navigation.path);
+          const focused = moveFocusTo(navigation.path);
+          if (
+            focused &&
+            resolution.direction === "first" &&
+            navigation.path === folder.rootPath &&
+            containerRef.current
+          ) {
+            // Home restores the root's full top padding, even if the row is already visible.
+            containerRef.current.scrollTop = 0;
+          }
         } else {
           setFolderCollapsed(navigation.path, navigation.kind === "collapse");
           requestFocus({ kind: "rows", candidates: [navigation.path] });
@@ -634,6 +643,7 @@ export function FileTreePanel({
     },
     [
       activateTreeNode,
+      containerRef,
       folder,
       indexByPath,
       isNarrowDrawer,

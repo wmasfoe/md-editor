@@ -1,0 +1,11 @@
+/* The current heading uses the file-tree colors on sidebar paper, including
+   when hovered or focused. The keyboard ring marks focus independently. */
+[data-sidebar-surface] .outline-panel-scrollbar > button[aria-current="location"] {
+  background-color: var(--sidebar-current-fill);
+  color: var(--sidebar-accent-ink);
+}
+
+[data-sidebar-surface] .outline-panel-scrollbar > button[aria-current="location"]:focus-visible {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: -2px;
+}

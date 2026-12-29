@@ -55,6 +55,7 @@ import { collectSearchResults } from "../FileTreePanel/utils";
 import { searchRelativePath, shortestSearchPaths } from "../WorkspaceSearch/search-display-path";
 import { canHandOffSidebarFocus, SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
 import { captureSidebarFocusOwner } from "./sidebar-focus-ownership";
+import "./AppSidebar.css";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -296,6 +297,7 @@ export function AppSidebar({
           {
             "--app-sidebar-width": `${sidebarWidth}px`,
             "--sidebar-paper": "color-mix(in srgb, var(--theme-surface) 94%, var(--theme-title))",
+            "--sidebar-current-fill": "color-mix(in srgb, var(--theme-primary) 10%, transparent)",
             // Tint the accent toward theme ink for legibility over both paper and selection fills.
             "--sidebar-accent-ink":
               "light-dark(color-mix(in srgb, var(--theme-primary) 84%, var(--theme-title)), color-mix(in srgb, var(--theme-primary) 58%, var(--theme-title)))",

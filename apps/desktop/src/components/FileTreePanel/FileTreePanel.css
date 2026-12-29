@@ -52,7 +52,10 @@
 }
 
 .file-tree-current {
-  background-color: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+  background-color: var(
+    --sidebar-current-fill,
+    color-mix(in srgb, var(--theme-primary) 10%, transparent)
+  );
   color: var(--sidebar-accent-ink, var(--theme-primary));
 }
 

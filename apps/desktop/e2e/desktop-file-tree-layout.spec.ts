@@ -25,16 +25,26 @@ const row = (page: Page, path: string) => page.locator(`[data-file-tree-node="${
 const plus = (page: Page) => page.getByTestId("file-tree-new-file");
 const input = (page: Page) => page.locator("[data-file-tree-inline-input]");
 
-async function openWorkspace(page: Page, theme: "light" | "dark") {
+async function openWorkspace(
+  page: Page,
+  theme: "light" | "dark",
+  {
+    builtinTheme = theme === "dark" ? "charcoal-dark" : "paper-light",
+    lastNoteIndex = 19,
+  }: { readonly builtinTheme?: string; readonly lastNoteIndex?: number } = {},
+) {
   await page.addInitScript(
-    ({ mode, root }) => {
+    ({ mode, root, selectedTheme }) => {
       localStorage.setItem(
         "md-editor-settings",
-        JSON.stringify({ theme: { mode }, ai: { styleLearning: { enabled: true } } }),
+        JSON.stringify({
+          theme: { mode, [mode]: { source: "builtin", builtinTheme: selectedTheme } },
+          ai: { styleLearning: { enabled: true } },
+        }),
       );
       localStorage.setItem(`md-editor:file-tree:collapsed:${encodeURIComponent(root)}`, "[]");
     },
-    { mode: theme, root: ROOT },
+    { mode: theme, root: ROOT, selectedTheme: builtinTheme },
   );
   await page.goto("/");
   await expect(page.locator("#welcome-title")).toBeVisible({ timeout: 15_000 });
@@ -44,7 +54,7 @@ async function openWorkspace(page: Page, theme: "light" | "dark") {
       OTHER,
       MDX_NOTE,
       ...Array.from(
-        { length: 19 },
+        { length: lastNoteIndex },
         (_, i) => `${NESTED}/${String(i + 1).padStart(2, "0")}-note.md`,
       ),
     ].map((path) => [path, "# Workspace note\n"]),
@@ -64,11 +74,62 @@ async function openWorkspace(page: Page, theme: "light" | "dark") {
   await expect(sidebar).toHaveAttribute("aria-hidden", "false");
   await expect(sidebar).toHaveAttribute("data-panel-motion", "idle");
   await expect(sidebar).not.toHaveAttribute("inert");
-  await expect(page.locator("html")).toHaveAttribute(
-    "data-theme-builtin",
-    theme === "dark" ? "charcoal-dark" : "paper-light",
-  );
+  await expect(page.locator("html")).toHaveAttribute("data-theme-builtin", builtinTheme);
   await expect(item(page, ACTIVE)).toHaveAttribute("aria-selected", "true");
+}
+
+for (const [theme, mode] of [
+  ["paper-light", "light"],
+  ["kami-light", "light"],
+  ["github-light", "light"],
+  ["gothic-light", "light"],
+  ["charcoal-dark", "dark"],
+  ["kami-dark", "dark"],
+  ["night-dark", "dark"],
+] as const) {
+  for (const [layout, width, height] of [
+    ["wide", 1280, 720],
+    ["drawer", 760, 520],
+  ] as const) {
+    test(`当前大纲文字对比度 ${theme} ${layout} ≥ 4.5:1`, async ({ page, browserName }) => {
+      await page.setViewportSize({ width, height });
+      await openWorkspace(page, mode, { builtinTheme: theme });
+      const tools = page.getByTestId("sidebar-top-tools");
+      await tools.getByRole("button", { name: "大纲", exact: true }).click();
+      const current = page.locator("aside nav").getByRole("button", { name: "Workspace note" });
+      await current.click();
+      await page.mouse.move(width - 2, 2);
+      await expect(current).toHaveAttribute("aria-current", "location");
+      const title = current.getByText("Workspace note", { exact: true });
+      await expect(title).toBeVisible();
+      await expect(current).toHaveCSS("outline-style", "none");
+      async function measure() {
+        await current.evaluate(async (button) => {
+          // Read the composed colors after the row's CSS transitions have finished.
+          await Promise.all(button.getAnimations().map((animation) => animation.finished));
+        });
+        return textContrast(title, "--theme-surface", ["[data-sidebar-surface]", "button"]);
+      }
+      const resting = await measure();
+
+      await title.hover();
+      expect(await current.evaluate((button) => button.matches(":hover"))).toBe(true);
+      await expect(current).toHaveCSS("outline-style", "none");
+      const hovered = await measure();
+
+      await page.mouse.move(width - 2, 2);
+      await tools.getByRole("button").last().focus();
+      await page.keyboard.press(tabKeys(browserName).tab);
+      await expect(current).toBeFocused();
+      await expect(current).toHaveCSS("outline-width", "2px");
+      await expect(current).toHaveCSS("outline-style", "solid");
+      const focused = await measure();
+
+      console.log(`OUTLINE_CONTRAST ${theme} ${layout} ${[resting, hovered, focused].join(" ")}`);
+      for (const ratio of [resting, hovered, focused]) expect(ratio).toBeGreaterThanOrEqual(4.5);
+      if (theme === "charcoal-dark") await capture(page, `outline-current-${theme}-${layout}`);
+    });
+  }
 }
 
 async function capture(page: Page, name: string) {
@@ -269,7 +330,8 @@ for (const theme of ["light", "dark"] as const) {
   }) => {
     const { tab, backTab } = tabKeys(browserName);
     await page.setViewportSize({ width: 1280, height: 720 });
-    await openWorkspace(page, theme);
+    const lastPath = `${NESTED}/99-note.md`;
+    await openWorkspace(page, theme, { lastNoteIndex: 99 });
     await dragSidebarTo(page, 220);
     await expect(page.locator("aside")).toHaveAttribute("data-sidebar-width", "220");
     await expectNoSidebarOverflow(page);
@@ -309,11 +371,22 @@ for (const theme of ["light", "dark"] as const) {
     await expect(item(page, EMPTY)).not.toHaveAttribute("aria-expanded");
     await capture(page, `220-${theme}-empty-focus`);
     await page.keyboard.press("End");
-    await expect(item(page, LAST)).toBeFocused();
-    const last = (await row(page, LAST).boundingBox())!;
+    await expect(item(page, lastPath)).toBeFocused();
+    const last = (await row(page, lastPath).boundingBox())!;
     const tree = (await page.locator("[data-file-tree-root]").boundingBox())!;
     expect(last.y + last.height).toBeLessThanOrEqual(tree.y + tree.height - 51);
     await capture(page, `220-${theme}-end`);
+
+    const treeScroll = page.locator("[data-file-tree-root]");
+    await expect(treeScroll).not.toHaveJSProperty("scrollTop", 0);
+    await page.keyboard.press("Home");
+    await expect(item(page, ROOT)).toBeFocused();
+    await expect(treeScroll).toHaveJSProperty("scrollTop", 0);
+    await capture(page, `220-${theme}-home-root`);
+    await expect(treeScroll).toHaveJSProperty("scrollTop", 0);
+    await expect(item(page, ROOT)).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(item(page, lastPath)).toBeFocused();
 
     // 确认浏览器双向遍历经过同一棵树的唯一 Tab 停靠点。
     await page.keyboard.press(tab);
@@ -321,7 +394,7 @@ for (const theme of ["light", "dark"] as const) {
       page.getByRole("region", { name: "编辑视图控制" }).getByRole("button").first(),
     ).toBeFocused();
     await page.keyboard.press(backTab);
-    await expect(item(page, LAST)).toBeFocused();
+    await expect(item(page, lastPath)).toBeFocused();
     await page.keyboard.press(backTab);
     await expect(plus(page)).toBeFocused();
     await capture(page, `220-${theme}-plus`);
@@ -337,7 +410,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.keyboard.press("Escape");
     await expect(plus(page)).toBeFocused();
     await page.keyboard.press(tab);
-    await expect(item(page, LAST)).toBeFocused();
+    await expect(item(page, lastPath)).toBeFocused();
     await expect(item(page, ACTIVE)).toHaveAttribute("aria-selected", "true");
   });
 }
