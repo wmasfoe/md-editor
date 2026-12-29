@@ -85,15 +85,19 @@ export function detectLocaleFromHeader(acceptLanguage?: string | null): Locale {
   return DEFAULT_LOCALE;
 }
 
+export function resolveRequestLocale(preference?: string, acceptLanguage?: string | null): Locale {
+  return isLocale(preference) ? preference : detectLocaleFromHeader(acceptLanguage);
+}
+
 /**
  * 客户端环境下的语言探测逻辑：
  * 1. 优先读取用户在 localStorage 中手动持久化的语言偏好；
- * 2. 若未手动设置过，则读取浏览器 navigator.languages / navigator.language；
- * 3. 若浏览器设置的语言我们还不支持，那就默认用英文。
+ * 2. 其次使用请求已解析的语言（Cookie 或 Accept-Language）；
+ * 3. 若没有请求上下文，则使用浏览器语言，未支持时回退到英文。
  */
-export function detectClientLocale(): Locale {
+export function detectClientLocale(requestLocale?: Locale): Locale {
   if (typeof window === "undefined") {
-    return DEFAULT_LOCALE;
+    return requestLocale ?? DEFAULT_LOCALE;
   }
 
   try {
@@ -104,6 +108,8 @@ export function detectClientLocale(): Locale {
   } catch {
     // 忽略 localStorage 访问异常（例如隐身模式安全限制）
   }
+
+  if (requestLocale) return requestLocale;
 
   const navLanguages: readonly string[] =
     Array.isArray(navigator.languages) && navigator.languages.length > 0

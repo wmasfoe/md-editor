@@ -4,9 +4,9 @@ import { headers } from "next/headers";
 import { InkWashFilter } from "../components/ink-wash-filter";
 import { SiteFooter } from "../components/site-footer";
 import { SiteHeader } from "../components/site-header";
-import { detectLocaleFromHeader } from "../lib/i18n";
 import type { Locale } from "../lib/i18n/types";
 import { I18nProvider } from "../lib/i18n/context";
+import { getSiteRequestLocale } from "../lib/i18n/request";
 import { DistributionProvider } from "../lib/distribution/context";
 import { OFFICIAL_SITE_URL, resolveDistributionDomain } from "../lib/site-links";
 import { SITE_THEME_BOOTSTRAP } from "../lib/site-theme";
@@ -56,11 +56,9 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const headerList = await headers();
-  const acceptLanguage = headerList.get("accept-language") ?? "";
+  const [headerList, initialLocale] = await Promise.all([headers(), getSiteRequestLocale()]);
   const host = headerList.get("x-forwarded-host") ?? headerList.get("host") ?? "";
   const initialDomain = resolveDistributionDomain(host);
-  const initialLocale = detectLocaleFromHeader(acceptLanguage);
   return (
     // The head script resolves data-theme before React starts hydrating.
     <html

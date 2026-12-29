@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { detectClientLocale, STORAGE_KEY_LOCALE } from "./detect";
 import { translations } from "./index";
@@ -33,30 +34,43 @@ function getHtmlLang(locale: Locale): string {
 }
 
 export function I18nProvider({ initialLocale, children }: I18nProviderProps) {
+  const router = useRouter();
   const [locale, setLocaleState] = useState<Locale>(initialLocale);
 
-  // 客户端挂载后校准：检查 localStorage 中的历史设置或实际浏览器语言
+  // Migrate a previously stored language so server-rendered routes can use it too.
   useEffect(() => {
-    const clientLocale = detectClientLocale();
-    setLocaleState((prev) => (prev !== clientLocale ? clientLocale : prev));
+    const clientLocale = detectClientLocale(initialLocale);
+    setLocaleState(clientLocale);
     document.documentElement.lang = getHtmlLang(clientLocale);
-  }, []);
+    if (clientLocale !== initialLocale) {
+      saveLocaleCookie(clientLocale);
+      router.refresh();
+    }
+  }, [initialLocale, router]);
 
-  const setLocale = useCallback((nextLocale: Locale) => {
-    setLocaleState(nextLocale);
-    try {
-      localStorage.setItem(STORAGE_KEY_LOCALE, nextLocale);
-    } catch {
-      // 忽略 localStorage 写入异常
-    }
-    if (typeof document !== "undefined") {
+  const setLocale = useCallback(
+    (nextLocale: Locale) => {
+      setLocaleState(nextLocale);
+      try {
+        localStorage.setItem(STORAGE_KEY_LOCALE, nextLocale);
+      } catch {
+        // The cookie can still carry the preference when localStorage is unavailable.
+      }
+      saveLocaleCookie(nextLocale);
       document.documentElement.lang = getHtmlLang(nextLocale);
-    }
-  }, []);
+      router.refresh();
+    },
+    [router],
+  );
 
   const t = translations[locale] ?? translations.en;
 
   return <I18nContext.Provider value={{ locale, setLocale, t }}>{children}</I18nContext.Provider>;
+}
+
+function saveLocaleCookie(locale: Locale) {
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${STORAGE_KEY_LOCALE}=${locale}; Path=/; Max-Age=31536000; SameSite=Lax${secure}`;
 }
 
 /**

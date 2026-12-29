@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { buildDownloadCatalog, getPlatformInstall } from "../lib/downloads";
 import { detectLocaleFromHeader, en, getTranslation, isLocale, ja, zh, zhHant } from "../lib/i18n";
+import { resolveRequestLocale } from "../lib/i18n/detect";
+
+describe("site request locale", () => {
+  it("honors a saved language for the shell, page, and metadata", () => {
+    expect(resolveRequestLocale("zh-Hant", "en-US")).toBe("zh-Hant");
+  });
+
+  it("falls back to the request header for missing and unsupported preferences", () => {
+    expect(resolveRequestLocale(undefined, "zh-CN")).toBe("zh");
+    expect(resolveRequestLocale("fr", "ja-JP")).toBe("ja");
+  });
+});
 import type { Locale } from "../lib/i18n/types";
 
 function extractPaths(obj: Record<string, unknown>, prefix = ""): string[] {
