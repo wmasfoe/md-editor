@@ -68,8 +68,8 @@ function readLines(node: HTMLElement, box: Box): Line[] {
       const previous = lines.at(-1);
       if (previous && Math.abs(previous.top - top) < 3) {
         previous.left = Math.min(left, previous.left);
-        previous.right = Math.max(right, previous.right);
-        previous.bottom = Math.max(bottom, previous.bottom, bottom);
+        previous.right = Math.max(lineRight, previous.right);
+        previous.bottom = Math.max(previous.bottom, lineBottom);
       } else {
         lines.push({ left, right: lineRight, top, bottom: lineBottom });
       }
