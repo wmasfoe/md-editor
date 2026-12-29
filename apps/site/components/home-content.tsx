@@ -1,13 +1,11 @@
 "use client";
 
 import type { ChangelogEntry } from "@md-editor/changelog";
+import SiteFeatures from "../app/site-features";
 import SiteHero from "../app/site-hero";
 import { useI18n } from "../lib/i18n/context";
 import type { SitePlatform } from "../lib/platform";
-import { AiFeatureSection } from "./ai-feature-section";
 import { DownloadPanel } from "./download-panel";
-import { EditorFeatureSection } from "./editor-feature-section";
-import { MdxFeatureSection } from "./mdx-feature-section";
 
 interface HomeContentProps {
   latest?: ChangelogEntry;
@@ -21,10 +19,7 @@ export function HomeContent({ latest, initialPlatform }: HomeContentProps) {
   return (
     <main>
       <SiteHero locale={locale} />
-
-      <EditorFeatureSection />
-      <AiFeatureSection />
-      <MdxFeatureSection />
+      <SiteFeatures locale={locale} />
 
       <section id="download" aria-labelledby="download-heading" className="site-download">
         <div className="site-wrap">
