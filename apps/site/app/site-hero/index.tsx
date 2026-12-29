@@ -4,6 +4,7 @@ import { InkpointWordmark } from "../../components/inkpoint-wordmark";
 import { heroCopy } from "./copy";
 import { DesktopVersion } from "./DesktopVersion";
 import { EditorPreview } from "./EditorPreview";
+import previewHtml from "./preview-html.json";
 import styles from "./site-hero.module.css";
 
 export default function SiteHero({ locale }: { locale: string }) {
@@ -37,7 +38,7 @@ export default function SiteHero({ locale }: { locale: string }) {
         </div>
         <DesktopVersion label={copy.desktop} />
       </div>
-      <EditorPreview copy={copy} />
+      <EditorPreview copy={copy} html={previewHtml[language]} />
     </section>
   );
 }

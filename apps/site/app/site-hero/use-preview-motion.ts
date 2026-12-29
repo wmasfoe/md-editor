@@ -1,15 +1,15 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 const MOTION_QUERY =
   "(min-width: 760px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)";
-const ENTER_RATIO = 0.56;
-const EXIT_RATIO = 0.12;
+// Wait through brief drive-by exposure during a scroll or foreground transition.
+const VISIBLE_DWELL_MS = 400;
 
 // Each caret approaches, sets one part of the typography, then stays briefly at its endpoint.
 const timings = [
-  { enter: 0, land: 325, finish: 490, fade: 1010, end: 1280 },
-  { enter: 155, land: 495, finish: 735, fade: 1080, end: 1370 },
-  { enter: 325, land: 638, finish: 900, fade: 1140, end: 1460 },
+  { enter: 0, land: 410, finish: 610, fade: 1280, end: 1610 },
+  { enter: 195, land: 620, finish: 890, fade: 1400, end: 1740 },
+  { enter: 390, land: 810, finish: 1110, fade: 1510, end: 1870 },
 ] as const;
 const DURATION = timings[2].end;
 
@@ -44,13 +44,17 @@ function getGestures(
 ) {
   const origin = paper.getBoundingClientRect();
   const titleRect = title.getBoundingClientRect();
-  const quoteRect = quote.getBoundingClientRect();
-  const markRect = mark.getBoundingClientRect();
-  const titleEnd = { x: titleRect.right - origin.left + 4, y: titleRect.bottom - origin.top - 4 };
+  const quoteRect = quote.parentElement!.getBoundingClientRect();
+  const markRect = mark.parentElement!.getBoundingClientRect();
+  // Measure untransformed layout so resizing does not move the animated targets away from the text.
+  const titleEnd = {
+    x: titleRect.right - origin.left + 4,
+    y: title.offsetTop + title.offsetHeight - 4,
+  };
   const titleStart = offset(titleEnd, -42, -7);
   const quoteStart = { x: quoteRect.left - origin.left, y: quoteRect.top - origin.top };
   const quoteEnd = offset(quoteStart, 0, quoteRect.height);
-  const markStart = { x: markRect.left - origin.left, y: markRect.bottom - origin.top };
+  const markStart = { x: markRect.left - origin.left, y: markRect.bottom - origin.top - 6 };
   const markEnd = offset(markStart, markRect.width, 0);
 
   // Geometry is read once, before any writes. The strokes follow real DOM bounds in either language.
@@ -82,9 +86,9 @@ function getGestures(
     },
     {
       approach: [
-        offset(markStart, -24, 71),
-        offset(markStart, 59, 65),
-        offset(markStart, -52, 16),
+        offset(markStart, -28, -49),
+        offset(markStart, 56, -40),
+        offset(markStart, -56, -9),
         markStart,
       ],
       stroke: [
@@ -98,47 +102,66 @@ function getGestures(
   ] satisfies { approach: Curve; stroke: Curve; tilt: number }[];
 }
 
-export function usePreviewMotion(ref: RefObject<HTMLElement | null>) {
+function targetIsVisible(paper: HTMLElement, { left, right, top, bottom }: DOMRect) {
+  if (right <= left || bottom <= top || top < 0 || bottom > window.innerHeight) return false;
+  const x = (left + right) / 2;
+  // Hit testing accounts for the site's sticky header and other foreground surfaces.
+  return [top + 1, bottom - 1].every((y) => paper.contains(document.elementFromPoint(x, y)));
+}
+
+export function usePreviewMotion(ref: RefObject<HTMLElement | null>, html: string) {
+  const replay = useRef<(() => void) | null>(null);
+  const [ready, setReady] = useState(false);
+
   useEffect(() => {
     const paper = ref.current;
     if (!paper) return;
-    const motion = window.matchMedia(MOTION_QUERY);
-    if (!motion.matches || !window.IntersectionObserver || document.hidden) {
-      paper.dataset.heroMotion = "complete";
-      return;
-    }
-
     const title = paper.querySelector<HTMLElement>("[data-hero-title]");
     const quote = paper.querySelector<HTMLElement>("[data-hero-quote]");
     const mark = paper.querySelector<HTMLElement>("[data-hero-mark]");
     const cursors = paper.querySelectorAll<SVGGElement>("[data-hero-cursor]");
-    if (!title || !quote || !mark) return;
+    if (!title || !quote || !mark || cursors.length !== timings.length) return;
 
+    const motion = window.matchMedia(MOTION_QUERY);
+    const root = document.documentElement;
     const events = new AbortController();
+    const options = { signal: events.signal, passive: true };
     let frame = 0;
-    let started = false;
-    let complete = false;
-    paper.dataset.heroMotion = "pending";
+    let visibilityFrame = 0;
+    let visibleSince: number | undefined;
+    let lastPosition = "";
+    let manual = false;
+    let gestures: ReturnType<typeof getGestures>;
+    let fontsReady = false;
+    let wantsPlayback = true;
+    let running = false;
+    let theme = root.dataset.theme;
+
+    const showState = () => {
+      paper.dataset.heroMotion = running
+        ? "running"
+        : wantsPlayback && motion.matches
+          ? "pending"
+          : "complete";
+    };
 
     const finish = () => {
-      if (complete) return;
-      complete = true;
       cancelAnimationFrame(frame);
-      observer.disconnect();
-      theme.disconnect();
-      events.abort();
-      paper.dataset.heroMotion = "complete";
+      frame = 0;
+      running = false;
+      visibleSince = undefined;
+      showState();
       for (const node of [title, quote, mark, ...cursors]) {
         node.style.removeProperty("transform");
         node.style.removeProperty("opacity");
       }
     };
 
-    const play = () => {
-      const gestures = getGestures(paper, title, quote, mark);
-      const start = performance.now();
-      started = true;
-      paper.dataset.heroMotion = "running";
+    const play = (start: number) => {
+      wantsPlayback = false;
+      running = true;
+      showState();
+      gestures = getGestures(paper, title, quote, mark);
 
       const draw = (now: number) => {
         const elapsed = now - start;
@@ -176,30 +199,133 @@ export function usePreviewMotion(ref: RefObject<HTMLElement | null>) {
       draw(start);
     };
 
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry || complete) return;
-        if (
-          entry.boundingClientRect.bottom <= 0 ||
-          (started && entry.intersectionRatio < EXIT_RATIO)
-        ) {
-          finish();
-        } else if (!started && entry.intersectionRatio >= ENTER_RATIO) {
-          play();
-        }
-      },
-      { threshold: [0, EXIT_RATIO, ENTER_RATIO] },
-    );
-    const theme = new MutationObserver(finish);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    observer.observe(paper);
+    const isForeground = () => document.visibilityState === "visible" && document.hasFocus();
 
-    const options = { capture: true, signal: events.signal };
-    window.addEventListener("pointerdown", finish, options);
-    window.addEventListener("keydown", finish, options);
-    window.addEventListener("resize", finish, options);
-    motion.addEventListener("change", finish, options);
-    document.addEventListener("visibilitychange", finish, options);
-    return finish;
-  }, [ref]);
+    const check = (now: number) => {
+      visibilityFrame = 0;
+      if (!isForeground() || !motion.matches) {
+        if (running) finish();
+        visibleSince = undefined;
+        return;
+      }
+
+      const titleRect = title.getBoundingClientRect();
+      const markRect = mark.getBoundingClientRect();
+      if (running) {
+        // Modest scrolls may clip one target briefly. Stop only when the scene leaves view.
+        if (markRect.bottom <= 0 || titleRect.top >= window.innerHeight) finish();
+        return;
+      }
+
+      const targets = [titleRect, quote.getBoundingClientRect(), markRect];
+      const showAll =
+        markRect.bottom + 16 <= window.innerHeight &&
+        targets.every((rect) => targetIsVisible(paper, rect));
+      // An explicit replay remains usable even when the entire scene cannot fit.
+      const showPart = manual && targets.some((rect) => targetIsVisible(paper, rect));
+      if (!wantsPlayback || !fontsReady || (!showAll && !showPart)) {
+        visibleSince = undefined;
+        return;
+      }
+      const position = targets
+        .map(({ left, top }) => `${Math.round(left)},${Math.round(top)}`)
+        .join(";");
+      if (position !== lastPosition) {
+        lastPosition = position;
+        visibleSince = now;
+      }
+      visibleSince ??= now;
+      if (now - visibleSince >= VISIBLE_DWELL_MS) play(now);
+      else schedule();
+    };
+
+    const schedule = () => {
+      if (!events.signal.aborted && !visibilityFrame && (wantsPlayback || running)) {
+        visibilityFrame = requestAnimationFrame(check);
+      }
+    };
+
+    replay.current = () => {
+      if (!motion.matches) return;
+      wantsPlayback = true;
+      manual = true;
+      finish();
+      const top = title.getBoundingClientRect().top;
+      const bottom = mark.getBoundingClientRect().bottom + 16;
+      if (
+        top < 0 ||
+        bottom > window.innerHeight ||
+        !targetIsVisible(paper, title.getBoundingClientRect())
+      ) {
+        window.scrollBy({ top: (top + bottom - window.innerHeight) / 2, behavior: "instant" });
+      }
+      schedule();
+    };
+    setReady(true);
+    showState();
+
+    const onForegroundChange = () => {
+      if (!isForeground()) {
+        visibleSince = undefined;
+        if (running) finish();
+      } else {
+        schedule();
+      }
+    };
+    const watchTheme = new MutationObserver(() => {
+      const next = root.dataset.theme;
+      if (theme === next) return; // Hydration may write the already resolved theme again.
+      theme = next;
+      if (running) finish();
+      else schedule();
+    });
+    watchTheme.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    const resize = new ResizeObserver(() => {
+      if (running) gestures = getGestures(paper, title, quote, mark);
+      schedule();
+    });
+    resize.observe(paper);
+    window.addEventListener("scroll", schedule, { ...options, capture: true });
+    window.addEventListener("resize", schedule, options);
+    window.addEventListener("focus", onForegroundChange, options);
+    window.addEventListener("blur", onForegroundChange, options);
+    document.addEventListener("visibilitychange", onForegroundChange, options);
+    paper.addEventListener(
+      "selectstart",
+      () => {
+        if (running) finish();
+      },
+      options,
+    );
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Escape" && running) finish();
+      },
+      options,
+    );
+    motion.addEventListener(
+      "change",
+      () => {
+        finish();
+        schedule();
+      },
+      options,
+    );
+    void document.fonts.ready.then(() => {
+      fontsReady = true;
+      schedule();
+    });
+
+    return () => {
+      replay.current = null;
+      cancelAnimationFrame(visibilityFrame);
+      watchTheme.disconnect();
+      resize.disconnect();
+      events.abort();
+      finish();
+    };
+  }, [ref, html]);
+
+  return ready ? () => replay.current?.() : undefined;
 }
