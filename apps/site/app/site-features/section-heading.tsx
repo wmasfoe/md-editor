@@ -1,23 +1,17 @@
-import type { ReactNode } from "react";
-
 export interface SectionHeadingProps {
   readonly id: string;
-  readonly eyebrow: string;
   readonly title: string;
-  readonly lead: string;
-  readonly children?: ReactNode;
+  readonly lead?: string;
 }
 
-/** 展区共用的标题块：小标签 + 大标题 + 一句说明，保持同一留白节奏。 */
-export function SectionHeading({ id, eyebrow, title, lead, children }: SectionHeadingProps) {
+/** 展区共用的标题块：大标题 + 一句说明，保持同一留白节奏。 */
+export function SectionHeading({ id, title, lead }: SectionHeadingProps) {
   return (
     <header className="sf-heading">
-      <p className="sf-heading__eyebrow">{eyebrow}</p>
       <h2 id={id} className="sf-heading__title">
         {title}
       </h2>
-      <p className="sf-heading__lead">{lead}</p>
-      {children}
+      {lead ? <p className="sf-heading__lead">{lead}</p> : null}
     </header>
   );
 }

@@ -4,17 +4,17 @@ import dynamic from "next/dynamic";
 import "./site-features.css";
 import { getSiteFeaturesCopy, resolveSiteFeaturesLocale } from "./copy";
 import { FeatureDetails } from "./feature-details";
-import { MdxCompare } from "./mdx-compare";
+import { NearViewport } from "./near-viewport";
 import { SectionHeading } from "./section-heading";
 
-function DemoSkeleton({ variant }: { readonly variant: "markdown" | "theme" | "ai" }) {
+function DemoSkeleton({ variant }: { readonly variant: "editor" | "theme" | "mdx" | "ai" }) {
   return <div className={`sf-skeleton sf-skeleton--${variant}`} aria-hidden="true" />;
 }
 
-// 交互演示全部按需加载，静态标题与正文先进入首屏，避免把首屏拉成一块大脚本。
-const DynamicMarkdownDemo = dynamic(
-  () => import("./markdown-demo").then((module) => module.MarkdownDemo),
-  { ssr: false, loading: () => <DemoSkeleton variant="markdown" /> },
+// 交互与真实编辑器全部按需加载，静态标题与正文先进入首屏。
+const DynamicEditorFeatureDemo = dynamic(
+  () => import("./editor-feature-demo").then((module) => module.EditorFeatureDemo),
+  { ssr: false, loading: () => <DemoSkeleton variant="editor" /> },
 );
 
 const DynamicThemePreview = dynamic(
@@ -22,10 +22,10 @@ const DynamicThemePreview = dynamic(
   { ssr: false, loading: () => <DemoSkeleton variant="theme" /> },
 );
 
-const DynamicAiDemo = dynamic(() => import("./ai-demo").then((module) => module.AiDemo), {
-  ssr: false,
-  loading: () => <DemoSkeleton variant="ai" />,
-});
+const DynamicAiFeatureDemo = dynamic(
+  () => import("./ai-feature-demo").then((module) => module.AiFeatureDemo),
+  { ssr: false, loading: () => <DemoSkeleton variant="ai" /> },
+);
 
 export interface SiteFeaturesProps {
   /** 壳层传入的 locale；仅 zh 前缀使用中文，其余使用英文。 */
@@ -45,56 +45,44 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
     <div className="site-features" data-locale={uiLocale}>
       <section id="features" className="sf-section" aria-labelledby="sf-features-title">
         <div className="sf-container">
-          <SectionHeading
-            id="sf-features-title"
-            eyebrow={features.eyebrow}
-            title={features.title}
-            lead={features.lead}
-          />
-          <DynamicMarkdownDemo key={`markdown-${uiLocale}`} copy={copy} />
+          <SectionHeading id="sf-features-title" title={features.title} lead={features.lead} />
+          <NearViewport placeholder={<DemoSkeleton variant="editor" />}>
+            <DynamicEditorFeatureDemo key={`editor-${uiLocale}`} copy={copy} />
+          </NearViewport>
         </div>
       </section>
 
       <section id="details" className="sf-section" aria-labelledby="sf-details-title">
         <div className="sf-container">
-          <SectionHeading
-            id="sf-details-title"
-            eyebrow={details.eyebrow}
-            title={details.title}
-            lead={details.lead}
-          />
+          <SectionHeading id="sf-details-title" title={details.title} />
           <FeatureDetails copy={copy} />
         </div>
       </section>
 
       <section id="themes" className="sf-section" aria-labelledby="sf-themes-title">
         <div className="sf-container">
-          <SectionHeading
-            id="sf-themes-title"
-            eyebrow={preview.eyebrow}
-            title={preview.title}
-            lead={preview.lead}
-          />
-          <DynamicThemePreview key={`theme-${uiLocale}`} copy={copy} />
+          <SectionHeading id="sf-themes-title" title={preview.title} lead={preview.lead} />
+          <NearViewport placeholder={<DemoSkeleton variant="theme" />}>
+            <DynamicThemePreview key={`theme-${uiLocale}`} copy={copy} />
+          </NearViewport>
         </div>
       </section>
 
       <section id="mdx" className="sf-section" aria-labelledby="sf-mdx-title">
         <div className="sf-container">
-          <SectionHeading
-            id="sf-mdx-title"
-            eyebrow={mdx.eyebrow}
-            title={mdx.title}
-            lead={mdx.lead}
-          />
-          <MdxCompare copy={copy} />
+          <SectionHeading id="sf-mdx-title" title={mdx.title} lead={mdx.lead} />
+          <NearViewport placeholder={<DemoSkeleton variant="mdx" />}>
+            <DynamicEditorFeatureDemo mdx key={`mdx-${uiLocale}`} copy={copy} />
+          </NearViewport>
         </div>
       </section>
 
       <section id="ai" className="sf-section" aria-labelledby="sf-ai-title">
         <div className="sf-container">
-          <SectionHeading id="sf-ai-title" eyebrow={ai.eyebrow} title={ai.title} lead={ai.lead} />
-          <DynamicAiDemo key={`ai-${uiLocale}`} copy={copy} />
+          <SectionHeading id="sf-ai-title" title={ai.title} lead={ai.lead} />
+          <NearViewport placeholder={<DemoSkeleton variant="ai" />}>
+            <DynamicAiFeatureDemo key={`ai-${uiLocale}`} copy={copy} />
+          </NearViewport>
         </div>
       </section>
     </div>

@@ -1,0 +1,54 @@
+"use client";
+
+import { useRef } from "react";
+import type { SiteFeaturesCopy } from "./copy";
+import { SegmentedControl } from "./segmented-control";
+import { getSampleFilename, MDX_SHOWCASE_SAMPLE } from "./showcase-samples";
+import { SiteLiveEditor } from "./site-live-editor";
+import { useLocalScrollMode } from "./use-local-scroll";
+
+const MDX_SAMPLES = [MDX_SHOWCASE_SAMPLE] as const;
+
+export function EditorFeatureDemo({
+  copy,
+  mdx = false,
+}: {
+  readonly copy: SiteFeaturesCopy;
+  readonly mdx?: boolean;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const section = mdx ? copy.sections.mdx : copy.sections.features;
+  const { mode, selectManual } = useLocalScrollMode({ rootRef });
+
+  return (
+    <div className="sf-editor-demo" ref={rootRef}>
+      <div className="sf-demo__bar">
+        <span className="sf-demo__file">
+          {mdx
+            ? getSampleFilename(MDX_SHOWCASE_SAMPLE, copy.locale)
+            : copy.sections.features.workspaceLabel}
+        </span>
+        <SegmentedControl
+          ariaLabel={section.toggleAria}
+          value={mode}
+          onChange={selectManual}
+          keepFocusOnMouseDown
+          options={[
+            { value: "preview", label: section.previewTab },
+            { value: "source", label: section.sourceTab },
+          ]}
+        />
+      </div>
+      <div className="sf-editor-demo__stage" data-mdx={mdx || undefined}>
+        <SiteLiveEditor
+          locale={copy.locale}
+          layout={mdx ? "document" : "workspace"}
+          mdxMode={mdx}
+          samples={mdx ? MDX_SAMPLES : undefined}
+          requestedMode={mode === "source" ? "source" : "wysiwyg"}
+          ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
+        />
+      </div>
+    </div>
+  );
+}

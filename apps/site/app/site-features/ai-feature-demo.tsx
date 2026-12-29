@@ -1,0 +1,108 @@
+"use client";
+
+import { useRef, useState } from "react";
+import {
+  AiShowcaseEditor,
+  type AiShowcaseEditorHandle,
+  type AiShowcaseFlowState,
+} from "./ai-showcase-editor";
+import type { SiteFeaturesCopy } from "./copy";
+
+export function AiFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
+  const section = copy.sections.ai;
+  const showcase = section.showcase;
+  const editorRef = useRef<AiShowcaseEditorHandle>(null);
+  const [state, setState] = useState<AiShowcaseFlowState>({
+    stage: "grammar",
+    isDismissed: false,
+  });
+
+  const status =
+    state.stage === "completed"
+      ? showcase.statusCompleted
+      : state.isDismissed
+        ? showcase.statusDismissed
+        : state.stage === "grammar"
+          ? showcase.statusGrammarReady
+          : showcase.statusContinuationReady;
+
+  return (
+    <div className="sf-ai-card" role="region" aria-label={section.ariaLabel}>
+      <div className="sf-ai-card__bar">
+        <div className="sf-ai-card__stages">
+          <button
+            type="button"
+            className="sf-btn sf-btn--quiet"
+            aria-pressed={state.stage === "grammar"}
+            onClick={() => editorRef.current?.jumpToStage("grammar")}
+          >
+            {showcase.stageGrammar}
+          </button>
+          <button
+            type="button"
+            className="sf-btn sf-btn--quiet"
+            aria-pressed={state.stage !== "grammar"}
+            onClick={() => editorRef.current?.jumpToStage("continuation")}
+          >
+            {showcase.stageContinuation}
+          </button>
+        </div>
+        <span className="sf-ai-card__status-label" role="status">
+          {status}
+        </span>
+      </div>
+
+      <div className="sf-ai-card__editor">
+        <AiShowcaseEditor ref={editorRef} locale={copy.locale} onStateChange={setState} />
+      </div>
+
+      <div className="sf-ai-card__actions">
+        {state.stage === "completed" ? (
+          <button
+            type="button"
+            className="sf-btn sf-btn--quiet"
+            onClick={() => editorRef.current?.jumpToStage("grammar")}
+          >
+            {showcase.resetButton}
+          </button>
+        ) : state.isDismissed ? (
+          <>
+            <button
+              type="button"
+              className="sf-btn sf-btn--accent"
+              onClick={() => editorRef.current?.retrigger()}
+            >
+              {showcase.retriggerButton}
+            </button>
+            <button
+              type="button"
+              className="sf-btn sf-btn--quiet"
+              onClick={() => editorRef.current?.jumpToStage("grammar")}
+            >
+              {showcase.resetButton}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="sf-btn sf-btn--accent"
+              onClick={() => editorRef.current?.accept()}
+            >
+              {showcase.acceptButton}
+              <kbd className="sf-keycap">Tab</kbd>
+            </button>
+            <button
+              type="button"
+              className="sf-btn sf-btn--quiet"
+              onClick={() => editorRef.current?.dismiss()}
+            >
+              {showcase.dismissButton}
+              <kbd className="sf-keycap">Esc</kbd>
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

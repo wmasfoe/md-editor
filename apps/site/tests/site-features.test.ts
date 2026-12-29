@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { officialMdxPlugins } from "@md-editor/mdx-plugins/metadata";
+import { createBuiltInMdxRegistry } from "@md-editor/plugin-host/mdx";
 import { describe, expect, it } from "vitest";
 import {
   getSiteFeaturesCopy,
@@ -8,36 +9,51 @@ import {
   type SiteFeaturesCopy,
 } from "../app/site-features/copy";
 import {
-  acceptAiSuggestion,
-  appendContinuation,
-  applyPolishEdits,
-  buildMdxSource,
-  createAiDemoState,
-  dismissAiSuggestion,
-  requestAiSuggestion,
-  resetAiDemo,
-  setAiMode,
-  updateAiText,
-} from "../app/site-features/logic";
-import { MdxCompare } from "../app/site-features/mdx-compare";
+  remapGrammarItemsAfterEdit,
+  resolveGrammarDismissal,
+  SHOWCASE_AI_FLOW_DATA,
+} from "../app/site-features/showcase-ai-samples";
+import {
+  FOCUS_DETAIL_SAMPLE,
+  getSampleFilename,
+  getSampleMarkdown,
+  MDX_SHOWCASE_SAMPLE,
+  SHOWCASE_SAMPLES,
+} from "../app/site-features/showcase-samples";
+import {
+  activeSuggestionItemIds,
+  ShowcaseSuggestionTracker,
+} from "../app/site-features/showcase-suggestion-tracker";
+import { isElementOutOfView, localScrollProgress } from "../app/site-features/use-local-scroll";
+import {
+  findLineMatches,
+  getDocLines,
+  searchWorkspace,
+  type WorkspaceSearchDoc,
+} from "../app/site-features/workspace-search";
 
-const indexSource = readFileSync(
-  new URL("../app/site-features/index.tsx", import.meta.url),
-  "utf8",
-);
-const cssSource = readFileSync(
-  new URL("../app/site-features/site-features.css", import.meta.url),
-  "utf8",
-);
+const moduleDir = new URL("../app/site-features/", import.meta.url);
+const indexSource = readFileSync(new URL("index.tsx", moduleDir), "utf8");
+const cssSource = readFileSync(new URL("site-features.css", moduleDir), "utf8");
+const moduleFiles = readdirSync(moduleDir).filter((name) => /\.(ts|tsx)$/.test(name));
+const moduleSources = moduleFiles.map((name) => ({
+  name,
+  source: readFileSync(join(new URL(".", moduleDir).pathname, name), "utf8"),
+}));
 
-function expectArticleMatchesSource(copy: SiteFeaturesCopy) {
+function applySampleEdit(
+  markdown: string,
+  item: { readonly from: number; readonly to: number; readonly text: string },
+): string {
+  return markdown.slice(0, item.from) + item.text + markdown.slice(item.to);
+}
+
+function expectEditorSamples(copy: SiteFeaturesCopy) {
   const { article } = copy;
-  expect(article.source).toContain(`# ${article.title}`);
-  expect(article.source).toContain(`> ${article.quote}`);
-  expect(article.source).toContain(article.paragraph);
-  for (const item of article.list) {
-    expect(article.source).toContain(`- ${item}`);
-  }
+  expect(article.title.length).toBeGreaterThan(0);
+  expect(article.quote.length).toBeGreaterThan(0);
+  expect(article.paragraph.length).toBeGreaterThan(0);
+  expect(article.list.length).toBeGreaterThan(0);
 }
 
 describe("site-features locale contract", () => {
@@ -50,7 +66,7 @@ describe("site-features locale contract", () => {
     expect(resolveSiteFeaturesLocale("")).toBe("en");
   });
 
-  it("exposes complete Chinese and English module copy", () => {
+  it("exposes complete Chinese and English module copy without eyebrow or numbering", () => {
     const zh = getSiteFeaturesCopy("zh-CN");
     const en = getSiteFeaturesCopy("en-US");
 
@@ -71,32 +87,314 @@ describe("site-features locale contract", () => {
     ]);
     expect(zh.sections.preview.themes).toEqual({ paper: "宣纸", charcoal: "炭焙" });
     expect(en.sections.preview.themes).toEqual({ paper: "Paper", charcoal: "Charcoal" });
-    expect(zh.sections.ai.modes.local.label).toBe("本地");
-    expect(zh.sections.ai.modes.cloud.label).toBe("云端");
-    expect(en.sections.ai.modes.local.label).toBe("On-device");
-    expect(en.sections.ai.modes.cloud.label).toBe("Cloud");
+    expect(zh.sections.details.visuals.search.shortcut).toBe("⌘⇧F");
+    expect(en.sections.details.visuals.search.shortcut).toBe("⌘⇧F");
+    expect(zh.sections.ai.showcase.stageGrammar).toBe("病句与标点");
+    expect(zh.sections.ai.showcase.stageContinuation).toBe("行内续写");
 
-    expectArticleMatchesSource(zh);
-    expectArticleMatchesSource(en);
+    expect(JSON.stringify(zh.sections.ai)).not.toMatch(/本地|云端|local|cloud/i);
+    expect(JSON.stringify(en.sections.ai)).not.toMatch(/本地|云端|\blocal\b|\bcloud\b/i);
+    expect(JSON.stringify(zh)).not.toContain("eyebrow");
+    expect(JSON.stringify(en)).not.toContain("eyebrow");
+
+    expectEditorSamples(zh);
+    expectEditorSamples(en);
   });
 });
 
-describe("site-features layout guards", () => {
-  it("default-exports SiteFeatures and keeps the required section order", () => {
+describe("restored editor samples", () => {
+  it("keeps the original focus and craft sample content for both locales", () => {
+    const focus = SHOWCASE_SAMPLES.find((sample) => sample.id === "focus");
+    const craft = SHOWCASE_SAMPLES.find((sample) => sample.id === "craft");
+    expect(focus).toBeDefined();
+    expect(craft).toBeDefined();
+    expect(focus?.markdownZh).toContain(
+      "==试着点击此处，直接敲入你的文字，感受落笔生辉的质感...==",
+    );
+    expect(focus?.markdownEn).toContain(
+      "==Click anywhere here to type, edit, or craft your next thought...==",
+    );
+    expect(craft?.markdownZh).toContain("```ts");
+    expect(craft?.markdownEn).toContain("```ts");
+  });
+
+  it("contains the MDX Callout sample without local or cloud wording", () => {
+    expect(MDX_SHOWCASE_SAMPLE.markdownZh).toContain('<Callout type="info"');
+    expect(MDX_SHOWCASE_SAMPLE.markdownEn).toContain('<Callout type="info"');
+    expect(MDX_SHOWCASE_SAMPLE.markdownZh).not.toMatch(/本地|云端/);
+    expect(MDX_SHOWCASE_SAMPLE.markdownEn).not.toMatch(/\blocal\b|\bcloud\b/i);
+  });
+
+  it.each([
+    ["zh", "架构手记", "写在文中", "文档与组件都留在磁盘上，源码始终可还原。"],
+    [
+      "en",
+      "Architecture Notes",
+      "Write in place",
+      "Documents and components stay on disk. Source is always recoverable.",
+    ],
+  ] as const)(
+    "feeds the same localized %s Callout source to the registered renderer",
+    (locale, heading, title, body) => {
+      const source = getSampleMarkdown(MDX_SHOWCASE_SAMPLE, locale);
+      const registry = createBuiltInMdxRegistry(officialMdxPlugins);
+      const callout = registry.getByComponentName("Callout")?.component;
+
+      expect(source).toContain(`# ${heading}\n`);
+      expect(source).toContain(`<Callout type="info" title="${title}">\n${body}\n</Callout>`);
+      expect(callout?.acceptsChildren).toBe(true);
+      expect(callout?.props).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "title", type: "string" }),
+          expect.objectContaining({ name: "type", values: expect.arrayContaining(["info"]) }),
+        ]),
+      );
+      const liveEditor = moduleSources.find(({ name }) => name === "site-live-editor.tsx");
+      expect(liveEditor?.source).toContain("createBuiltInMdxRegistry(officialMdxPlugins)");
+      expect(liveEditor?.source).toContain(
+        "mdxComponents={mdxMode ? SITE_MDX_REGISTRY : undefined}",
+      );
+    },
+  );
+
+  it("provides a multi-block focus detail sample and resolves filenames locally", () => {
+    expect(getSampleFilename(FOCUS_DETAIL_SAMPLE, "zh")).toBe("专注小练.md");
+    expect(getSampleFilename(FOCUS_DETAIL_SAMPLE, "en")).toBe("focus-drill.md");
+    expect(getSampleMarkdown(FOCUS_DETAIL_SAMPLE, "zh")).toContain("只留下正在编辑的段落");
+    expect(getSampleMarkdown(FOCUS_DETAIL_SAMPLE, "en")).toContain(
+      "Only the paragraph you are editing",
+    );
+    expect(getSampleMarkdown(FOCUS_DETAIL_SAMPLE, "zh").split("\n\n").length).toBeGreaterThan(3);
+  });
+});
+
+describe("AI showcase flow data and suggestion tracking", () => {
+  it("contains valid sequential flow data for zh and en", () => {
+    for (const lang of ["zh", "en"] as const) {
+      const data = SHOWCASE_AI_FLOW_DATA[lang];
+      expect(data.initialMarkdown.trim().length).toBeGreaterThan(20);
+      expect(data.grammarItems.length).toBeGreaterThanOrEqual(3);
+
+      const seenIds = new Set<string>();
+      data.grammarItems.forEach((item) => {
+        expect(item.id).toBeTruthy();
+        expect(seenIds.has(item.id)).toBe(false);
+        seenIds.add(item.id);
+        expect(item.from).toBeLessThan(item.to);
+        expect(item.text).not.toBe(item.originalText);
+        expect(data.initialMarkdown.slice(item.from, item.to)).toBe(item.originalText);
+      });
+      for (let index = 1; index < data.grammarItems.length; index += 1) {
+        expect(data.grammarItems[index].from).toBeGreaterThanOrEqual(
+          data.grammarItems[index - 1].to,
+        );
+      }
+      expect(data.continuationSteps.length).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("remaps English grammar coordinates after accepting demand -> demands", () => {
+    const data = SHOWCASE_AI_FLOW_DATA.en;
+    const demandItem = data.grammarItems[0];
+    expect(demandItem.originalText).toBe("demand");
+    expect(demandItem.text).toBe("demands");
+
+    let markdown = applySampleEdit(data.initialMarkdown, demandItem);
+    const remapped = remapGrammarItemsAfterEdit(data.grammarItems, demandItem);
+    const recalled = remapped[1];
+    expect(recalled.id).toBe(data.grammarItems[1].id);
+    expect(markdown.slice(recalled.from, recalled.to)).toBe("thoughts");
+
+    markdown = applySampleEdit(markdown, recalled);
+    expect(markdown).not.toContain("thoughtss");
+    expect(markdown).toContain("true thinking demands a quiet sanctuary");
+    const afterSecond = remapGrammarItemsAfterEdit(remapped, recalled);
+    expect(markdown.slice(afterSecond[2].from, afterSecond[2].to)).toBe("lasting prose.");
+  });
+
+  it.each(["zh", "en"] as const)(
+    "applies each %s edit to the current draft and continues from it",
+    (locale) => {
+      const flow = SHOWCASE_AI_FLOW_DATA[locale];
+      let markdown = flow.initialMarkdown;
+      let items = flow.grammarItems;
+      for (const [index] of items.entries()) {
+        const edit = items[index];
+        expect(markdown.slice(edit.from, edit.to)).toBe(edit.originalText);
+        markdown = applySampleEdit(markdown, edit);
+        items = remapGrammarItemsAfterEdit(items, edit);
+      }
+
+      const expectedEdits =
+        locale === "zh"
+          ? ["书写的本真。", "所取代；然而"]
+          : ["thinking demands", ", thoughts crystallize into enduring prose."];
+      for (const text of expectedEdits) expect(markdown).toContain(text);
+      const continuation = flow.continuationSteps.map(({ text }) => text).join("");
+      expect(continuation).toMatch(locale === "zh" ? /^在宣纸/ : /^ With each stroke,/);
+    },
+  );
+
+  it("handles grammar dismissal state and queue exhaustion", () => {
+    expect(resolveGrammarDismissal({ activeIndex: 1 }, 3)).toEqual({
+      grammarIndex: 1,
+      enterContinuation: false,
+    });
+    expect(resolveGrammarDismissal({ activeIndex: 2 }, 3)).toEqual({
+      grammarIndex: 2,
+      enterContinuation: false,
+    });
+    expect(resolveGrammarDismissal({}, 3)).toEqual({
+      grammarIndex: 0,
+      enterContinuation: false,
+    });
+    expect(resolveGrammarDismissal(null, 3)).toEqual({
+      grammarIndex: 3,
+      enterContinuation: true,
+    });
+    expect(resolveGrammarDismissal(undefined, 3)).toEqual({
+      grammarIndex: 3,
+      enterContinuation: true,
+    });
+  });
+
+  it("only consumes a known accepted suggestion id once and ignores unknown ids", () => {
+    const tracker = new ShowcaseSuggestionTracker();
+    tracker.replace([{ id: "grammar-0" }, { id: "grammar-1" }], (index) => ({
+      stage: "grammar",
+      index,
+    }));
+    expect(tracker.take("typed-by-user")).toBeUndefined();
+    expect(tracker.take("grammar-0")).toEqual({ stage: "grammar", index: 0 });
+    expect(tracker.take("grammar-0")).toBeUndefined();
+    tracker.retain(activeSuggestionItemIds([{ id: "grammar-1" }]));
+    expect(tracker.has("grammar-0")).toBe(false);
+    expect(tracker.take("grammar-1")).toEqual({ stage: "grammar", index: 1 });
+    tracker.replace([{ id: "new" }], () => ({ stage: "continuation", index: 0 }));
+    tracker.clear();
+    expect(tracker.has("new")).toBe(false);
+  });
+
+  it("cannot accept a dismissed or overwritten suggestion from the previous queue", () => {
+    const tracker = new ShowcaseSuggestionTracker();
+    tracker.replace([{ id: "dismissed" }, { id: "overwritten" }], (index) => ({
+      stage: "grammar",
+      index,
+    }));
+    tracker.retain(activeSuggestionItemIds([{ id: "overwritten" }]));
+    expect(tracker.take("dismissed")).toBeUndefined();
+    tracker.replace([{ id: "current" }], (index) => ({ stage: "continuation", index }));
+    expect(tracker.take("overwritten")).toBeUndefined();
+    expect(tracker.take("current")).toEqual({ stage: "continuation", index: 0 });
+  });
+
+  it("wires the restored editor acceptance callback without document transition listeners", () => {
+    const source = readFileSync(new URL("ai-showcase-editor.tsx", moduleDir), "utf8");
+    expect(source).toContain("onSuggestionAccepted={handleSuggestionAccepted}");
+    expect(source).not.toContain("subscribeTransitions");
+    expect(source).toContain("resolveGrammarDismissal(current, activeData.grammarItems.length)");
+    expect(source).toContain("trackerRef.current.retain(");
+  });
+});
+
+describe("workspace search matching and locating data", () => {
+  const docs: WorkspaceSearchDoc[] = [
+    {
+      id: "a",
+      filename: "a.md",
+      markdown: "# 标题\n第二天，文字落在纸上。\n最后一行",
+    },
+    { id: "b", filename: "b.md", markdown: "Another Words line\nno match here" },
+  ];
+
+  it("finds case-insensitive matches with line and column coordinates", () => {
+    const result = searchWorkspace(docs, "文字");
+    expect(result.total).toBe(1);
+    expect(result.groups).toHaveLength(1);
+    expect(result.flat[0]).toMatchObject({
+      docId: "a",
+      filename: "a.md",
+      line: 2,
+      column: 4,
+      hit: "文字",
+      prefix: "第二天，",
+      suffix: "落在纸上。",
+    });
+
+    const english = searchWorkspace(docs, "words");
+    expect(english.total).toBe(1);
+    expect(english.flat[0]).toMatchObject({ docId: "b", line: 1, hit: "Words" });
+  });
+
+  it("returns all matches in a line and empty results for blank or missing queries", () => {
+    expect(findLineMatches("abc abc", "ABC")).toEqual([
+      { start: 0, end: 3 },
+      { start: 4, end: 7 },
+    ]);
+    expect(findLineMatches("abc", "   ")).toEqual([]);
+    expect(searchWorkspace(docs, "   ").total).toBe(0);
+    expect(searchWorkspace(docs, "不存在").groups).toEqual([]);
+  });
+
+  it("splits CRLF lines for locator previews", () => {
+    expect(getDocLines("a\r\nb\nc")).toEqual(["a", "b", "c"]);
+  });
+
+  it("preserves source offsets through Unicode case folding and treats punctuation literally", () => {
+    expect(findLineMatches("İ words WORDS", "words")).toEqual([
+      { start: 2, end: 7 },
+      { start: 8, end: 13 },
+    ]);
+    expect(findLineMatches("a.*b acb", ".*")).toEqual([{ start: 1, end: 3 }]);
+  });
+});
+
+describe("local scroll math", () => {
+  it("maps an element passing through the viewport from 0 to 1", () => {
+    expect(localScrollProgress({ top: 800, height: 400 }, 800)).toBe(0);
+    expect(localScrollProgress({ top: -400, height: 400 }, 800)).toBe(1);
+    expect(localScrollProgress({ top: 200, height: 400 }, 800)).toBeCloseTo(0.5);
+    expect(localScrollProgress({ top: 100, height: 0 }, 800)).toBe(0);
+  });
+
+  it("detects when the element fully leaves the viewport", () => {
+    expect(isElementOutOfView({ top: 820, bottom: 1200 }, 800)).toBe(true);
+    expect(isElementOutOfView({ top: -400, bottom: 0 }, 800)).toBe(true);
+    expect(isElementOutOfView({ top: 100, bottom: 500 }, 800)).toBe(false);
+  });
+});
+
+describe("site-features module guardrails", () => {
+  it("default-exports SiteFeatures and keeps section order with lazy loading", () => {
     expect(indexSource).toContain("export default function SiteFeatures");
     const anchors = ['id="features"', 'id="details"', 'id="themes"', 'id="mdx"', 'id="ai"'];
     const positions = anchors.map((anchor) => indexSource.indexOf(anchor));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual(positions.toSorted((a, b) => a - b));
-  });
-
-  it("lazy-loads demos and imports nothing from shared site files", () => {
     expect(indexSource).toContain("next/dynamic");
-    expect(indexSource).not.toMatch(/\.\.\//);
     expect(indexSource).toContain("ssr: false");
+    expect(indexSource).toContain("<NearViewport");
+    expect(indexSource).not.toContain("eyebrow");
   });
 
-  it("consumes shell site variables without redefining them or locking scroll", () => {
+  it("restores old implementations locally without importing deleted shell files", () => {
+    for (const { name, source } of moduleSources) {
+      expect(source, `${name} should stay module-local`).not.toMatch(/from\s+["']\.\.\//);
+      expect(source, `${name} should not call external inference`).not.toMatch(
+        /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/,
+      );
+    }
+    const liveEditor = moduleSources.find((file) => file.name === "site-live-editor.tsx");
+    expect(liveEditor?.source).toContain("@md-editor/app-ui");
+    expect(liveEditor?.source).toContain("@md-editor/core");
+    expect(liveEditor?.source).toContain("@md-editor/editor");
+    expect(liveEditor?.source).toContain("switchEditorModeSafely");
+    const editorDemo = moduleSources.find((file) => file.name === "editor-feature-demo.tsx");
+    expect(editorDemo?.source).toContain("mdxMode={mdx}");
+    expect(editorDemo?.source.match(/<SiteLiveEditor/g)).toHaveLength(1);
+  });
+
+  it("drives source/preview switching locally without sticky/scroll-lock or global theme selectors", () => {
     for (const token of [
       "--site-bg",
       "--site-surface",
@@ -112,151 +410,18 @@ describe("site-features layout guards", () => {
     expect(cssSource).not.toMatch(/scroll-snap/);
     expect(cssSource).not.toMatch(/transition:\s*all/);
     expect(cssSource).not.toMatch(/html\[data-theme/);
-    expect(cssSource).toContain('[data-preview-theme="paper"]');
-    expect(cssSource).toContain('[data-preview-theme="charcoal"]');
-  });
-});
-
-describe("AI demo state machine", () => {
-  it("accepts a polish suggestion with Tab-equivalent state transition", () => {
-    const copy = getSiteFeaturesCopy("zh");
-    const initial = createAiDemoState(copy);
-    expect(initial.text).toBe(copy.sections.ai.draft.initialText);
-    expect(initial.mode).toBe("local");
-    expect(initial.status).toBe("idle");
-
-    const suggesting = requestAiSuggestion(initial, "polish", copy);
-    expect(suggesting.status).toBe("suggesting");
-    expect(suggesting.suggestion?.kind).toBe("polish");
-    expect(suggesting.suggestion?.nextText).toBe(
-      "清晨的桌面很安静。我想把昨天没写完的句子，接着写下去。",
-    );
-
-    const accepted = acceptAiSuggestion(suggesting);
-    expect(accepted.status).toBe("accepted");
-    expect(accepted.suggestion).toBeNull();
-    expect(accepted.text).toBe(suggesting.suggestion?.nextText);
+    expect(cssSource).toContain("--theme-surface: var(--sf-surface)");
   });
 
-  it("dismisses a continuation without changing the text", () => {
-    const copy = getSiteFeaturesCopy("en");
-    const initial = createAiDemoState(copy);
-    const suggesting = requestAiSuggestion(initial, "continue", copy);
-    expect(suggesting.suggestion?.nextText).toBe(
-      `${initial.text} ${copy.sections.ai.draft.continuationText}`,
-    );
-
-    const dismissed = dismissAiSuggestion(suggesting);
-    expect(dismissed.status).toBe("dismissed");
-    expect(dismissed.suggestion).toBeNull();
-    expect(dismissed.text).toBe(initial.text);
-    expect(acceptAiSuggestion(dismissed)).toBe(dismissed);
-  });
-
-  it.each([
-    {
-      locale: "zh-CN",
-      polished: "清晨的桌面很安静。我想把昨天没写完的句子，接着写下去。",
-      separator: "",
-    },
-    {
-      locale: "en-US",
-      polished:
-        "The desk is quiet in the morning. I want to finish the sentence I left unfinished yesterday.",
-      separator: " ",
-    },
-  ])(
-    "polishes the current $locale draft and continues from the accepted text",
-    ({ locale, polished, separator }) => {
-      const copy = getSiteFeaturesCopy(locale);
-      const initial = createAiDemoState(copy);
-      const prefix = `${copy.article.title}\n\n`;
-      const suffix = `\n\n${copy.article.quote}`;
-      const draft = updateAiText(initial, `${prefix}${initial.text}${suffix}`);
-      const suggesting = requestAiSuggestion(draft, "polish", copy);
-      expect(suggesting.text).toBe(draft.text);
-      expect(suggesting.suggestion?.nextText).toBe(`${prefix}${polished}${suffix}`);
-
-      const accepted = acceptAiSuggestion(suggesting);
-      expect(acceptAiSuggestion(accepted)).toBe(accepted);
-      expect(requestAiSuggestion(accepted, "polish", copy).status).toBe("clean");
-
-      const continued = acceptAiSuggestion(requestAiSuggestion(accepted, "continue", copy));
-      expect(continued.text).toBe(
-        `${prefix}${polished}${suffix}${separator}${copy.sections.ai.draft.continuationText}`,
-      );
-    },
-  );
-
-  it("accepts only the latest request when a new suggestion replaces a pending one", () => {
-    const copy = getSiteFeaturesCopy("en");
-    const initial = createAiDemoState(copy);
-    const polish = requestAiSuggestion(initial, "polish", copy);
-    const continuation = requestAiSuggestion(polish, "continue", copy);
-
-    expect(continuation.suggestion?.kind).toBe("continue");
-    expect(acceptAiSuggestion(continuation).text).toBe(
-      `${initial.text} ${copy.sections.ai.draft.continuationText}`,
-    );
-  });
-
-  it("appends continuations with locale-aware spacing", () => {
-    expect(appendContinuation("正文。", "后一句。", "zh")).toBe("正文。后一句。");
-    expect(appendContinuation("A sentence.", "Next one.", "en")).toBe("A sentence. Next one.");
-    expect(appendContinuation("", "Next one.", "en")).toBe("Next one.");
-  });
-
-  it("reports a clean draft when polish edits do not apply", () => {
-    const copy = getSiteFeaturesCopy("zh");
-    const state = { ...createAiDemoState(copy), text: "已经写通的句子。" };
-    expect(applyPolishEdits(state.text, copy.sections.ai.draft.polishEdits)).toBeNull();
-    const next = requestAiSuggestion(state, "polish", copy);
-    expect(next.status).toBe("clean");
-    expect(next.suggestion).toBeNull();
-  });
-
-  it("clears stale suggestions on edit and supports mode switch and reset", () => {
-    const copy = getSiteFeaturesCopy("zh");
-    const initial = createAiDemoState(copy);
-    const suggesting = requestAiSuggestion(initial, "continue", copy);
-    const edited = updateAiText(suggesting, "新的开头。");
-    expect(edited.text).toBe("新的开头。");
-    expect(edited.suggestion).toBeNull();
-    expect(edited.status).toBe("idle");
-    expect(acceptAiSuggestion(edited)).toBe(edited);
-
-    expect(setAiMode(edited, "cloud").mode).toBe("cloud");
-    expect(resetAiDemo(copy)).toEqual(initial);
-  });
-});
-
-describe("MDX comparison source", () => {
-  it("builds source that matches the rendered Callout content", () => {
-    const copy = getSiteFeaturesCopy("en");
-    const source = buildMdxSource(copy.sections.mdx.rendered);
-    expect(source).toContain("# Architecture notes");
-    expect(source).toContain('<Callout type="info" title="Local-first">');
-    expect(source).toContain("  Documents and components stay on disk.");
-    expect(source.endsWith("</Callout>")).toBe(true);
-  });
-
-  it.each(["zh-CN", "en-US"])("renders matching MDX source and effect for %s", (locale) => {
-    const copy = getSiteFeaturesCopy(locale);
-    const { rendered } = copy.sections.mdx;
-    const html = renderToStaticMarkup(createElement(MdxCompare, { copy }));
-    const highlightedCode = html.match(/<code>[\s\S]*?<\/code>/)?.[0];
-    const plainCode = renderToStaticMarkup(createElement("code", null, buildMdxSource(rendered)));
-
-    expect(highlightedCode?.replaceAll(/<\/?span(?: [^>]*)?>/g, "")).toBe(plainCode);
-    const effect = html.split('data-mdx-pane="effect"')[1];
-    for (const text of [
-      rendered.heading,
-      rendered.paragraph,
-      rendered.calloutTitle,
-      rendered.calloutBody,
-    ]) {
-      const escaped = renderToStaticMarkup(createElement("span", null, text)).slice(6, -7);
-      expect(effect).toContain(`>${escaped}</p>`);
-    }
+  it("keeps the theme preview local buttons to one group and syncs with the site theme", () => {
+    const theme = readFileSync(new URL("theme-preview.tsx", moduleDir), "utf8");
+    expect(theme).toContain("useSiteThemePreview");
+    expect(theme).toContain('builtInThemeCss("paper-light")');
+    expect(theme).toContain('builtInThemeCss("charcoal-dark")');
+    expect(theme).toContain('[data-preview-theme="paper"]');
+    expect(theme).toContain('[data-preview-theme="charcoal"]');
+    expect(theme).toContain("<SiteLiveEditor");
+    expect(theme).not.toContain("html[data-theme]");
+    expect(theme.match(/<SegmentedControl/g)?.length).toBe(1);
   });
 });

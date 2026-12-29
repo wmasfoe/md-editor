@@ -1,69 +1,70 @@
 "use client";
 
-import { useState } from "react";
-import type { SiteFeaturesCopy } from "./copy";
+import { builtInThemeCss } from "@md-editor/app-ui";
+import { getSiteFeaturesCopy, type SiteFeaturesArticle, type SiteFeaturesCopy } from "./copy";
 import { SegmentedControl } from "./segmented-control";
+import type { ShowcaseSample } from "./showcase-samples";
+import { SiteLiveEditor } from "./site-live-editor";
+import { useSiteThemePreview } from "./use-site-theme";
 
-type PreviewTheme = "paper" | "charcoal";
+// Scope the app's actual theme tokens to this canvas. The shell's compiled
+// light-dark() variables have already resolved before inheriting into it.
+const PREVIEW_THEME_CSS = [
+  builtInThemeCss("paper-light").replaceAll(":root", '.sf-preview[data-preview-theme="paper"]'),
+  builtInThemeCss("charcoal-dark").replaceAll(
+    ":root",
+    '.sf-preview[data-preview-theme="charcoal"]',
+  ),
+].join("\n");
 
-export interface ThemePreviewProps {
-  readonly copy: SiteFeaturesCopy;
+function toMarkdown({ title, quote, paragraph, list }: SiteFeaturesArticle) {
+  return [`# ${title}`, `> ${quote}`, paragraph, list.map((item) => `- ${item}`).join("\n")].join(
+    "\n\n",
+  );
 }
 
-/**
- * 同篇文章的局部主题预览。
- * 主题变量只作用于 .sf-preview 容器内部，不写入 html[data-theme]，也不改动全局样式。
- */
-export function ThemePreview({ copy }: ThemePreviewProps) {
-  const [theme, setTheme] = useState<PreviewTheme>("paper");
+const zh = getSiteFeaturesCopy("zh").article;
+const en = getSiteFeaturesCopy("en").article;
+const THEME_SAMPLES: readonly ShowcaseSample[] = [
+  {
+    id: "theme",
+    filenameZh: zh.filename,
+    filenameEn: en.filename,
+    titleZh: zh.title,
+    titleEn: en.title,
+    markdownZh: toMarkdown(zh),
+    markdownEn: toMarkdown(en),
+    iconKey: "document",
+  },
+];
+
+export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
   const section = copy.sections.preview;
-  const { article } = copy;
-  const separator = copy.locale === "zh" ? "：" : ": ";
+  const [scheme, setScheme] = useSiteThemePreview();
 
   return (
     <div className="sf-theme-preview">
-      <div className="sf-theme-preview__toolbar">
-        <p className="sf-theme-preview__excerpt-note">{section.excerptNote}</p>
+      <style>{PREVIEW_THEME_CSS}</style>
+      <div className="sf-theme-preview__head">
         <SegmentedControl
           ariaLabel={section.themeAria}
-          value={theme}
-          onChange={setTheme}
+          value={scheme}
+          onChange={setScheme}
+          keepFocusOnMouseDown
           options={[
-            { value: "paper", label: section.themes.paper },
-            { value: "charcoal", label: section.themes.charcoal },
+            { value: "light", label: section.themes.paper },
+            { value: "dark", label: section.themes.charcoal },
           ]}
         />
       </div>
-
-      <div className="sf-preview-well">
-        <div className="sf-preview-well__head">
-          <p className="sf-preview-well__label" aria-live="polite">
-            {section.themePrefix}
-            {separator}
-            {section.themes[theme]}
-          </p>
-          <p className="sf-preview-well__note">{section.isolationNote}</p>
-        </div>
-
-        <article className="sf-preview" data-preview-theme={theme} aria-label={section.ariaLabel}>
-          <div className="sf-preview__bar">
-            <span>{article.filename}</span>
-            <span>{section.themes[theme]}</span>
-          </div>
-          <div className="sf-preview__paper">
-            <p className="sf-preview__title">{article.title}</p>
-            <blockquote className="sf-preview__quote">{article.quote}</blockquote>
-            <p className="sf-preview__paragraph">{article.paragraph}</p>
-            <ul className="sf-preview__list">
-              {article.list.slice(0, 2).map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-            <p className="sf-preview__partial" aria-hidden="true">
-              {section.partialMark}
-            </p>
-          </div>
-        </article>
+      <div className="sf-preview" data-preview-theme={scheme === "dark" ? "charcoal" : "paper"}>
+        <SiteLiveEditor
+          locale={copy.locale}
+          layout="document"
+          ariaLabel={section.ariaLabel}
+          samples={THEME_SAMPLES}
+          palette="inherited"
+        />
       </div>
     </div>
   );

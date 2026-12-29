@@ -21,7 +21,7 @@ export interface SegmentedControlProps<T extends string> {
 
 /**
  * 可复用的分段选择器：radiogroup 语义、方向键切换、单一 Tab 停靠点。
- * 供排版/源码、预览主题与 AI 运行位置三处共用，避免重复实现键盘接线。
+ * 供源码／排版与局部主题切换共用。
  */
 export function SegmentedControl<T extends string>({
   ariaLabel,
