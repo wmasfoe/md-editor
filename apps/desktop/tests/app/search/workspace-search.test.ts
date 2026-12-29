@@ -26,6 +26,8 @@ import {
 import {
   WORKSPACE_SEARCH_MAX_BYTES,
   type WorkspaceSearchBatch,
+  type WorkspaceSearchLiveDocument,
+  type WorkspaceSearchSavePublication,
   type WorkspaceSearchRead,
   type WorkspaceTextSearch,
 } from "../../../src/app/search/workspace-search-types";
@@ -47,15 +49,22 @@ function folderWith(rootPath: string, ...paths: string[]): MarkdownFolder {
 function fixture(root = "/notes") {
   const listeners = new Set<() => void>();
   const documentListeners = new Set<() => void>();
-  const disk = new Map<string, { markdown: string; version: string; target?: string }>();
+  const disk = new Map<
+    string,
+    { markdown: string; version: string; target?: string; searchStamp?: string }
+  >();
   const pathStyle: WorkspacePathStyle = root.startsWith("/") ? "posix" : "windows";
   let folder: MarkdownFolder | null = folderWith(root);
   let session = 1;
+  let refreshRequest = 0;
+  let externalRevision = 0;
+  const publications = new WeakMap<MarkdownFolder, WorkspaceSearchSavePublication>();
   let baseline: { path: string; version: string } | undefined;
   let live = {
     filePath: null as string | null,
     markdown: "",
     isDirty: undefined as boolean | undefined,
+    persistenceStatus: undefined as WorkspaceSearchLiveDocument["persistenceStatus"],
     documentGeneration: 1,
     contentRevision: 1,
   };
@@ -63,9 +72,16 @@ function fixture(root = "/notes") {
   const host = {
     getFolder: () => folder,
     getWorkspaceSession: () => session,
+    getRefreshRequest: () => refreshRequest,
+    getExternalChangeRevision: () => externalRevision,
+    getSavePublication: (tree: MarkdownFolder) => publications.get(tree),
     getDocument: () => {
-      const { isDirty, ...document } = live;
-      return isDirty === undefined ? document : { ...document, isDirty };
+      const { isDirty, persistenceStatus, ...document } = live;
+      return {
+        ...document,
+        ...(isDirty === undefined ? {} : { isDirty }),
+        ...(persistenceStatus ? { persistenceStatus } : {}),
+      };
     },
     subscribeToDocument(listener: () => void) {
       documentListeners.add(listener);
@@ -91,16 +107,18 @@ function fixture(root = "/notes") {
       const file = disk.get(path);
       if (!file) return { kind: "skipped", reason: "missing" };
       const filePath = file.target ?? path;
+      const evidence = file.searchStamp ? { searchStamp: file.searchStamp } : {};
       if (
         metadataOnly ||
         (livePath &&
           workspacePathIdentity(filePath, pathStyle) === workspacePathIdentity(livePath, pathStyle))
       ) {
-        return { kind: "eligible", filePath };
+        return { kind: "eligible", filePath, ...evidence };
       }
       return {
         kind: "read",
         document: { filePath, markdown: file.markdown, version: file.version },
+        ...evidence,
       };
     },
   };
@@ -111,8 +129,23 @@ function fixture(root = "/notes") {
     resetReads: () => {
       reads = [];
     },
-    setTree(next: MarkdownFolder | null, reopen = false) {
+    startExternalRefresh: () => {
+      refreshRequest++;
+    },
+    noteExternalChange: () => {
+      externalRevision++;
+    },
+    setTree(next: MarkdownFolder | null, reopen = false, firstSavePath?: string) {
+      refreshRequest++;
       if (reopen || next?.rootPath !== folder?.rootPath) session += 1;
+      if (folder && next && firstSavePath && live.persistenceStatus?.checkpointId) {
+        publications.set(next, {
+          previousTree: folder,
+          path: firstSavePath,
+          refreshRequest,
+          checkpointId: live.persistenceStatus.checkpointId,
+        });
+      }
       folder = next;
       for (const listener of listeners) listener();
     },
@@ -1441,4 +1474,193 @@ it("rechecks the former file if a named save and departure overtake the debounce
   } finally {
     search.dispose();
   }
+});
+
+describe("first-save search handoff", () => {
+  const targetPath = "/notes/a-target.md";
+  const otherPath = "/notes/z-other.md";
+  const savedPath = "/notes/m-saved.md";
+
+  async function prepare(options: { alias?: boolean; unstamped?: boolean } = {}) {
+    const fx = fixture();
+    fx.disk.set(targetPath, {
+      markdown: "needle target",
+      version: "target",
+      searchStamp: "file1:c1",
+    });
+    fx.disk.set(otherPath, {
+      markdown: "needle other",
+      version: "other",
+      ...(options.unstamped ? {} : { searchStamp: "file2:c1" }),
+      ...(options.alias ? { target: "/notes/physical.md" } : {}),
+    });
+    function publish(paths: readonly string[], firstSavePath?: string) {
+      const folder = folderWith("/notes", ...paths);
+      const children = folder.tree.children!.map((node) => ({
+        ...node,
+        mtimeMs: 1000,
+        size: 12,
+        searchStamp: fx.disk.get(node.path)?.searchStamp,
+      }));
+      fx.setTree({ ...folder, tree: { ...folder.tree, children } }, false, firstSavePath);
+    }
+    publish([targetPath, otherPath]);
+    fx.setLive({ markdown: "needle draft needle", isDirty: true, contentRevision: 2 });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host), {
+      previewsPerFile: 1,
+      totalPreviews: 2,
+    });
+    const batches: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
+    expect(await run.done).toMatchObject({
+      status: "complete",
+      progress: {
+        totalMatches: 4,
+        matchedFiles: 3,
+        returnedMatches: 2,
+        truncated: true,
+      },
+    });
+    const draft = batches.flatMap(({ groups }) => groups).find(({ path }) => path === null)!;
+    const changes = vi.fn();
+    search.subscribeToScopeChange(changes);
+    fx.resetReads();
+    return {
+      fx,
+      search,
+      run,
+      draft,
+      batches,
+      changes,
+      landSave(publication = true) {
+        fx.disk.set(savedPath, {
+          markdown: "needle draft needle",
+          version: "saved-version",
+          searchStamp: "file3:c1",
+        });
+        fx.setBaseline(savedPath, "saved-version");
+        fx.setLive({
+          filePath: savedPath,
+          isDirty: false,
+          persistenceStatus: { kind: "verified", checkpointId: "first-save" },
+        });
+        publish([targetPath, savedPath, otherPath], publication ? savedPath : undefined);
+      },
+      publish,
+    };
+  }
+
+  it("moves the first-saved draft in tree order without clearing or reading unrelated bodies", async () => {
+    const fx = await prepare();
+    try {
+      const finish = fx.search.beginFirstSaveHandoff(fx.run.generation, () => true)!;
+      expect(finish).toBeTypeOf("function");
+      fx.landSave();
+      expect(fx.changes).not.toHaveBeenCalled();
+      expect(fx.search.isCurrent(fx.run.generation)).toBe(true);
+      expect(await fx.search.resolve(fx.run.generation, fx.draft)).toMatchObject({ kind: "stale" });
+      await finish(true);
+
+      expect(fx.changes).not.toHaveBeenCalled();
+      expect(fx.batches.filter(({ replace }) => replace)).toHaveLength(1);
+      expect(fx.batches.at(-1)).toMatchObject({
+        replace: true,
+        progress: {
+          totalMatches: 4,
+          matchedFiles: 3,
+          scannedFiles: 3,
+          returnedMatches: 2,
+          truncated: true,
+        },
+        groups: [
+          { path: targetPath },
+          {
+            path: savedPath,
+            presentationId: fx.draft.id,
+            matches: fx.draft.matches,
+            source: { kind: "disk", filePath: savedPath, version: "saved-version" },
+          },
+        ],
+      });
+      fx.publish([targetPath, savedPath, otherPath]);
+      expect(fx.fx.reads().map(({ path }) => path)).toEqual([savedPath]);
+      expect(fx.search.isCurrent(fx.run.generation)).toBe(true);
+    } finally {
+      fx.search.dispose();
+    }
+  });
+
+  it.each([
+    "changed",
+    "replaced",
+    "unstamped",
+    "alias",
+    "unattributed",
+    "external-refresh",
+    "external-signal",
+  ] as const)("invalidates the saved draft handoff when evidence is %s", async (condition) => {
+    const prepared = await prepare({
+      unstamped: condition === "unstamped",
+      alias: condition === "alias",
+    });
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      if (condition === "changed" || condition === "replaced") {
+        const file = fx.disk.get(otherPath)!;
+        fx.disk.set(otherPath, {
+          ...file,
+          searchStamp: condition === "changed" ? "file2:c2" : "replacement:c1",
+          markdown: condition === "changed" ? "mutate other" : file.markdown,
+        });
+      }
+      if (condition === "external-refresh") fx.startExternalRefresh();
+      if (condition === "external-signal") fx.noteExternalChange();
+      prepared.landSave(condition !== "unattributed");
+      await finish(true);
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(await search.resolve(run.generation, prepared.draft)).toMatchObject({ kind: "stale" });
+      expect(fx.reads()).toEqual([]);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it("rejects a saved file whose reread version does not match the save receipt", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave();
+      const saved = fx.disk.get(savedPath)!;
+      fx.disk.set(savedPath, { ...saved, version: "replacement-version" });
+      await finish(true);
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+      expect(fx.reads().map(({ path }) => path)).toEqual([savedPath]);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it("revokes a pending handoff when a later navigation cancels it before disk verification", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      let current = true;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => current)!;
+      prepared.landSave();
+      const pending = finish(true);
+      current = false;
+      await pending;
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+      expect(fx.reads().every(({ path }) => path === savedPath)).toBe(true);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
 });

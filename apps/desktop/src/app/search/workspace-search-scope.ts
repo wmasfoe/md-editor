@@ -9,10 +9,16 @@ import type {
   WorkspaceSearchLiveDocument,
   WorkspaceSearchPorts,
   WorkspaceSearchScope,
+  WorkspaceSearchSavePublication,
 } from "./workspace-search-types";
 
 interface WorkspaceSearchHost {
   readonly getFolder: () => MarkdownFolder | null;
+  readonly getSavePublication?: (
+    folder: MarkdownFolder,
+  ) => WorkspaceSearchSavePublication | undefined;
+  readonly getRefreshRequest?: () => number;
+  readonly getExternalChangeRevision?: () => number;
   readonly getWorkspaceSession: () => number;
   readonly getDocument: () => WorkspaceSearchLiveDocument;
   readonly expectedVersionFor: WorkspaceSearchPorts["expectedVersionFor"];
@@ -52,7 +58,10 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
         workspacePathContains(node.path, folder.rootPath, host.pathStyle)
       ) {
         const id = memberId(node.path);
-        if (!members.has(id)) members.set(id, { id, path: node.path });
+        const stamp =
+          "searchStamp" in node && typeof node.searchStamp === "string" && node.searchStamp;
+        if (!members.has(id))
+          members.set(id, { id, path: node.path, ...(stamp ? { searchStamp: stamp } : {}) });
       }
     };
     visit(folder.tree);
@@ -88,6 +97,7 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
       rootPath: folder.rootPath,
       session,
       tree: folder,
+      savePublication: host.getSavePublication?.(folder),
       untitled,
       members: {
         [Symbol.iterator]: () => membersForTree().values(),
@@ -105,6 +115,8 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
 
   return {
     getScope,
+    getRefreshRequest: host.getRefreshRequest,
+    getExternalChangeRevision: host.getExternalChangeRevision,
     getDocument: host.getDocument,
     expectedVersionFor: host.expectedVersionFor,
     pathIdentity,

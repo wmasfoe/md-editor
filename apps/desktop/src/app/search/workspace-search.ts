@@ -106,18 +106,32 @@ function sameMembership(previous: WorkspaceSearchScope | null, next: WorkspaceSe
   return Boolean(members.next().done);
 }
 
+function saveCheckpoint(document: WorkspaceSearchLiveDocument): string | null {
+  const status = document.persistenceStatus;
+  return status?.kind === "verified" ? status.checkpointId : null;
+}
+
 export function createWorkspaceTextSearch(
   ports: WorkspaceSearchPorts,
   limits: SearchLimits = defaultLimits,
 ): WorkspaceTextSearch {
-  type Query = {
+  type Query = ReturnType<typeof createWorkspaceSearchRun> & {
     generation: number;
     scope: WorkspaceSearchScope | null;
-    refresh: (previous: WorkspaceSearchLiveDocument, treeChanged: boolean) => void;
-    canUseOpenDocument: (group: WorkspaceSearchGroup) => boolean;
     controller: AbortController;
   };
+  type Handoff = {
+    readonly query: Query;
+    readonly scope: WorkspaceSearchScope;
+    readonly draft: WorkspaceSearchLiveDocument;
+    readonly refreshRequest: number;
+    readonly externalChangeRevision: number;
+    readonly isIntentCurrent: () => boolean;
+    saved?: WorkspaceSearchLiveDocument;
+    destination?: { scope: WorkspaceSearchScope; member: WorkspaceSearchCandidate };
+  };
   let current: Query | null = null;
+  let firstSave: Handoff | null = null;
   const lifetime = new AbortController();
   let origins = new WeakMap<WorkspaceSearchOrigin, OriginRecord>();
   let liveMember: { session: number; memberId: string; canonicalPath: string } | null = null;
@@ -141,16 +155,159 @@ export function createWorkspaceTextSearch(
     if (treeChanged || scopeChanged) liveMember = null;
     observedScope = latest;
     observedDocument = ports.getDocument();
-    if (scopeChanged) cancel();
-    else current?.refresh(previousDocument, treeChanged);
+    const handoff = firstSave;
+    if (handoff && retainFirstSave(handoff, latest)) {
+      for (const check of pendingChecks) check();
+      return;
+    }
+    if (handoff && (handoff.saved || scopeChanged || !handoff.isIntentCurrent())) firstSave = null;
+    if (scopeChanged || handoff?.destination) invalidateScope();
+    else {
+      const sameVerifiedFiles =
+        treeChanged && previousScope && latest && current?.canSkipSaveEcho(previousScope, latest);
+      current?.refresh(
+        handoff?.saved ? handoff.draft : previousDocument,
+        treeChanged && !sameVerifiedFiles,
+      );
+    }
     for (const check of pendingChecks) check();
-    if (scopeChanged) for (const callback of scopeListeners) callback();
   });
 
   function cancel(): void {
     const old = current;
     current = null;
+    firstSave = null;
     old?.controller.abort();
+  }
+
+  function invalidateScope(): void {
+    cancel();
+    for (const callback of scopeListeners) callback();
+  }
+
+  function retainFirstSave(handoff: Handoff, latest: WorkspaceSearchScope | null): boolean {
+    const { scope, draft } = handoff;
+    const saved = observedDocument;
+    const path = saved.filePath;
+    const checkpoint = saveCheckpoint(saved);
+    if (
+      !handoff.isIntentCurrent() ||
+      ports.getExternalChangeRevision?.() !== handoff.externalChangeRevision ||
+      !latest ||
+      !sameSession(scope, latest) ||
+      path === null ||
+      saved.isDirty !== false ||
+      !checkpoint ||
+      checkpoint === saveCheckpoint(draft) ||
+      saved.documentGeneration !== draft.documentGeneration ||
+      saved.contentRevision !== draft.contentRevision ||
+      saved.markdown !== draft.markdown
+    )
+      return false;
+
+    const refreshRequest = ports.getRefreshRequest?.();
+    if (latest.tree === scope.tree) {
+      if (refreshRequest !== handoff.refreshRequest || !handoff.query.holdFirstSave()) return false;
+      handoff.saved = saved;
+      return true;
+    }
+    const publication = latest.savePublication;
+    const member = latest.getMemberByPath(path);
+    if (
+      !handoff.saved ||
+      !sameLiveRevision(handoff.saved, saved) ||
+      handoff.destination ||
+      !publication ||
+      publication.previousTree !== scope.tree ||
+      publication.checkpointId !== checkpoint ||
+      publication.path !== path ||
+      publication.refreshRequest !== handoff.refreshRequest + 1 ||
+      refreshRequest !== publication.refreshRequest ||
+      member?.path !== path ||
+      !member.searchStamp ||
+      scope.getMemberByPath(path) ||
+      !handoff.query.retainsMembers(scope, latest, member)
+    )
+      return false;
+    handoff.destination = { member, scope: latest };
+    return true;
+  }
+
+  function beginFirstSaveHandoff(
+    generation: number,
+    isIntentCurrent: () => boolean,
+  ): ((saved: boolean) => Promise<void>) | null {
+    const query = current;
+    const scope = ports.getScope();
+    const draft = ports.getDocument();
+    const refreshRequest = ports.getRefreshRequest?.();
+    const externalChangeRevision = ports.getExternalChangeRevision?.();
+    if (
+      !query ||
+      !isCurrent(generation) ||
+      firstSave ||
+      !scope?.untitled ||
+      draft.filePath !== null ||
+      refreshRequest === undefined ||
+      externalChangeRevision === undefined
+    )
+      return null;
+    const handoff: Handoff = {
+      query,
+      scope,
+      draft,
+      refreshRequest,
+      externalChangeRevision,
+      isIntentCurrent,
+    };
+    firstSave = handoff;
+    return (saved) => settleFirstSave(handoff, saved);
+  }
+
+  async function settleFirstSave(handoff: Handoff, saved: boolean): Promise<void> {
+    if (firstSave !== handoff) return;
+    const { query, destination, draft } = handoff;
+    try {
+      if (!saved || !destination || !handoff.saved) return;
+      const { scope, member } = destination;
+      const document = handoff.saved;
+      const path = member.path;
+      const version = path && ports.expectedVersionFor(path);
+      if (!path || !version) return;
+      const still = () => {
+        const active = ports.getDocument();
+        return (
+          firstSave === handoff &&
+          current === query &&
+          handoff.isIntentCurrent() &&
+          ports.getScope()?.tree === scope.tree &&
+          ports.getRefreshRequest?.() === handoff.refreshRequest + 1 &&
+          ports.getExternalChangeRevision?.() === handoff.externalChangeRevision &&
+          sameLiveRevision(document, active) &&
+          active.isDirty === false &&
+          saveCheckpoint(document) === saveCheckpoint(active) &&
+          ports.expectedVersionFor(path) === version
+        );
+      };
+      // Use the persisted bytes for the new member before promoting its contribution to disk.
+      const loaded = await load(scope, member.id, query.controller.signal, false, still, true);
+      if (
+        loaded?.kind === "read" &&
+        still() &&
+        loaded.document.filePath === path &&
+        loaded.document.version === version &&
+        loaded.searchStamp === member.searchStamp &&
+        (await query.migrateFirstSave(scope, member, loaded, draft, still))
+      ) {
+        firstSave = null;
+      }
+    } finally {
+      if (firstSave === handoff) {
+        firstSave = null;
+        if (destination) invalidateScope();
+        else if (handoff.saved) query.refresh(draft, false);
+      }
+    }
   }
 
   function isCurrent(generation: number): boolean {
@@ -209,7 +366,12 @@ export function createWorkspaceTextSearch(
     const live = ports.getDocument();
     // Identity is the canonical path of the actual opened handle, never the tree spelling.
     if (!readDisk && canonical && targetIsLive(canonical, live.filePath)) {
-      return { kind: "live", document: live, filePath: canonical };
+      return {
+        kind: "live",
+        document: live,
+        filePath: canonical,
+        searchStamp: reply.kind === "skipped" ? undefined : reply.searchStamp,
+      };
     }
     if (reply.kind === "eligible") {
       if (!metadataOnly && !readDisk)
@@ -280,9 +442,11 @@ export function createWorkspaceTextSearch(
     const query = current;
     const scope = query?.scope;
     const stale = { kind: "stale" } as const;
-    if (!query || !scope || !isCurrent(generation)) return Promise.resolve(stale);
+    if (!query || !scope || firstSave?.saved || !isCurrent(generation))
+      return Promise.resolve(stale);
     const originalTree = ports.getScope()?.tree;
     const valid = () =>
+      !firstSave?.saved &&
       !query.controller.signal.aborted &&
       !signal?.aborted &&
       isCurrent(generation) &&
@@ -516,6 +680,7 @@ export function createWorkspaceTextSearch(
 
   return {
     start,
+    beginFirstSaveHandoff,
     isCurrent,
     cancel,
     resolve,

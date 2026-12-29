@@ -11,7 +11,10 @@ import {
   type NativeSaveRuntimeRegistration,
   type RuntimeFileService,
 } from "@md-editor/file-system";
-import { WORKSPACE_SEARCH_MAX_BYTES } from "../app/search/workspace-search-types";
+import {
+  WORKSPACE_SEARCH_MAX_BYTES,
+  type WorkspaceSearchPorts,
+} from "../app/search/workspace-search-types";
 import {
   setWorkspacePathsExistOverride,
   setWorkspaceSearchReaderOverride,
@@ -101,6 +104,26 @@ const files = new Map<string, string>([
     ].join("\n"),
   ],
 ]);
+
+let fixtureFileRevision = 0n;
+const fixtureSearchStamps = new Map(
+  Array.from(files.keys(), (path) => [path, `e2e-file:${++fixtureFileRevision}`] as const),
+);
+
+/** The browser probe can attach the same stamp when overriding the synthetic reader. */
+export function readE2eWorkspaceSearchStamp(path: string): string | undefined {
+  return fixtureSearchStamps.get(path);
+}
+
+function writeFixtureFile(path: string, markdown: string): void {
+  files.set(path, markdown);
+  fixtureSearchStamps.set(path, `e2e-file:${++fixtureFileRevision}`);
+}
+
+function removeFixtureFile(path: string): void {
+  files.delete(path);
+  fixtureSearchStamps.delete(path);
+}
 
 let attachCount = 0;
 let factoryCount = 0;
@@ -214,7 +237,8 @@ let workspaceEmptyDirectories: readonly string[] = [];
 
 export function setE2eWorkspaceFiles(documents: Readonly<Record<string, string>>): void {
   files.clear();
-  for (const [path, markdown] of Object.entries(documents)) files.set(path, markdown);
+  fixtureSearchStamps.clear();
+  for (const [path, markdown] of Object.entries(documents)) writeFixtureFile(path, markdown);
 }
 
 export function setE2eWorkspaceRoot(rootPath: string): void {
@@ -327,7 +351,7 @@ export function applyE2eWorkspaceTextEdits(
     }
 
     previous.set(path, before);
-    files.set(path, edit.markdown);
+    writeFixtureFile(path, edit.markdown);
     applied.push({ path, version: e2eContentVersion(edit.markdown) });
   }
 
@@ -340,7 +364,7 @@ function rollbackTextEdits(
   previous: ReadonlyMap<string, string>,
   failure: NonNullable<WorkspaceTextEditResult["failure"]>,
 ): WorkspaceTextEditResult {
-  for (const entry of applied) files.set(entry.path, previous.get(entry.path) ?? "");
+  for (const entry of applied) writeFixtureFile(entry.path, previous.get(entry.path) ?? "");
   return {
     applied: [],
     failure,
@@ -350,17 +374,25 @@ function rollbackTextEdits(
 
 // e2e 构建把批量写接到内存夹具；生产构建不会加载本模块（注入处也会拒绝）。
 setWorkspaceTextEditsOverride(applyE2eWorkspaceTextEdits);
-setWorkspaceSearchReaderOverride(async (rootPath, path, metadataOnly, livePath) => {
+export const readE2eWorkspaceSearchFile: WorkspaceSearchPorts["read"] = async (
+  rootPath,
+  path,
+  metadataOnly,
+  livePath,
+) => {
   if (!isSameOrChildPath(path, rootPath)) return { kind: "skipped", reason: "outside-workspace" };
   const document = documentAt(path);
   if (!document?.version) return { kind: "skipped", reason: "missing" };
+  const stamp = readE2eWorkspaceSearchStamp(path);
+  const evidence = stamp ? { searchStamp: stamp } : {};
   if (metadataOnly || document.filePath === livePath)
-    return { kind: "eligible", filePath: document.filePath };
+    return { kind: "eligible", filePath: document.filePath, ...evidence };
   if (new TextEncoder().encode(document.markdown).byteLength > WORKSPACE_SEARCH_MAX_BYTES) {
     return { kind: "skipped", reason: "too-large" };
   }
-  return { kind: "read", document: { ...document, version: document.version } };
-});
+  return { kind: "read", document: { ...document, version: document.version }, ...evidence };
+};
+setWorkspaceSearchReaderOverride(readE2eWorkspaceSearchFile);
 
 function createE2eFileAdapter(): FileServiceAdapter {
   return {
@@ -399,7 +431,7 @@ function createE2eFileAdapter(): FileServiceAdapter {
           throw new Error(`${path} already exists.`);
         if (input.kind === "markdown") {
           requireFixtureMarkdownName(basename(path));
-          files.set(path, "");
+          writeFixtureFile(path, "");
         } else {
           workspaceEmptyDirectories = [...workspaceEmptyDirectories, path];
         }
@@ -429,8 +461,8 @@ function createE2eFileAdapter(): FileServiceAdapter {
       }
       const members = Array.from(files).filter(([path]) => isSameOrChildPath(path, input.path));
       for (const [path, markdown] of members) {
-        files.delete(path);
-        files.set(`${nextPath}${path.slice(input.path.length)}`, markdown);
+        removeFixtureFile(path);
+        writeFixtureFile(`${nextPath}${path.slice(input.path.length)}`, markdown);
       }
       workspaceEmptyDirectories = workspaceEmptyDirectories.map((path) =>
         isSameOrChildPath(path, input.path) ? `${nextPath}${path.slice(input.path.length)}` : path,
@@ -455,14 +487,15 @@ function createE2eFileAdapter(): FileServiceAdapter {
       // 内存夹具模拟原生移动：文件夹下的文档随前缀一起搬到新路径。
       for (const path of moved) {
         const markdown = files.get(path) ?? "";
-        files.delete(path);
-        files.set(`${nextPath}${path.slice(input.path.length)}`, markdown);
+        removeFixtureFile(path);
+        writeFixtureFile(`${nextPath}${path.slice(input.path.length)}`, markdown);
       }
       return { folder: fixtureFolder(), affectedPath: nextPath };
     },
     async deleteMarkdownTreeItem(input) {
       treeMutationCounts.delete += 1;
-      for (const path of files.keys()) if (isSameOrChildPath(path, input.path)) files.delete(path);
+      for (const path of files.keys())
+        if (isSameOrChildPath(path, input.path)) removeFixtureFile(path);
       workspaceEmptyDirectories = workspaceEmptyDirectories.filter(
         (path) => !isSameOrChildPath(path, input.path),
       );
@@ -572,7 +605,7 @@ function createE2eNativeSaveAdapter(): NativeSaveAdapter {
           reason: persisted === undefined ? "target-missing" : "target-changed",
         };
       }
-      files.set(path, job.markdownLf);
+      writeFixtureFile(path, job.markdownLf);
       const version = e2eContentVersion(job.markdownLf);
       if (versionPath === path) {
         previous = {
@@ -639,6 +672,7 @@ interface MutableFixtureNode {
   readonly children?: MutableFixtureNode[];
   readonly mtimeMs?: number;
   readonly size?: number;
+  readonly searchStamp?: string | undefined;
 }
 
 function fixtureFolder(): MarkdownFolder {
@@ -699,6 +733,7 @@ function fixtureFolder(): MarkdownFolder {
       path,
       mtimeMs: 1_000,
       size: markdown.length,
+      searchStamp: isMarkdown ? readE2eWorkspaceSearchStamp(path) : undefined,
     });
   }
 

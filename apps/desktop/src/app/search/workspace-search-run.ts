@@ -33,8 +33,13 @@ export type Loaded =
       readonly kind: "live";
       readonly document: WorkspaceSearchLiveDocument;
       readonly filePath: string | null;
+      readonly searchStamp?: string | undefined;
     }
-  | { readonly kind: "read"; readonly document: WorkspaceSearchDiskDocument }
+  | {
+      readonly kind: "read";
+      readonly document: WorkspaceSearchDiskDocument;
+      readonly searchStamp?: string | undefined;
+    }
   | {
       readonly kind: "skipped";
       readonly reason: WorkspaceSearchIssueReason;
@@ -120,6 +125,7 @@ export function createWorkspaceSearchRun(options: {
     disk?: SearchContribution | undefined;
     diskEpoch?: number | undefined;
     checkedEpoch?: number;
+    searchStamp?: string | undefined;
     draft?: Pick<
       WorkspaceSearchLiveDocument,
       "filePath" | "documentGeneration" | "contentRevision"
@@ -128,6 +134,7 @@ export function createWorkspaceSearchRun(options: {
   const named = new Map<string, Entry>();
   let untitled: Entry | undefined;
   let complete = false;
+  let migratedDraft = false;
   let failed = false;
   const empty = projectSearchResults([], limits.totalPreviews, false);
   let published = empty;
@@ -207,6 +214,9 @@ export function createWorkspaceSearchRun(options: {
           }
         : undefined;
     const source = sourceFor(loaded);
+    const searchStamp = loaded.searchStamp;
+    const presentationId =
+      previous && "group" in previous.value ? previous.value.group.presentationId : undefined;
     const target = source.filePath === null ? candidate.id : ports.pathIdentity(source.filePath);
     if (
       draft &&
@@ -216,7 +226,7 @@ export function createWorkspaceSearchRun(options: {
       "group" in previous.value
     ) {
       const value = { target, group: { ...previous.value.group, source } };
-      return { value, disk: source.kind === "disk" ? value : disk, diskEpoch, draft };
+      return { value, disk: source.kind === "disk" ? value : disk, diskEpoch, draft, searchStamp };
     }
     if (
       source.kind === "disk" &&
@@ -226,7 +236,7 @@ export function createWorkspaceSearchRun(options: {
       disk.group.source.version === source.version &&
       disk.target === target
     ) {
-      return { value: disk, disk, ...(draft ? { draft } : {}) };
+      return { value: disk, disk, searchStamp, ...(draft ? { draft } : {}) };
     }
     if (loaded.kind === "live" && exceedsByteLimit(loaded.document.markdown)) {
       return issue("too-large", loaded.filePath ?? undefined);
@@ -240,12 +250,20 @@ export function createWorkspaceSearchRun(options: {
     );
     const value = {
       target,
-      group: { id: candidate.id, path: candidate.path, source, matches, totalMatches },
+      group: {
+        id: candidate.id,
+        path: candidate.path,
+        source,
+        matches,
+        totalMatches,
+        ...(presentationId ? { presentationId } : {}),
+      },
     };
     return {
       value,
       disk: source.kind === "disk" ? value : disk,
       diskEpoch,
+      searchStamp,
       ...(draft ? { draft } : {}),
     };
   }
@@ -431,6 +449,79 @@ export function createWorkspaceSearchRun(options: {
     if (changed) publish(true);
   }
 
+  /** Keep the old projection only while the exact save publication can still be proven. */
+  function holdFirstSave() {
+    if (!complete || failed || treeEpoch !== verifiedTreeEpoch) return false;
+    clearTimeout(timer);
+    refreshVersion++;
+    refreshWork?.abort();
+    return true;
+  }
+
+  function retainsMembers(
+    before: WorkspaceSearchScope,
+    after: WorkspaceSearchScope,
+    addition?: WorkspaceSearchCandidate,
+  ): boolean {
+    const previous = before.members[Symbol.iterator]();
+    for (const candidate of after.members) {
+      if (candidate.id === addition?.id) continue;
+      const old = previous.next();
+      const entry = named.get(candidate.id);
+      if (
+        old.done ||
+        old.value.path !== candidate.path ||
+        !candidate.searchStamp ||
+        candidate.searchStamp !== old.value.searchStamp ||
+        candidate.searchStamp === addition?.searchStamp ||
+        entry?.searchStamp !== candidate.searchStamp ||
+        entry.value !== entry.disk ||
+        !("group" in entry.value) ||
+        entry.value.group.source.filePath !== candidate.path
+      )
+        return false;
+    }
+    return Boolean(previous.next().done);
+  }
+
+  async function migrateFirstSave(
+    next: WorkspaceSearchScope,
+    candidate: WorkspaceSearchCandidate,
+    saved: Extract<Loaded, { kind: "read" }>,
+    draft: WorkspaceSearchLiveDocument,
+    still: () => boolean,
+  ): Promise<boolean> {
+    const oldDraft = untitled;
+    const oldGroup = oldDraft && "group" in oldDraft.value ? oldDraft.value.group : undefined;
+    let evaluated: Entry;
+    if (oldDraft?.draft && oldGroup && sameLiveRevision(oldDraft.draft, draft)) {
+      const { filePath, version } = saved.document;
+      const value = {
+        target: ports.pathIdentity(filePath),
+        group: {
+          ...oldGroup,
+          id: candidate.id,
+          path: candidate.path,
+          presentationId: oldGroup.id,
+          source: { kind: "disk" as const, filePath, version },
+        },
+      };
+      evaluated = { value, disk: value, searchStamp: saved.searchStamp };
+    } else {
+      evaluated = await evaluate(candidate, saved, signal);
+    }
+    if (!still()) return false;
+    const previous = new Map(named);
+    previous.set(candidate.id, { ...evaluated, checkedEpoch: treeEpoch, diskEpoch: documentEpoch });
+    named.clear();
+    for (const member of next.members) named.set(member.id, previous.get(member.id)!);
+    untitled = undefined;
+    dirtyPaths.clear();
+    migratedDraft = true;
+    publish(true);
+    return true;
+  }
+
   function enqueueRead(candidate: WorkspaceSearchCandidate) {
     return {
       epoch: treeEpoch,
@@ -497,7 +588,11 @@ export function createWorkspaceSearchRun(options: {
             ? { ...prior, group: { ...prior.group, id: candidate.id, path: candidate.path } }
             : undefined;
         const entry: Entry = cached
-          ? { value: cached, disk: source?.kind === "disk" ? cached : undefined }
+          ? {
+              value: cached,
+              disk: source?.kind === "disk" ? cached : undefined,
+              searchStamp: loaded.kind === "skipped" ? undefined : loaded.searchStamp,
+            }
           : await evaluate(candidate, loaded, signal);
         if (!validate() || !currentCandidate()) break;
         if (
@@ -579,6 +674,11 @@ export function createWorkspaceSearchRun(options: {
   return {
     begin,
     refresh,
+    holdFirstSave,
+    retainsMembers,
+    migrateFirstSave,
+    canSkipSaveEcho: (before: WorkspaceSearchScope, after: WorkspaceSearchScope) =>
+      migratedDraft && retainsMembers(before, after),
     canUseOpenDocument: (group: WorkspaceSearchGroup) =>
       (group.path === null ? untitled : named.get(group.id))?.checkedEpoch === treeEpoch,
   };

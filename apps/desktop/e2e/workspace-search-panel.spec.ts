@@ -353,20 +353,30 @@ const searchTarget = "/fixtures/target.md";
 const draftWithHit = "original draft before\n\nneedle in draft";
 const targetWithHit = "target before\n\nneedle in target";
 
-async function openSearchOnUntitled(page: Page) {
+async function openSearchOnUntitled(page: Page, includeUnrelatedFiles = false) {
   await page.setViewportSize({ width: 1280, height: 720 });
   await openSyntheticApp(page);
   await page.evaluate(
-    async ({ target, draft, markdown }) => {
+    async ({ target, draft, markdown, withUnrelated }) => {
       const app = window.__MD_EDITOR_E2E__!;
-      app.setWorkspaceFiles({ [target]: markdown });
+      app.setWorkspaceFiles({
+        [target]: markdown,
+        ...(withUnrelated
+          ? { "/fixtures/unrelated-a.md": "Other A", "/fixtures/unrelated-b.md": "Other B" }
+          : {}),
+      });
       await app.openFolder();
       await app.createNewDocument();
       await app.setMode("source");
       app.applyExternalEdit(draft);
       app.setSelection(2, 5);
     },
-    { target: searchTarget, draft: draftWithHit, markdown: targetWithHit },
+    {
+      target: searchTarget,
+      draft: draftWithHit,
+      markdown: targetWithHit,
+      withUnrelated: includeUnrelatedFiles,
+    },
   );
   const input = page.getByRole("searchbox", { name: "搜索工作区" });
   await page.getByRole("button", { name: "搜索文件", exact: true }).click();
@@ -392,7 +402,8 @@ const searchSelection = (page: Page) =>
 test("first save continues the requested hit and binds the untitled return viewport to the saved file", async ({
   page,
 }) => {
-  await openSearchOnUntitled(page);
+  await openSearchOnUntitled(page, true);
+  await expect(page.getByText("正在搜索…", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: /needle in draft/ }).click();
   await expect
     .poll(() => searchSelection(page))
@@ -404,6 +415,31 @@ test("first save continues the requested hit and binds the untitled return viewp
     (path) =>
       window.__MD_EDITOR_E2E__!.enqueueSaveBehavior({ status: "success", actualPath: path }),
     savedSearchDraft,
+  );
+  await page.evaluate(
+    async ({ adapterPath, fixturePath }) => {
+      const { setWorkspaceSearchReaderOverride } = await import(adapterPath);
+      const { readE2eWorkspaceSearchFile } = await import(fixturePath);
+      const probe = { reads: [] as string[], flash: [] as string[] };
+      Object.assign(window, { firstSaveSearchProbe: probe });
+      setWorkspaceSearchReaderOverride(
+        async (root: string, path: string, metadataOnly: boolean, livePath: string | null) => {
+          if (!metadataOnly && path !== livePath) probe.reads.push(path);
+          return readE2eWorkspaceSearchFile(root, path, metadataOnly, livePath);
+        },
+      );
+      const list = document.querySelector(".file-tree-scrollbar")!;
+      new MutationObserver(() => {
+        const contents = list.textContent ?? "";
+        if (!list.isConnected || !contents.includes("正文")) probe.flash.push("empty");
+        if (contents.includes("正在搜索…")) probe.flash.push("loading");
+      }).observe(document.querySelector("[data-sidebar-surface]")!, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    },
+    { adapterPath: "/src/desktop/file-adapter.ts", fixturePath: "/src/testing/e2e-platform.ts" },
   );
   const save = await clickSavedSearchTarget(page);
   await expect(save).toBeVisible();
@@ -417,6 +453,12 @@ test("first save continues the requested hit and binds the untitled return viewp
   expect(
     await page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().workspaceSession),
   ).toBe(session);
+  const probe = await page.evaluate(
+    () =>
+      (window as unknown as { firstSaveSearchProbe: { reads: string[]; flash: string[] } })
+        .firstSaveSearchProbe,
+  );
+  expect(probe).toEqual({ reads: [savedSearchDraft, searchTarget], flash: [] });
   await page.getByRole("button", { name: /返回原文，saved-search-draft.md/ }).click();
   await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(savedSearchDraft);
   await expect.poll(() => searchSelection(page)).toEqual([2, 5]);

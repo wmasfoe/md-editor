@@ -25,6 +25,7 @@ import { isComposingKeyboardEvent } from "../../lib/keyboard";
 import { protectButtonEditing } from "../../lib/protect-button-editing";
 import { SearchRenameRow, type SearchRenameRowProps } from "./SearchRenameRow";
 import {
+  searchGroupKey,
   searchMatchKey,
   useWorkspaceSearchUiStore,
 } from "../../app/stores/workspace-search-ui-store";
@@ -129,7 +130,7 @@ export function WorkspaceSearchResults(props: Props) {
     visibleAnchors.current = [];
   }, [query, caseSensitive, rootPath]);
   useLayoutEffect(() => {
-    defaultOpenId.current ??= groups[0]?.id;
+    if (!defaultOpenId.current && groups[0]) defaultOpenId.current = searchGroupKey(groups[0]);
     const root = rootRef.current;
     if (!root) return;
     if (visibleAnchors.current.length && root.scrollTop > 0) {
@@ -387,18 +388,19 @@ export function WorkspaceSearchResults(props: Props) {
           )}
           {contentsOpen &&
             groups.map((group, index) => {
+              const groupKey = searchGroupKey(group);
               const open =
-                folded.get(group.id) ??
-                (defaultOpenId.current ? group.id === defaultOpenId.current : index === 0);
+                folded.get(groupKey) ??
+                (defaultOpenId.current ? groupKey === defaultOpenId.current : index === 0);
               const name = group.path ? displayPath(group.path) : t("sidebar.workspaceUntitled");
               return (
-                <div key={group.id}>
+                <div key={groupKey}>
                   {header(
                     `${name} · ${group.totalMatches}`,
                     open,
-                    () => setFolded((previous) => new Map(previous).set(group.id, !open)),
+                    () => setFolded((previous) => new Map(previous).set(groupKey, !open)),
                     group.path === activePath,
-                    `group:${group.id}`,
+                    `group:${groupKey}`,
                   )}
                   {open &&
                     group.matches.map((match) => {

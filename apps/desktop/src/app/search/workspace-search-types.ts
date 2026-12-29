@@ -12,8 +12,12 @@ export type WorkspaceSearchIssueReason =
   | "read-failed";
 
 export type WorkspaceSearchRead =
-  | { readonly kind: "read"; readonly document: WorkspaceSearchDiskDocument }
-  | { readonly kind: "eligible"; readonly filePath: string }
+  | {
+      readonly kind: "read";
+      readonly document: WorkspaceSearchDiskDocument;
+      readonly searchStamp?: string;
+    }
+  | { readonly kind: "eligible"; readonly filePath: string; readonly searchStamp?: string }
   | {
       readonly kind: "skipped";
       readonly reason: Exclude<WorkspaceSearchIssueReason, "read-failed">;
@@ -38,18 +42,32 @@ export type WorkspaceSearchSource =
 export interface WorkspaceSearchCandidate {
   readonly id: string;
   readonly path: string | null;
+  readonly searchStamp?: string;
 }
 
 export interface WorkspaceSearchLiveDocument extends LiveSearchRevision {
   readonly filePath: string | null;
   readonly markdown: string;
   readonly isDirty?: boolean;
+  readonly persistenceStatus?: {
+    readonly kind: "verified" | "verification-required";
+    readonly checkpointId: string | null;
+  };
+}
+
+/** The exact in-session folder publication initiated by the committed save. */
+export interface WorkspaceSearchSavePublication {
+  readonly previousTree: object;
+  readonly refreshRequest: number;
+  readonly checkpointId: string;
+  readonly path: string;
 }
 
 export interface WorkspaceSearchScope {
   readonly rootPath: string;
   readonly session: number;
   readonly tree: object;
+  readonly savePublication?: WorkspaceSearchSavePublication | undefined;
   readonly members: Iterable<WorkspaceSearchCandidate>;
   readonly untitled: WorkspaceSearchCandidate | null;
   readonly getCandidate: (id: string) => WorkspaceSearchCandidate | undefined;
@@ -58,6 +76,8 @@ export interface WorkspaceSearchScope {
 
 export interface WorkspaceSearchPorts {
   readonly getScope: () => WorkspaceSearchScope | null;
+  readonly getRefreshRequest?: (() => number) | undefined;
+  readonly getExternalChangeRevision?: (() => number) | undefined;
   readonly getDocument: () => WorkspaceSearchLiveDocument;
   readonly expectedVersionFor: (filePath: string) => string | undefined;
   readonly subscribeToScopeChange: (callback: () => void) => () => void;
@@ -92,6 +112,8 @@ export interface WorkspaceTextMatch {
 
 export interface WorkspaceSearchGroup {
   readonly id: string;
+  /** Retain the row, selection and scroll anchor when an untitled draft receives its first path. */
+  readonly presentationId?: string;
   /** The tree path for named files; null groups belong to the live untitled document. */
   readonly path: string | null;
   readonly source: WorkspaceSearchSource;
@@ -181,6 +203,11 @@ export interface WorkspaceTextSearch {
   ): WorkspaceSearchRun;
   isCurrent(generation: number): boolean;
   cancel(): void;
+  /** Arm a single Save and Continue attempt. Finish with the actual save decision. */
+  beginFirstSaveHandoff(
+    generation: number,
+    isIntentCurrent: () => boolean,
+  ): ((saved: boolean) => Promise<void>) | null;
   /** A fresh scoped check for an explicit navigation, using the same bounded reader. */
   resolve(
     generation: number,

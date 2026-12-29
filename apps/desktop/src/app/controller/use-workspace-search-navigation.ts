@@ -196,6 +196,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
       let slowHint: ReturnType<typeof setTimeout> | undefined;
       let savedSource: { path: string; version: string; checkpoint: string } | null = null;
       let positioned = false;
+      let finishFirstSave: ((saved: boolean) => Promise<void>) | null = null;
       const cancelForUser = (event: Event) => {
         if (
           savingOrConfirming &&
@@ -240,6 +241,8 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
       startTracking();
       try {
         if (group.source.kind === "disk" && group.source.filePath !== before.filePath) {
+          if (before.filePath === null)
+            finishFirstSave = search.beginFirstSaveHandoff(generation, intentCurrent);
           savingOrConfirming = true;
           const decision = await latest.current.decideDiscard(undefined, intentCurrent);
           savingOrConfirming = false;
@@ -247,7 +250,14 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           authorized = runtime.document.getSnapshot();
           if (!still(authorized) || !sameDocument(decision.document, authorized)) return false;
 
+          startSlowHint();
           if (decision.kind === "saved" && before.filePath === null) {
+            if (authorized.filePath === group.source.filePath) return false;
+            if (finishFirstSave) {
+              await finishFirstSave(true);
+              finishFirstSave = null;
+              if (!still(authorized)) return false;
+            }
             const folder = useFileTreeStore.getState().folder;
             const { filePath, persistenceStatus } = authorized;
             const version = filePath && expectedVersionFor(filePath);
@@ -272,7 +282,6 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
             }
           }
           if (!savedSource && !search.isCurrent(generation)) return false;
-          startSlowHint();
           if (!attempted.current || (originRef.current && !originRef.current.token)) {
             const initial = originRef.current;
             const originDocument = savedSource ? before : authorized;
@@ -499,6 +508,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
           stopTracking();
         }
       } finally {
+        if (finishFirstSave) void finishFirstSave(false);
         clearTimeout(slowHint);
         stopTracking();
         if (provisional) search.releaseOrigin(provisional);
