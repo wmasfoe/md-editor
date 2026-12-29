@@ -18,6 +18,10 @@ const settingsDialogSource = readFileSync(
   new URL("../../../src/components/SettingsDialog.tsx", import.meta.url),
   "utf8",
 );
+const aiTabSource = readFileSync(
+  new URL("../../../src/components/settings/AiSettingsPanel.tsx", import.meta.url),
+  "utf8",
+);
 const mcpPanelSource = readFileSync(
   new URL("../../../src/components/settings/McpBridgeSettings.tsx", import.meta.url),
   "utf8",
@@ -49,21 +53,27 @@ describe("settings navigation", () => {
 describe("AI tab placement", () => {
   const aiTabStart = settingsDialogSource.indexOf('id: "ai"');
   const shortcutsTabStart = settingsDialogSource.indexOf('id: "shortcuts"');
-  const mcpPanelUse = settingsDialogSource.indexOf("<McpBridgeSettings");
+  const aiTabUse = settingsDialogSource.indexOf("<AiSettingsTab");
 
   it("renders the MCP section inside the AI tab panel", () => {
     expect(aiTabStart).toBeGreaterThan(-1);
     expect(shortcutsTabStart).toBeGreaterThan(aiTabStart);
-    expect(mcpPanelUse).toBeGreaterThan(aiTabStart);
-    expect(mcpPanelUse).toBeLessThan(shortcutsTabStart);
+    expect(aiTabUse).toBeGreaterThan(aiTabStart);
+    expect(aiTabUse).toBeLessThan(shortcutsTabStart);
+    expect(settingsDialogSource).toContain('import("./settings/AiSettingsPanel")');
+    expect(settingsDialogSource).not.toMatch(
+      /from "\.\/settings\/(AiSettingsPanel|McpBridgeSettings)"/u,
+    );
+    expect(aiTabSource).toMatch(
+      /function AiSettingsTab[\s\S]*?<AiSettingsPanel \{\.\.\.ai\} \/>[\s\S]*?<McpBridgeSettings \{\.\.\.mcp\} \/>/u,
+    );
   });
 
   it("keeps the section free of AI provider, key and local-model state", () => {
     const aiTabBlock = settingsDialogSource.slice(aiTabStart, shortcutsTabStart);
-    const mcpUsage = aiTabBlock.slice(aiTabBlock.indexOf("<McpBridgeSettings"));
-    const mcpUsageLine = mcpUsage.slice(0, mcpUsage.indexOf("/>") + 2);
-    expect(mcpUsageLine).toContain("ctrl.mcpBridgeDraft");
-    expect(mcpUsageLine).not.toMatch(/aiSettingsDraft|provider|apiKey|localModel|isLocalModel/u);
+    expect(aiTabBlock).toMatch(
+      /mcp=\{\{\s*settings: ctrl\.mcpBridgeDraft,\s*onChange: ctrl\.setMcpBridgeDraft,?\s*\}\}/u,
+    );
 
     // 小节自身同样不碰 AI 状态，只是恰好被摆在同一标签页。
     expect(mcpPanelCode).not.toMatch(/@md-editor\/ai|AiSettings|aiSettingsDraft/u);

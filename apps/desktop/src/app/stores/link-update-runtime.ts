@@ -646,7 +646,7 @@ function showRepairToast(merged: LinkUpdatePlan | null): void {
     toastTimer = null;
     if (useLinkUpdateStore.getState().dialogOpen) return;
     if (useToastStore.getState().toast?.id !== shownToastId) return;
-    resetQueue("提示超时");
+    resetQueue();
   }, 12_500);
 }
 
