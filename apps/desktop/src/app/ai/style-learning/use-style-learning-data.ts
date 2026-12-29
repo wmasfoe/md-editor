@@ -5,8 +5,12 @@
  * 开启风格学习时从本地读取一次，之后跟随其他窗口与学习轮次广播的变化。
  */
 import { useEffect } from "react";
-import { syncStyleLearningData } from "./style-learning-data-sync";
+import { isTauri } from "@tauri-apps/api/core";
+import { connectSettingsStyleData } from "./style-learning-host";
 
 export function useStyleLearningData(enabled: boolean): void {
-  useEffect(() => syncStyleLearningData(enabled), [enabled]);
+  useEffect(() => {
+    if (!enabled || !isTauri()) return;
+    return connectSettingsStyleData();
+  }, [enabled]);
 }

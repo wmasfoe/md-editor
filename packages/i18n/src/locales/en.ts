@@ -87,6 +87,8 @@ export const en: TranslationSchema = {
     installedBadge: "Installed",
   },
   common: {
+    loadFailed: "Could not load this view",
+    retry: "Retry",
     cancel: "Cancel",
     confirm: "OK",
     save: "Save",

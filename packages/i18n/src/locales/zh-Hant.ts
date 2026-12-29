@@ -86,6 +86,8 @@ export const zhHant: TranslationSchema = {
     installedBadge: "已安裝",
   },
   common: {
+    loadFailed: "載入失敗",
+    retry: "重試",
     cancel: "取消",
     confirm: "確定",
     save: "儲存",

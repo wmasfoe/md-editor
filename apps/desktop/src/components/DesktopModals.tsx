@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { ConfirmActionDialog, useEditorUiActions } from "@md-editor/app-ui";
+import { useTranslation } from "@md-editor/i18n";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
 import { CommandPalette } from "./CommandPalette";
@@ -16,7 +17,35 @@ import { useLinkUpdateStore } from "../app/stores/link-update-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
 
-import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
+import { createLazySurface } from "./LazySurface";
+import type { UpdateNoticeDialogProps } from "./updates/UpdateNoticeDialog";
+
+const UpdateNoticeDialog = createLazySurface(
+  () => import("./updates/UpdateNoticeDialog").then((module) => module.UpdateNoticeDialog),
+  (retry, props) => <UpdateNoticeLoadFailure {...props} retry={retry} />,
+);
+
+function UpdateNoticeLoadFailure({
+  version,
+  onResolve,
+  retry,
+}: UpdateNoticeDialogProps & { readonly retry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <ConfirmActionDialog
+      confirmation={{
+        title: t("settings.updates.noticeTitle", { version: version ?? "" }),
+        description: t("common.loadFailed"),
+        confirmLabel: t("common.retry"),
+        secondaryLabel: t("settings.updates.actions.updateNow"),
+      }}
+      onResolve={(choice) => {
+        if (choice === "confirm") retry();
+        else onResolve(choice === "secondary" ? "update" : "later");
+      }}
+    />
+  );
+}
 
 const HistoryDrawer = lazy(() =>
   import("./history/HistoryDrawer").then((m) => ({ default: m.HistoryDrawer })),
@@ -230,6 +259,7 @@ export function DesktopModals() {
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
       {updateNotice ? (
         <UpdateNoticeDialog
+          key={updateNotice.version}
           version={updateNotice.version}
           entry={updateNotice.entry}
           onResolve={(choice) => {

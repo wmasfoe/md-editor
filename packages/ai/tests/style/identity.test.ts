@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import { isUserStyleExcluded } from "../../src/style/contract.ts";
 import {
   findStyleRelinkCandidate,
   isStyleProfileExpired,
   isStyleProfileLinked,
-  isUserStyleExcluded,
   recomputeStyleRound,
   mergeStyleProfile,
   createEmptyStyleProfileDocument,

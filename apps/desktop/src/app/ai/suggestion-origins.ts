@@ -28,30 +28,6 @@ function pruneOrigins(ports: CodeMirrorEditorPorts, origins: Map<string, Suggest
   if (origins.size === 0) originsByPorts.delete(ports);
 }
 
-/** Build and show a one-item suggestion queue with a fresh opaque id. */
-export function showHostContinuationSuggestion(
-  ports: CodeMirrorEditorPorts,
-  input: { readonly from: number; readonly to: number; readonly text: string },
-  options: { readonly idPrefix?: string; readonly cursorAnchor?: number } = {},
-): void {
-  showHostSuggestion(
-    ports,
-    {
-      items: [
-        {
-          id: nextSuggestionId(options.idPrefix ?? "continuation"),
-          from: input.from,
-          to: input.to,
-          text: input.text,
-        },
-      ],
-      activeIndex: 0,
-      ...(options.cursorAnchor === undefined ? {} : { cursorAnchor: options.cursorAnchor }),
-    },
-    "ai",
-  );
-}
-
 /** Show a host suggestion and replace the previous queue's source associations. */
 export function showHostSuggestion(
   ports: CodeMirrorEditorPorts,

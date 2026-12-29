@@ -11,14 +11,14 @@ import { runtime } from "../../runtime/editor-runtime";
 import { useFileTreeStore } from "../../stores/file-tree-store";
 import { folderWatchLifecycle } from "../../stores/folder-watch-lifecycle";
 import { useToastStore } from "../../stores/toast-store";
-import { listenToFolderChanged } from "../../../desktop/folder-watcher-events";
-import { createDesktopStyleLearningHost, updateStyleProfile } from "./style-learning-host";
-import { syncStyleLearningData } from "./style-learning-data-sync";
+import {
+  createDesktopStyleLearningHost,
+  hydrateStyleLearningData,
+  updateLocalStyleProfile,
+} from "./style-learning-host";
 import {
   excludeStylePath,
-  listenToStyleOpenSource,
   moveStyleExclusions,
-  onStyleLearningChanged,
   restoreStylePath,
   syncStyleLearningRename,
   undoStyleRelinkTo,
@@ -35,45 +35,43 @@ import { findLinkedWorkspaceProfile, useStyleLearningStore } from "./style-learn
 
 export { excludeStylePath, restoreStylePath, syncStyleLearningRename };
 
-export async function recordAcceptedAiTextSideEffect(
+export function recordAcceptedAiTextSideEffect(
   workspaceId: string,
   relPath: string,
   text: string,
 ): Promise<void> {
   rememberAcceptedAiText(workspaceId, relPath, text);
-  await updateStyleProfile((latest) => recordAcceptedAiText(latest, workspaceId, relPath, text))
-    .then((next) => useStyleLearningStore.getState().setProfile(next))
-    .catch(() => undefined);
+  return updateLocalStyleProfile((latest) =>
+    recordAcceptedAiText(latest, workspaceId, relPath, text),
+  );
 }
 
 type Translate = (key: "styleLearning.relinkedToast" | "styleLearning.undoRelink") => string;
 
 export interface StyleLearningRuntimeController {
-  syncDataEnabled: (enabled: boolean) => void;
-  syncWorkspaceScope: (enabled: boolean, rootPath: string | null, workspaceSession: number) => void;
-  updatePrerequisites: (aiSettings: AiSettings, rootPath: string | null) => void;
+  noteUserInput: (at: number) => void;
+  noteWorkspaceChanged: () => void;
+  flushEditFeedback: (filePath: string, savedMarkdown: string) => void;
+  clearPendingEditFeedback: () => void;
+  updatePrerequisites: (aiSettings: AiSettings) => void;
   dispose: () => void;
 }
 
 /** 文档保存后，把采纳 AI 文本之后的修改特征写入画像（只写特征，不写原文） */
-function flushEditFeedbackOnSave(): void {
-  const snapshot = runtime.document.getSnapshot();
-  const rootPath = useFileTreeStore.getState().folder?.rootPath;
-  const { profile, setProfile } = useStyleLearningStore.getState();
+function flushEditFeedbackOnSave(
+  rootPath: string | null,
+  filePath: string,
+  savedMarkdown: string,
+): void {
+  const { profile } = useStyleLearningStore.getState();
   const workspace = findLinkedWorkspaceProfile(profile, rootPath);
-  const relPath =
-    rootPath && snapshot.filePath ? workspaceRelativePath(rootPath, snapshot.filePath) : null;
-  if (!profile || !workspace || !relPath) return;
-  const features = takeEditFeatures(
-    workspace.id,
-    relPath,
-    snapshot.markdown,
-    new Date().toISOString(),
-  );
+  const relPath = rootPath && workspaceRelativePath(rootPath, filePath);
+  if (!workspace || !relPath) return;
+  const features = takeEditFeatures(workspace.id, relPath, savedMarkdown, new Date().toISOString());
   if (features.length === 0) return;
-  void updateStyleProfile((latest) => withEditFeatures(latest, workspace.id, features))
-    .then(setProfile)
-    .catch(() => undefined);
+  void updateLocalStyleProfile((latest) => withEditFeatures(latest, workspace.id, features)).catch(
+    () => undefined,
+  );
 }
 
 /** 创建当前工作区的学习引擎（引擎依赖 Markdown 解析器，按需加载） */
@@ -95,9 +93,10 @@ async function verifyStyleWorkspace(rootPath: string, signal: AbortSignal): Prom
 
 export function createStyleLearningRuntime(options: {
   readonly t: Translate;
-  readonly openDocumentFromTree: (path: string) => Promise<unknown>;
+  readonly rootPath: string | null;
+  readonly workspaceSession: number;
 }): StyleLearningRuntimeController {
-  const { t, openDocumentFromTree } = options;
+  const { t, rootPath, workspaceSession } = options;
   const coordinator = new StyleLearningCoordinator(
     {
       now: () => Date.now(),
@@ -118,7 +117,9 @@ export function createStyleLearningRuntime(options: {
         const root = useFileTreeStore.getState().folder?.rootPath ?? null;
         store.setVerifiedRoot(findLinkedWorkspaceProfile(document, root) ? root : null);
       },
-      schedulerMetrics: () => desktopAiService.scheduler.waitMetrics,
+      ...(import.meta.env.DEV && {
+        schedulerMetrics: () => desktopAiService.scheduler.waitMetrics,
+      }),
       onRelinked: ({ fromRoot, toRoot, profileId }) => {
         void moveStyleExclusions(fromRoot, toRoot).catch(() => undefined);
         // 提示里直接提供“撤销”：不需要用户再去找设置页。
@@ -132,85 +133,38 @@ export function createStyleLearningRuntime(options: {
     },
   );
 
-  const unsubscribeDocument = runtime.document.subscribeTransitions((event) => {
-    if (event.transition.kind === "content") {
-      coordinator.noteUserInput();
-    } else if (event.transition.kind === "save-settled") {
-      flushEditFeedbackOnSave();
-      coordinator.noteWorkspaceChanged();
-    }
-  });
-  const unlistenFolder = listenToFolderChanged((owner) => {
-    if (folderWatchLifecycle.owns(owner)) coordinator.noteWorkspaceChanged();
-  });
   const unlistenLocalAi = onLocalAiUse(() => coordinator.noteLocalAiUse());
-  const unlistenExclusions = onStyleLearningChanged(() => coordinator.noteWorkspaceChanged());
-  let unlistenOpenSource: (() => void) | undefined;
-  void listenToStyleOpenSource((absolutePath) => {
-    void openDocumentFromTree(absolutePath).catch(() => undefined);
-  })
-    .then((dispose) => {
-      unlistenOpenSource = dispose;
-    })
-    .catch(() => undefined);
   const onVisibility = () => coordinator.noteVisibilityChanged();
   document.addEventListener("visibilitychange", onVisibility);
 
-  let cleanupDataSync: (() => void) | null = null;
-  let cleanupScope: (() => void) | null = null;
+  const cancelHydration = hydrateStyleLearningData();
+  let verification: AbortController | undefined;
+  const verifyScope = (authorized: { rootPath: string; workspaceSession: number }) => {
+    if (authorized.rootPath !== rootPath || authorized.workspaceSession !== workspaceSession)
+      return;
+    verification?.abort();
+    const next = new AbortController();
+    verification = next;
+    void verifyStyleWorkspace(rootPath, next.signal)
+      .then((linked) => {
+        if (!next.signal.aborted) {
+          useStyleLearningStore.getState().setVerifiedRoot(linked ? rootPath : null);
+        }
+      })
+      .catch(() => undefined);
+  };
+  const unlistenScope = folderWatchLifecycle.subscribeToScopeAuthorized(verifyScope);
+  const authorized = folderWatchLifecycle.authorizedScope();
+  if (authorized) verifyScope(authorized);
   let prerequisitesRunId = 0;
 
   return {
-    syncDataEnabled: (enabled) => {
-      cleanupDataSync?.();
-      cleanupDataSync = null;
-      if (!enabled) {
-        clearPendingEditFeedback();
-        return;
-      }
-      cleanupDataSync = syncStyleLearningData(true);
-    },
-    syncWorkspaceScope: (enabled, rootPath, workspaceSession) => {
-      cleanupScope?.();
-      cleanupScope = null;
-      useStyleLearningStore.getState().setVerifiedRoot(null);
-      if (!enabled || !rootPath) return;
-
-      let controller: AbortController | null = null;
-      const runVerify = () => {
-        controller?.abort();
-        const next = new AbortController();
-        controller = next;
-        void verifyStyleWorkspace(rootPath, next.signal)
-          .then((linked) => {
-            if (!next.signal.aborted) {
-              useStyleLearningStore.getState().setVerifiedRoot(linked ? rootPath : null);
-            }
-          })
-          .catch(() => undefined);
-      };
-
-      const unsubscribe = folderWatchLifecycle.subscribeToScopeAuthorized((authorized) => {
-        if (authorized.rootPath === rootPath && authorized.workspaceSession === workspaceSession) {
-          runVerify();
-        }
-      });
-
-      const currentAuthorized = folderWatchLifecycle.authorizedScope();
-      if (
-        currentAuthorized &&
-        currentAuthorized.rootPath === rootPath &&
-        currentAuthorized.workspaceSession === workspaceSession
-      ) {
-        runVerify();
-      }
-
-      cleanupScope = () => {
-        unsubscribe();
-        controller?.abort();
-      };
-    },
-    updatePrerequisites: (aiSettings, rootPath) => {
+    noteUserInput: (at) => coordinator.noteUserInput(at),
+    noteWorkspaceChanged: () => coordinator.noteWorkspaceChanged(),
+    flushEditFeedback: (filePath, savedMarkdown) =>
+      flushEditFeedbackOnSave(rootPath, filePath, savedMarkdown),
+    clearPendingEditFeedback,
+    updatePrerequisites: (aiSettings) => {
       const currentRun = ++prerequisitesRunId;
       void readLocalAiModelStatus(STANDARD_LOCAL_MODEL_ID)
         .then((status) => status.status === "available")
@@ -222,13 +176,12 @@ export function createStyleLearningRuntime(options: {
     },
     dispose: () => {
       prerequisitesRunId += 1;
-      cleanupDataSync?.();
-      cleanupScope?.();
-      unsubscribeDocument();
-      unlistenFolder?.();
+      cancelHydration();
+      unlistenScope();
+      verification?.abort();
+      useStyleLearningStore.getState().setVerifiedRoot(null);
+      clearPendingEditFeedback();
       unlistenLocalAi();
-      unlistenExclusions();
-      unlistenOpenSource?.();
       document.removeEventListener("visibilitychange", onVisibility);
       coordinator.dispose();
     },

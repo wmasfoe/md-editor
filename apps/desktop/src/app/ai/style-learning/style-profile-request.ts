@@ -73,6 +73,7 @@ export function needsStyleCloudConsent(
 export async function ensureStyleCloudConsent(
   appSettings: AppSettings,
   profile: MergedStyleProfile | undefined,
+  canSave?: (next: AppSettings) => boolean,
 ): Promise<AppSettings> {
   if (!needsStyleCloudConsent(appSettings.ai, profile)) return appSettings;
   const scope = styleCloudScope(appSettings.ai);
@@ -95,5 +96,5 @@ export async function ensureStyleCloudConsent(
       },
     },
   };
-  return saveAppSettings(next);
+  return !canSave || canSave(next) ? saveAppSettings(next) : appSettings;
 }
