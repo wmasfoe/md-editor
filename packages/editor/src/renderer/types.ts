@@ -61,6 +61,7 @@ export interface CodeMirrorRendererOptions {
   /** Per-editor lint language; omitted values follow the host document. */
   readonly language?: string;
   readonly initialSnapshot: DocumentSnapshot;
+  readonly getEditSignal?: () => AbortSignal | undefined;
   /** Host mutation-lock probe; used to refuse editor-owned local transactions while reserved. */
   readonly isDocumentBusy?: () => boolean;
   /** A document-backed host reserves the current revision, installs the edit, then finalizes it. */
@@ -92,6 +93,8 @@ export interface CodeMirrorRendererOptions {
   readonly mdxComponents?: MdxComponentsLookup;
   /** 链接打开回调(宿主决策:内部 markdown 文件打开文档,外部链接走系统浏览器) */
   readonly openLinkTarget?: (url: string) => void;
+  /** Set false if the host reserves Mod+Enter for its own action. */
+  readonly footnoteNavigationShortcut?: boolean;
   /**
    * 语法插件宿主端口。缺省时使用渲染器自带的媒体查看器实现；
    * 传 `{}` 可让插件降级（例如不渲染“放大”入口）。
@@ -371,6 +374,8 @@ export interface RendererViewAdapter {
   requestMeasure(afterMeasure?: () => void): void;
   clearDomSelection(): void;
   flushPendingEdits?(): boolean;
+  /** True only if every pending widget edit could be committed safely. */
+  settlePendingEdits?(): boolean;
   destroy(): void;
 }
 

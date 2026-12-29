@@ -127,7 +127,7 @@ describe("MDX candidate prefilter: legal br tags do not trigger full MDX parse",
   });
 
   it("does not call MDX parser for pure legal br documents on create or edits", () => {
-    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    const spy = vi.spyOn(mdxParse, "parseMdxDocument");
     try {
       const variants = ["<Br/>", "<BR />", "<br/>", '<Br title="a>b"/>'];
       const doc = Array.from(
@@ -174,7 +174,7 @@ describe("MDX candidate prefilter: legal br tags do not trigger full MDX parse",
   });
 
   it("parses only when an edit turns br into a component, and stops after reverting", () => {
-    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    const spy = vi.spyOn(mdxParse, "parseMdxDocument");
     try {
       const doc = Array.from({ length: 20 }, (_, index) => `第${index}段。甲<Br/>乙`).join("\n\n");
       let state = createMdxState(doc);
@@ -206,7 +206,7 @@ describe("MDX candidate prefilter: legal br tags do not trigger full MDX parse",
   });
 
   it("keeps components on unrelated edits, drops them on deletion, and isolates documents", () => {
-    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    const spy = vi.spyOn(mdxParse, "parseMdxDocument");
     try {
       const component = "<Callout>body</Callout>";
       let state = createMdxState(`${component}\n\n前文\n\n后文`);
@@ -564,7 +564,7 @@ describe("MDX auto mode and selective full MDX work", () => {
   });
 
   it("flips auto mode on/off without per-key full MDX parsing on unrelated edits", () => {
-    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    const spy = vi.spyOn(mdxParse, "parseMdxDocument");
     try {
       const diagnostics = new WysiwygDiagnostics();
       const doc = "前文\n\n后文";
@@ -622,7 +622,7 @@ describe("MDX auto mode and selective full MDX work", () => {
   });
 
   it("does not parse legal br or external paragraphs when an explicit .mdx component exists", () => {
-    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    const spy = vi.spyOn(mdxParse, "parseMdxDocument");
     try {
       const doc = "甲<br/>乙\n\n<Callout>正文</Callout>\n\n后文";
       const diagnostics = new WysiwygDiagnostics();
@@ -876,7 +876,7 @@ describe("MDX effective candidates: parsed code exclusion and context boundaries
   });
 
   it("does not run full MDX work while typing inside code with a real component present", () => {
-    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    const spy = vi.spyOn(mdxParse, "parseMdxDocument");
     try {
       const doc = "<Callout/>\n\n```tsx\nconst value = 1;\n```\n\n行内 `sample` 结束";
       for (const explicit of [false, true]) {
@@ -924,7 +924,7 @@ describe("MDX effective candidates: parsed code exclusion and context boundaries
   });
 
   it("keeps inline components intact while typing inside inline code in the same paragraph", () => {
-    const spy = vi.spyOn(mdxParse, "parseMdxJsxElements");
+    const spy = vi.spyOn(mdxParse, "parseMdxDocument");
     try {
       const doc = "正文 <Callout/> 与行内 `<Sample/>` 结束";
       const diagnostics = new WysiwygDiagnostics();

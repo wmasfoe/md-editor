@@ -14,7 +14,7 @@ import type {
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
 import { fingerprintSource, freezeSourceRange, sourceRangesOverlap } from "../range-types.ts";
-import { parseMdxJsxElements, type MdxJsxElement } from "../mdx-parse.ts";
+import { parseMdxDocument, type MdxDocumentProjection, type MdxJsxElement } from "../mdx-parse.ts";
 import {
   freezeRecord,
   insertMergedRange,
@@ -302,24 +302,33 @@ export function updateMdxCandidateRanges(
 }
 
 /**
- * 收集 MDX 组件元素。候选预筛只对**非合法换行标签**的大写标签触发 MDX 解析：
- * 纯 `<Br/>` / `<BR />` 文档不调用整文 micromark 解析；includeRanges 存在时只保留
- * 与 dirty 区间相交的元素，支持增量重建。
- *
- * @param source - Markdown/MDX 源码
- * @param includeRanges - 增量构建的脏区间过滤列表（若为 null 则全量收集）
- * @param candidateRanges - 调用方已算好的候选起点（增量路径复用，避免重复全文扫描）
+ * 候选预筛只对非换行标签触发整文解析，并保留不能交给 HTML 投影的 Callout 范围。
  */
-export function collectMdxElements(
+export function collectMdxProjection(
   source: string,
-  includeRanges: readonly SourceRange[] | null,
-  candidateRanges?: readonly SourceRange[],
-): readonly MdxJsxElement[] {
-  const candidates = candidateRanges ?? collectMdxCandidateRanges(source);
-  if (candidates.length === 0) {
-    return [];
+  candidates: readonly SourceRange[] | null,
+  effectiveCandidates: readonly SourceRange[] | null,
+  tagRanges: readonly MdxTagRange[] | null,
+): MdxDocumentProjection {
+  if (!candidates?.length) return { elements: [], sourceOnlyCallouts: [] };
+  const parsed = parseMdxDocument(source);
+  if (parsed) return { ...parsed, sourceOnlyCallouts: mergeRanges(parsed.sourceOnlyCallouts) };
+
+  // A missing or failed AST gives no element boundaries. Keep the known opening/closing
+  // tokens visible, including isolated closing tags in their own Lezer HTML block.
+  const starts = new Set(effectiveCandidates?.map((candidate) => candidate.from));
+  const open: SourceRange[] = [];
+  const rejected: SourceRange[] = [];
+  for (const tag of tagRanges ?? []) {
+    if (!starts.has(tag.from)) continue;
+    const raw = source.slice(tag.from, tag.to);
+    if (/^<\/Callout(?=[\s>]|$)/u.test(raw)) {
+      rejected.push({ from: open.pop()?.from ?? tag.from, to: tag.to });
+    } else if (/^<Callout(?=[\s/>]|$)/u.test(raw)) {
+      (raw.endsWith("/>") ? rejected : open).push(tag);
+    }
   }
-  return filterMdxElementsByRanges(parseMdxJsxElements(source), includeRanges);
+  return { elements: [], sourceOnlyCallouts: mergeRanges([...rejected, ...open]) };
 }
 
 /** 只保留起点属于指定候选集合的 MDX 元素（自动模式排除代码内的解析产物）。 */

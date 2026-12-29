@@ -16,6 +16,7 @@ use super::{
         StyleLearningDocumentKind, STALE_DOCUMENT_ERROR,
     },
 };
+use crate::file_commands::path_utils::strip_verbatim_prefix;
 
 /// 每个测试使用独立的临时目录，结束时删除。
 struct TempDir(PathBuf);
@@ -31,7 +32,9 @@ impl TempDir {
             std::process::id()
         ));
         fs::create_dir_all(&path).unwrap();
-        Self(fs::canonicalize(&path).unwrap())
+        // 与生产路径保持一致：Windows 的 canonicalize 会带 `\\?\` verbatim 前缀，
+        // 工作区授权与返回路径统一剥离该前缀。
+        Self(strip_verbatim_prefix(fs::canonicalize(&path).unwrap()))
     }
 
     fn write(&self, rel: &str, content: &str) {
@@ -352,4 +355,69 @@ fn pending_workspace_can_recover_only_its_original_root() {
     assert!(scope.set_workspace(3, first.0.to_str()).is_err());
     assert!(scope.set_workspace(2, pending.to_str()).is_err());
     assert!(scope.root().is_err());
+}
+
+#[test]
+fn workspace_authorization_rejects_non_canonical_and_symlink_roots() {
+    let workspace = TempDir::new("canonical-scope");
+    let sub = workspace.0.join("nested");
+    fs::create_dir(&sub).unwrap();
+    let traversal = sub.join("..");
+    let scope = StyleLearningScope::default();
+
+    assert!(scope.set_workspace(1, traversal.to_str()).is_err());
+    assert!(scope.root().is_err());
+
+    scope.set_workspace(2, workspace.0.to_str()).unwrap();
+    assert_eq!(scope.root().unwrap(), workspace.0);
+    assert!(scope.expect_root(traversal.to_str().unwrap()).is_err());
+
+    #[cfg(unix)]
+    {
+        let alias_parent = TempDir::new("canonical-alias");
+        let link = alias_parent.0.join("workspace-link");
+        std::os::unix::fs::symlink(&workspace.0, &link).unwrap();
+        // 试图切换到符号链接根目录必须被拒绝，并同时撤销旧授权。
+        assert!(scope.set_workspace(3, link.to_str()).is_err());
+        assert!(scope.root().is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn verbatim_prefixed_workspace_roots_remain_consistent_across_authorization_and_recovery() {
+    let first = TempDir::new("verbatim-ready");
+    let parent = TempDir::new("verbatim-parent");
+    let verbatim_first = fs::canonicalize(&first.0).unwrap();
+    assert!(verbatim_first.to_string_lossy().starts_with(r"\\?\"));
+
+    let scope = StyleLearningScope::default();
+    scope.set_workspace(1, verbatim_first.to_str()).unwrap();
+    assert_eq!(scope.root().unwrap(), first.0);
+    // 同一会话内带/不带 `\\?\` 前缀重复授权与 expect_root 均应保持幂等一致。
+    scope.set_workspace(1, verbatim_first.to_str()).unwrap();
+    scope.set_workspace(1, first.0.to_str()).unwrap();
+    assert_eq!(
+        scope.expect_root(verbatim_first.to_str().unwrap()).unwrap(),
+        first.0
+    );
+    assert_eq!(
+        scope.expect_root(first.0.to_str().unwrap()).unwrap(),
+        first.0
+    );
+
+    let pending = parent.0.join("later");
+    let verbatim_pending = fs::canonicalize(&parent.0).unwrap().join("later");
+    assert!(scope.set_workspace(2, verbatim_pending.to_str()).is_err());
+    assert!(scope.root().is_err());
+
+    fs::create_dir(&pending).unwrap();
+    scope.set_workspace(2, pending.to_str()).unwrap();
+    scope.set_workspace(2, verbatim_pending.to_str()).unwrap();
+    assert_eq!(
+        scope
+            .expect_root(verbatim_pending.to_str().unwrap())
+            .unwrap(),
+        pending
+    );
 }

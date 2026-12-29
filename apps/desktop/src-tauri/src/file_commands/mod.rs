@@ -11,10 +11,13 @@
 
 pub(crate) mod assets;
 pub(crate) mod bulk_edit;
+mod bulk_edit_directory;
+mod bulk_edit_target;
 pub(crate) mod context_menu;
 pub(crate) mod document;
 pub(crate) mod mutations;
 pub(crate) mod path_utils;
+pub(crate) mod save_target;
 pub(crate) mod search;
 pub(crate) mod tree;
 pub(crate) mod types;
@@ -28,7 +31,7 @@ pub(crate) use assets::{
     allow_asset_path, inspect_linked_file, inspect_markdown_link_targets, inspect_resolved_path,
     pick_theme_css_file, read_theme_css_file, save_pasted_image,
 };
-pub(crate) use bulk_edit::apply_workspace_text_edits;
+pub(crate) use bulk_edit::{apply_workspace_text_edits, prepare_workspace_text_edit};
 pub(crate) use context_menu::show_file_tree_context_menu;
 pub(crate) use document::{
     are_document_paths_equivalent, attach_save_runtime, export_html_to_pdf, open_markdown_document,

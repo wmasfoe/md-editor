@@ -22,7 +22,7 @@ export function bindDropImageListener(runtimeActions: PasteImageRuntime) {
 
     event.preventDefault();
     event.stopPropagation();
-    void pasteImageInput(image, runtimeActions, "正在导入图片");
+    void pasteImageInput(image, runtimeActions, "正在导入图片", event.target);
   };
 
   window.addEventListener("dragover", handleDragOver, true);

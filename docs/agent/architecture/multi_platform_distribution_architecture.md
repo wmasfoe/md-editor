@@ -1,5 +1,7 @@
 # 多平台分发与边缘加速架构方案 (Multi-Platform Distribution & Edge Accelerator)
 
+> 本文记录下载中心迁出前的架构决策。现行分发由 [downloads 服务](https://github.com/wmasfoe/downloads)维护，桌面端发布配置见[发布流程](../release/release_workflow.md)与 [SDK 切换手册](../release/desktop_downloads_sdk.md)。
+
 ## 1. 背景与核心动机
 
 在 Inkpoint 逐步演进为覆盖桌面端（macOS/Windows/Linux）、Web 在线端、uTools 插件及移动端（iOS/Android）的全平台 Markdown/MDX 编辑器后，传统单仓库软件分发方案面临三大致命痛点：
@@ -40,7 +42,7 @@
 
 ---
 
-## 3. Worker 工程设计 (`infra/distribution-worker`)
+## 3. 历史 Worker 工程设计
 
 ### 3.1 路由契约规范
 

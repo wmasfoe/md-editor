@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { StrictMode, act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
 import type { FileSaveJob, MarkdownDocumentFile, RuntimeFileService } from "@md-editor/file-system";
 import type { SaveOutcome } from "@md-editor/core";
@@ -102,6 +103,8 @@ async function mount() {
   await flush();
 }
 
+beforeAll(attachMainWindowWorkspaceSession);
+
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   mocks.queue.length = 0;
@@ -181,6 +184,8 @@ describe("system file open integration", () => {
     const snapshot = runtime.document.getSnapshot();
     expect(mocks.openDocumentAtPath).toHaveBeenCalledWith(path);
     expect(snapshot.filePath).toBe("/notes/canonical.md");
+    expect(useFileTreeStore.getState().folder).toBe(folder);
+    expect(snapshot.markdown).toBe("# open");
     expect(mocks.onOpenedSource).toHaveBeenCalledWith(
       path,
       snapshot.filePath,
@@ -284,7 +289,8 @@ describe("system file open integration", () => {
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("当前没有打开的工作区"));
   });
 
-  it("loads the cold-start file into the editor document", async () => {
+  it("loads the cold-start file once through the live guard at workspace session zero", async () => {
+    useFileTreeStore.setState({ workspaceSession: 0 });
     mocks.queue.push("/notes/startup.md");
     mocks.openDocumentAtPath.mockResolvedValue({
       filePath: "/notes/startup.md",
@@ -296,7 +302,9 @@ describe("system file open integration", () => {
       markdown: "# Startup",
     });
     expect(hasActiveDocument).toBe(true);
-    expect(mocks.refreshFolder).toHaveBeenCalledWith("/notes");
+    expect(mocks.openDocumentAtPath.mock.calls).toEqual([["/notes/startup.md"]]);
+    expect(mocks.refreshFolder.mock.calls).toEqual([["/notes"]]);
+    expect(useFileTreeStore.getState().workspaceSession).toBe(1);
   });
 
   it("honors cancel when opening a system file would discard unsaved edits", async () => {
@@ -459,6 +467,74 @@ describe("system file open integration", () => {
       markdown: "keep me",
     });
     expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({ message: "read failed" }));
+  });
+
+  it("openFolder skips an external symlink first markdown and opens the next in-workspace document", async () => {
+    mocks.openFolder.mockResolvedValue({
+      rootPath: "/workspace",
+      rootName: "workspace",
+      tree: {
+        kind: "directory",
+        name: "workspace",
+        path: "/workspace",
+        children: [
+          { kind: "markdown", name: "a-link.md", path: "/workspace/a-link.md" },
+          { kind: "markdown", name: "b-local.md", path: "/workspace/b-local.md" },
+        ],
+      },
+    });
+    mocks.openDocumentAtPath.mockImplementation(async (filePath: string) => {
+      if (filePath === "/workspace/a-link.md") {
+        // 模拟符号链接解析到工作区外的真实路径。
+        return { filePath: "/outside/secret.md", markdown: "# outside" };
+      }
+      return { filePath: "/workspace/b-local.md", markdown: "# inside" };
+    });
+
+    await mount();
+    await act(async () => actions.openFolder());
+    await flush();
+
+    expect(mocks.openDocumentAtPath.mock.calls).toEqual([
+      ["/workspace/a-link.md"],
+      ["/workspace/b-local.md"],
+    ]);
+    expect(useFileTreeStore.getState().folder?.rootPath).toBe("/workspace");
+    expect(runtime.document.getSnapshot()).toMatchObject({
+      filePath: "/workspace/b-local.md",
+      markdown: "# inside",
+    });
+  });
+
+  it("openFolder opens the workspace with a blank editor when the only markdown is an external symlink", async () => {
+    runtime.document.replaceDocument(
+      { markdown: "previous", savedMarkdown: "previous", filePath: "/prev/doc.md" },
+      { kind: "command", commandId: "test.clean" },
+    );
+    mocks.openFolder.mockResolvedValue({
+      rootPath: "/workspace-only-link",
+      rootName: "workspace-only-link",
+      tree: {
+        kind: "directory",
+        name: "workspace-only-link",
+        path: "/workspace-only-link",
+        children: [{ kind: "markdown", name: "index.md", path: "/workspace-only-link/index.md" }],
+      },
+    });
+    mocks.openDocumentAtPath.mockResolvedValue({
+      filePath: "/outside/secret.md",
+      markdown: "# outside",
+    });
+
+    await mount();
+    await act(async () => actions.openFolder());
+    await flush();
+
+    expect(useFileTreeStore.getState().folder?.rootPath).toBe("/workspace-only-link");
+    expect(runtime.document.getSnapshot()).toMatchObject({
+      filePath: null,
+      markdown: "",
+    });
   });
 });
 

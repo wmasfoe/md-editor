@@ -18,7 +18,15 @@
  * 绝对路径既长又会把重点挤掉。行号缺失时显示 `—`，不伪造一个位置。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Dialog,
   DialogBackdrop,
@@ -34,8 +42,11 @@ import {
   type LinkUpdateEdit,
   type LinkUpdatePlan,
 } from "../../app/references/link-update-plan";
+import { documentEditLock } from "../../app/runtime/editor-runtime";
+import { writePathKey } from "../../app/runtime/window-operation-coordinator";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
-import { useLinkUpdateStore } from "../../app/stores/link-update-store";
+import { captureRetryRemoval, useLinkUpdateStore } from "../../app/stores/link-update-store";
+import { useToastStore } from "../../app/stores/toast-store";
 
 /** 一个文档分组（保持计划里的稳定顺序，不重新排序）。 */
 interface LinkUpdateGroup {
@@ -48,8 +59,14 @@ const UNKNOWN_LINE = "—";
 
 export function LinkUpdateDialog() {
   const { t } = useTranslation();
+  const reviewing = useLinkUpdateStore((state) => state.reviewingLocked);
+  const retryStatuses = useLinkUpdateStore((state) => state.retryStatuses);
+  const frozenSourcePaths = useLinkUpdateStore((state) => state.frozenSourcePaths);
+  useSyncExternalStore(documentEditLock.subscribe, documentEditLock.getVersion);
   const dialogOpen = useLinkUpdateStore((state) => state.dialogOpen);
-  const plan = useLinkUpdateStore((state) => state.mergedPlan);
+  const plan = useLinkUpdateStore((state) =>
+    state.reviewingLocked ? state.lockedPlan : state.mergedPlan,
+  );
   const closeDialog = useLinkUpdateStore((state) => state.closeDialog);
   const dismissDialog = useLinkUpdateStore((state) => state.dismissDialog);
   const applyPlan = useLinkUpdateStore((state) => state.applyPlan);
@@ -58,7 +75,21 @@ export function LinkUpdateDialog() {
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [applying, setApplying] = useState(false);
-  const firstRowRef = useRef<HTMLInputElement>(null);
+  const firstRowRef = useRef<HTMLInputElement | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLInputElement>());
+  const removeEntry = useRef<HTMLButtonElement>(null);
+  const removeButton = useRef<HTMLButtonElement>(null);
+  const removalFocus = useRef<{
+    index: number;
+    rejected: readonly string[];
+    previous: Element | null;
+  } | null>(null);
+  const removalCommit = useRef<ReturnType<typeof captureRetryRemoval> | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removeSelected, setRemoveSelected] = useState(new Map<string, LinkUpdateEdit>());
+  const [feedback, setFeedback] = useState("");
+  const [problemKeys, setProblemKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const removeInProgress = useRef(false);
   /**
    * 上一轮已经出现过的勾选身份。
    *
@@ -67,15 +98,33 @@ export function LinkUpdateDialog() {
    * 于是写入用户明确排除的地址。这里只给**新增的 key** 默认勾选，已有 key 一律沿用用户的选择。
    */
   const knownEditKeysRef = useRef<ReadonlySet<string> | null>(null);
+  const previousFrozenRef = useRef<ReadonlySet<string>>(new Set());
 
   const edits = plan?.edits ?? [];
   const groups = useMemo(() => (plan ? groupEditsByDocument(plan) : []), [plan]);
+
+  useLayoutEffect(() => {
+    const handoff = removalFocus.current;
+    removalFocus.current = null;
+    removeInProgress.current = false;
+    if (!handoff || !dialogOpen || !removing) return;
+    const active = document.activeElement;
+    if (active !== document.body && active !== handoff.previous && active !== removeButton.current)
+      return;
+    const rows = plan?.edits ?? [];
+    const adjacent = rows[Math.min(Math.max(0, handoff.index), rows.length - 1)];
+    const problem = handoff.rejected.find((key) => rowRefs.current.has(key));
+    const key = problem ?? (adjacent && linkUpdateEditKey(adjacent));
+    if (key) rowRefs.current.get(key)?.focus();
+  }, [plan, removeSelected, dialogOpen, removing]);
 
   // 关窗（或队列被清空）后重置：下一次打开清单是一次全新的确认，默认全勾。
   useEffect(() => {
     if (!dialogOpen || !plan) {
       knownEditKeysRef.current = null;
+      previousFrozenRef.current = new Set();
       setSelected(new Set());
+      setFeedback("");
       return;
     }
     const currentKeys = plan.edits.map(linkUpdateEditKey);
@@ -83,12 +132,40 @@ export function LinkUpdateDialog() {
     knownEditKeysRef.current = new Set(currentKeys);
     setSelected((previous) => {
       const next = new Set<string>();
-      for (const key of currentKeys) {
-        if (!known || !known.has(key) || previous.has(key)) next.add(key);
+      for (const edit of plan.edits) {
+        const key = linkUpdateEditKey(edit);
+        const isFrozen = !reviewing && frozenSourcePaths.has(writePathKey(edit.sourcePath));
+        if (isFrozen) {
+          if (known?.has(key) && previous.has(key)) next.add(key);
+        } else if (!known || !known.has(key) || previous.has(key)) {
+          next.add(key);
+        }
       }
       return next;
     });
-  }, [dialogOpen, plan]);
+  }, [dialogOpen, plan, reviewing, frozenSourcePaths]);
+
+  // 未恢复或结果不明的源被冻结后，清空其旧勾选并提示重新确认，防止沿用旧序号误改未选项。
+  useEffect(() => {
+    if (!dialogOpen || reviewing || !plan) {
+      previousFrozenRef.current = new Set();
+      return;
+    }
+    const newlyFrozen = new Set<string>();
+    for (const key of frozenSourcePaths) {
+      if (!previousFrozenRef.current.has(key)) newlyFrozen.add(key);
+    }
+    previousFrozenRef.current = new Set(frozenSourcePaths);
+    if (newlyFrozen.size === 0) return;
+    setSelected((previous) => {
+      const next = new Set(previous);
+      for (const edit of plan.edits) {
+        if (newlyFrozen.has(writePathKey(edit.sourcePath))) next.delete(linkUpdateEditKey(edit));
+      }
+      return next;
+    });
+    setFeedback(t("linksRepair.reconfirmUnrecovered"));
+  }, [dialogOpen, frozenSourcePaths, plan, reviewing, t]);
 
   const cancel = useCallback(() => {
     // 应用进行中不接受取消：此时磁盘写入已经开始，放弃队列只会让「已写入但已记不得」发生。
@@ -99,15 +176,21 @@ export function LinkUpdateDialog() {
   const apply = useCallback(async () => {
     if (applying || selected.size === 0) return;
     setApplying(true);
+    setFeedback("");
     try {
       const stats = await applyPlan([...selected]);
       // `null` 表示没有可应用的计划（期间队列被清空）；失败时磁盘已回滚，保留现场重试。
-      if (!stats || stats.rolledBack) return;
-      dismissDialog();
+      if (!stats || stats.rolledBack) {
+        if (!reviewing && useLinkUpdateStore.getState().frozenSourcePaths.size > 0) {
+          setFeedback(t("linksRepair.reconfirmUnrecovered"));
+        }
+        return;
+      }
+      if (!reviewing || !useLinkUpdateStore.getState().lockedPlan) dismissDialog();
     } finally {
       setApplying(false);
     }
-  }, [applying, applyPlan, dismissDialog, selected]);
+  }, [applying, applyPlan, dismissDialog, reviewing, selected, t]);
 
   const toggle = useCallback((key: string) => {
     setSelected((current) => {
@@ -117,6 +200,61 @@ export function LinkUpdateDialog() {
       return next;
     });
   }, []);
+
+  function startRemoval() {
+    removalCommit.current = captureRetryRemoval();
+    setRemoveSelected(new Map());
+    setProblemKeys(new Set());
+    setFeedback("");
+    setRemoving(true);
+    requestAnimationFrame(() => firstRowRef.current?.focus());
+  }
+
+  function exitRemoval() {
+    removalCommit.current = null;
+    setRemoveSelected(new Map());
+    setProblemKeys(new Set());
+    setFeedback("");
+    setRemoving(false);
+    requestAnimationFrame(() => removeEntry.current?.focus());
+  }
+
+  function remove() {
+    if (!removeSelected.size || removeInProgress.current || !removalCommit.current) return;
+    removeInProgress.current = true;
+    const previous = document.activeElement;
+    try {
+      const firstIndex = edits.findIndex((edit) => removeSelected.has(linkUpdateEditKey(edit)));
+      const result = removalCommit.current(removeSelected);
+      const rejected = new Set(result.rejected);
+      setRemoveSelected(new Map([...removeSelected].filter(([id]) => rejected.has(id))));
+      setProblemKeys(rejected);
+      const removed = result.removed
+        ? t("linksRepair.removedCount", { count: result.removed })
+        : "";
+      const message = [removed, rejected.size ? t("linksRepair.removalChanged") : ""]
+        .filter(Boolean)
+        .join(" ");
+      setFeedback(message);
+      const remaining = useLinkUpdateStore.getState().lockedPlan?.edits ?? [];
+      if (!remaining.length && result.removed) {
+        useToastStore.getState().showToast(removed);
+        dismissDialog();
+        requestAnimationFrame(() => {
+          if (document.activeElement !== document.body || useLinkUpdateStore.getState().dialogOpen)
+            return;
+          (
+            document.querySelector<HTMLElement>("[data-link-retry-trigger]") ??
+            document.querySelector<HTMLElement>(".cm-content")
+          )?.focus();
+        });
+      } else {
+        removalFocus.current = { index: firstIndex, rejected: result.rejected, previous };
+      }
+    } finally {
+      if (!removalFocus.current) removeInProgress.current = false;
+    }
+  }
 
   return (
     <Dialog
@@ -132,13 +270,26 @@ export function LinkUpdateDialog() {
         <DialogPanel
           data-link-update-dialog=""
           aria-busy={applying || undefined}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && removing) {
+              event.preventDefault();
+              event.stopPropagation();
+              exitRemoval();
+            }
+          }}
           className="ink-glass-surface ink-pop-in flex max-h-[min(72vh,640px)] w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border-0 p-5"
         >
           <DialogTitle className="m-0 text-[15px] font-semibold leading-[1.4] text-[var(--theme-title)]">
-            {t("linksRepair.title")}
+            {t(
+              removing
+                ? "linksRepair.removalTitle"
+                : reviewing
+                  ? "linksRepair.retryTitle"
+                  : "linksRepair.title",
+            )}
           </DialogTitle>
           <DialogDescription className="mb-3 mt-2 text-[13px] leading-[1.55] text-[var(--theme-muted)]">
-            {t("linksRepair.description")}
+            {t(removing ? "linksRepair.removalDescription" : "linksRepair.description")}
           </DialogDescription>
 
           {edits.length === 0 ? (
@@ -169,20 +320,41 @@ export function LinkUpdateDialog() {
                   </header>
                   {group.edits.map((edit, index) => {
                     const key = linkUpdateEditKey(edit);
+                    const sourceLocked =
+                      reviewing && documentEditLock.isFileLocked(edit.sourcePath);
+                    const sourceFrozen =
+                      !reviewing && frozenSourcePaths.has(writePathKey(edit.sourcePath));
+                    const lastStatus = reviewing ? retryStatuses.get(key) : undefined;
+                    // Keep the selection identity when a retry moves the range.
+                    const rowId = JSON.stringify(key);
                     const isFirstRow = groups[0] === group && index === 0;
                     return (
                       <label
                         key={key}
-                        data-link-update-row={rowDomId(edit)}
+                        data-link-update-row={rowId}
                         className="flex cursor-pointer items-start gap-2 px-3 py-1.5 text-[13px] leading-[1.5] hover:bg-[var(--theme-control-hover)]"
                       >
                         <input
-                          ref={isFirstRow ? firstRowRef : undefined}
+                          ref={(node) => {
+                            if (isFirstRow) firstRowRef.current = node;
+                            if (node) rowRefs.current.set(key, node);
+                            else rowRefs.current.delete(key);
+                          }}
                           type="checkbox"
                           className="mt-[3px] size-3.5 shrink-0 accent-[var(--theme-primary)]"
-                          checked={selected.has(key)}
+                          checked={removing ? removeSelected.has(key) : selected.has(key)}
+                          aria-invalid={(removing && problemKeys.has(key)) || undefined}
                           disabled={applying}
-                          onChange={() => toggle(key)}
+                          onChange={() => {
+                            if (!removing) toggle(key);
+                            else
+                              setRemoveSelected((previous) => {
+                                const next = new Map(previous);
+                                if (next.has(key)) next.delete(key);
+                                else next.set(key, edit);
+                                return next;
+                              });
+                          }}
                         />
                         <span className="w-14 shrink-0 text-[11px] leading-[1.6] tabular-nums text-[var(--theme-muted)]">
                           {edit.line === null
@@ -195,6 +367,21 @@ export function LinkUpdateDialog() {
                           </span>
                           {" → "}
                           <span className="text-[var(--theme-primary)]">{edit.newRawTarget}</span>
+                          {sourceLocked ? (
+                            <span className="block font-sans text-[var(--theme-muted)]">
+                              {t("linksRepair.retryStatus.locked")}
+                            </span>
+                          ) : null}
+                          {sourceFrozen ? (
+                            <span className="block font-sans text-[var(--theme-muted)]">
+                              {t("linksRepair.unrecoveredFrozen")}
+                            </span>
+                          ) : null}
+                          {lastStatus && lastStatus !== "locked" && lastStatus !== "compliant" ? (
+                            <span className="block font-sans text-[var(--theme-muted)]">
+                              {t(`linksRepair.retryStatus.${lastStatus}`)}
+                            </span>
+                          ) : null}
                         </span>
                       </label>
                     );
@@ -204,28 +391,61 @@ export function LinkUpdateDialog() {
             </div>
           )}
 
-          <footer className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-[12px] text-[var(--theme-muted)]" aria-live="polite">
-              {t("linksRepair.selectedCount", { selected: selected.size, total: edits.length })}
-            </span>
+          {feedback ? (
+            <p role="status" className="mt-2 text-[12px] text-[var(--theme-muted)]">
+              {feedback}
+            </p>
+          ) : null}
+          <footer
+            className="mt-4 flex flex-wrap items-center justify-between gap-3"
+            onPointerDownCapture={(event) => {
+              // WebKit can clear the row focus on the second press, even after
+              // React has disabled this button. Click and keyboard activation still work.
+              if (removing && event.target === removeButton.current) event.preventDefault();
+            }}
+          >
+            {reviewing && !removing ? (
+              <button
+                type="button"
+                ref={removeEntry}
+                className={dialogButtonClassName}
+                onClick={startRemoval}
+                disabled={applying}
+              >
+                {t("linksRepair.removalEntry")}
+              </button>
+            ) : (
+              <span className="text-[12px] text-[var(--theme-muted)]" aria-live="polite">
+                {t("linksRepair.selectedCount", {
+                  selected: removing ? removeSelected.size : selected.size,
+                  total: edits.length,
+                })}
+              </span>
+            )}
             <div className="flex gap-2">
               <button
                 type="button"
                 data-link-update-cancel=""
                 className={dialogButtonClassName}
-                onClick={cancel}
+                onClick={removing ? exitRemoval : cancel}
                 disabled={applying}
               >
-                {t("linksRepair.cancel")}
+                {t(!removing && reviewing ? "linksRepair.closeRetry" : "linksRepair.cancel")}
               </button>
               <button
                 type="button"
-                data-link-update-apply=""
+                ref={removeButton}
+                data-link-update-apply={removing ? undefined : ""}
                 className={primaryDialogButtonClassName}
-                onClick={() => void apply()}
-                disabled={applying || selected.size === 0}
+                onClick={(event) => {
+                  if (!removing) void apply();
+                  else if (event.detail < 2) remove();
+                }}
+                disabled={applying || (removing ? removeSelected.size === 0 : selected.size === 0)}
               >
-                {t("linksRepair.apply")}
+                {removing
+                  ? t("linksRepair.removeSelected", { count: removeSelected.size })
+                  : t(reviewing ? "linksRepair.repairSelected" : "linksRepair.apply")}
               </button>
             </div>
           </footer>
@@ -253,14 +473,4 @@ function documentLabel(path: string, workspaceRoot: string | null): string {
     if (relative.length > 0) return relative;
   }
   return basename(path);
-}
-
-/**
- * 行的 DOM 标识（仅用于定位/断言）。
- *
- * 勾选身份是 `linkUpdateEditKey`，但它的分隔符是 NUL，放进 HTML 属性没有意义；
- * 这里换成等价的 `路径@起:止` 可读形式。
- */
-function rowDomId(edit: LinkUpdateEdit): string {
-  return `${edit.sourcePath}@${edit.targetRange.from}:${edit.targetRange.to}`;
 }

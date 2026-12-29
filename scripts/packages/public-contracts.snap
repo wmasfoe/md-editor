@@ -106,6 +106,7 @@ export interface DocumentState {
     beginSave(destination: SaveDestination): DocumentSaveCheckpoint;
     commitMode(input: CommitModeInput): DocumentMutationResult;
     finalizeExternalEdit(reservation: ExternalEditReservation, rendererReceipt: RendererExternalEditReceipt): ExternalEditFinalizeReceipt;
+    getEditSignal?(): AbortSignal | undefined;
     getSnapshot(): DocumentSnapshot;
     isMutationBusy?(): boolean;
     reconcileExternalContent(input: ReconcileExternalContentInput, origin: DocumentMutationOrigin): DocumentMutationResult;
@@ -129,6 +130,7 @@ export interface DocumentStateEvent {
 
 export interface DocumentStateInput {
     readonly filePath?: string | null;
+    readonly getEditSignal?: (snapshot: DocumentSnapshot) => AbortSignal;
     readonly markdown?: Markdown;
     readonly mode?: EditorMode;
     readonly onListenerError?: (error: unknown, context: DocumentListenerErrorContext) => void;
@@ -719,6 +721,7 @@ export interface CodeMirrorEditorBridgeOptions {
     readonly document: DocumentState;
     readonly enableMarkdownLint?: boolean;
     readonly focusDimOpacity?: number;
+    readonly footnoteNavigationShortcut?: boolean;
     readonly injectStyles?: boolean;
     readonly language?: string;
     readonly markdownlint?: MarkdownLintEngine;
@@ -762,6 +765,7 @@ export interface CodeMirrorEditorPorts {
     applyCjkTypographyPlan(plan: CjkTypographyPlan): CjkTypographyApplyResult;
     applyExternalEdit(request: ExternalEditRequest): CodeMirrorEditorExternalEditResult;
     applySelectionReplacement(request: SelectionReplacementRequest): SelectionReplacementResult;
+    cancelPendingExternalEdit?(): void;
     clearMarkdownLint(): void;
     readonly clientId: string;
     configureMarkdownLint(target: MarkdownLintTarget): MarkdownLintPortResult;
@@ -784,6 +788,7 @@ export interface CodeMirrorEditorPorts {
     };
     insertBlock(markdown: string, snapshot: EditorSelectionSnapshot): InsertBlockResult;
     isComposing(): boolean;
+    isReadOnly?(): boolean;
     readonly mode: ModeRendererPort;
     moveBlockDown(): boolean;
     moveBlockUp(): boolean;
@@ -794,6 +799,7 @@ export interface CodeMirrorEditorPorts {
     prepareImageInsertion(options?: ImageInsertionOptions): PreparedImageInsertion;
     recomputeMarkdownLint(): MarkdownLintPortResult;
     redo(): boolean;
+    refreshDocumentEditPolicy?(): void;
     requestMeasure(): void;
     runDocumentLint(options?: DocumentLinterOptions): Promise<readonly import("@codemirror/lint").Diagnostic[]>;
     runMarkdownLint(config?: Record<string, unknown>): MarkdownLintRunResult;
@@ -811,6 +817,7 @@ export interface CodeMirrorEditorPorts {
     setSelection(from: number, to: number): void;
     setSuggestionLabels(labels: SuggestionLabels | undefined): void;
     setSyntaxPlugins(plugins: readonly MarkdownSyntaxPlugin[]): void;
+    settlePendingEdits?(): boolean;
     showSuggestion(suggestion: SuggestionInput): void;
     toggleFocusMode(): boolean;
     toggleTypewriterMode(): boolean;
@@ -852,6 +859,7 @@ export interface EditorSelectionSnapshot {
     readonly clientId: string;
     readonly contentRevision: number;
     readonly documentGeneration: number;
+    readonly editAccessToken?: string;
     readonly from: number;
     readonly head: number;
     readonly text: string;
@@ -1018,6 +1026,7 @@ export interface MdxComponentsLookup {
     getByComponentName(name: string): {
         readonly component: {
             readonly displayName: string;
+            readonly props?: readonly MdxPropDescriptor[];
         };
     } | undefined;
 }
@@ -1035,7 +1044,7 @@ export interface SelectionClientRect {
     readonly top: number;
 }
 
-export interface SelectionReplacementRequest extends Pick<EditorSelectionSnapshot, "clientId" | "documentGeneration" | "contentRevision" | "from" | "to"> {
+export interface SelectionReplacementRequest extends Pick<EditorSelectionSnapshot, "clientId" | "documentGeneration" | "contentRevision" | "from" | "to" | "editAccessToken"> {
     readonly highlightInserted?: boolean;
     readonly originalText: string;
     readonly replacement: string;
@@ -1127,6 +1136,7 @@ export interface CodeMirrorEditorProps {
     readonly document: DocumentState;
     readonly enableMarkdownLint?: boolean;
     readonly focusDimOpacity?: number;
+    readonly footnoteNavigationShortcut?: boolean;
     readonly hidden?: boolean;
     readonly injectStyles?: boolean;
     readonly language?: string;

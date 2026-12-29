@@ -228,7 +228,7 @@ function findCurrentWrapper(
   return original;
 }
 
-function cellElementByRef(wrapper: HTMLElement, ref: TableCellRef): HTMLElement | null {
+export function cellElementByRef(wrapper: HTMLElement, ref: TableCellRef): HTMLElement | null {
   const cells = [...wrapper.querySelectorAll<HTMLElement>(".cm-md-table-widget__cell")];
   return (
     cells.find((cell) => {

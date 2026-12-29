@@ -32,11 +32,7 @@ export function createEditableCell(
 
   const editor = document.createElement("div");
   editor.className = "cm-md-table-widget__cell-editor";
-  editor.contentEditable = "plaintext-only";
-  // 兼容不支持 plaintext-only 的 WebView。
-  if (editor.contentEditable !== "plaintext-only") {
-    editor.contentEditable = "true";
-  }
+  setTableCellReadOnly(editor, false);
   editor.spellcheck = false;
   // S2 根因修复：文档内容**不得参与浏览器的 Tab 焦点链**。
   // 此前单元格编辑器漏设 tabindex（并非唯一 —— 代码块工具栏/图片 widget 亦然，
@@ -65,6 +61,17 @@ export function createEditableCell(
   }
 
   return cell;
+}
+
+export function setTableCellReadOnly(editor: HTMLElement, readOnly: boolean): void {
+  editor.contentEditable = readOnly ? "false" : "plaintext-only";
+  if (!readOnly && editor.contentEditable !== "plaintext-only") editor.contentEditable = "true";
+}
+
+export function setTableCellsReadOnly(root: HTMLElement, readOnly: boolean): void {
+  for (const cell of root.querySelectorAll<HTMLElement>(".cm-md-table-widget__cell-editor")) {
+    setTableCellReadOnly(cell, readOnly);
+  }
 }
 
 /**

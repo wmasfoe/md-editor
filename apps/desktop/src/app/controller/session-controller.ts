@@ -13,11 +13,8 @@ import {
   type HistoryStore,
   type SessionStore,
 } from "@md-editor/file-system";
-import {
-  restoreDraftToDocument,
-  revertDocumentToSnapshot,
-  type DocumentSnapshot,
-} from "@md-editor/core";
+import { restoreDraftToDocument, type DocumentSnapshot } from "@md-editor/core";
+import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import {
   createDesktopHistoryStorageAdapter,
   createDesktopSessionStorageAdapter,
@@ -113,12 +110,18 @@ export async function checkPendingDraft(filePath: string | null): Promise<Pendin
  * 而不是把它强行放到末尾或开头。
  */
 export function restorePendingDraft(info: PendingDraftInfo): {
+  readonly restored: boolean;
   readonly cursorOffset: number | undefined;
 } {
+  if (runtime.document.getEditSignal?.()?.aborted)
+    return { restored: false, cursorOffset: undefined };
   const result = restoreDraftToDocument(runtime.document, info.draftContent, {
     cursorOffset: info.cursorOffset,
   });
-  return { cursorOffset: info.cursorOffset === undefined ? undefined : result.cursorOffset };
+  return {
+    restored: result.status === "applied" || result.status === "noop",
+    cursorOffset: info.cursorOffset === undefined ? undefined : result.cursorOffset,
+  };
 }
 
 /**
@@ -152,16 +155,31 @@ export async function recordDocumentHistory(
 export async function revertToHistorySnapshot(
   filePath: string,
   snapshotId: string,
+  ports: CodeMirrorEditorPorts,
 ): Promise<boolean> {
+  const document = runtime.document;
+  const current = document.getSnapshot();
+  const signal = document.getEditSignal?.();
+  if (current.filePath !== filePath || signal?.aborted || ports.isReadOnly?.()) return false;
   const content = await historyStore.loadSnapshotContent(filePath, snapshotId);
-  if (content === null) {
+  if (
+    content === null ||
+    signal?.aborted ||
+    document.getEditSignal?.() !== signal ||
+    document.getSnapshot().filePath !== filePath
+  )
     return false;
-  }
-
-  // 恢复前先给当前版本留存一份瞬时快照，防止误操作
-  const current = runtime.document.getSnapshot();
-  await historyStore.recordSnapshot(filePath, current.markdown, "pre-restore");
-
-  revertDocumentToSnapshot(runtime.document, content);
+  const submission = ports.applyExternalEdit({
+    operationId: `history:${crypto.randomUUID()}`,
+    expectedGeneration: current.documentGeneration,
+    expectedContentRevision: current.contentRevision,
+    markdown: content,
+    selection: "preserve-offset-clamped",
+    ...(signal ? { signal } : {}),
+  });
+  const result = submission.status === "queued-composition" ? await submission.settled : submission;
+  if (result.status !== "applied") return false;
+  // Preserve the original only after a confirmed commit. A refused operation adds no history.
+  await recordDocumentHistory(filePath, current.markdown, "pre-restore");
   return true;
 }

@@ -13,6 +13,7 @@
  */
 
 import {
+  isNarrowSidebarViewport,
   prefersReducedMotion,
   readRevealHintSeen,
   resolveHoldMs,
@@ -20,6 +21,7 @@ import {
 } from "../../components/AppSidebar/sidebar-reveal-geometry";
 import { capturePanelSnapshot } from "../../components/AppSidebar/sidebar-panel-motion";
 import {
+  SIDEBAR_EDITOR_REGION_SELECTOR,
   SIDEBAR_FOCUS_VACATES_SELECTOR,
   SIDEBAR_SURFACE_SELECTOR,
 } from "../../components/AppSidebar/sidebar-focus";
@@ -98,7 +100,21 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
   }
 
   const chrome = useSidebarChromeStore.getState();
-  const focusVacates = focusVacatesOnToggle();
+  const narrow = isNarrowSidebarViewport();
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const openingFromEditor =
+    next &&
+    narrow &&
+    intent === "shortcut" &&
+    (active === document.body || !!active?.closest(SIDEBAR_EDITOR_REGION_SELECTOR));
+  // An interrupted handoff may still have the old focus in the inert region,
+  // or the browser may already have moved it to BODY.
+  const interruptedHandoff =
+    !next &&
+    narrow &&
+    chrome.focusVacatesOnToggle &&
+    (active === document.body || !!active?.closest(`${SIDEBAR_EDITOR_REGION_SELECTOR}[inert]`));
+  const focusVacates = focusVacatesOnToggle() || openingFromEditor || interruptedHandoff;
   // t0 快照必须最先拍：后面任何一次状态写入都可能在提交里改变布局。
   const snapshot = capturePanelSnapshot();
   const reducedMotion = prefersReducedMotion();
@@ -113,7 +129,7 @@ export function setSidebarVisible(next: boolean, intent: SidebarVisibilityIntent
     // `reveal` 额外总要交一次：macOS 上鼠标点击不一定会让按钮拿到焦点，
     // 但把手随后就卸载了，不能把焦点留在无主的位置。
     if (focusVacates || intent === "reveal") {
-      chrome.requestRevealFocus();
+      chrome.requestRevealFocus(openingFromEditor);
     }
     sidebar.setIsSidebarVisible(true);
     useSidebarMotionStore.getState().requestMotion({

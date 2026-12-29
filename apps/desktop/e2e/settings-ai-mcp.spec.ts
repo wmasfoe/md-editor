@@ -468,7 +468,39 @@ test.describe("settings: local MCP connection inside AI settings", () => {
 
     await cloudToggle.check();
     await mcpToggle.check();
-    await page.getByRole("button", { name: "保存", exact: true }).click();
+
+    const savedToast = page.locator("[data-toast]").filter({ hasText: /^设置已保存。$/u });
+    await expect(savedToast).toHaveCount(0);
+    const settingsKey = "md-editor-settings";
+    // Hold the real browser lock so the save stays pending until the test releases it.
+    await page.evaluate((key) => {
+      void navigator.locks.request(
+        key,
+        () =>
+          new Promise<void>((release) => {
+            window.addEventListener("test-release-settings-lock", () => release(), { once: true });
+          }),
+      );
+    }, settingsKey);
+    const hasSettingsLock = (state: "held" | "pending") =>
+      page.evaluate(
+        async ({ key, status }) =>
+          (await navigator.locks.query())[status]?.some(({ name }) => name === key) ?? false,
+        { key: settingsKey, status: state },
+      );
+    const readPersistedSettings = () =>
+      page.evaluate((key) => localStorage.getItem(key), settingsKey);
+    await expect.poll(() => hasSettingsLock("held")).toBe(true);
+    const before = await readPersistedSettings();
+    try {
+      await page.getByRole("button", { name: "保存", exact: true }).click();
+      await expect.poll(() => hasSettingsLock("pending")).toBe(true);
+      await expect(savedToast).toHaveCount(0);
+      expect(await readPersistedSettings()).toBe(before);
+    } finally {
+      await page.evaluate(() => window.dispatchEvent(new Event("test-release-settings-lock")));
+    }
+    await expect(savedToast.first()).toBeVisible();
 
     await page.reload();
     await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();

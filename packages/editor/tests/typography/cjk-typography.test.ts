@@ -1,3 +1,4 @@
+import { collectMdxExpressionRanges } from "../../src/markdown/mdx-expression-ranges.ts";
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
@@ -13,7 +14,6 @@ import {
   collectBareUrlRanges,
   collectCjkTypographyEdits,
   collectCjkTypographyProtectedRanges,
-  collectMdxExpressionRanges,
   inspectCjkTypographyPlan,
   type CjkTypographyPlan,
 } from "../../src/typography/cjk-typography.ts";

@@ -4,6 +4,7 @@ import type { WorkspaceTextSearch } from "../search/workspace-search-types";
 import type { CommitWorkspaceNavigation } from "../stores/file-tree-store";
 import { useFileActionStore } from "../stores/file-action-store";
 import { runtime } from "../runtime/editor-runtime";
+import { applicationWorkspaceOperations } from "../runtime/workspace-operations";
 import type { DocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchNavigation } from "./use-workspace-search-navigation";
 import type { ToastAction } from "../stores/toast-store";
@@ -18,6 +19,7 @@ export function useDesktopWorkspaceSearchNavigation(options: {
   readonly commitNavigation?: CommitWorkspaceNavigation | undefined;
 }) {
   const { t } = useTranslation();
+  const commit = options.commitNavigation ?? applicationWorkspaceOperations.commitNavigation;
   return useWorkspaceSearchNavigation({
     search: options.search,
     getRendererPorts: options.getRendererPorts,
@@ -28,11 +30,10 @@ export function useDesktopWorkspaceSearchNavigation(options: {
     unavailableMessage: t("sidebar.workspaceOriginUnavailable"),
     staleMessage: t("sidebar.workspaceTargetStale"),
     tooLargeMessage: t("sidebar.workspaceTargetTooLarge"),
-    // A4 binds its one window guard through this existing operation port at integration.
     commitNavigation: (action) => {
       if (useFileActionStore.getState().pendingAction || runtime.document.isMutationBusy?.())
         return false;
-      return options.commitNavigation ? options.commitNavigation(action) : action();
+      return commit(action);
     },
   });
 }

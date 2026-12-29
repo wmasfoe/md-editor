@@ -19,7 +19,11 @@ import { type CodeMirrorEditorPorts } from "@md-editor/editor";
 import { useTranslation } from "@md-editor/i18n";
 import { useExternalPlugins } from "./plugins/use-external-plugins";
 import { DesktopCodeMirrorEditor } from "../components/DesktopCodeMirrorEditor";
-import { EditorTitleBarControls } from "../components/EditorTitleBarControls";
+import {
+  DocumentUnlockButton,
+  EditorOverflowMenu,
+  EditorTitleBarControls,
+} from "../components/EditorTitleBarControls";
 import { TitleBarSidebarCollapseButton } from "../components/TitleBarSidebarCollapseButton";
 import { EditorLoadingState } from "../components/EditorLoadingState";
 import { DesktopModals } from "../components/DesktopModals";
@@ -85,7 +89,11 @@ import {
   useDesktopEditorActions,
   type DesktopEditorActions,
 } from "./context/DesktopEditorActionsContext";
-import { useDocumentSnapshot } from "./document-store";
+import { useDocumentEditLocked, useDocumentSnapshot } from "./document-store";
+import {
+  useDesktopDocumentTitle,
+  useDocumentLockAnnouncement,
+} from "./controller/use-document-edit-lock";
 import { AppSettingsProvider, useAppSettings } from "./settings-context";
 import { resolveDesktopShortcuts } from "./settings/shortcuts/effective";
 import { useToast } from "./controller/useToast";
@@ -100,6 +108,7 @@ import { useFileTreeStore } from "./stores/file-tree-store";
 import { connectLinkUpdate, disconnectLinkUpdate } from "./stores/link-update-store";
 import { useWorkspaceReferenceIndex } from "./references/use-reference-index";
 import { runtime } from "./runtime/editor-runtime";
+import { requireWorkspaceSessionReader } from "./runtime/workspace-operations";
 import type { ReferenceLocation } from "./references/reference-index";
 
 export interface AppProps {
@@ -120,6 +129,7 @@ export interface AppProps {
  * 4. MainApp: 组装侧边栏（AppSidebar）、侧栏调宽手柄（SidebarResizer）、主编辑器工作区与全局模态弹窗（DesktopModals）。
  */
 export function App({ fileService, onDesktopActionsChange, onRendererPortsChange }: AppProps) {
+  requireWorkspaceSessionReader();
   const { toast, showToast } = useToast();
   return (
     <AppSettingsProvider showToast={showToast} surface="main">
@@ -216,12 +226,15 @@ function MainApp({
   readonly toast: { readonly id: number; readonly message: string } | null;
   readonly showToast: (message: string | null) => void;
 }) {
+  const editLocked = useDocumentEditLocked();
+  const lockAnnouncement = useDocumentLockAnnouncement(editLocked);
   const { t } = useTranslation();
   const { isSettingsOpen, settings } = useAppSettings();
   const mainBeam = useMainAiActivationBeam({ themeMode: settings.theme.mode });
   const showMainBeamOverlay = useAiBeamIdleMount(mainBeam.trigger !== null);
   const beamTheme = resolveThemeColorScheme(settings.theme.mode) === "dark" ? "dark" : "light";
   const snapshot = useDocumentSnapshot();
+  useDesktopDocumentTitle(snapshot, editLocked);
   const { isSidebarVisible } = useSidebarStore();
   const { pendingAction } = useFileActionStore();
   const {
@@ -304,7 +317,9 @@ function MainApp({
       return false;
     }
     access.ports.focus();
-    return true;
+    const content = document.querySelector<HTMLElement>("[data-sidebar-editor-region] .cm-content");
+    if (content && document.activeElement !== content) content.focus({ preventScroll: true });
+    return !!content && document.activeElement === content;
   }, [getRendererPorts]);
 
   const handleReturnToDocument = useCallback(() => {
@@ -422,6 +437,7 @@ function MainApp({
 
         {/* 主编辑工作区 */}
         <section
+          data-sidebar-editor-region=""
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--theme-surface)]"
           aria-label={t("sidebar.editorAria")}
           // 窄窗抽屉是模态形态：遮罩拦指针的同时必须拦焦点，否则 Tab 会穿到顶栏与编辑器。
@@ -436,6 +452,9 @@ function MainApp({
                 : snapshot.filePath?.split(/[\\/]/u).pop() || APP_DISPLAY_NAME
             }
             isDirty={!graphOpen && snapshot.isDirty}
+            titleActions={
+              editLocked && !graphOpen && !openedAsset ? <DocumentUnlockButton /> : null
+            }
             isVisible={shouldShowOverlayTitleBar}
             hasWindowControlsInset={!isSidebarVisible}
             titleAlign="center"
@@ -454,6 +473,15 @@ function MainApp({
             }
             className="bg-[var(--theme-surface)]"
           />
+
+          {!shouldShowOverlayTitleBar ? (
+            <div
+              data-testid="native-title-bar-actions"
+              className="flex h-10 shrink-0 items-center justify-end bg-[var(--theme-surface)] pr-2"
+            >
+              <EditorOverflowMenu />
+            </div>
+          ) : null}
 
           {/* 侧栏收起状态下的左边缘快捷悬浮展开按钮 */}
           {/* 左缘把手：常驻挂载、按 isCollapsed 自己决定何时卸载，
@@ -488,7 +516,8 @@ function MainApp({
                 draftInfo={pendingDraft}
                 onRestore={() => {
                   if (pendingDraft) {
-                    const { cursorOffset } = restorePendingDraft(pendingDraft);
+                    const { cursorOffset, restored } = restorePendingDraft(pendingDraft);
+                    if (!restored) return;
                     // 文档模型已把偏移夹取到合法区间；这里只负责写入选区，
                     // 不自行判断边界（光标语义归文档模型所有）。
                     // `undefined` 表示草稿没记录光标（旧会话 / 退出时编辑器未挂载），
@@ -604,6 +633,9 @@ function MainApp({
 
       {/* 全局顶部通知浮层 */}
       <EditorToast toast={toast} />
+      <p role="status" className="sr-only" data-testid="document-lock-announcement">
+        {lockAnnouncement}
+      </p>
 
       {showMainBeamOverlay ? (
         <Suspense fallback={null}>

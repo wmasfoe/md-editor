@@ -279,3 +279,25 @@ it("keeps downwards cell navigation while locked without flushing pending text",
   expect(document.activeElement).toBe(last);
   unchanged();
 });
+
+it("allows read-only footnote Mod-Enter navigation and consumes missing/conflict Mod-Enter without falling through", () => {
+  const markdown = "First [^note] and [^missing]\n\n[^note]: Body";
+  const { view, ports, freeze } = setup("wysiwyg", markdown);
+  const refFrom = markdown.indexOf("[^note]");
+  const defFrom = markdown.indexOf("[^note]:");
+  ports.setSelection(refFrom, refFrom + "[^note]".length);
+  const unchanged = freeze();
+
+  expect(press(view.contentDOM, "Enter")).toBe(true);
+  expect(ports.getSelectionSnapshot().from).toBe(defFrom);
+  expect(press(view.contentDOM, "Enter")).toBe(true);
+  expect(ports.getSelectionSnapshot().from).toBe(refFrom);
+
+  const missingFrom = markdown.indexOf("[^missing]");
+  ports.setSelection(missingFrom, missingFrom + "[^missing]".length);
+  expect(press(view.contentDOM, "Enter")).toBe(true);
+  expect(ports.getSelectionSnapshot().from).toBe(missingFrom);
+  // Restore original selection snapshot before verifying freeze invariants.
+  ports.setSelection(refFrom, refFrom + "[^note]".length);
+  unchanged();
+});

@@ -25,6 +25,7 @@ import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import {
   EASE_OUT,
   EASE_PANEL,
+  isNarrowSidebarViewport,
   SIDEBAR_DRAWER_GUTTER,
   SIDEBAR_DRAWER_MAX_WIDTH,
 } from "./sidebar-reveal-geometry";
@@ -130,10 +131,14 @@ export function shouldRunFlip(before: FlipRect | null, after: FlipRect | null): 
  * `min(声明宽度, 100vw − 64px)`。收起态拿不到 aside 的实际宽度（那时它是 `w-0`），
  * 所以展开方向必须由这个纯函数解析，而不是量一个 0。
  */
-export function resolvePanelWidth(declaredWidth: number, viewportWidth: number): number {
+export function resolvePanelWidth(
+  declaredWidth: number,
+  viewportWidth: number,
+  isDrawer = viewportWidth < SIDEBAR_DRAWER_MAX_WIDTH,
+): number {
   const declared =
     Number.isFinite(declaredWidth) && declaredWidth > 0 ? declaredWidth : SIDEBAR_DEFAULT_WIDTH;
-  if (viewportWidth < SIDEBAR_DRAWER_MAX_WIDTH) {
+  if (isDrawer) {
     return Math.min(declared, Math.max(0, viewportWidth - SIDEBAR_DRAWER_GUTTER));
   }
   return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, declared));
@@ -189,13 +194,15 @@ export function capturePanelSnapshot(): PanelSnapshot {
   const declaredWidth = Number.parseFloat(
     aside?.style.getPropertyValue("--app-sidebar-width") ?? "",
   );
+  // innerWidth is rounded to an integer; CSS mode comes from the media query.
+  const isDrawer = isNarrowSidebarViewport();
   return {
-    isDrawer: viewportWidth < SIDEBAR_DRAWER_MAX_WIDTH,
+    isDrawer,
     panelShown: measuredWidth > FLIP_MIN_DELTA_PX,
     panelWidth:
       measuredWidth > FLIP_MIN_DELTA_PX
         ? measuredWidth
-        : resolvePanelWidth(declaredWidth, viewportWidth),
+        : resolvePanelWidth(declaredWidth, viewportWidth, isDrawer),
     content: readFlipRect(content),
     title: readFlipRect(title),
   };

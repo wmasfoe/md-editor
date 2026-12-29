@@ -40,7 +40,7 @@ function runSearch(query: string, caseSensitive: boolean) {
 - `live` 的文档已打开。提交选区前再次确认当前路径、文档代际与正文版本。
 - `disk` 返回本次通过复核的文件快照，包含规范路径、原始正文和磁盘版本。显式打开流程可用它交给既有文档替换与基线接线。提交前最后一次同步检查 `search.isCurrent(generation)`、输入版本、会话、成员、目标和离开授权。切稿会使原查询代次自然失效，因此提交后绑定实际 `applied.snapshot` 的代际、修订、规范路径和原始版本，以独立输入版本与导航序号跟踪用户意图；自动重扫不算用户取消。等待 renderer 时反复核对端口、客户端、完整 LF 正文和命中范围，只有仍匹配才定位一次。换词、明确取消、再次导航、手动操作、切会话或修订改变均废止迟到定位，不能撤销已成功的切稿或丢失返回原点。
 
-跨文件替换在异步确认、受限读取之后执行。集成层必须注入 `apps/desktop/src/app/runtime/workspace-operations.ts` 的窗口级 `tryAcquireNavigationCommit(expectedWorkspaceSession)`，在同一同步调用内完成最终复核和替换，并在 `finally` 释放；区间内不等待对话框、读取或渲染。B1 独立分支的会话与忙态预检不构成跨操作互斥，需在 A4 集成后验证拒绝、异常释放、切根和原生在途写入的互斥。
+跨文件替换在异步确认、受限读取之后执行。集成层通过 `apps/desktop/src/app/runtime/workspace-operations.ts` 的窗口级 `tryAcquireNavigationCommit(expectedWorkspaceSession)` 在同一同步调用内完成最终复核和替换，并在 `finally` 释放；区间内不等待对话框、读取或渲染。
 
 后台扫描和复核只用 `read_workspace_search_file`。原生层用工作区与目标的实际句柄约束边界，只读取受支持的普通 Markdown 文件。句柄规范路径等于当前稿时先返回元信息，实时稿参与匹配，包括通过可见别名找到的当前稿。空稿和超限稿仍占据覆盖位置。磁盘上限为 2 MiB，多读一字节用于区分增长与恰达上限，再解码和计算版本。六个读取额度供扫描、导航复核和原点复核共用，已发出 IPC 在返回时释放额度。取消或销毁会即时结算调用方，已在执行的读取依然计入额度。
 

@@ -1,7 +1,6 @@
 packages:
   - "apps/*"
   - "apps/mobile/*"
-  - "infra/*"
   - "packages/*"
 
 patchedDependencies:
@@ -9,7 +8,7 @@ patchedDependencies:
   "@visimer/dom@1.1.3": patches/@visimer__dom@1.1.3.patch
 
 catalog:
-  "@playwright/test": ^1.51.1
+  "@playwright/test": 1.65.0
   "@codemirror/lang-markdown": ^6.5.0
   "@headlessui/react": ^2.2.9
   "@heroicons/react": ^2.2.0

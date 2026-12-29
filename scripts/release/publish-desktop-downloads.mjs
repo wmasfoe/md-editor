@@ -14,11 +14,13 @@ import {
 } from "./version-files.mjs";
 import { readRequiredUpdaterPlatforms } from "./write-r2-updater-manifest.mjs";
 
+const productionPublishOrigin = "https://downloads-publish.lijq1103.workers.dev";
 const targets = {
   production: {
     app: "inkpoint",
     bucket: "inkpoint-releases",
     origin: "https://downloads.jiaqi.im",
+    publishOrigin: productionPublishOrigin,
     publicOrigin: "https://download.jiaqi.im",
   },
   staging: {
@@ -73,7 +75,7 @@ function readReleaseMetadata(env) {
   };
 }
 
-function guardedSdkFetch(target, version, channel, files, fetchImpl) {
+function guardedSdkFetch(target, publishOrigin, version, channel, files, fetchImpl) {
   const publishPath = `/api/publish/${target.app}/releases`;
   const fileNames = new Set(files.map(({ fileName }) => fileName));
   const prefix = ["release-staging", target.app, category, channel, version];
@@ -102,7 +104,7 @@ function guardedSdkFetch(target, version, channel, files, fetchImpl) {
     const hasAuthorization = new Headers(init.headers).has("authorization");
     const isPublishApi =
       init.method === "POST" &&
-      url.origin === target.origin &&
+      url.origin === publishOrigin &&
       !url.search &&
       (url.pathname === publishPath ||
         (generation && url.pathname === `${publishPath}/${generation}/complete`)) &&
@@ -194,10 +196,11 @@ export async function publishDesktopDownloads({
     fetchImpl,
   });
 
+  const publishOrigin = target.publishOrigin ?? target.origin;
   const center = createDownloadCenter({
-    baseUrl: target.origin,
+    baseUrl: publishOrigin,
     token,
-    fetch: guardedSdkFetch(target, version, channel, files, fetchImpl),
+    fetch: guardedSdkFetch(target, publishOrigin, version, channel, files, fetchImpl),
   });
   const { release } = await center.publish({
     app: target.app,

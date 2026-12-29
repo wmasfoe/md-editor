@@ -29,6 +29,18 @@
   background-clip: padding-box;
 }
 
+/* 单选 ARIA tree：焦点在 treeitem 外层，视觉 2px 内环只画在实际行命中区，
+   与当前文件的柔底/强调文本互不覆盖（两者可同时存在）。 */
+.file-tree-treeitem {
+  outline: none;
+}
+
+.file-tree-treeitem:focus-visible > [data-file-tree-node],
+.file-tree-treeitem[data-file-tree-reveal-focus]:focus > [data-file-tree-node] {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: -2px;
+}
+
 .file-tree-icon svg {
   width: 14px;
   height: 14px;

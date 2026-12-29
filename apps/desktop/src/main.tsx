@@ -64,6 +64,8 @@ async function renderMainSurface(
   services: MainPlatformServices<RuntimeFileService>,
 ): Promise<void> {
   const { App } = await import("./app/App");
+  const { attachMainWindowWorkspaceSession } = await import("./app/main-window-workspace");
+  attachMainWindowWorkspaceSession();
   let testingCallbacks:
     | {
         readonly onDesktopActionsChange: NonNullable<

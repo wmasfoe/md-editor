@@ -145,6 +145,8 @@
 
 ### O3 `router.ts` 拆分
 
+本节保留拆分时的工程记录。当前分发 Worker 由 [downloads 服务](https://github.com/wmasfoe/downloads)维护，现行入口见[发布流程](../release/release_workflow.md)。
+
 **现状**：2097 行；`handleRequest` 独占 1082 行（`router.ts:1016-2097`，51.6%），`buildReleasesManifest` 532 行（`:361-892`），两者合计 77%。路由顺序本身有行为语义，不得按 URL 前缀重排。
 
 **目标结构**（均 <500 行，远低于 800 告警线）：
@@ -173,7 +175,7 @@ infra/distribution-worker/src/
 4. 抽请求上下文，再按原顺序逐族抽路由。
 5. `router.ts` 降到 <800 行后，从 `structure-exceptions.json` **与** `scripts/structure/exceptions.baseline.json` 同步删除 `infra-router-module`；拆分过程中每次缩小都把 `maxLines` 一并下调（豁免只降不升，禁止新增豁免）。cluster/协作者登记机制不适用于 `infra/`。
 
-**验证**：`pnpm --filter @md-editor/distribution-worker build|typecheck|test` + `pnpm lint:structure`；断言覆盖 matcher ARM/x64 规则、来源优先级、status/Location/Content-Type/CORS/Cache-Control/Content-Disposition、统计只归属具体版本且经 `waitUntil`。
+**当时的验证范围**：旧 Worker 的构建、类型检查、单测和 `pnpm lint:structure`。断言覆盖 matcher ARM/x64 规则、来源优先级、status/Location/Content-Type/CORS/Cache-Control/Content-Disposition、统计只归属具体版本且经 `waitUntil`。
 
 **O3 实施记录（已完成，分支 `refactor/split-distribution-router`，一个 PR 内一次性完成）**
 

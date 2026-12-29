@@ -42,6 +42,7 @@ export function createAppMcpHost(
 ): InkpointMcpHost {
   return createDesktopInkpointMcpHost({
     getSnapshot: () => runtime.document.getSnapshot(),
+    getEditSignal: () => runtime.document.getEditSignal?.(),
     getEditorPorts: getEditorAccess,
     dialogs: mcpDialogBroker,
     authorizations: mcpAuthorizations,

@@ -23,7 +23,7 @@ import {
 import type { Tree } from "@lezer/common";
 import { findFrontmatterSourceRange } from "@md-editor/markdown-fidelity";
 import { getWysiwygDiagnostics } from "../diagnostics.ts";
-import type { MdxJsxElement } from "./mdx-parse.ts";
+import type { MdxDocumentProjection } from "./mdx-parse.ts";
 import { SyntaxPluginRegistry } from "@md-editor/plugin-sdk/syntax";
 import type {
   MarkdownParseCoverage,
@@ -32,12 +32,12 @@ import type {
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
 import { sourceRangeContains, sourceRangesOverlap } from "./range-types.ts";
-import { insertRecord, mergeRanges, touchesAny } from "./extractors/common.ts";
+import { insertRecord, mapRange, mergeRanges, touchesAny } from "./extractors/common.ts";
 import { coverageOfTree, projectCoverage } from "./coverage.ts";
 import { mergeSortedRecords } from "./record-merge.ts";
 import { createFrontmatterRecord } from "./extractors/frontmatter.ts";
 import {
-  collectMdxElements,
+  collectMdxProjection,
   collectMdxScanState,
   createMdxRecord,
   filterMdxElementsByCandidates,
@@ -54,6 +54,7 @@ import {
   updateMdxContextRanges,
   type MdxContextRange,
 } from "./mdx-context.ts";
+import { hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import {
   mdxRecordsAlignWithElements,
   mdxRecordsIntersectChangedRanges,
@@ -98,8 +99,8 @@ export interface MarkdownRangeIndexBuildOptions {
   readonly mdxTagRanges?: readonly MdxTagRange[] | null;
   /** 增量更新时是否真的需要提取 MDX 组件（未受影响事务可复用映射后的旧记录）。 */
   readonly extractMdxElements?: boolean;
-  /** 已解析的全量 MDX 元素（避免调用方与 build 重复跑整文 micromark 解析）。 */
-  readonly mdxElements?: readonly MdxJsxElement[];
+  /** 已知的 MDX 元素和源码保留范围，供增量构建复用。 */
+  readonly mdxProjection?: MdxDocumentProjection;
   /** 增量为保留的既有 mdx-jsx 记录范围：重建脏区时跳过覆盖它们的 HTML 节点。 */
   readonly mdxProtectedRanges?: readonly SourceRange[];
   /** 已解析的代码/HTML 上下文范围（增量路径复用，避免 build 再遍历整树）。 */
@@ -137,6 +138,9 @@ export class MarkdownRangeIndex {
   readonly mdxModeActive: boolean;
   /** 已排序记录中的 MDX 组件记录子集（增量更新避免每键全表扫描 kind）。 */
   readonly mdxRecords: readonly MarkdownRangeRecord[];
+  readonly mdxSourceOnlyCallouts: readonly SourceRange[];
+  /** Existing footnote definitions, collected during indexing without a second document pass. */
+  readonly footnoteDefinitions: readonly MarkdownRangeRecord[];
   constructor(
     records: readonly MarkdownRangeRecord[],
     coverage: MarkdownParseCoverage,
@@ -147,6 +151,7 @@ export class MarkdownRangeIndex {
     mdxModeActive = false,
     mdxEffectiveCandidateRanges: readonly SourceRange[] | null = null,
     mdxContextRanges: readonly MdxContextRange[] | null = null,
+    mdxSourceOnlyCallouts: readonly SourceRange[] = [],
   ) {
     this.records = Object.freeze([...records]);
     this.coverage = Object.freeze({ ...coverage });
@@ -161,18 +166,26 @@ export class MarkdownRangeIndex {
       : null;
     this.mdxModeActive = mdxModeActive;
     this.mdxRecords = Object.freeze(this.records.filter((record) => record.kind === "mdx-jsx"));
+    this.mdxSourceOnlyCallouts = Object.freeze(
+      mdxSourceOnlyCallouts.map((range) => Object.freeze(range)),
+    );
     const contextRanges = mdxContextRanges ?? contextRangesFromRecords(this.records);
     this.mdxContextRanges = Object.freeze(contextRanges.map((range) => Object.freeze(range)));
     const prefixMaximumEnds: number[] = [];
     const recordsById = new Map<string, MarkdownRangeRecord>();
+    const footnoteDefinitions: MarkdownRangeRecord[] = [];
     let maximumEnd = 0;
     for (const record of this.records) {
       maximumEnd = Math.max(maximumEnd, record.fullRange.to);
       prefixMaximumEnds.push(maximumEnd);
       recordsById.set(record.id, record);
+      if (record.kind === "footnote" && record.nodeName === "FootnoteDefinition") {
+        footnoteDefinitions.push(record);
+      }
     }
     this.#prefixMaximumEnds = Object.freeze(prefixMaximumEnds);
     this.#recordsById = recordsById;
+    this.footnoteDefinitions = Object.freeze(footnoteDefinitions);
     Object.freeze(this);
   }
 
@@ -415,12 +428,12 @@ export function buildMarkdownRangeIndex(
   // 显式 .mdx 保留整文解析器语义；自动 .md 只用有效候选（排除代码内标签）触发/过滤。
   const parseCandidates =
     options.mdxMode === true ? mdxCandidateRanges : mdxEffectiveCandidateRanges;
-  const parsedElements =
-    mdxModeActive && extractMdx && parseCandidates && parseCandidates.length > 0
-      ? options.mdxElements
-        ? filterMdxElementsByRanges(options.mdxElements, includeRanges)
-        : collectMdxElements(source, includeRanges, parseCandidates)
-      : [];
+  const mdxProjection =
+    options.mdxProjection ??
+    (mdxModeActive && extractMdx
+      ? collectMdxProjection(source, parseCandidates, mdxEffectiveCandidateRanges, mdxTagRanges)
+      : { elements: [], sourceOnlyCallouts: [] });
+  const parsedElements = filterMdxElementsByRanges(mdxProjection.elements, includeRanges);
   const mdxElements =
     options.mdxMode === true
       ? parsedElements
@@ -437,7 +450,7 @@ export function buildMarkdownRangeIndex(
     options.includeRanges ?? null,
     { from: 0, to: Math.min(tree.length, source.length) },
     records,
-    mdxSkipRanges,
+    { skipRanges: mdxSkipRanges, sourceOnlyRanges: mdxProjection.sourceOnlyCallouts },
     pass,
     options.pluginRegistry,
   );
@@ -457,6 +470,7 @@ export function buildMarkdownRangeIndex(
     mdxModeActive,
     mdxEffectiveCandidateRanges,
     trackMdxCandidates ? mdxContextRanges : null,
+    mdxProjection.sourceOnlyCallouts,
   );
   return reference.attach(index, pass.finish());
 }
@@ -570,7 +584,8 @@ function updateMarkdownRangeIndex(
   const parsedCompletely = requiresCompleteTreeParse(
     transaction,
     previous,
-    preliminaryMdxPlan.requiresCompleteParse,
+    preliminaryMdxPlan.requiresCompleteParse ||
+      (!preliminaryMdxPlan.active && previous.mdxSourceOnlyCallouts.length > 0),
   );
   // 全量解析时**必须拿 ensureSyntaxTree 的返回值**建索引：
   // `syntaxTree(transaction.state)` 是 update 期 takeTree() 截下的快照，
@@ -586,7 +601,34 @@ function updateMarkdownRangeIndex(
   const finalMdx = parsedCompletely ? planForTree(tree, newDirty, true) : preliminaryMdx;
   const mdxPlan = finalMdx.plan;
   const mdxContextRanges = finalMdx.contextRanges;
-  let mdxExtractionNeeded = mdxPlan.extractElements;
+  const codeBoundariesChanged =
+    mdxPlan.active &&
+    (oldSource.includes("<Callout") || newSource.includes("<Callout")) &&
+    changedRanges.some(({ oldRange, newRange }) => {
+      const oldDoc = transaction.startState.doc;
+      const newDoc = transaction.newDoc;
+      const oldLines = oldSource.slice(
+        oldDoc.lineAt(oldRange.from).from,
+        oldDoc.lineAt(oldRange.to).to,
+      );
+      const newLines = newSource.slice(
+        newDoc.lineAt(newRange.from).from,
+        newDoc.lineAt(newRange.to).to,
+      );
+      if (hasMdxModuleStart(oldLines, true) || hasMdxModuleStart(newLines, true)) return true;
+      const changedText =
+        oldSource.slice(oldRange.from, oldRange.to) + newSource.slice(newRange.from, newRange.to);
+      const touchesExpressionSyntax = /[{}<"'$`\\/*\r\n\u2028\u2029]/u.test(changedText);
+      return (
+        (touchesExpressionSyntax && (oldSource.includes("{") || newSource.includes("{"))) ||
+        ((touchesExpressionSyntax || /[()[\];]/u.test(changedText)) &&
+          (hasMdxModuleStart(oldSource, true) || hasMdxModuleStart(newSource, true)))
+      );
+    });
+  let mdxExtractionNeeded =
+    mdxPlan.extractElements ||
+    codeBoundariesChanged ||
+    previous.mdxSourceOnlyCallouts.some((range) => touchesAny(range, oldChangedRanges));
   if (
     !mdxExtractionNeeded &&
     mdxPlan.active &&
@@ -599,24 +641,38 @@ function updateMarkdownRangeIndex(
     mdxExtractionNeeded = true;
   }
   const parseCandidates = mdxMode ? mdxPlan.candidates : mdxPlan.effectiveCandidates;
-  const parsedMdxElements =
-    mdxExtractionNeeded && mdxPlan.active && (parseCandidates?.length ?? 0) > 0
-      ? collectMdxElements(newSource, null, parseCandidates ?? undefined)
+  const previousSourceOnly = mdxPlan.active
+    ? previous.mdxSourceOnlyCallouts.flatMap((range) => mapRange(range, transaction.changes) ?? [])
+    : [];
+  const parsedMdx =
+    mdxExtractionNeeded && mdxPlan.active
+      ? collectMdxProjection(newSource, parseCandidates, mdxPlan.effectiveCandidates, mdxPlan.tags)
       : null;
   const allMdxElements =
-    parsedMdxElements && !mdxMode
-      ? filterMdxElementsByCandidates(parsedMdxElements, mdxPlan.effectiveCandidates ?? [])
-      : parsedMdxElements;
+    parsedMdx && !mdxMode
+      ? filterMdxElementsByCandidates(parsedMdx.elements, mdxPlan.effectiveCandidates ?? [])
+      : (parsedMdx?.elements ?? null);
+  const sourceOnlyCallouts = parsedMdx?.sourceOnlyCallouts ?? previousSourceOnly;
+  const mdxProjection = { elements: allMdxElements ?? [], sourceOnlyCallouts };
+  const rejectedRangesChanged =
+    parsedMdx !== null &&
+    (sourceOnlyCallouts.length !== previousSourceOnly.length ||
+      sourceOnlyCallouts.some((range, index) => {
+        const oldRange = previousSourceOnly[index];
+        return oldRange?.from !== range.from || oldRange.to !== range.to;
+      }));
   const fullMdxRebuild =
-    allMdxElements !== null &&
-    !mdxRecordsAlignWithElements({
-      records: previous.records,
-      changes: transaction.changes,
-      oldDirty,
-      newDirty,
-      elements: allMdxElements,
-      source: newSource,
-    });
+    (!mdxPlan.active && previous.mdxSourceOnlyCallouts.length > 0) ||
+    rejectedRangesChanged ||
+    (allMdxElements !== null &&
+      !mdxRecordsAlignWithElements({
+        records: previous.records,
+        changes: transaction.changes,
+        oldDirty,
+        newDirty,
+        elements: allMdxElements,
+        source: newSource,
+      }));
   if (mdxExtractionNeeded) {
     diagnostics?.recordMdxExtraction();
     if (mdxPlan.requiresCompleteParse || preliminaryMdxPlan.requiresCompleteParse) {
@@ -638,7 +694,7 @@ function updateMarkdownRangeIndex(
       mdxTagRanges: mdxPlan.tags,
       mdxContextRanges,
       extractMdxElements: true,
-      mdxElements: allMdxElements,
+      mdxProjection,
       pluginRegistry: transaction.state.facet(syntaxPluginRegistryFacet),
     });
     const index = new MarkdownRangeIndex(
@@ -651,6 +707,7 @@ function updateMarkdownRangeIndex(
       rebuilt.mdxModeActive,
       rebuilt.mdxEffectiveCandidateRanges,
       tracksMdxCandidates ? mdxContextRanges : null,
+      sourceOnlyCallouts,
     );
     return reference.attach(index, reference.of(rebuilt));
   }
@@ -717,7 +774,7 @@ function updateMarkdownRangeIndex(
     mdxTagRanges: mdxPlan.tags,
     mdxContextRanges,
     extractMdxElements: mdxExtractionNeeded,
-    ...(allMdxElements ? { mdxElements: allMdxElements } : {}),
+    mdxProjection,
     mdxProtectedRanges: protectedMdxRanges,
     pluginRegistry: transaction.state.facet(syntaxPluginRegistryFacet),
     referenceContext: referenceUpdate,
@@ -735,6 +792,7 @@ function updateMarkdownRangeIndex(
     rebuilt.mdxModeActive,
     rebuilt.mdxEffectiveCandidateRanges,
     tracksMdxCandidates ? mdxContextRanges : null,
+    sourceOnlyCallouts,
   );
   return reference.attach(index, reference.of(rebuilt));
 }

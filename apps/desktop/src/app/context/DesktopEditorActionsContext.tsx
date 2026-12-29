@@ -5,6 +5,7 @@ import type { WorkspaceTextSearch } from "../search/workspace-search-types";
 import type { DocumentActionsController } from "../controller/useDocumentActionsController";
 import type { useWorkspaceSearchNavigation } from "../controller/use-workspace-search-navigation";
 import type { ReferenceLocation } from "../references/reference-index";
+import type { SaveForImageInsertion } from "../controller/image-first-save";
 
 export interface DesktopEditorActions {
   readonly workspaceSearch: WorkspaceTextSearch | null;
@@ -13,6 +14,7 @@ export interface DesktopEditorActions {
   readonly decideDiscard: DocumentActionsController["decideDiscard"];
   readonly replaceDocument: DocumentActionsController["replaceDocument"];
   readonly dispatchCommand: (id: string) => Promise<void>;
+  readonly saveForImageInsertion: SaveForImageInsertion;
   /**
    * 当前分发上下文（document + 本次渲染的 command actions）。命令面板用它读取
    * `listAvailable` 的真实 `when`/handler 可用性，而不是空 actions 快照。

@@ -9,7 +9,8 @@ import type {
   MarkdownFolder,
   RuntimeFileService,
 } from "@md-editor/file-system";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
 import {
   adoptOpenedDocument,
   expectedVersionFor,
@@ -26,6 +27,7 @@ const linkUpdate = vi.hoisted(() => ({
 
 vi.mock("../../../src/app/stores/link-update-store", () => ({
   captureScanGeneration: linkUpdate.captureScanGeneration,
+  publishLinkWorkspaceSession: vi.fn(),
   scheduleLinkUpdateAfterPathChange: linkUpdate.scheduleLinkUpdateAfterPathChange,
 }));
 
@@ -91,6 +93,8 @@ function treeNode(path: string) {
   if (!found) throw new Error(`missing fixture node: ${path}`);
   return found;
 }
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(() => {
   linkUpdate.captureScanGeneration.mockReset();

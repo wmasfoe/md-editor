@@ -57,12 +57,15 @@ export function useWorkspaceFolderWatch(
       inspectRoot: (owner) => inspectAuthorizedWorkspaceRoot(owner.rootPath),
       clearFolder: (workspaceSession, canClear) => {
         const guard = latest.current.operations?.commitNavigation;
-        const clear = () =>
-          canClear() ? useFileTreeStore.getState().clearFolder(workspaceSession) : "stale";
-        if (!guard) return clear();
-        let outcome: ReturnType<typeof clear> | undefined;
+        if (!guard) {
+          return canClear() ? useFileTreeStore.getState().clearFolder(workspaceSession) : "stale";
+        }
+        let outcome: ReturnType<ReturnType<typeof useFileTreeStore.getState>["clearFolder"]> | undefined;
         guard(() => {
-          outcome = clear();
+          // The navigation guard is already held by `guard`, so clear without re-entering it.
+          outcome = canClear()
+            ? useFileTreeStore.getState().clearFolder(workspaceSession, (commit) => commit())
+            : "stale";
           return outcome === "cleared";
         });
         return outcome ?? (canClear() ? "busy" : "stale");

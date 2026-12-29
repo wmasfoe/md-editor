@@ -91,6 +91,25 @@ function sameDocument(
 /** A window-owned origin and navigation intent, independent of query generations. */
 export function useWorkspaceSearchNavigation(deps: Dependencies) {
   const latest = useRef(deps);
+  const revealBinding = useRef<{
+    revealTreeMember: RevealTreeMember;
+    revealLabel: string;
+    restoreSearchFocus: (isCurrent: () => boolean) => void;
+  } | null>(null);
+  const bindRevealTreeMember = useCallback(
+    (
+      revealTreeMember: RevealTreeMember,
+      revealLabel: string,
+      restoreSearchFocus: (isCurrent: () => boolean) => void,
+    ) => {
+      const binding = { revealTreeMember, revealLabel, restoreSearchFocus };
+      revealBinding.current = binding;
+      return () => {
+        if (revealBinding.current === binding) revealBinding.current = null;
+      };
+    },
+    [],
+  );
   latest.current = deps;
   const originRef = useRef<Origin | null>(null);
   const attempted = useRef(false);
@@ -464,7 +483,10 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
     };
     const reportStale = (reason: string) => {
       if (!current() || reason === "cancelled") return;
-      const { revealTreeMember, revealLabel, showToast } = latest.current;
+      const { showToast } = latest.current;
+      const revealTreeMember =
+        latest.current.revealTreeMember ?? revealBinding.current?.revealTreeMember;
+      const revealLabel = latest.current.revealLabel ?? revealBinding.current?.revealLabel;
       const action =
         reason === "too-large" && revealTreeMember && revealLabel
           ? {
@@ -482,8 +504,18 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
                   isCurrent: () =>
                     useWorkspaceSearchUiStore.getState().inputVersion === inputVersion &&
                     useWorkspaceSearchUiStore.getState().navigationSequence === intent.sequence &&
-                    useFileTreeStore.getState().workspaceSession === session,
-                  onFailure: () => showToast(latest.current.staleMessage ?? null),
+                    isWorkspaceUserNavigationCurrent(session, userNavigationVersion),
+                  onFailure: () => {
+                    showToast(latest.current.staleMessage ?? null);
+                    revealBinding.current?.restoreSearchFocus(
+                      () =>
+                        !intent.signal.aborted &&
+                        useWorkspaceSearchUiStore.getState().inputVersion === inputVersion &&
+                        useWorkspaceSearchUiStore.getState().navigationSequence ===
+                          intent.sequence &&
+                        isWorkspaceUserNavigationCurrent(session, userNavigationVersion),
+                    );
+                  },
                 }).finally(() => {
                   for (const type of types)
                     window.removeEventListener(type, cancelNavigationForTrustedEvent, true);
@@ -949,5 +981,5 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
     }
   }, []);
 
-  return { origin, clear, navigate, openFile, returnToOrigin };
+  return { origin, clear, navigate, openFile, returnToOrigin, bindRevealTreeMember };
 }

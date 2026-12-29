@@ -220,6 +220,8 @@ describe("纯几何", () => {
     // 窄窗抽屉：扣掉 64 的窗口边距
     expect(resolvePanelWidth(272, 800)).toBe(272);
     expect(resolvePanelWidth(272, 320)).toBe(256);
+    expect(resolvePanelWidth(120, 959.5)).toBe(120);
+    expect(resolvePanelWidth(120, 960)).toBe(220);
   });
 
   it("t0 快照读实际宽度；收起态量不到宽度时退回声明宽度", () => {
@@ -447,6 +449,20 @@ describe("prefers-reduced-motion", () => {
 });
 
 describe("抽屉（<960px）", () => {
+  it("媒体查询优先于取整后的 innerWidth", () => {
+    const { aside } = mountFixture();
+    stubRect(aside, { left: 0, width: 0 });
+    vi.stubGlobal("innerWidth", 960);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "not all and (min-width: 960px)",
+    }));
+    try {
+      expect(capturePanelSnapshot()).toMatchObject({ isDrawer: true, panelWidth: 272 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("窄窗不重排主区、不做 FLIP", () => {
     const { content, parent, aside } = mountFixture();
     const originalWidth = window.innerWidth;

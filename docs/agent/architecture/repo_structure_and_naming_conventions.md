@@ -118,7 +118,7 @@
   - 豁免指向的文件不存在即失败（防僵尸条目）；
   - 被豁免文件的实际行数不得超过其 `maxLines`（豁免只允许缩小）。
 - **变更流程**：调整豁免必须**同 commit** 修改 `structure-exceptions.json` 与 `exceptions.baseline.json` —— 这会让变更成为显式的双文件 diff（评审信号）。真正的硬阻断需 CODEOWNERS 覆盖 `exceptions*.json` 或受保护分支校验（见 follow-up）。
-- **当前豁免（全量，1 条）**：`infra-router-module`(2097，本任务域外、登记冻结)。PR3 已拆分 renderer 与 projection-state，并同步删除两份清单中的对应豁免。
+- **当前豁免**：以根目录和检查器基线的两份清单为准。
 - **可接受的警告**：域内 800–1200 行存量文件（`UtoolsApp.tsx` 1139、`web-file-system.ts` 841、`useDesktopEditorController.ts` 847）产生 warn 但不豁免；`tests/` 内的 2 个 >1000 行测试文件不在适用域。
 
 ## 6. 域是职责标签（taxonomy），不是分层（layering）
@@ -138,6 +138,7 @@
 PR3 的 `state/` 成员固定为 `types.ts`、`projection-field.ts`、`decorations.ts`、`ranges.ts`、`atoms.ts`、`visible-marks.ts`、`inline-marker-reveal.ts`、`change-authorization.ts`、`change-protection.ts`。
 `types.ts` 持有 Facet/Effect 唯一实例，`projection-field.ts` 持有 StateField 唯一实例以及依赖该字段的配置/查询入口；装饰、范围与 atom 计算按职责拆出，禁止为旧路径保留兼容转发。
 `widgets/table/index.ts` 是表格 widget 的目录聚合边界，DOM、提交与焦点行为在同目录协作。
+可复用属性编辑由 `editing/property-editing.ts` 持有提交校验，`widgets/property-input.ts` 持有输入交互。Frontmatter 的折叠和属性布局分别由 `widgets/frontmatter-properties-widget.ts` 与 `widgets/frontmatter-properties-panel.ts` 持有。
 
 ## 6.1 协作者（collaborator）模式与 cluster 级体量契约
 
@@ -148,7 +149,8 @@ PR3 的 `state/` 成员固定为 `types.ts`、`projection-field.ts`、`decoratio
    - `wysiwyg/widgets/table/cell-history.ts` 的 `historyByEditor`：单元格编辑器的撤销/组字状态，随编辑器元素回收；owner 仍是 `TableGridWidget`。
    - `wysiwyg/widgets/table/cell-dom.ts` 的 `breakSourceByElement`、`fillerBreaks`：`<br>` 原始标签写法与填充节点标记，随节点回收；写进 `dataset` 会污染内容并被外部 DOM 复制带走。
    - `markdown/reference-definition-sync.ts` 的 `referenceStates`：范围索引实例的引用快照，随索引实例回收，且不能给索引类增加结构字段。
-   以上三处均为模块私有、不导出、不跨文档共享，重置条件与回收方式写在紧邻代码的注释里。
+   - `wysiwyg/widgets/frontmatter-properties-widget.ts` 的 `panels`：CodeMirror 可用新 widget 实例更新既有折叠区，更新回调随折叠区 DOM 回收。
+   以上侧表均为模块私有、不导出、不跨文档共享，重置条件与回收方式写在紧邻代码的注释里。
 3. **依赖单向**：协作者之间只允许单向依赖；跨模块共享类型用 `import type`，不得引入运行期双向 import 或求值环。
 4. **cluster 级体量契约（机器强制）**：`CLUSTER_STRICT_PACKAGES`（当前 `packages/editor`）内**任何** `.ts/.tsx` 超过 800 行即**失败**——防止"把巨型文件拆成巨型协作者"。其它包仍为 >800 警告 / >1200 失败。
 5. **命名**：协作者名以其**职责角色**命名（`mode-viewport`、`document-protocol`、`host-visibility`、`transaction-ledger`、`view-operations`、`probe`、`composition`、`selection`、`validation` 等），不得用 `helpers`、`utils`、`misc` 等无语义名。

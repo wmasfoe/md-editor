@@ -311,8 +311,8 @@ function isInlineLinkOrImage(childNodeNames: readonly string[]): boolean {
   return linkMarkCount >= 3;
 }
 
-/** 独立成块的换行 HTML（如单独一行 `<br>`）：由换行投影接管，不进 HTML 挂件/源码态。 */
-export const LINE_BREAK_HTML_BLOCK_POLICY = definePolicy({
+/** 保留块级 HTML 源码，供换行标签等专用投影按需接管。 */
+export const SOURCE_ONLY_HTML_BLOCK_POLICY = definePolicy({
   kind: "deferred-html",
   renderPolicy: "deferred-raw",
   editPolicy: "native",

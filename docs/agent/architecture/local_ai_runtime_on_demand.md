@@ -169,4 +169,4 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ## 6. 未验证项与边界
 
 - 没有真实 `download.jiaqi.im` 端到端下载与三平台真机交叉编译条件；网络下载、Range 续传、Windows 文件锁重试与 Linux 动态库加载由单测/纯函数与逻辑覆盖，发布前仍需在 macOS arm64、Linux x86_64/aarch64、Windows x86_64 真机验证实际清单与归档。
-- 发布/分发侧已由 #378 合入：`.github/workflows/release-local-ai-runtime.yml` 与 `scripts/release/build-local-ai-runtime.mjs` / `publish-local-ai-runtime.mjs` 负责四平台原生构建、签名与 R2 发布，`infra/distribution-worker/**` 提供 `download.jiaqi.im` 的运行时路由；桌面安装包不再随包携带 llama runtime（`build.rs` 无占位逻辑、`tauri.conf.json` / `tauri.macos.conf.json` 无 llama `externalBin`、`binaries/` 无 llama 文件），客户端与发布侧需按同一运行时契约配套发布。
+- 发布/分发侧已由 #378 合入：`.github/workflows/release-local-ai-runtime.yml` 与 `scripts/release/build-local-ai-runtime.mjs` / `publish-local-ai-runtime.mjs` 负责四平台原生构建、签名与 R2 发布，[downloads 服务](https://github.com/wmasfoe/downloads)提供 `download.jiaqi.im` 的运行时兼容路由；桌面安装包不再随包携带 llama runtime（`build.rs` 无占位逻辑、`tauri.conf.json` / `tauri.macos.conf.json` 无 llama `externalBin`、`binaries/` 无 llama 文件），客户端与发布侧需按同一运行时契约配套发布。

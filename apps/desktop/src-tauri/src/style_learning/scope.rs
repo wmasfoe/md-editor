@@ -6,7 +6,8 @@ use std::{
 };
 
 use crate::file_commands::path_utils::{
-    canonicalize_existing_path, ensure_path_inside_root, path_to_string,
+    canonicalize_existing_path, ensure_path_inside_root, normalize_workspace_root_path,
+    path_to_string, workspace_root_paths_match,
 };
 use crate::file_commands::tree::canonical_workspace_directory;
 
@@ -20,7 +21,7 @@ pub(crate) struct StyleLearningScope {
 enum RootAuthorization {
     #[default]
     Closed,
-    Pending(String),
+    Pending(PathBuf),
     Ready(PathBuf),
 }
 
@@ -33,6 +34,7 @@ impl StyleLearningScope {
 
     pub(super) fn set_workspace(&self, session: u64, root: Option<&str>) -> Result<(), String> {
         let stale = || "The workspace authorization has changed".to_string();
+        let normalized = root.map(normalize_workspace_root_path);
         {
             let mut current = self.workspace()?;
             if session < current.0 {
@@ -42,33 +44,32 @@ impl StyleLearningScope {
                 // Revoke the old authorization before touching the candidate directory.
                 *current = (
                     session,
-                    root.map_or(RootAuthorization::Closed, |root| {
-                        RootAuthorization::Pending(root.to_owned())
-                    }),
+                    normalized
+                        .clone()
+                        .map_or(RootAuthorization::Closed, RootAuthorization::Pending),
                 );
             }
-            match (&current.1, root) {
+            match (&current.1, normalized.as_deref()) {
                 (RootAuthorization::Closed, None) => return Ok(()),
-                (RootAuthorization::Ready(path), Some(root))
-                    if path.as_os_str() == Path::new(root).as_os_str() =>
-                {
+                (RootAuthorization::Ready(path), Some(candidate)) if path == candidate => {
                     return Ok(())
                 }
-                (RootAuthorization::Pending(pending), Some(root)) if pending == root => {}
+                (RootAuthorization::Pending(pending), Some(candidate)) if pending == candidate => {}
                 _ => return Err(stale()),
             }
         }
         let root = root.ok_or_else(stale)?;
+        let expected_pending = normalized.as_deref().ok_or_else(stale)?;
         let canonical = canonical_workspace_directory(root)?;
         let mut current = self.workspace()?;
         if current.0 != session {
             return Err(stale());
         }
         match &current.1 {
-            RootAuthorization::Pending(expected) if expected == root => {
+            RootAuthorization::Pending(pending) if pending == expected_pending => {
                 current.1 = RootAuthorization::Ready(canonical)
             }
-            RootAuthorization::Ready(path) if path.as_os_str() == canonical.as_os_str() => {}
+            RootAuthorization::Ready(path) if path == &canonical => {}
             _ => return Err(stale()),
         }
         Ok(())
@@ -80,7 +81,7 @@ impl StyleLearningScope {
     /// 必须拒绝读取新工作区，避免把新目录的内容记到旧画像上或绕过新目录的排除列表。
     pub(crate) fn expect_root(&self, expected: &str) -> Result<PathBuf, String> {
         let root = self.root()?;
-        if path_to_string(&root) != expected {
+        if !workspace_root_paths_match(&root, expected) {
             return Err("工作区已切换，本轮风格学习已停止。".to_string());
         }
         Ok(root)

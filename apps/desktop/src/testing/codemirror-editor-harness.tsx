@@ -83,6 +83,7 @@ export interface CodeMirrorEditorHarnessBridge {
   getSuggestion(): unknown | null;
   /** 测试专用：合成 IME 组合期(E19/表格 DOM 腿 composition 门控) */
   setCompositionActive(active: boolean): void;
+  setCompetingEditLock(active: boolean): void;
   replaceDocument(markdown: string, mode?: EditorMode): void;
   getCopiedText(): readonly string[];
   clearCopiedText(): void;
@@ -191,6 +192,7 @@ export function installCodeMirrorEditorHarness(
   let actions: EditorUiActionsContextValue | null = null;
   let controls: HarnessControls | null = null;
   let externalSequence = 0;
+  let releaseCompetingEdit: (() => void) | undefined;
   let nextClipboardFailure: Error | null = null;
 
   function requireControls(): HarnessControls {
@@ -329,6 +331,23 @@ export function installCodeMirrorEditorHarness(
       content.dispatchEvent(
         new CompositionEvent(active ? "compositionstart" : "compositionend", { bubbles: true }),
       );
+    },
+    setCompetingEditLock(active: boolean) {
+      if (!active) {
+        releaseCompetingEdit?.();
+        releaseCompetingEdit = undefined;
+        return;
+      }
+      if (releaseCompetingEdit) return;
+      const snapshot = runtime.document.getSnapshot();
+      const result = runtime.document.reserveExternalEdit({
+        operationId: "browser:competing-edit",
+        expectedGeneration: snapshot.documentGeneration,
+        expectedContentRevision: snapshot.contentRevision,
+      });
+      if (result.status !== "reserved") throw new Error("Could not reserve the competing edit.");
+      releaseCompetingEdit = () =>
+        runtime.document.releaseExternalEdit(result.reservation, "cancelled");
     },
     replaceDocument(markdown: string, mode?: EditorMode) {
       runtime.document.replaceDocument(

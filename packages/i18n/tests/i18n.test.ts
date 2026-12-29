@@ -192,6 +192,16 @@ describe("@md-editor/i18n", () => {
     }
   });
 
+  it.each(ALL_LOCALES)("provides the image paste recovery messages in %s", (_, resource) => {
+    const { documentChanged, selectSingleCell, savedWithoutInsert } = resource.imagePaste;
+    expect(documentChanged).toMatch(/\S/u);
+    expect(selectSingleCell).toMatch(/\S/u);
+    expect(interpolationVariables(documentChanged)).toEqual([]);
+    expect(interpolationVariables(selectSingleCell)).toEqual([]);
+    expect(interpolationVariables(savedWithoutInsert)).toEqual(["src"]);
+    expect(savedWithoutInsert.replace("{{src}}", "")).toMatch(/\S/u);
+  });
+
   it("should resolve active locale properly", () => {
     expect(resolveActiveLocale("zh")).toBe("zh");
     expect(resolveActiveLocale("en")).toBe("en");

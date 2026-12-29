@@ -48,6 +48,7 @@ async function render(props: { readonly onRestoreEditorFocus?: () => boolean } =
 
 function beginCollapse(focusVacatesOnToggle = false) {
   useSidebarChromeStore.getState().beginCollapse({ holdMs: 900, focusVacatesOnToggle });
+  useSidebarStore.setState({ isSidebarVisible: false });
 }
 
 /**
@@ -164,6 +165,26 @@ describe("焦点去向", () => {
     await render({ onRestoreEditorFocus });
     await act(async () => beginCollapse(false));
     await act(async () => sleep(60));
+    expect(onRestoreEditorFocus).not.toHaveBeenCalled();
+  });
+
+  it("主区域解除 inert 后才回焦，用户先接管焦点时取消交接", async () => {
+    const onRestoreEditorFocus = vi.fn(() => true);
+    await render({ onRestoreEditorFocus });
+    const editorRegion = document.createElement("div");
+    editorRegion.setAttribute("data-sidebar-editor-region", "");
+    editorRegion.setAttribute("inert", "");
+    const otherControl = document.createElement("button");
+    container!.append(editorRegion, otherControl);
+
+    await act(async () => beginCollapse(true));
+    await act(async () => sleep(60));
+    expect(onRestoreEditorFocus).not.toHaveBeenCalled();
+
+    otherControl.focus();
+    editorRegion.removeAttribute("inert");
+    await act(async () => sleep(60));
+    expect(document.activeElement).toBe(otherControl);
     expect(onRestoreEditorFocus).not.toHaveBeenCalled();
   });
 

@@ -186,23 +186,43 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 test.describe("#3 当前打开文件行键盘聚焦有可见指示（WCAG 2.4.7）", () => {
-  test("Tab 走到当前文件行时底色变化（不再是零指示）", async ({ page }) => {
+  test("Tab 进入树聚焦当前文件行：保留当前柔底并叠加 2px 内环", async ({ page }) => {
     await openFixturesWorkspace(page);
-    const hoverColor = await resolveTokenColor(page, "--theme-control-hover");
+    const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+    const primary = await resolveTokenColor(page, "--theme-primary");
+    const activeTreeItem = page.locator('[data-file-tree-item="/fixtures/s1-scroll.md"]');
     const activeRow = page.locator(ACTIVE_ROW);
 
-    // 真实键盘路径：先把焦点放到当前行的前一个停靠点，再按 Tab 进入当前行。
-    await page.locator(NORMAL_ROW).focus();
-    for (let index = 0; index < 6; index += 1) {
-      if (await activeRow.evaluate((element) => element === document.activeElement)) break;
-      await page.keyboard.press("Tab");
-    }
-    await expect(activeRow, "键盘应能走到当前文件行").toBeFocused();
+    // 树是单一 Tab 停靠点：前一控件（新建文件＋）→ 当前文件行 → 离开树。
+    await page.locator('[data-testid="sidebar-top-tools"] button').last().focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('[data-testid="file-tree-new-file"]')).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(activeTreeItem, "首次入树应聚焦当前可见文件").toBeFocused();
+    expect(await page.locator('[role="treeitem"][tabindex="0"]').count()).toBe(1);
+
     await page.waitForTimeout(TRANSITION_SETTLE_MS);
-    expect(
-      await backgroundColor(activeRow),
-      "当前文件行聚焦时零指示（#3 回归：与其它行同级的底色变化）",
-    ).toBe(hoverColor);
+    expect(await backgroundColor(activeRow), "当前文件柔底必须保留（与键盘焦点并存）").toBe(
+      primarySoft,
+    );
+    const outline = await activeRow.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        style: style.outlineStyle,
+        width: style.outlineWidth,
+        color: style.outlineColor,
+        offset: style.outlineOffset,
+      };
+    });
+    expect(outline).toEqual({ style: "solid", width: "2px", color: primary, offset: "-2px" });
+
+    // 再按 Tab 必须离开树（不会逐行走过所有文件）。
+    await page.keyboard.press("Tab");
+    const stillOnTree = await page.evaluate(() => {
+      const active = document.activeElement;
+      return active instanceof Element && active.closest('[role="tree"]') !== null;
+    });
+    expect(stillOnTree).toBe(false);
   });
 });
 
@@ -220,7 +240,7 @@ test.describe("#5 窄窗（<960px）抽屉：Esc 关闭、主区 inert、焦点�
     await expect(editorSection, "抽屉打开期间主区必须 inert").toHaveAttribute("inert");
 
     // Tab 不能穿到被遮住的主区（顶栏 + 编辑器）。
-    await page.locator(ACTIVE_ROW).focus();
+    await page.locator('[data-file-tree-item="/fixtures/s1-scroll.md"]').focus();
     for (let index = 0; index < 10; index += 1) {
       await page.keyboard.press("Tab");
       const inMainRegion = await page.evaluate(() => {
@@ -231,7 +251,7 @@ test.describe("#5 窄窗（<960px）抽屉：Esc 关闭、主区 inert、焦点�
       expect(inMainRegion, "抽屉打开时 Tab 不得进入主区（#5 回归）").toBe(false);
     }
 
-    await page.locator(ACTIVE_ROW).focus();
+    await page.locator('[data-file-tree-item="/fixtures/s1-scroll.md"]').focus();
     await page.keyboard.press("Escape");
     await expect(aside, "Esc 必须关闭抽屉（#5 回归）").toHaveAttribute("aria-hidden", "true");
     await expect(editorSection, "关闭后主区必须解除 inert").not.toHaveAttribute("inert");

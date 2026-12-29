@@ -107,17 +107,20 @@ export async function preloadOptionalModules(): Promise<void> {
       return (mod as { default?: unknown }).default ?? mod;
     }),
     preloadOptionalModule("mdx-parser", async () => {
-      const [fromMarkdownMod, mdxJsxMod, mdxJsxMicromarkMod, mdxMdMod] = await Promise.all([
-        import("mdast-util-from-markdown"),
-        import("mdast-util-mdx-jsx"),
-        import("micromark-extension-mdx-jsx"),
-        import("micromark-extension-mdx-md"),
-      ]);
+      const [fromMarkdownMod, mdxJsxMod, mdxJsxMicromarkMod, mdxMdMod, javascriptMod] =
+        await Promise.all([
+          import("mdast-util-from-markdown"),
+          import("mdast-util-mdx-jsx"),
+          import("micromark-extension-mdx-jsx"),
+          import("micromark-extension-mdx-md"),
+          import("@codemirror/lang-javascript"),
+        ]);
       return {
         fromMarkdown: fromMarkdownMod.fromMarkdown,
         mdxJsxFromMarkdown: mdxJsxMod.mdxJsxFromMarkdown,
         mdxJsxMicromark: mdxJsxMicromarkMod.mdxJsx,
         mdxMd: mdxMdMod.mdxMd,
+        jsxParser: javascriptMod.jsxLanguage.parser,
       };
     }),
     preloadOptionalModule("turndown", async () => {

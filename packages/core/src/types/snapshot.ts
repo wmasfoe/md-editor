@@ -116,6 +116,8 @@ export interface DocumentListenerErrorContext {
  * 创建文档状态机的初始化参数
  */
 export interface DocumentStateInput {
+  /** Optional host-owned edit lifetime. An aborted signal makes the current draft read-only. */
+  readonly getEditSignal?: (snapshot: DocumentSnapshot) => AbortSignal;
   /** 初始 Markdown 内容 */
   readonly markdown?: Markdown;
   /** 初始落盘内容，缺省时等同于 markdown */

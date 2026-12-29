@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type Ref,
 } from "react";
 import { useTranslation } from "@md-editor/i18n";
@@ -62,6 +63,10 @@ interface Props {
   readonly status: string;
   readonly onOpenFile: (node: SearchResultNode) => void;
   readonly onOpenMatch: (group: WorkspaceSearchGroup, match: WorkspaceTextMatch) => void;
+  readonly onFileContextMenu?: (
+    event: MouseEvent<HTMLButtonElement>,
+    node: SearchResultNode,
+  ) => void;
   readonly onEscape: () => void;
   readonly renamePort?: WorkspaceSearchRenamePort;
   readonly renameRef?: Ref<WorkspaceSearchRenameHandle>;
@@ -80,6 +85,7 @@ export function WorkspaceSearchResults(props: Props) {
     status,
     onOpenFile,
     onOpenMatch,
+    onFileContextMenu,
     onEscape,
     renamePort,
     renameRef,
@@ -289,6 +295,7 @@ export function WorkspaceSearchResults(props: Props) {
                     title={node.path}
                     aria-current={node.path === activePath ? "page" : undefined}
                     onClick={() => onOpenFile(node)}
+                    onContextMenu={(event) => onFileContextMenu?.(event, node)}
                   >
                     <span className="min-w-0 truncate">{displayPath(node.path)}</span>
                   </button>

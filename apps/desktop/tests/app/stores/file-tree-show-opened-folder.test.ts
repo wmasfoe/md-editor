@@ -8,7 +8,9 @@
  * 而不是走 260ms 的展开编排（`data-panel-motion` 永远停在 idle）。
  */
 import type { MarkdownFolder, RuntimeFileService } from "@md-editor/file-system";
-import { describe, expect, it, beforeEach, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
+import { applicationWorkspaceOperations } from "../../../src/app/runtime/workspace-operations";
 import {
   beginWorkspaceNavigation,
   canCommitWorkspaceSearch,
@@ -34,6 +36,8 @@ const folder: MarkdownFolder = {
     children: [{ kind: "markdown", name: "open.md", path: "/docs/open.md" }],
   },
 };
+
+beforeAll(attachMainWindowWorkspaceSession);
 
 beforeEach(() => {
   useFileTreeStore.setState({ folder: null });
@@ -147,18 +151,23 @@ describe("file tree workspace sessions", () => {
       tree: { ...folder.tree, path: "/saved", children: [] },
     };
     const refreshFolder = vi.fn(async () => savedFolder);
-    const guard = vi.fn(() => false);
-    await useFileTreeStore
-      .getState()
-      .refreshFolderForDocumentPath(
-        { refreshFolder } as unknown as RuntimeFileService,
-        "/saved/note.md",
-        guard,
-      );
-    expect(guard).toHaveBeenCalledTimes(1);
-    expect(useFileTreeStore.getState().folder).toBe(folder);
-    expect(useFileTreeStore.getState().workspaceSession).toBe(session);
-    expect(runtime.document.getSnapshot().markdown).toBe("persisted");
+    const guard = vi
+      .spyOn(applicationWorkspaceOperations, "commitNavigation")
+      .mockReturnValueOnce(false);
+    try {
+      await useFileTreeStore
+        .getState()
+        .refreshFolderForDocumentPath(
+          { refreshFolder } as unknown as RuntimeFileService,
+          "/saved/note.md",
+        );
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(useFileTreeStore.getState().folder).toBe(folder);
+      expect(useFileTreeStore.getState().workspaceSession).toBe(session);
+      expect(runtime.document.getSnapshot().markdown).toBe("persisted");
+    } finally {
+      guard.mockRestore();
+    }
   });
 
   it("does not treat a thrown commit guard as a root read failure", async () => {
@@ -172,22 +181,26 @@ describe("file tree workspace sessions", () => {
       rootName: "saved",
       tree: { ...folder.tree, path: "/saved", children: [] },
     };
-    const guard = vi.fn(() => {
-      throw new Error("guard failure");
-    });
-    await expect(
-      useFileTreeStore
-        .getState()
-        .refreshFolderForDocumentPath(
-          { refreshFolder: async () => savedFolder } as unknown as RuntimeFileService,
-          "/saved/note.md",
-          guard,
-        ),
-    ).rejects.toThrow("guard failure");
-    expect(guard).toHaveBeenCalledTimes(1);
-    expect(useFileTreeStore.getState().folder).toBe(folder);
+    const guard = vi
+      .spyOn(applicationWorkspaceOperations, "commitNavigation")
+      .mockImplementationOnce(() => {
+        throw new Error("guard failure");
+      });
+    try {
+      await expect(
+        useFileTreeStore
+          .getState()
+          .refreshFolderForDocumentPath(
+            { refreshFolder: async () => savedFolder } as unknown as RuntimeFileService,
+            "/saved/note.md",
+          ),
+      ).rejects.toThrow("guard failure");
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(useFileTreeStore.getState().folder).toBe(folder);
+    } finally {
+      guard.mockRestore();
+    }
   });
-
   it("keeps an origin through an ordinary refresh and invalidates it on a real session reopen", async () => {
     useFileTreeStore.getState().showOpenedFolder(folder);
     const path = "/docs/open.md";

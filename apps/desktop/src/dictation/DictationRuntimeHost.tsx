@@ -78,6 +78,7 @@ export function DictationRuntimeHost({ config }: DictationRuntimeHostProps) {
             : { status: "unavailable" };
         },
         getSnapshot: () => runtime.document.getSnapshot(),
+        getEditSignal: () => runtime.document.getEditSignal?.(),
         isBlocked: isDesktopDictationBlocked,
       }),
     [getRendererPorts],

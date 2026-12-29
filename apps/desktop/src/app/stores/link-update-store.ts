@@ -39,6 +39,7 @@ import {
   applyLinkUpdatePlan,
   type LinkUpdateApplyPorts,
   type LinkUpdateApplyStats,
+  type LinkUpdateFrozenSource,
 } from "../references/link-update-apply";
 import {
   createLinkUpdateJournal,
@@ -49,17 +50,28 @@ import {
   inverseMovedPath,
   mapMovedPath,
   mergeLinkUpdatePlans,
+  followRetainedLinkDestinations,
+  linkUpdateEditKey,
   type LinkUpdatePlan,
   type PathMoveMapping,
 } from "../references/link-update-plan";
 import {
   createDesktopLinkUpdatePorts,
+  createScopedLinkUpdatePorts,
   type DesktopLinkUpdatePorts,
   type LinkUpdateDocumentPorts,
 } from "../references/link-update-native-port";
 import type { EditorRendererPortsAccess } from "@md-editor/app-ui";
 import type { ReferenceIndexStatus } from "./reference-index-store";
 import { useToastStore } from "./toast-store";
+import { writePathKey } from "../runtime/window-operation-coordinator";
+import { getWorkspaceSession, windowOperations } from "../runtime/workspace-operations";
+import { createRetryRebases, type LinkRetryStatus } from "../references/link-retry-proof";
+import {
+  checkRetryDestinations,
+  type LinkRetryValidation,
+} from "../references/link-retry-settlement";
+import { createLinkWriteAdmission } from "../references/link-write-admission";
 
 /** 链接修复计划用到的索引 store 最小接口（真实 store 与测试 fake 都满足）。 */
 export interface LinkUpdateIndexSnapshot {
@@ -123,6 +135,12 @@ export interface LinkUpdateStoreState {
   readonly mergedPlan: LinkUpdatePlan | null;
   /** 清单对话框是否展开（G005 挂 UI，这里只是状态）。 */
   readonly dialogOpen: boolean;
+  readonly lockedPlan: LinkUpdatePlan | null;
+  readonly retryStatuses: ReadonlyMap<string, LinkRetryStatus>;
+  readonly frozenSourcePaths: ReadonlySet<string>;
+  readonly reviewingLocked: boolean;
+  readonly canUndo: boolean;
+  readonly openLockedPlan: () => void;
   /** `waiting` 表示还有条目在等索引刷新。 */
   readonly status: LinkUpdateStatus;
   readonly openDialog: () => void;
@@ -160,14 +178,23 @@ export const useLinkUpdateStore = create<LinkUpdateStoreState>()((set) => ({
   pendingPlans: [],
   mergedPlan: null,
   dialogOpen: false,
+  lockedPlan: null,
+  retryStatuses: new Map(),
+  frozenSourcePaths: new Set(),
+  reviewingLocked: false,
+  canUndo: false,
+  openLockedPlan: () => {
+    if (useLinkUpdateStore.getState().lockedPlan) set({ reviewingLocked: true, dialogOpen: true });
+  },
   status: "idle",
   openDialog: () => {
     clearToastTimer();
-    set({ dialogOpen: true });
+    set({ reviewingLocked: false, dialogOpen: true });
   },
   closeDialog: () => {
-    set({ dialogOpen: false });
-    resetQueue("关闭清单");
+    const { reviewingLocked } = useLinkUpdateStore.getState();
+    set({ dialogOpen: false, reviewingLocked: false });
+    if (!reviewingLocked) resetQueue("关闭清单");
   },
   dismissDialog: () => {
     set({ dialogOpen: false });
@@ -234,9 +261,34 @@ interface LinkUpdateConnection {
 }
 
 /** 会话内撤销栈：一次「应用」= 一笔，换工作区或断开连接时清空。 */
-const journal = createLinkUpdateJournal();
+let journal = createLinkUpdateJournal();
+const retryRebases = createRetryRebases();
+/** Ordinary-apply sources left unrecovered/uncertain on disk; require exact preimage proof. */
+const frozenSources = new Map<string, LinkUpdateFrozenSource>();
 /** 应用进行中：避免重复点击把同一份计划写两遍。 */
 let applying = false;
+let workspaceLifetime = new AbortController();
+
+function resetWorkspaceHistory(keepLockedPlan = false): void {
+  workspaceLifetime.abort();
+  workspaceLifetime = new AbortController();
+  journal = createLinkUpdateJournal();
+  frozenSources.clear();
+  useLinkUpdateStore.setState({
+    canUndo: false,
+    lockedPlan: keepLockedPlan ? useLinkUpdateStore.getState().lockedPlan : null,
+    retryStatuses: new Map(),
+    frozenSourcePaths: new Set(),
+    reviewingLocked: false,
+    dialogOpen: false,
+  });
+}
+
+/** Explicit publication is separate from same-session tree scans. */
+export function publishLinkWorkspaceSession(sameRoot: boolean): void {
+  resetQueue("工作区会话已更新");
+  resetWorkspaceHistory(sameRoot);
+}
 
 let connection: LinkUpdateConnection | null = null;
 let connectionDisposers: (() => void)[] = [];
@@ -254,6 +306,47 @@ function clearToastTimer(): void {
   if (toastTimer === null) return;
   clearTimeout(toastTimer);
   toastTimer = null;
+}
+
+/** Capture the workspace once; selected row receipts keep their plan identity. */
+export function captureRetryRemoval() {
+  const scope = workspaceLifetime.signal;
+  const session = getWorkspaceSession();
+  return (selected: ReadonlyMap<string, LinkUpdatePlan["edits"][number]>) => {
+    const { reviewingLocked, lockedPlan, retryStatuses } = useLinkUpdateStore.getState();
+    if (
+      applying ||
+      scope.aborted ||
+      scope !== workspaceLifetime.signal ||
+      session === undefined ||
+      session !== getWorkspaceSession() ||
+      !reviewingLocked ||
+      !lockedPlan
+    ) {
+      return { removed: 0, rejected: [...selected.keys()] };
+    }
+    const receipts = new Map(lockedPlan.edits.map((edit) => [linkUpdateEditKey(edit), edit]));
+    const rejected: string[] = [];
+    const remove = new Set<string>();
+    for (const [key, edit] of selected) {
+      if (receipts.get(key) === edit) remove.add(key);
+      else rejected.push(key);
+    }
+    if (remove.size) {
+      const edits = lockedPlan.edits.filter((edit) => !remove.has(linkUpdateEditKey(edit)));
+      useLinkUpdateStore.setState({
+        lockedPlan: edits.length
+          ? {
+              ...lockedPlan,
+              edits,
+              documentCount: new Set(edits.map(({ sourcePath }) => sourcePath)).size,
+            }
+          : null,
+        retryStatuses: new Map([...retryStatuses].filter(([key]) => !remove.has(key))),
+      });
+    }
+    return { removed: remove.size, rejected };
+  };
 }
 
 /**
@@ -276,16 +369,21 @@ export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
     ports: {
       ...hostPorts,
       ...(input.readClosedDocument ? { readClosedDocument: input.readClosedDocument } : {}),
-      ...(input.writeClosedDocuments ? { writeClosedDocuments: input.writeClosedDocuments } : {}),
+      writeClosedDocuments: input.writeClosedDocuments ?? hostPorts.writeClosedDocuments,
       markDocumentsChanged: input.markDocumentsChanged ?? logMissingIndexPort,
     },
   };
 
   // 根目录切换：队列里的计划都基于旧根，直接丢弃（不猜、不写文件）。
   // 同一处订阅还负责「索引回到 ready 后自动重算等过索引的移动」：慢工作区只是晚一点出提示。
+  let root = normalizePathOrNull(input.getWorkspaceRoot());
   connectionDisposers.push(
     input.indexStore.subscribe((state) => {
-      const root = state.workspaceRoot ? normalizePath(state.workspaceRoot) : null;
+      const nextRoot = normalizePathOrNull(state.workspaceRoot);
+      if (root !== nextRoot) {
+        root = nextRoot;
+        resetWorkspaceHistory();
+      }
       dropEntriesOutsideRoot(root);
       retryDroppedWhenIndexReady(state);
       // 队列刚被排空（或根切换）时，之前被吞掉的失败提示在这里补弹。
@@ -311,10 +409,35 @@ export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
 export function disconnectLinkUpdate(): void {
   resetQueue("断开连接");
   // 撤销栈只在同一工作区的会话内有效：断开连接后路径与索引事实都不再可信。
-  journal.clear();
+  resetWorkspaceHistory();
   for (const dispose of connectionDisposers) dispose();
   connectionDisposers = [];
   connection = null;
+}
+
+function normalizePathOrNull(path: string | null): string | null {
+  return path ? normalizePath(path) : null;
+}
+
+function clearFrozenSources(): void {
+  if (frozenSources.size === 0 && useLinkUpdateStore.getState().frozenSourcePaths.size === 0)
+    return;
+  frozenSources.clear();
+  useLinkUpdateStore.setState({ frozenSourcePaths: new Set() });
+}
+
+function operationPorts(
+  active: LinkUpdateConnection,
+  root: string | null,
+  session: number,
+  signal: AbortSignal,
+) {
+  const isWorkspaceCurrent = () =>
+    !signal.aborted &&
+    connection === active &&
+    session === getWorkspaceSession() &&
+    root === normalizePathOrNull(active.getWorkspaceRoot());
+  return { isWorkspaceCurrent, ...createScopedLinkUpdatePorts(active.ports, isWorkspaceCurrent) };
 }
 
 /**
@@ -346,6 +469,13 @@ export function scheduleLinkUpdateAfterPathChange(input: {
   if (!currentRoot || normalizePath(currentRoot) !== workspaceRoot) {
     console.debug("[link-update] 工作区根已切换，跳过这次移动的计划");
     return;
+  }
+
+  const retained = useLinkUpdateStore.getState().lockedPlan;
+  if (retained) {
+    useLinkUpdateStore.setState({
+      lockedPlan: followRetainedLinkDestinations(retained, input.mapping, workspaceRoot),
+    });
   }
 
   const entry: QueuedLinkUpdate = {
@@ -392,6 +522,7 @@ function resetQueue(reason: string): void {
   const dropped = queue.length + retryable.length;
   queue = [];
   retryable = [];
+  clearFrozenSources();
   publishQueue();
   if (dropped > 0) console.debug(`[link-update] ${reason}，丢弃 ${dropped} 条待处理计划`);
 }
@@ -417,8 +548,6 @@ function dropEntriesOutsideRoot(root: string | null): void {
   const dropped = queue.length - kept.length;
   queue = kept;
   publishQueue();
-  // 上一个工作区的撤销记录全部失效：恢复它们只会写到新工作区的同名路径上。
-  if (dropped > 0) journal.clear();
   console.debug(`[link-update] 工作区根已切换，丢弃 ${dropped} 条待处理计划`);
 }
 
@@ -664,39 +793,241 @@ async function applyPendingPlan(
   selectedEditIds?: readonly string[],
 ): Promise<LinkUpdateApplyStats | null> {
   const active = connection;
-  const merged = useLinkUpdateStore.getState().mergedPlan;
+  const { reviewingLocked, mergedPlan, lockedPlan } = useLinkUpdateStore.getState();
+  const merged = reviewingLocked ? lockedPlan : mergedPlan;
   if (!active || !merged || applying) return null;
   // 一项都没勾选就是「什么都不做」：保留队列，让用户重新选择。
   if (selectedEditIds && selectedEditIds.length === 0) return null;
+  const session = getWorkspaceSession();
+  if (session === undefined) return null;
 
+  const releaseSettlement = windowOperations.tryAcquireSettlement();
+  if (!releaseSettlement) {
+    useToastStore.getState().showToast(t("documentEditLock.operationBusy"));
+    return null;
+  }
   applying = true;
-  try {
-    const outcome = await applyLinkUpdatePlan({
-      plan: merged,
-      ...(selectedEditIds ? { selectedEditIds: new Set(selectedEditIds) } : {}),
-      ports: active.ports,
-      journal,
+  const signal = workspaceLifetime.signal;
+  const root = normalizePathOrNull(active.getWorkspaceRoot());
+  const { isWorkspaceCurrent, ports, releaseWriteAdmission } = operationPorts(
+    active,
+    root,
+    session,
+    signal,
+  );
+  const included = new Set(queue.filter((entry) => entry.plan !== null));
+  const requestJournal = journal;
+  const selected = selectedEditIds ? new Set(selectedEditIds) : null;
+  const chosen = merged.edits.filter((edit) => !selected || selected.has(linkUpdateEditKey(edit)));
+  const admission = createLinkWriteAdmission(
+    active.ports,
+    chosen.map(({ sourcePath }) => sourcePath),
+  );
+  const requestOpenDocument = active.ports.getOpenDocument();
+  const unavailable = new Map<string, LinkRetryStatus>();
+  let retryCanceled = false;
+  const unsubscribe =
+    reviewingLocked &&
+    useLinkUpdateStore.subscribe((state, previous) => {
+      if (!state.reviewingLocked || (previous.dialogOpen && !state.dialogOpen))
+        retryCanceled = true;
     });
+  const retry: LinkRetryValidation | undefined = reviewingLocked
+    ? {
+        workspaceRoot: root ?? "",
+        subscribe: useLinkUpdateStore.subscribe,
+        isCurrent: (edit) =>
+          isWorkspaceCurrent() &&
+          !retryCanceled &&
+          useLinkUpdateStore.getState().lockedPlan?.edits.includes(edit) === true,
+        checkDestinations: (edits) =>
+          checkRetryDestinations(active.checkWorkspacePathsExist, root, edits),
+      }
+    : undefined;
+  try {
+    let plan = { ...merged, edits: chosen };
+    if (retry) {
+      const destinations = await retry.checkDestinations(chosen);
+      for (const edit of chosen) {
+        const id = linkUpdateEditKey(edit);
+        const status = admission.forSource(edit.sourcePath)?.aborted
+          ? "locked"
+          : retry.isCurrent(edit)
+            ? destinations.get(edit)
+            : "temporary";
+        if (status) unavailable.set(id, status);
+      }
+      plan = { ...plan, edits: chosen.filter((edit) => !unavailable.has(linkUpdateEditKey(edit))) };
+    }
+    if (!isWorkspaceCurrent()) return null;
+    const previousBatch = requestJournal.peek();
+    const outcome = await applyLinkUpdatePlan({
+      plan,
+      ports,
+      journal: requestJournal,
+      signal,
+      admission,
+      requestOpenDocument,
+      retainedEdits: lockedPlan?.edits ?? [],
+      ...(!retry && frozenSources.size ? { frozenSources } : {}),
+      ...(retry ? { retry } : {}),
+    });
+    if (!isWorkspaceCurrent()) return null;
 
-    if (outcome.failure) {
+    if (outcome.failure && !retry) {
+      const nextFrozen = new Set(useLinkUpdateStore.getState().frozenSourcePaths);
+      for (const source of outcome.unrecoveredSources ?? []) {
+        const sourceKey = writePathKey(source.sourcePath);
+        const pathKey = writePathKey(source.path);
+        if (!frozenSources.has(sourceKey)) frozenSources.set(sourceKey, source);
+        if (!frozenSources.has(pathKey)) frozenSources.set(pathKey, source);
+        nextFrozen.add(sourceKey);
+        nextFrozen.add(pathKey);
+      }
+      useLinkUpdateStore.setState({
+        canUndo: requestJournal.peek() !== null,
+        ...(outcome.unrecoveredSources?.length ? { frozenSourcePaths: nextFrozen } : {}),
+      });
       console.debug(`[link-update] 应用失败：${outcome.failure.path}（${outcome.failure.code}）`);
-      useToastStore
-        .getState()
-        .showToast(
-          t("toasts.saveFailed", { error: `${outcome.failure.path}: ${outcome.failure.code}` }),
-        );
+      if (outcome.reconfirmationRequired?.length) {
+        useToastStore.getState().showToast(t("linksRepair.reconfirmUnrecovered"));
+      } else {
+        const errorText = t("toasts.saveFailed", {
+          error: `${outcome.failure.path}: ${outcome.failure.code}`,
+        });
+        const warning = outcome.unrecoveredSources?.length
+          ? ` ${t("linksRepair.unrecoveredDiskChanges", { documents: outcome.unrecoveredSources.length })}`
+          : "";
+        useToastStore.getState().showToast(`${errorText}${warning}`);
+      }
       return outcome.stats;
     }
 
     // 勾选集合与计划完全错配时会得到 0 fixed / 0 dropped：这不是成功，保留队列让用户重选。
-    if (outcome.stats.fixed === 0 && outcome.stats.dropped === 0 && outcome.stats.stale === 0) {
+    if (
+      outcome.stats.fixed === 0 &&
+      outcome.stats.dropped === 0 &&
+      outcome.stats.stale === 0 &&
+      !outcome.lockedEditIds &&
+      !reviewingLocked
+    ) {
       console.debug("[link-update] 没有匹配到任何勾选项，保留队列");
       return null;
     }
-    resetAppliedQueue("应用完成后清空队列");
-    showAppliedToast(outcome.stats);
-    return outcome.stats;
+    // The caller's await is over. Consume compliance and update the live plan in
+    // this synchronous segment, using the exact rows the user selected.
+    const retryStatuses = new Map(outcome.retryStatuses);
+    const compliance = outcome.settleCompliance?.();
+    for (const [id, status] of compliance ?? []) retryStatuses.set(id, status);
+    for (const [id, status] of unavailable) retryStatuses.set(id, status);
+    for (const id of outcome.lockedEditIds ?? []) retryStatuses.set(id, "locked");
+    const current = useLinkUpdateStore.getState();
+    const currentLockedPlan = current.lockedPlan;
+    const requested = new Set(chosen);
+    const requestedKeys = new Set(chosen.map(linkUpdateEditKey));
+    const consumed = new Set<string>();
+    let alreadyCompliant = 0;
+    const retainedEdits = (retry ? (currentLockedPlan?.edits ?? []) : merged.edits)
+      .filter((edit) => {
+        const id = linkUpdateEditKey(edit);
+        if (!retry) return outcome.lockedEditIds?.has(id);
+        if (!requested.has(edit)) {
+          if (requestedKeys.has(id)) retryStatuses.delete(id);
+          return true;
+        }
+        const compliant = retryStatuses.get(id) === "compliant";
+        if (compliant) alreadyCompliant++;
+        if (!compliant && !outcome.appliedEditIds?.has(id)) return true;
+        consumed.add(id);
+        return false;
+      })
+      .map((edit) => outcome.advancedEdits?.get(edit) ?? edit);
+    const retained = retainedEdits.length
+      ? {
+          ...(retry ? (currentLockedPlan ?? merged) : merged),
+          edits: retainedEdits,
+          documentCount: new Set(retainedEdits.map(({ sourcePath }) => sourcePath)).size,
+        }
+      : null;
+    const nextBatch = journal.peek();
+    if (nextBatch && nextBatch !== previousBatch && outcome.advancedEdits)
+      retryRebases.remember(nextBatch, outcome.advancedEdits);
+    const nextLockedPlan = retry
+      ? retained
+      : mergePlans([
+          ...(currentLockedPlan
+            ? [
+                {
+                  ...currentLockedPlan,
+                  edits: currentLockedPlan.edits.map(
+                    (edit) => outcome.advancedEdits?.get(edit) ?? edit,
+                  ),
+                },
+              ]
+            : []),
+          ...(retained ? [retained] : []),
+        ]);
+    useLinkUpdateStore.setState({
+      canUndo: nextBatch !== null,
+      retryStatuses: new Map(
+        (nextLockedPlan?.edits ?? []).flatMap((edit) => {
+          const id = linkUpdateEditKey(edit);
+          const status = retryStatuses.get(id) ?? current.retryStatuses.get(id);
+          return status ? [[id, status] as const] : [];
+        }),
+      ),
+      lockedPlan: nextLockedPlan,
+    });
+    if (!reviewingLocked) resetAppliedQueue(included);
+    const unresolved = reviewingLocked
+      ? chosen.filter(
+          (edit) =>
+            !consumed.has(linkUpdateEditKey(edit)) &&
+            retryStatuses.get(linkUpdateEditKey(edit)) !== "locked",
+        ).length
+      : 0;
+    const retryLocked = retry
+      ? chosen.filter((edit) => retryStatuses.get(linkUpdateEditKey(edit)) === "locked")
+      : [];
+    const stats = retry
+      ? {
+          ...outcome.stats,
+          ...(alreadyCompliant ? { alreadyCompliant } : {}),
+          ...(retryLocked.length
+            ? {
+                lockedEdits: retryLocked.length,
+                lockedDocuments: new Set(retryLocked.map(({ sourcePath }) => sourcePath)).size,
+              }
+            : {}),
+        }
+      : outcome.stats;
+    if (outcome.failure) {
+      useToastStore
+        .getState()
+        .showToast(
+          t("toasts.saveFailed", { error: `${outcome.failure.path}: ${outcome.failure.code}` }),
+          nextBatch && nextBatch !== previousBatch
+            ? { label: t("linksRepair.undo"), run: () => void undoLastRepair(nextBatch) }
+            : undefined,
+        );
+      return stats;
+    }
+    showAppliedToast(stats, nextBatch !== previousBatch ? nextBatch : null, unresolved);
+    return stats;
+  } catch (error) {
+    if (isWorkspaceCurrent()) {
+      useToastStore
+        .getState()
+        .showToast(
+          t("toasts.saveFailed", { error: error instanceof Error ? error.message : String(error) }),
+        );
+    }
+    return null;
   } finally {
+    if (unsubscribe) unsubscribe();
+    admission.release();
+    releaseWriteAdmission();
+    releaseSettlement();
     applying = false;
     // 应用期间被吞掉的失败提示在这里补弹（清单还开着时继续等 `dismissDialog`）。
     notifyPendingRetryable();
@@ -710,17 +1041,20 @@ async function applyPendingPlan(
  * 前一次移动的修复会在这里被静默清掉。已提示过的记录一并放弃——用户被告知过且选择了应用另一份
  * 计划，再留着只会在后续别的「重试」里连带重算过期条目。
  */
-function resetAppliedQueue(reason: string): void {
-  const dropped = queue.length;
-  queue = [];
+function resetAppliedQueue(included: ReadonlySet<QueuedLinkUpdate>): void {
+  queue = queue.filter((entry) => !included.has(entry));
   retryable = retryable.filter((entry) => !entry.notified);
+  clearFrozenSources();
   publishQueue();
-  if (dropped > 0) console.debug(`[link-update] ${reason}，丢弃 ${dropped} 条待处理计划`);
 }
 
 /** 结果提示：只在没有丢弃/跳过时才用简短文案，否则完整报告三档计数。 */
-function showAppliedToast(stats: LinkUpdateApplyStats): void {
-  const message =
+function showAppliedToast(
+  stats: LinkUpdateApplyStats,
+  batch: ReturnType<typeof journal.peek>,
+  unresolved = 0,
+): void {
+  const summary =
     stats.dropped === 0 && stats.stale === 0
       ? t("linksRepair.applied", { fixed: stats.fixed })
       : t("linksRepair.result", {
@@ -732,12 +1066,36 @@ function showAppliedToast(stats: LinkUpdateApplyStats): void {
   // 先声明「上一条已不在」：同一次同步段里的替换不该被当成用户放弃队列。
   shownToastId = null;
   toastVisible = false;
+  const message = stats.lockedDocuments
+    ? `${summary} ${t("linksRepair.lockedResult", {
+        documents: stats.lockedDocuments,
+        edits: stats.lockedEdits ?? 0,
+      })}`
+    : summary;
+  const already = stats.alreadyCompliant
+    ? t("linksRepair.alreadyCompliant", { count: stats.alreadyCompliant })
+    : "";
+  const retry = unresolved ? t("documentEditLock.unresolvedRetry", { count: unresolved }) : "";
+  const description = [
+    stats.fixed || stats.lockedDocuments || (!already && !retry) ? message : "",
+    already,
+    retry,
+  ]
+    .filter(Boolean)
+    .join(" ");
   useToastStore.getState().showToast(
-    message,
-    {
-      label: t("linksRepair.undo"),
-      run: () => void useLinkUpdateStore.getState().undoLast(),
-    },
+    description,
+    batch
+      ? {
+          label: t("linksRepair.undo"),
+          run: () => void undoLastRepair(batch),
+        }
+      : stats.lockedDocuments || unresolved
+        ? {
+            label: t("linksRepair.retryLocked"),
+            run: () => useLinkUpdateStore.getState().openLockedPlan(),
+          }
+        : undefined,
     8_000,
   );
   shownToastId = useToastStore.getState().toast?.id ?? null;
@@ -745,22 +1103,63 @@ function showAppliedToast(stats: LinkUpdateApplyStats): void {
 }
 
 /** 撤销最近一笔修复：冲突单独提示，其余情况只关掉提示。 */
-async function undoLastRepair(): Promise<LinkUpdateUndoResult | null> {
+async function undoLastRepair(expected = journal.peek()): Promise<LinkUpdateUndoResult | null> {
   const active = connection;
-  if (!active) return null;
-  const result = await journal.undoLast(active.ports);
-  if (!result) return null;
-
-  if (result.conflicts.length > 0 || result.failed.length > 0) {
-    useToastStore.getState().showToast(
-      t("linksRepair.undoConflict", {
-        conflicts: result.conflicts.length + result.failed.length,
-      }),
-    );
-  } else {
-    useToastStore.getState().showToast(null);
+  if (!active || !expected || expected !== journal.peek() || applying) return null;
+  const session = getWorkspaceSession();
+  if (session === undefined) return null;
+  const releaseSettlement = windowOperations.tryAcquireSettlement();
+  if (!releaseSettlement) {
+    useToastStore.getState().showToast(t("documentEditLock.operationBusy"));
+    return null;
   }
-  return result;
+  applying = true;
+  const signal = workspaceLifetime.signal;
+  const root = normalizePathOrNull(active.getWorkspaceRoot());
+  const { isWorkspaceCurrent, ports, releaseWriteAdmission } = operationPorts(
+    active,
+    root,
+    session,
+    signal,
+  );
+  try {
+    const result = await journal.undoLast(ports, signal);
+    if (!result || !isWorkspaceCurrent()) return null;
+    const remaining = journal.peek();
+    useLinkUpdateStore.setState(({ lockedPlan }) => ({
+      canUndo: remaining !== null,
+      lockedPlan: retryRebases.restore(expected, lockedPlan, result.restored),
+    }));
+
+    if (result.locked?.length || result.conflicts.length > 0 || result.failed.length > 0) {
+      const blocked = result.temporarilyBlocked?.length ?? 0;
+      const conflicts = result.conflicts.length - blocked;
+      const messages = [
+        result.locked?.length
+          ? t("linksRepair.lockedResult", {
+              documents: result.locked.length,
+              edits: result.lockedEdits ?? 0,
+            })
+          : null,
+        conflicts ? t("linksRepair.undoConflict", { conflicts }) : null,
+        blocked ? t("linksRepair.undoDirtyDraft", { documents: blocked }) : null,
+        result.failed.length
+          ? t("linksRepair.undoFailed", { documents: result.failed.length })
+          : null,
+        remaining
+          ? t("linksRepair.undoRemaining", { batches: journal.size(), documents: remaining.length })
+          : null,
+      ];
+      useToastStore.getState().showToast(messages.filter(Boolean).join(" "));
+    } else {
+      useToastStore.getState().showToast(null);
+    }
+    return result;
+  } finally {
+    releaseWriteAdmission();
+    releaseSettlement();
+    applying = false;
+  }
 }
 
 /** 未注入编辑器端口时的降级：打开文档一律视为不可写（apply 会跳过并计数）。 */

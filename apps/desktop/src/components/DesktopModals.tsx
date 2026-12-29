@@ -109,7 +109,7 @@ export function DesktopModals() {
   const clearCjkTypographyPlan = useCjkTypographyStore((state) => state.clearPlan);
   const externalConflictReview = useExternalConflictStore((state) => state.review);
   const linkUpdateDialogOpen = useLinkUpdateStore((state) => state.dialogOpen);
-  const { settings, updateNotice, resolveUpdateNotice } = useAppSettings();
+  const { settings, updateNotice, resolveUpdateNotice, togglePinnedCommand } = useAppSettings();
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
 
   const closingBlock = useRef<{ request: PendingBlockInsertion; sequence: number } | null>(null);
@@ -178,6 +178,8 @@ export function DesktopModals() {
         onRun={(commandId) => void dispatchCommand(commandId)}
         getShortcut={(commandId) => findCommandShortcut(commandId, settings.shortcuts)}
         getCommandContext={getCommandContext}
+        pinnedCommandIds={settings.commandPalette.pinnedCommandIds}
+        onTogglePinnedCommand={togglePinnedCommand}
       />
 
       {/* 每次请求都从新草稿开始，即使关闭与同来源重开合并到一次渲染。 */}

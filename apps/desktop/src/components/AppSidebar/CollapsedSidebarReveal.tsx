@@ -30,7 +30,11 @@ import {
   REVEAL_TRIGGER_WIDTH,
 } from "./sidebar-reveal-geometry";
 import { REVEAL_ARROW_INTERACTIVE_CLASS, REVEAL_ARROW_REST_CLASS } from "./sidebar-reveal-visuals";
-import { SIDEBAR_FOCUS_VACATES_ATTRS, isKeyboardFocusVisible } from "./sidebar-focus";
+import {
+  canHandOffSidebarFocus,
+  isKeyboardFocusVisible,
+  SIDEBAR_FOCUS_VACATES_ATTRS,
+} from "./sidebar-focus";
 
 export interface CollapsedSidebarRevealProps {
   /** 有悬浮标题栏时容器从顶栏下方 40px 开始，不侵占拖拽区 */
@@ -43,7 +47,7 @@ export interface CollapsedSidebarRevealProps {
 /**
  * 箭头的显现相位。
  *
- * - `hidden`：静止。宽窗 opacity 0；窄窗（760–959px）常驻 0.32；
+ * - `hidden`：静止。宽窗 opacity 0；窄窗（<960px）常驻 0.32；
  * - `reveal`：指针显现 —— opacity + `translateX(-6px)→0`，160ms；
  * - `hint`：收起后的提示 —— 仅 120ms opacity 淡入，停留窗口结束后淡出；
  * - `fading`：退场 —— 仅 opacity，120ms，不做位移回缩。
@@ -64,7 +68,7 @@ function phaseClassName(phase: RevealPhase, reducedMotion: boolean): string {
       // 隐藏时把 translate 归位到 -6px —— 此刻 opacity 已为 0，肉眼不可见，
       // 下次显现才能从左边滑进来。窄窗例外：那时箭头是「常驻半透明」的可见控件，
       // 不能把自己推出窗口左缘（否则 32px 只剩 26px）。
-      return "pointer-events-none -translate-x-1.5 opacity-0 transition-[opacity] duration-120 ease-out max-[959px]:pointer-events-auto max-[959px]:translate-x-0 max-[959px]:opacity-[0.32]";
+      return "pointer-events-none -translate-x-1.5 opacity-0 transition-[opacity] duration-120 ease-out max-[960px]:pointer-events-auto max-[960px]:translate-x-0 max-[960px]:opacity-[0.32]";
     case "reveal":
       return reducedMotion
         ? // 减弱动效：不位移，只 100ms 淡入（§9）
@@ -193,9 +197,16 @@ export function CollapsedSidebarReveal({
     if (!isMounted || handleFocusRequest === handledHandleFocus.current) {
       return;
     }
+    const collapseMotionId = useSidebarMotionStore.getState().request?.id;
     const frame = window.requestAnimationFrame(() => {
       handledHandleFocus.current = handleFocusRequest;
-      handleButtonRef.current?.focus();
+      // The reveal button can still be fading out after the user reopens the drawer.
+      if (
+        useSidebarMotionStore.getState().request?.id === collapseMotionId &&
+        canHandOffSidebarFocus()
+      ) {
+        handleButtonRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(frame);
   }, [isMounted, handleFocusRequest]);

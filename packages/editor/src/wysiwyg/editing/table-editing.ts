@@ -61,12 +61,14 @@ export function commitTableCell(
   }
   // Tab can move focus after the document locks, triggering a second commit on blur.
   if (view.state.readOnly) return false;
+  const changes = view.state.changes(change);
+  const expected = changes.apply(view.state.doc);
   view.dispatch({
-    changes: { from: change.from, to: change.to, insert: change.insert },
+    changes: changes,
     annotations: [Transaction.addToHistory.of(true), authorizeWysiwygProtectedChange.of(true)],
     userEvent: "input.type",
   });
-  return true;
+  return view.state.doc.eq(expected);
 }
 
 /**
@@ -515,7 +517,7 @@ function planAppendedRows(
  * （历史缺陷：整行重建会规范化 padded 空白，并把已有的 `\|` 再转义一次）。
  * 目标列超出本行已有单元格数时，在行尾补空单元格到该列再写入。
  */
-function buildCellReplacement(
+export function buildCellReplacement(
   state: EditorState,
   record: MarkdownRangeRecord,
   address: TableCellAddress,

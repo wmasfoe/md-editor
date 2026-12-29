@@ -231,6 +231,7 @@ export function createLiquidSearchPanel(view: EditorView): Panel {
   }
 
   function toggleReplace(open?: boolean): void {
+    if (view.state.readOnly) return;
     isReplaceOpen = open !== undefined ? open : !isReplaceOpen;
     replaceRow.style.display = isReplaceOpen ? "flex" : "none";
     toggleReplaceBtn.classList.toggle("active", isReplaceOpen);
@@ -337,11 +338,18 @@ export function createLiquidSearchPanel(view: EditorView): Panel {
     dom,
     top: true,
     mount() {
+      toggleReplaceBtn.disabled = view.state.readOnly;
       searchInput.focus();
       searchInput.select();
       updateCountDisplay();
     },
     update(update) {
+      if (update.startState.readOnly !== update.state.readOnly) {
+        toggleReplaceBtn.disabled = update.state.readOnly;
+        replaceInput.disabled = update.state.readOnly;
+        replaceNextBtn.disabled = update.state.readOnly;
+        replaceAllBtn.disabled = update.state.readOnly;
+      }
       if (update.docChanged || update.selectionSet) {
         updateCountDisplay();
       }

@@ -343,6 +343,19 @@ export const codeBlockCss = String.raw`
   border-left: 2px solid var(--theme-border, currentColor);
   padding-left: 0.6em;
 }
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote.cm-md-default-atom--block {
+  flex-wrap: wrap;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote.cm-md-default-atom--block .cm-md-default-atom__primary {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote.cm-md-default-atom--block .cm-md-default-atom__secondary {
+  /* Give the body its own line if it would be squeezed out by the label. */
+  flex: 1 1 12ch;
+  /* Let short bodies leave their actual right margin available for the return button. */
+  max-width: max-content;
+}
 .cm-md-editor.cm-editor.cm-md-editor--wysiwyg .cm-md-default-atom--footnote:not(.cm-md-default-atom--block) {
   position: relative;
   top: -0.28em;
@@ -423,5 +436,4 @@ export const codeBlockCss = String.raw`
   text-decoration-thickness: 1px;
   text-underline-offset: 0.18em;
 }
-/* ==========================================================================
 `;

@@ -27,7 +27,7 @@ const MATRIX_PATH = "docs/agent/architecture/public_api_extensibility_matrix.md"
  * 增减条目必须同时改 matrix 白名单与本表（两者都是人工确认的出口）。
  */
 const INTERNAL_ENTRY_EXPECTATIONS = {
-  "@md-editor/editor/internals": { file: "packages/editor/src/internals.ts", exportCount: 60 },
+  "@md-editor/editor/internals": { file: "packages/editor/src/internals.ts", exportCount: 61 },
   "@md-editor/shared/internals": { file: "packages/shared/src/internals.ts", exportCount: 2 },
 };
 

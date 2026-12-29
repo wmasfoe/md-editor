@@ -33,8 +33,16 @@ import type {
 } from "@md-editor/file-system";
 import { t } from "@md-editor/i18n";
 import type { OpenedAsset } from "../../types";
-import { findFirstMarkdownPath } from "../files/file-tree-mutations";
-import { runtime } from "../runtime/editor-runtime";
+import { iterateMarkdownPaths } from "../files/file-tree-mutations";
+import { documentEditLock, runtime } from "../runtime/editor-runtime";
+import {
+  applicationWorkspaceOperations,
+  getWorkspaceSession,
+  windowOperations,
+  type WorkspaceFolderPublication,
+  type WorkspaceFolderRefreshProof,
+} from "../runtime/workspace-operations";
+import { registerDesktopSaveRequest } from "../../desktop/ordered-save-context";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
 import { resolveDiscardDecision } from "./discard-decision";
@@ -66,10 +74,18 @@ import {
   endWorkspaceNavigation,
   ownsWorkspaceNavigation,
   prepareWorkspaceForDocument,
+  useFileTreeStore,
   type CommitWorkspaceNavigation,
   type WorkspaceNavigationIntent,
 } from "../stores/file-tree-store";
 import { desktopPathStyle, workspacePathContains } from "../files/workspace-path";
+import {
+  isImageFirstSaveCurrent,
+  ownImageFirstSavePath,
+  type ImageFirstSaveRequest,
+  type ImageFirstSaveResult,
+  type SaveForImageInsertion,
+} from "./image-first-save";
 
 /**
  * 文档动作控制器入参配置。
@@ -81,7 +97,10 @@ interface UseDocumentActionsControllerOptions {
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
   readonly enableMarkdownLint?: boolean;
   /** 文档保存后触发工作区目录树定向刷新 */
-  readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
+  readonly refreshFolderForDocumentPath: (
+    documentPath: string,
+    proof?: WorkspaceFolderRefreshProof,
+  ) => Promise<void>;
   readonly onOpenedSource?: (sourcePath: string, canonicalPath: string, generation: number) => void;
   /** 弹出未保存防丢二次确认弹窗 */
   readonly requestConfirmation: (confirmation: ConfirmationState) => Promise<ConfirmationChoice>;
@@ -103,8 +122,8 @@ type WorkspaceOpen = {
   readonly sourcePath?: string;
 };
 
-const commitDirectly: CommitWorkspaceNavigation = (commit) => commit();
-
+const defaultCommitNavigation: CommitWorkspaceNavigation = (commit) =>
+  applicationWorkspaceOperations.commitNavigation(commit);
 let nextDesktopOperationSequence = 1;
 
 /**
@@ -129,7 +148,7 @@ export function useDocumentActionsController({
   runFileAction,
   setHasActiveDocument,
   setOpenedAsset,
-  commitNavigation = commitDirectly,
+  commitNavigation = defaultCommitNavigation,
   showToast,
 }: UseDocumentActionsControllerOptions) {
   /**
@@ -230,8 +249,9 @@ export function useDocumentActionsController({
    */
   const replaceDocument = useCallback(
     (document: MarkdownDocumentFile | null, sourcePath?: string) => {
-      if (!document) {
-        return;
+      if (!document || windowOperations.isSaving()) {
+        if (document) showToast(t("documentEditLock.operationBusy"));
+        return undefined;
       }
 
       const currentFilePath = runtime.document.getSnapshot().filePath;
@@ -250,28 +270,29 @@ export function useDocumentActionsController({
       // 打开即观测：原生读到的文本与内容版本一起成为「期望基线」。
       // 只在替换真正落地时登记，否则基线会指向一份根本没被装载的内容。
       if (replaced.status !== "applied" && replaced.status !== "noop") return replaced;
-      if (runtime.document.getSnapshot().filePath !== document.filePath) return;
+      const opened = runtime.document.getSnapshot();
+      if (opened.filePath !== document.filePath) return undefined;
       adoptOpenedDocument({
         filePath: document.filePath,
         markdown: document.markdown,
         ...(document.version === undefined ? {} : { version: document.version }),
       });
-      const openedGeneration = runtime.document.getSnapshot().documentGeneration;
-      if (sourcePath) onOpenedSource?.(sourcePath, document.filePath, openedGeneration);
+      if (sourcePath) onOpenedSource?.(sourcePath, document.filePath, opened.documentGeneration);
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
-      rememberRecentDocument(document);
-
-      // 异步检测当前打开文档是否存在未保存草稿（做法 2：提示用户恢复）
-      void checkPendingDraft(document.filePath).then((draft) => {
-        const current = runtime.document.getSnapshot();
-        if (
-          current.documentGeneration === openedGeneration &&
-          current.filePath === document.filePath
-        ) {
-          useDocumentUiStore.getState().setPendingDraft(draft);
-        }
+      // Start recent-file persistence and draft reads after the synchronous window guard releases.
+      queueMicrotask(() => {
+        rememberRecentDocument(document);
+        void checkPendingDraft(document.filePath).then((draft) => {
+          const current = runtime.document.getSnapshot();
+          if (
+            current.documentGeneration === opened.documentGeneration &&
+            current.filePath === opened.filePath
+          ) {
+            useDocumentUiStore.getState().setPendingDraft(draft);
+          }
+        });
       });
       return replaced;
     },
@@ -293,11 +314,13 @@ export function useDocumentActionsController({
     setOpenedAsset(null);
     setHasActiveDocument(true);
 
-    void checkPendingDraft(null).then((draft) => {
-      const current = runtime.document.getSnapshot();
-      if (current.documentGeneration === opened.documentGeneration && current.filePath === null) {
-        useDocumentUiStore.getState().setPendingDraft(draft);
-      }
+    queueMicrotask(() => {
+      void checkPendingDraft(null).then((draft) => {
+        const current = runtime.document.getSnapshot();
+        if (current.documentGeneration === opened.documentGeneration && current.filePath === null) {
+          useDocumentUiStore.getState().setPendingDraft(draft);
+        }
+      });
     });
     return true;
   }, [setHasActiveDocument, setOpenedAsset, showToast]);
@@ -371,43 +394,116 @@ export function useDocumentActionsController({
    * @param forceDialog 是否强制弹出“另存为”对话框（默认为 false）
    * @returns 是否成功完成保存且文档处于干净状态（clean/verified）
    */
-  const saveDocument = useCallback(
-    async (forceDialog = false): Promise<boolean> => {
+  const runSave = useCallback(
+    async (
+      forceDialog: boolean,
+      imageSave?: {
+        readonly request: ImageFirstSaveRequest;
+        result: ImageFirstSaveResult;
+      },
+    ): Promise<boolean> => {
       let savedCurrentDocument = false;
       let refreshPath: string | null = null;
+      const imageRequest = imageSave?.request;
+      const refresh: {
+        image?: {
+          readonly checkpointId: string;
+          readonly sequence: number;
+          readonly path: string;
+          readonly editSignal: AbortSignal;
+          readonly stillOwned: () => boolean;
+        };
+        publication?: WorkspaceFolderPublication;
+      } = {};
       let savedRevision: { generation: number; revision: number; path: string | null } | null =
         null;
-      const access = getRendererPorts();
-      if (access.status === "available") {
-        access.ports.flushPendingEdits?.();
-      }
       await runFileAction(
         forceDialog ? "正在另存为" : "正在保存",
         async () => {
+          const initial = runtime.document.getSnapshot();
+          const generation = initial.documentGeneration;
+          const initialRenderer = imageRequest ? getRendererPorts() : null;
+          const stillOwnsImageRequest = (snapshot: DocumentSnapshot) =>
+            !imageRequest ||
+            (snapshot.filePath === null &&
+              snapshot.documentGeneration === imageRequest.documentGeneration &&
+              snapshot.contentRevision === imageRequest.contentRevision &&
+              snapshot.stateRevision === imageRequest.stateRevision &&
+              initialRenderer?.status === "available" &&
+              initialRenderer.ports.clientId === imageRequest.clientId &&
+              documentEditLock.getVersion() === imageRequest.lockVersion &&
+              imageRequest.editSignal !== undefined &&
+              !imageRequest.editSignal.aborted &&
+              runtime.document.getEditSignal?.() === imageRequest.editSignal &&
+              getWorkspaceSession() === imageRequest.workspaceSession);
+          if (imageSave && !stillOwnsImageRequest(initial)) {
+            imageSave.result = { status: "stale" };
+            return;
+          }
+          const admission = windowOperations.tryAcquireSave(generation);
+          if (!admission) {
+            showToast(t("documentEditLock.operationBusy"));
+            return;
+          }
           beginDocumentSave();
           let execution: DocumentSaveExecution;
           let externalChangeDropped = false;
           try {
+            const access = getRendererPorts();
+            if (access.status === "available") access.ports.flushPendingEdits?.();
+            const current = runtime.document.getSnapshot();
+            if (
+              imageSave &&
+              (!stillOwnsImageRequest(current) ||
+                access.status !== "available" ||
+                initialRenderer?.status !== "available" ||
+                access.ports !== initialRenderer.ports)
+            ) {
+              imageSave.result = { status: "stale" };
+              return;
+            }
+            if (current.documentGeneration !== generation) return;
+            const sourcePath = current.filePath;
+            const destination = desktopSaveDestination(sourcePath, forceDialog, expectedVersionFor);
+            const protectedPaths = Object.freeze(documentEditLock.protectedSavePaths(sourcePath));
+            const save = createDesktopSavePort(fileService, {
+              onCommitted: (record) => committedSavesRef.current.set(record.checkpointId, record),
+            });
             execution = await executeDocumentSave(
               runtime.document,
-              createDesktopSavePort(fileService, {
-                onCommitted: (record) => {
-                  committedSavesRef.current.set(record.checkpointId, record);
-                },
-              }),
-              desktopSaveDestination(
-                runtime.document.getSnapshot().filePath,
-                forceDialog,
-                expectedVersionFor,
-              ),
+              async (checkpoint) => {
+                const unregister = registerDesktopSaveRequest(checkpoint.id, {
+                  batchId: admission.batchId,
+                  documentGeneration: generation,
+                  sourcePath,
+                  protectedPaths,
+                  isCurrent: () => {
+                    const latest = runtime.document.getSnapshot();
+                    return (
+                      latest.documentGeneration === generation && latest.filePath === sourcePath
+                    );
+                  },
+                });
+                try {
+                  return await save(checkpoint);
+                } finally {
+                  unregister();
+                }
+              },
+              destination,
             );
+            adoptSettlementBaseline(execution);
           } finally {
             // 保存期间到达的外部变更事件会因为 `save-in-flight` 让路：结算后必须重判一次，
             // 否则编辑器会一直停在改动前的内容上，直到下一次外部写入。
-            externalChangeDropped = endDocumentSave();
+            try {
+              externalChangeDropped = endDocumentSave();
+            } finally {
+              admission.release();
+              if (!windowOperations.isSaving()) committedSavesRef.current.clear();
+            }
           }
           const { checkpoint, outcome, previousPath, settlement } = execution;
-          adoptSettlementBaseline(execution);
           const feedback = getSaveFeedback(outcome, settlement);
           if (feedback) {
             showToast(feedback);
@@ -463,17 +559,66 @@ export function useDocumentActionsController({
                 savedPath: authoritativePath,
               })
             ) {
-              refreshPath = authoritativePath;
+              if (!imageRequest) {
+                refreshPath = authoritativePath;
+              } else {
+                const path = ownImageFirstSavePath(imageRequest, execution, latest);
+                const editSignal = runtime.document.getEditSignal?.();
+                if (path && editSignal && initialRenderer?.status === "available") {
+                  const stillOwned = () => {
+                    const renderer = getRendererPorts();
+                    return (
+                      renderer.status === "available" &&
+                      renderer.ports === initialRenderer.ports &&
+                      documentEditLock.getVersion() === imageRequest.lockVersion &&
+                      !editSignal.aborted &&
+                      runtime.document.getEditSignal?.() === editSignal &&
+                      isImageFirstSaveCurrent(
+                        imageRequest,
+                        runtime.document.getSnapshot(),
+                        checkpoint.id,
+                        checkpoint.sequence,
+                        path,
+                      )
+                    );
+                  };
+                  if (getWorkspaceSession() === imageRequest.workspaceSession && stillOwned()) {
+                    refreshPath = path;
+                    refresh.image = {
+                      checkpointId: checkpoint.id,
+                      sequence: checkpoint.sequence,
+                      path,
+                      editSignal,
+                      stillOwned,
+                    };
+                  }
+                }
+              }
             }
+          }
+          if (imageSave && imageSave.result.status !== "saved" && outcome.status === "succeeded") {
+            imageSave.result = { status: "stale" };
           }
         },
         { feedback: "quiet" },
       );
       // The write action has settled before root publication attempts to acquire the window guard.
+      const imageRefresh = refresh.image;
       if (refreshPath) {
         try {
-          await refreshFolderForDocumentPath(refreshPath);
+          if (imageRequest && imageRefresh) {
+            await refreshFolderForDocumentPath(refreshPath, {
+              expectedSession: imageRequest.workspaceSession,
+              stillOwned: imageRefresh.stillOwned,
+              onPublished: (receipt) => {
+                refresh.publication = receipt;
+              },
+            });
+          } else if (!imageRequest) {
+            await refreshFolderForDocumentPath(refreshPath);
+          }
         } catch (error) {
+          delete refresh.publication;
           showToast(error instanceof Error ? error.message : t("common.error"));
         }
       }
@@ -481,6 +626,27 @@ export function useDocumentActionsController({
       const renderer = getRendererPorts();
       if (renderer.status === "available") renderer.ports.flushPendingEdits?.();
       const finalSnapshot = runtime.document.getSnapshot();
+      const publication = refresh.publication;
+      if (
+        imageSave &&
+        imageRequest &&
+        imageRefresh &&
+        publication &&
+        publication.previousSession === imageRequest.workspaceSession &&
+        getWorkspaceSession() === publication.session &&
+        useFileTreeStore.getState().folder?.rootPath === publication.rootPath &&
+        imageRefresh.stillOwned()
+      ) {
+        const { checkpointId, sequence, path, editSignal } = imageRefresh;
+        imageSave.result = {
+          status: "saved",
+          checkpointId,
+          sequence,
+          path,
+          editSignal,
+          publication,
+        };
+      }
       const settledRevision = savedRevision as {
         generation: number;
         revision: number;
@@ -508,6 +674,15 @@ export function useDocumentActionsController({
       showToast,
     ],
   );
+  const saveDocument = useCallback((forceDialog = false) => runSave(forceDialog), [runSave]);
+  const saveForImageInsertion = useCallback<SaveForImageInsertion>(
+    async (request) => {
+      const proof = { request, result: { status: "did-not-save" } as ImageFirstSaveResult };
+      await runSave(false, proof);
+      return proof.result;
+    },
+    [runSave],
+  );
 
   /**
    * 确保当前未保存的修改已得到妥善处理（引导保存、确认放弃、或取消操作）。
@@ -518,6 +693,10 @@ export function useDocumentActionsController({
   const discardDecisionPending = useRef(false);
   const decideDiscard = useCallback(
     async (description?: string, isStillCurrent: () => boolean = () => true) => {
+      if (windowOperations.isSaving()) {
+        showToast(t("documentEditLock.operationBusy"));
+        return { kind: "failed" } as const;
+      }
       if (discardDecisionPending.current) return { kind: "failed" } as const;
       discardDecisionPending.current = true;
       try {
@@ -548,7 +727,7 @@ export function useDocumentActionsController({
         discardDecisionPending.current = false;
       }
     },
-    [getRendererPorts, requestConfirmation, saveDocument],
+    [getRendererPorts, requestConfirmation, saveDocument, showToast],
   );
 
   const ensureDiscardAllowed = useCallback(
@@ -657,6 +836,8 @@ export function useDocumentActionsController({
                 onOpenedSource?.(loaded.sourcePath, landed.filePath, landed.documentGeneration);
               if (folderFailure)
                 showToast("文件已打开，但无法读取所在文件夹。当前没有打开的工作区。");
+            } else if (windowOperations.isSaving()) {
+              showToast(t("documentEditLock.operationBusy"));
             }
           } catch (error) {
             if (canLand()) throw error;
@@ -717,11 +898,26 @@ export function useDocumentActionsController({
     await navigateWorkspace("正在打开文件夹", async (canLand) => {
       const folder = await fileService.openFolder();
       if (!folder || !canLand()) return null;
-      const firstMarkdownPath = findFirstMarkdownPath(folder.tree);
-      const document = firstMarkdownPath
-        ? await fileService.openDocumentAtPath(firstMarkdownPath)
-        : null;
-      return { folder, document, ...(firstMarkdownPath ? { sourcePath: firstMarkdownPath } : {}) };
+      const pathStyle = desktopPathStyle();
+      let document: MarkdownDocumentFile | null = null;
+      let sourcePath: string | undefined;
+      // 跳过指向工作区外的符号链接或不可读候选项，避免单篇异常文档阻断整个文件夹打开。
+      for (const candidatePath of iterateMarkdownPaths(folder.tree)) {
+        if (!canLand()) return null;
+        let opened: MarkdownDocumentFile;
+        try {
+          opened = await fileService.openDocumentAtPath(candidatePath);
+        } catch {
+          continue;
+        }
+        if (!canLand()) return null;
+        if (workspacePathContains(opened.filePath, folder.rootPath, pathStyle)) {
+          document = opened;
+          sourcePath = candidatePath;
+          break;
+        }
+      }
+      return { folder, document, ...(sourcePath ? { sourcePath } : {}) };
     });
   }, [fileService, navigateWorkspace]);
 
@@ -754,6 +950,7 @@ export function useDocumentActionsController({
     switchMode,
     replaceDocument,
     saveDocument,
+    saveForImageInsertion,
     ensureDiscardAllowed,
     decideDiscard,
     createNewDocument,

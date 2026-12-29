@@ -8,6 +8,11 @@ export interface FileTreeContextMenuState {
   readonly x: number;
   readonly y: number;
   readonly node: MarkdownFileTreeNode | null;
+  readonly canCreate: boolean;
+  readonly canRename: boolean;
+  readonly canDelete: boolean;
+  readonly renameLabel?: string;
+  readonly styleLearning?: "exclude" | "restore" | null;
 }
 
 export interface PastedImageInput {
@@ -38,8 +43,20 @@ export interface DocumentDiskSnapshot {
  * 不一致即整批中止并回滚。
  */
 export interface WorkspaceTextEditPayload {
+  /** Canonical target admitted by the desktop lock. */
   readonly path: string;
+  /** Original alias, rechecked natively when it differs from the canonical target. */
+  readonly sourcePath?: string;
+  readonly expectedIdentity?: string;
   readonly expectedVersion?: string | null;
+  readonly markdown: string;
+}
+
+/** One native read of the file that a closed-document repair is allowed to replace. */
+export interface PreparedWorkspaceTextEdit {
+  readonly path: string;
+  readonly identity: string;
+  readonly version: string;
   readonly markdown: string;
 }
 
@@ -47,12 +64,15 @@ export interface WorkspaceTextEditPayload {
 export interface AppliedWorkspaceTextEdit {
   readonly path: string;
   readonly version: string;
+  readonly identity?: string;
 }
 
 /** 失败后的回滚结果：已恢复旧字节的文件与未能恢复的文件。 */
 export interface WorkspaceTextEditRollback {
   readonly restored: readonly string[];
   readonly failed: readonly string[];
+  /** Atomic rollback itself replaces the file and can change its identity. */
+  readonly restoredEdits?: readonly AppliedWorkspaceTextEdit[];
 }
 
 /** 整批写入的失败信息（第一个失败点即中止点）。 */
@@ -66,7 +86,7 @@ export interface WorkspaceTextEditFailure {
 /**
  * 批量写结果。
  *
- * 失败时 `applied` **只包含回滚失败、仍持有新内容的文件**；成功时是全部写入的文件。
+ * 失败时 `applied` 只包含可确认仍持有新内容和写后身份的文件；成功时是全部写入的文件。
  */
 export interface WorkspaceTextEditResult {
   readonly applied: readonly AppliedWorkspaceTextEdit[];

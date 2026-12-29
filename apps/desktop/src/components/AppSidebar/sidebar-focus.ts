@@ -26,6 +26,18 @@ export const SIDEBAR_FOCUS_VACATES_SELECTOR = `[${SIDEBAR_FOCUS_VACATES_ATTR}]`;
 
 /** 侧栏根节点标记：焦点在侧栏里时，收起会让整块 aside 变 `inert`（焦点同样失所） */
 export const SIDEBAR_SURFACE_SELECTOR = "[data-sidebar-surface]";
+export const SIDEBAR_EDITOR_REGION_SELECTOR = "[data-sidebar-editor-region]";
+
+/** Defer handoff while the browser or a more specific control already has focus. */
+export function canHandOffSidebarFocus(): boolean {
+  const active = document.activeElement;
+  return (
+    !active ||
+    active === document.body ||
+    !active.isConnected ||
+    active.closest(`[inert],${SIDEBAR_FOCUS_VACATES_SELECTOR}`) !== null
+  );
+}
 
 /**
  * 当前焦点是不是「看得见的焦点」（`:focus-visible`）。

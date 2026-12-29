@@ -50,10 +50,11 @@ use file_commands::{
     create_markdown_tree_item, delete_markdown_tree_item, export_html_to_pdf, inspect_linked_file,
     inspect_markdown_link_targets, inspect_resolved_path, inspect_workspace_root_presence,
     move_markdown_tree_item, open_external_target, open_markdown_document,
-    open_markdown_document_at_path, open_markdown_folder, pick_theme_css_file, read_theme_css_file,
-    read_workspace_markdown_file, refresh_markdown_folder, rename_markdown_tree_item,
-    reveal_file_tree_item_in_finder, save_markdown_document_ordered, save_pasted_image,
-    show_file_tree_context_menu, write_exported_files,
+    open_markdown_document_at_path, open_markdown_folder, pick_theme_css_file,
+    prepare_workspace_text_edit, read_theme_css_file, read_workspace_markdown_file,
+    refresh_markdown_folder, rename_markdown_tree_item, reveal_file_tree_item_in_finder,
+    save_markdown_document_ordered, save_pasted_image, show_file_tree_context_menu,
+    write_exported_files,
 };
 use folder_watcher::{unwatch_folder, watch_folder, FolderWatcherState};
 use local_ai_completion::{cancel_local_ai_request, request_local_ai_continuation};
@@ -79,7 +80,7 @@ use session::{
     load_draft_file, load_history_index, load_history_snapshot, load_persisted_session,
     save_draft_file, save_history_index, save_history_snapshot, save_persisted_session,
 };
-use settings::load_app_settings;
+use settings::{command_palette_pins, load_app_settings};
 use settings_window::{close_settings_window, open_settings_window};
 use style_learning::{
     clear_style_learning_document, get_style_learning_root, load_style_learning_document,
@@ -260,6 +261,7 @@ pub fn run() {
             inspect_markdown_link_targets,
             check_path_exists,
             check_workspace_paths_exist,
+            prepare_workspace_text_edit,
             apply_workspace_text_edits,
             save_recent_files,
             update_recent_files_menu,
@@ -272,6 +274,7 @@ pub fn run() {
             reveal_file_tree_item_in_finder,
             load_recent_files,
             load_app_settings,
+            command_palette_pins,
             external_plugins_safe_start,
             load_external_plugins,
             save_external_plugin,

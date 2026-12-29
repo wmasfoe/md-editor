@@ -49,6 +49,7 @@ export interface GraphicalCodeEditorContext {
     readonly documentGeneration: number;
     readonly contentRevision: number;
     readonly stateRevision: number;
+    readonly editSignal?: AbortSignal | undefined;
   };
   readonly isBusy: () => boolean;
   readonly isComposing: () => boolean;
@@ -364,6 +365,8 @@ export async function openGraphicalCodeEditor(context: GraphicalCodeEditorContex
     if (
       currentState.documentGeneration !== start.documentGeneration ||
       currentState.contentRevision !== start.contentRevision ||
+      start.editSignal?.aborted ||
+      currentState.editSignal !== start.editSignal ||
       (isCreate && currentState.stateRevision !== start.stateRevision)
     )
       return text("staleDocument", "The document changed while this dialog was open.");
@@ -668,6 +671,8 @@ function isCurrent(
   return (
     current.documentGeneration === start.documentGeneration &&
     current.contentRevision === start.contentRevision &&
+    !start.editSignal?.aborted &&
+    current.editSignal === start.editSignal &&
     target?.id === initial.id &&
     target?.sourceFingerprint === initial.sourceFingerprint &&
     Boolean(target && isSupportedFence(target, context.view.state))

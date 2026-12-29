@@ -7,8 +7,8 @@ import { readFile } from "node:fs/promises";
  * @description 本地推理运行时（llama.cpp）按需分发的共享契约：平台常量、公开 URL / R2 key、
  * manifest schema 校验与稳定序列化、以及签名 / R2 上传命令构造。
  *
- * 与桌面端下载器以及 `infra/distribution-worker/src/router/routes/local-ai-runtime.ts`
- * 严格对齐；任何字段、平台 key、路径模式或 R2 前缀的改动必须三处同步。
+ * 与桌面端下载器和 wmasfoe/downloads 的 AI 运行时兼容路由保持一致。
+ * 修改字段、平台 key、路径模式或 R2 前缀时须同步三个接入点。
  *
  * 本模块零第三方依赖，供 build / publish 脚本与单元测试共同导入。
  */

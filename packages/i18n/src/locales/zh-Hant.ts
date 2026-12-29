@@ -1,7 +1,17 @@
 import type { TranslationSchema } from "./zh";
+import { imagePasteZhHant } from "./partials/image-paste/zh-Hant";
 import { settingsAiZhHant } from "./partials/settings-ai/zh-Hant";
 
 export const zhHant: TranslationSchema = {
+  imagePaste: imagePasteZhHant,
+  documentEditLock: {
+    locked: "已鎖定編輯。",
+    unlocked: "已解鎖編輯。",
+    busy: "暫時無法鎖定編輯。請完成目前的編輯或檔案操作後再試。",
+    operationBusy: "檔案操作尚未完成，請稍後再試。",
+    unresolvedRetry: "有 {{count}} 處連結修復尚無法驗證，可以稍後再試。",
+    windowTitle: "已鎖定 · {{name}}",
+  },
   pluginPreview: {
     title: "外掛體驗場",
     intro: "瀏覽公開 GitHub Release 中的外掛。按下開始試用後才會執行外掛程式碼。",
@@ -134,6 +144,8 @@ export const zhHant: TranslationSchema = {
     workspaceReturnLine: "返回原文，{{name}}，第 {{line}} 行",
     workspaceReturnFile: "返回原文，{{name}}",
     workspaceOriginUnavailable: "無法返回原文",
+    workspaceRevealInTree: "在檔案樹中定位",
+    workspaceRenameBusy: "檔案操作忙碌，請重試",
     workspaceTargetStale: "搜尋結果已失效，請重新選擇",
     workspaceTargetTooLarge: "檔案超過搜尋讀取上限，請在檔案樹中開啟",
     workspaceNoFolder: "尚未開啟資料夾",
@@ -511,6 +523,9 @@ export const zhHant: TranslationSchema = {
     openFolder: "開啟資料夾",
     searchPlaceholder: "搜尋檔案...",
     noResults: "沒有相符的檔案。",
+    newFileInRoot: "在{{name}}中新增檔案",
+    keyboardHintMac: "方向鍵瀏覽；Return 重新命名；⌘↓ 開啟；Esc 返回內文",
+    keyboardHintOther: "方向鍵瀏覽；Enter 開啟；F2 重新命名；Esc 返回內文",
     contextMenu: {
       newFile: "新增檔案",
       newMdxFile: "新增 MDX 檔案",
@@ -520,13 +535,16 @@ export const zhHant: TranslationSchema = {
       revealInFinder: "在 Finder 中顯示",
       revealInExplorer: "在檔案總管中顯示",
       rename: "重新命名",
+      renameInTree: "在檔案樹中重新命名",
       delete: "刪除",
     },
     errors: {
       nameEmpty: "檔案名稱不能為空",
       alreadyExists: "已存在同名檔案或資料夾",
       deleteFailed: "刪除失敗: {{error}}",
+      renameConflict: "同一個資料夾已有 {{name}}，請換個名稱",
       renameFailed: "重新命名失敗: {{error}}",
+      revealMissing: "無法在檔案樹中定位此項目。",
       createFailed: "建立失敗: {{error}}",
     },
     drag: {
@@ -557,6 +575,15 @@ export const zhHant: TranslationSchema = {
       title: "大綱",
       empty: "目前文件沒有標題。",
       navAria: "大綱目錄",
+    },
+    calloutProperties: {
+      invalidType: "請選擇下列類型之一",
+      title: "標題",
+      type: "類型",
+      emptyValue: "空白",
+      invalid: "請輸入有效的提示區塊屬性值。",
+      stale: "文件已變更。請重新開啟此屬性進行編輯。",
+      unavailable: "暫時無法編輯此屬性。",
     },
     assetPreview: {
       title: "資源預覽",
@@ -660,6 +687,19 @@ export const zhHant: TranslationSchema = {
       },
     },
 
+    frontmatter: {
+      title: "屬性",
+      source: "編輯 YAML 原始碼",
+      viewSource: "檢視 YAML 原始碼",
+      empty: "沒有可直接編輯的簡單屬性。請檢視下方的 YAML 原始碼。",
+      emptyValue: "空值",
+      save: "儲存",
+      cancel: "取消",
+      invalid: "請輸入相同 YAML 類型的有效值。",
+      stale: "文件已變更，請重新開啟此屬性再編輯。",
+      unavailable: "目前無法編輯此屬性。",
+      loadError: "無法開啟屬性。請檢視下方的 YAML 原始碼。",
+    },
     codeBlock: {
       toolbarAria: "程式碼區塊操作",
       languageAria: "程式碼語言",
@@ -776,6 +816,16 @@ export const zhHant: TranslationSchema = {
       unsafeSource: "此變更包含需用原始碼編輯的 Mermaid 語法。",
       unsupportedChange: "此變更需使用原始碼編輯。",
     },
+    footnote: {
+      preview: "註腳預覽",
+      navigation: "註腳導覽",
+      jump: "前往定義",
+      back: "返回引用",
+      missing: "找不到註腳定義。",
+      conflict: "此註腳有多個符合的定義。",
+      empty: "此註腳沒有內文。",
+      stale: "註腳已變更，請重新選取引用。",
+    },
     suggestion: {
       originalTextAria: "建議替換的原文",
       accept: "接受",
@@ -854,6 +904,8 @@ export const zhHant: TranslationSchema = {
       "file.checkLinks": "檢查文件連結與規範",
       "view.toggleFocusMode": "專注模式",
       "view.toggleTypewriterMode": "打字機模式",
+      "file.lockEditing": "鎖定編輯",
+      "file.unlockEditing": "解鎖編輯",
       "file.history": "文件歷史",
       "app.about": "關於 Inkpoint",
       "block.moveUp": "上移區塊",
@@ -932,6 +984,9 @@ export const zhHant: TranslationSchema = {
     navigate: "↑↓ 導覽",
     run: "Enter 執行",
     commandCount: "{{count}} 個命令",
+    pinned: "已固定",
+    pinCommand: "固定命令：{{title}}",
+    pinSaveFailed: "固定命令儲存失敗，已恢復原狀態。",
   },
   dialogs: {
     unsavedTitle: "未儲存的變更",
@@ -964,6 +1019,27 @@ export const zhHant: TranslationSchema = {
     saveAs: "另存新檔…",
   },
   linksRepair: {
+    lockedResult: "已略過 {{documents}} 份鎖定文件中的 {{edits}} 處連結。",
+    alreadyCompliant: "有 {{count}} 處連結已指向正確目標。",
+    retryLocked: "查看待重試的連結修復",
+    retryTitle: "待重試的連結修復",
+    removalEntry: "從重試清單移除…",
+    removalTitle: "從重試清單移除",
+    removalDescription: "只移除提醒。正文、磁碟檔案和復原歷史維持原樣。",
+    removeSelected: "移除 {{count}} 項",
+    removedCount: "已從重試清單移除 {{count}} 項。",
+    removalChanged: "部分項目已變動，請重新選取。",
+    closeRetry: "關閉",
+    repairSelected: "修復選取項目",
+    retryStatus: {
+      compliant: "已指向目標",
+      edited: "使用者已變更",
+      unverified: "無法確認目標或引用",
+      locked: "來源文件已鎖定",
+      temporary: "暫時無法確認",
+    },
+    undoRecent: "復原最近一次連結修復",
+    undoFailed: "{{documents}} 份文件的連結修復未能復原，請再試一次。",
     title: "這些連結需要更新",
     description:
       "連結指向的文件已移動或改名。勾選要改寫的位址後一次套用；任何時候都可以復原，檔案位置不會被回復。",
@@ -979,7 +1055,14 @@ export const zhHant: TranslationSchema = {
     undo: "復原",
     result:
       "已修復 {{fixed}} 處；{{dropped}} 處已失效或已手動修改；{{stale}} 處開啟文件已變更未套用",
+    undoDirtyDraft: "{{documents}} 份文件含未儲存的修改，請儲存或關閉後再試。",
+    undoRemaining: "還可復原 {{batches}} 批修復，最近一批剩下 {{documents}} 份文件。",
     undoConflict: "{{conflicts}} 個文件已被修改，未復原",
+    unrecoveredDiskChanges:
+      "{{documents}} 份文件可能保留了未復原的磁碟變更，舊勾選已凍結，請重新確認。",
+    reconfirmUnrecovered:
+      "部分文件可能仍有未復原的磁碟變更，無法直接沿用舊勾選，請先核對文件並重新確認。",
+    unrecoveredFrozen: "磁碟可能殘留未復原變更，舊勾選已凍結，請核對後重新確認",
     indexUnavailable: "引用索引重新整理失敗，有一次移動的連結修復沒有算出來",
     indexTooSlow: "引用索引重新整理太慢，有一次移動的連結修復還沒能算出來",
     retry: "重試",

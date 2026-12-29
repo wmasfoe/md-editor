@@ -14,7 +14,7 @@ use tauri_plugin_dialog::DialogExt;
 use super::{
     path_utils::{
         canonicalize_existing_path, folder_name, is_image_asset_path, is_markdown_path,
-        normalize_path_without_fs, path_to_string, strip_verbatim_prefix,
+        path_to_string, strip_verbatim_prefix, workspace_root_paths_match,
     },
     types::{MarkdownFileTreeNode, MarkdownFileTreeNodeKind, MarkdownFolder},
 };
@@ -62,8 +62,7 @@ pub(crate) fn refresh_markdown_folder(
 
 pub(crate) fn canonical_workspace_directory(root_path: &str) -> Result<PathBuf, String> {
     let root = canonicalize_existing_path(root_path, "root folder")?;
-    let expected = normalize_path_without_fs(&strip_verbatim_prefix(Path::new(root_path)));
-    if root != expected
+    if !workspace_root_paths_match(&root, root_path)
         || classify_workspace_root(fs::symlink_metadata(root_path))
             != WorkspaceRootPresence::Present
     {
@@ -73,7 +72,6 @@ pub(crate) fn canonical_workspace_directory(root_path: &str) -> Result<PathBuf, 
     }
     Ok(root)
 }
-
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum WorkspaceRootPresence {
@@ -239,7 +237,8 @@ fn build_markdown_tree_at(
         name: folder_name(path),
         path: path_to_string(path),
         kind: MarkdownFileTreeNodeKind::Directory,
-        children: Some(children),
+        // A directory at the depth limit was never read, so its children are unknown.
+        children: (depth < MAX_TREE_DEPTH).then_some(children),
         mtime_ms: None,
         size: None,
     }))

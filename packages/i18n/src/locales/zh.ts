@@ -1,6 +1,16 @@
+import { imagePasteZh } from "./partials/image-paste/zh";
 import { settingsAiZh } from "./partials/settings-ai/zh";
 
 export const zh = {
+  imagePaste: imagePasteZh,
+  documentEditLock: {
+    locked: "已锁定编辑。",
+    unlocked: "已解锁编辑。",
+    busy: "暂时无法锁定编辑。请完成当前编辑或文件操作后重试。",
+    operationBusy: "文件操作尚未完成，请稍后重试。",
+    unresolvedRetry: "有 {{count}} 处链接修复尚无法验证，可以稍后重试。",
+    windowTitle: "已锁定 · {{name}}",
+  },
   pluginPreview: {
     title: "插件体验场",
     intro: "浏览公开 GitHub Release 中的插件。点击开始试用后才会运行插件代码。",
@@ -133,6 +143,8 @@ export const zh = {
     workspaceReturnLine: "返回原文，{{name}}，第 {{line}} 行",
     workspaceReturnFile: "返回原文，{{name}}",
     workspaceOriginUnavailable: "无法返回原文",
+    workspaceRevealInTree: "在文件树中定位",
+    workspaceRenameBusy: "文件操作忙，请重试",
     workspaceTargetStale: "搜索结果已失效，请重新选择",
     workspaceTargetTooLarge: "文件超过搜索读取上限，请在文件树中打开",
     workspaceNoFolder: "尚未打开文件夹",
@@ -510,6 +522,9 @@ export const zh = {
     openFolder: "打开文件夹",
     searchPlaceholder: "搜索文件...",
     noResults: "没有匹配的文件。",
+    newFileInRoot: "在{{name}}中新建文件",
+    keyboardHintMac: "方向键浏览；Return 重命名；⌘↓ 打开；Esc 返回正文",
+    keyboardHintOther: "方向键浏览；Enter 打开；F2 重命名；Esc 返回正文",
     contextMenu: {
       newFile: "新建文件",
       newMdxFile: "新建 MDX 文件",
@@ -519,13 +534,16 @@ export const zh = {
       revealInFinder: "在访达中显示",
       revealInExplorer: "在文件资源管理器中显示",
       rename: "重命名",
+      renameInTree: "在文件树中重命名",
       delete: "删除",
     },
     errors: {
       nameEmpty: "文件名不能为空",
       alreadyExists: "已存在同名文件或文件夹",
       deleteFailed: "删除失败: {{error}}",
+      renameConflict: "同一文件夹已有 {{name}}，请换个名称",
       renameFailed: "重命名失败: {{error}}",
+      revealMissing: "无法在文件树中定位此项目。",
       createFailed: "创建失败: {{error}}",
     },
     drag: {
@@ -556,6 +574,15 @@ export const zh = {
       title: "大纲",
       empty: "当前文档没有标题。",
       navAria: "大纲目录",
+    },
+    calloutProperties: {
+      invalidType: "请选择以下类型之一",
+      title: "标题",
+      type: "类型",
+      emptyValue: "空",
+      invalid: "请输入有效的提示块属性值。",
+      stale: "文档已更改。请重新打开此属性进行编辑。",
+      unavailable: "暂时无法编辑此属性。",
     },
     assetPreview: {
       title: "资源预览",
@@ -659,6 +686,19 @@ export const zh = {
       },
     },
 
+    frontmatter: {
+      title: "属性",
+      source: "编辑 YAML 源码",
+      viewSource: "查看 YAML 源码",
+      empty: "没有可直接编辑的简单属性。请查看下方的 YAML 源码。",
+      emptyValue: "空值",
+      save: "保存",
+      cancel: "取消",
+      invalid: "请输入同一 YAML 类型的有效值。",
+      stale: "文档已更改，请重新打开该属性后编辑。",
+      unavailable: "当前无法编辑此属性。",
+      loadError: "无法打开属性。请查看下方的 YAML 源码。",
+    },
     codeBlock: {
       toolbarAria: "代码块操作",
       languageAria: "代码语言",
@@ -775,6 +815,16 @@ export const zh = {
       unsafeSource: "此更改包含无法安全编辑的 Mermaid 语法",
       unsupportedChange: "此更改不支持图形编辑",
     },
+    footnote: {
+      preview: "脚注预览",
+      navigation: "脚注导航",
+      jump: "跳转到定义",
+      back: "返回引用",
+      missing: "未找到脚注定义。",
+      conflict: "此脚注有多个匹配的定义。",
+      empty: "此脚注没有正文。",
+      stale: "脚注已变更，请重新选择引用。",
+    },
     suggestion: {
       originalTextAria: "建议替换的原文",
       accept: "接受",
@@ -853,6 +903,8 @@ export const zh = {
       "file.checkLinks": "检查文档链接与规范",
       "view.toggleFocusMode": "专注模式",
       "view.toggleTypewriterMode": "打字机模式",
+      "file.lockEditing": "锁定编辑",
+      "file.unlockEditing": "解锁编辑",
       "file.history": "文档历史",
       "app.about": "关于 Inkpoint",
       "block.moveUp": "上移块",
@@ -929,6 +981,9 @@ export const zh = {
     navigate: "↑↓ 导航",
     run: "Enter 执行",
     commandCount: "{{count}} 个命令",
+    pinned: "已固定",
+    pinCommand: "固定命令：{{title}}",
+    pinSaveFailed: "固定命令保存失败，已恢复原状态。",
   },
   dialogs: {
     unsavedTitle: "未保存的更改",
@@ -961,6 +1016,27 @@ export const zh = {
     saveAs: "另存为…",
   },
   linksRepair: {
+    lockedResult: "已跳过 {{documents}} 篇锁定文档中的 {{edits}} 处链接。",
+    alreadyCompliant: "有 {{count}} 处链接已指向正确目标。",
+    retryLocked: "查看待重试的链接修复",
+    retryTitle: "待重试的链接修复",
+    removalEntry: "从重试列表移除…",
+    removalTitle: "从重试列表移除",
+    removalDescription: "只移除提醒。正文、磁盘文件和撤销历史保持原样。",
+    removeSelected: "移除 {{count}} 项",
+    removedCount: "已从重试列表移除 {{count}} 项。",
+    removalChanged: "部分项目已变化，请重新选择。",
+    closeRetry: "关闭",
+    repairSelected: "修复所选",
+    retryStatus: {
+      compliant: "已指向目标",
+      edited: "用户已改动",
+      unverified: "无法确认目标或引用",
+      locked: "源文档已锁定",
+      temporary: "暂时无法核实",
+    },
+    undoRecent: "撤销最近一次链接修复",
+    undoFailed: "{{documents}} 篇文档的链接修复未能撤销，请重试。",
     title: "这些链接需要更新",
     description:
       "链接指向的文件已移动或改名。勾选要改写的地址后一次性应用；任何时候都可以撤销，文件位置不会被回退。",
@@ -976,7 +1052,14 @@ export const zh = {
     undo: "撤销",
     result:
       "已修复 {{fixed}} 处；{{dropped}} 处已失效或已手动修改；{{stale}} 处打开文档已变化未应用",
+    undoDirtyDraft: "{{documents}} 篇文档含未保存的修改，请保存或关闭后重试。",
+    undoRemaining: "还可撤销 {{batches}} 批修复，最近一批剩余 {{documents}} 篇文档。",
     undoConflict: "{{conflicts}} 个文档已被修改，未撤销",
+    unrecoveredDiskChanges:
+      "{{documents}} 篇文档可能保留了未恢复的磁盘改动，旧勾选已冻结，请重新确认。",
+    reconfirmUnrecovered:
+      "部分文档可能仍有未恢复的磁盘改动，无法直接沿用旧勾选，请先核对文档并重新确认。",
+    unrecoveredFrozen: "磁盘可能残留未恢复改动，旧勾选已冻结，请核对后重新确认",
     indexUnavailable: "引用索引刷新失败，有一次移动的链接修复没有算出来",
     indexTooSlow: "引用索引刷新太慢，有一次移动的链接修复还没能算出来",
     retry: "重试",

@@ -1,7 +1,18 @@
 import type { TranslationSchema } from "./zh";
+import { imagePasteJa } from "./partials/image-paste/ja";
+import { linksRepairJa } from "./partials/links-repair/ja";
 import { settingsAiJa } from "./partials/settings-ai/ja";
 
 export const ja: TranslationSchema = {
+  imagePaste: imagePasteJa,
+  documentEditLock: {
+    locked: "編集をロックしました。",
+    unlocked: "編集のロックを解除しました。",
+    busy: "編集をロックできませんでした。編集中の入力やファイル操作を完了してから、もう一度お試しください。",
+    operationBusy: "ファイル操作の完了後に、もう一度お試しください。",
+    unresolvedRetry: "{{count}} 件のリンク修復を確認できませんでした。後で再試行できます。",
+    windowTitle: "ロック中 · {{name}}",
+  },
   pluginPreview: {
     title: "プラグイン体験",
     intro: "公開 GitHub リリースのプラグインを確認できます。コードは試用開始後に実行されます。",
@@ -135,6 +146,8 @@ export const ja: TranslationSchema = {
     workspaceReturnLine: "{{name}} の {{line}} 行目に戻る",
     workspaceReturnFile: "{{name}} に戻る",
     workspaceOriginUnavailable: "元の文書に戻れません",
+    workspaceRevealInTree: "ファイルツリーに表示",
+    workspaceRenameBusy: "ファイル操作中です。もう一度お試しください",
     workspaceTargetStale: "検索結果が無効です。選び直してください",
     workspaceTargetTooLarge:
       "ファイルが検索の読み取り上限を超えています。ファイルツリーから開いてください",
@@ -522,6 +535,9 @@ export const ja: TranslationSchema = {
     openFolder: "フォルダーを開く",
     searchPlaceholder: "ファイルを検索...",
     noResults: "一致するファイルがありません。",
+    newFileInRoot: "{{name}} に新しいファイルを作成",
+    keyboardHintMac: "矢印キーで移動、Return で名前を変更、⌘↓ で開く、Esc で本文へ戻る",
+    keyboardHintOther: "矢印キーで移動、Enter で開く、F2 で名前を変更、Esc で本文へ戻る",
     contextMenu: {
       newFile: "新規ファイル",
       newMdxFile: "新規 MDX ファイル",
@@ -531,13 +547,16 @@ export const ja: TranslationSchema = {
       revealInFinder: "Finder で表示",
       revealInExplorer: "エクスプローラーで表示",
       rename: "名前を変更",
+      renameInTree: "ファイルツリーで名前を変更",
       delete: "削除",
     },
     errors: {
       nameEmpty: "ファイル名は空にできません",
       alreadyExists: "同名のファイルまたはフォルダーが既に存在します",
       deleteFailed: "削除に失敗しました: {{error}}",
+      renameConflict: "同じフォルダーに {{name}} が既にあります。別の名前を指定してください。",
       renameFailed: "名前の変更に失敗しました: {{error}}",
+      revealMissing: "ファイルツリーでこの項目を見つけられませんでした。",
       createFailed: "作成に失敗しました: {{error}}",
     },
     drag: {
@@ -568,6 +587,15 @@ export const ja: TranslationSchema = {
       title: "アウトライン",
       empty: "ドキュメントに見出しがありません。",
       navAria: "目次アウトライン",
+    },
+    calloutProperties: {
+      invalidType: "次のいずれかの種類を選択してください",
+      title: "タイトル",
+      type: "種類",
+      emptyValue: "空欄",
+      invalid: "コールアウトの有効なプロパティ値を入力してください。",
+      stale: "ドキュメントが変更されました。プロパティを開き直してください。",
+      unavailable: "現在このプロパティは編集できません。",
     },
     assetPreview: {
       title: "アセットプレビュー",
@@ -688,6 +716,19 @@ export const ja: TranslationSchema = {
       },
     },
 
+    frontmatter: {
+      title: "プロパティ",
+      source: "YAML ソースを編集",
+      viewSource: "YAML ソースを表示",
+      empty: "直接編集できる単純なプロパティがありません。下の YAML ソースを確認してください。",
+      emptyValue: "空欄",
+      save: "保存",
+      cancel: "キャンセル",
+      invalid: "同じ YAML 型の有効な値を入力してください。",
+      stale: "ドキュメントが変更されました。プロパティを開き直して編集してください。",
+      unavailable: "現在このプロパティを編集できません。",
+      loadError: "プロパティを開けませんでした。下の YAML ソースを確認してください。",
+    },
     codeBlock: {
       toolbarAria: "コードブロックの操作",
       languageAria: "コード言語",
@@ -808,6 +849,16 @@ export const ja: TranslationSchema = {
       unsafeSource: "この変更にはソース編集が必要な Mermaid 構文が含まれます。",
       unsupportedChange: "この変更はソースで行ってください。",
     },
+    footnote: {
+      preview: "脚注のプレビュー",
+      navigation: "脚注の移動",
+      jump: "定義へ移動",
+      back: "参照へ戻る",
+      missing: "脚注の定義が見つかりません。",
+      conflict: "この脚注に一致する定義が複数あります。",
+      empty: "この脚注に本文はありません。",
+      stale: "脚注が変更されました。参照を選び直してください。",
+    },
     suggestion: {
       originalTextAria: "置き換えが提案された原文",
       accept: "承認",
@@ -886,6 +937,8 @@ export const ja: TranslationSchema = {
       "file.checkLinks": "ドキュメントのリンクとリントを確認",
       "view.toggleFocusMode": "フォーカスモード",
       "view.toggleTypewriterMode": "タイプライターモード",
+      "file.lockEditing": "編集をロック",
+      "file.unlockEditing": "編集のロックを解除",
       "file.history": "ドキュメント履歴",
       "app.about": "Inkpoint について",
       "block.moveUp": "ブロックを上へ移動",
@@ -969,6 +1022,9 @@ export const ja: TranslationSchema = {
     navigate: "↑↓ 移動",
     run: "Enter 実行",
     commandCount: "{{count}} 個のコマンド",
+    pinned: "固定済み",
+    pinCommand: "コマンドを固定: {{title}}",
+    pinSaveFailed: "固定コマンドを保存できませんでした。元の状態に戻しました。",
   },
   dialogs: {
     unsavedTitle: "未保存の変更",
@@ -1004,27 +1060,7 @@ export const ja: TranslationSchema = {
     keepDraft: "下書きを保持",
     saveAs: "名前を付けて保存…",
   },
-  linksRepair: {
-    title: "更新が必要なリンク",
-    description:
-      "リンク先のファイルが移動または名前変更されました。書き換えるアドレスを選んでまとめて適用します。いつでも元に戻せますし、ファイルの位置は戻りません。",
-    toast: "{{documents}} 個のドキュメントで {{edits}} 件のリンクを修復できます",
-    action: "リンクを確認して修復",
-    empty: "安全に修正できるリンクはありません",
-    groupCount: "{{total}} 件",
-    line: "{{line}} 行目",
-    selectedCount: "{{total}} 件中 {{selected}} 件を選択",
-    apply: "適用",
-    cancel: "キャンセル",
-    applied: "{{fixed}} 件のリンクを修正しました",
-    undo: "元に戻す",
-    result:
-      "{{fixed}} 件を修正しました。{{dropped}} 件は無効または手動で変更済み、{{stale}} 件は開いている文書が変更されたため未適用です",
-    undoConflict: "{{conflicts}} 件の文書は変更されているため元に戻していません",
-    indexUnavailable: "参照インデックスの更新に失敗したため、リンク修復を 1 件計算できませんでした",
-    indexTooSlow: "参照インデックスの更新が遅すぎるため、リンク修復をまだ計算できていません",
-    retry: "再試行",
-  },
+  linksRepair: linksRepairJa,
   toasts: {
     saveSuccess: "保存しました",
     saveError: "保存に失敗しました: {{message}}",

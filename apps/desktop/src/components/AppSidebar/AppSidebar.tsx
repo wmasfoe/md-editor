@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   ArrowLeftIcon,
   FolderIcon,
@@ -15,12 +22,22 @@ import {
 } from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
+import { FileTreeContextMenu } from "../FileTreePanel/FileTreeContextMenu";
+import { useFileTreeContextMenu } from "../FileTreePanel/use-file-tree-context-menu";
+import { useSidebarTreeReveal } from "./use-sidebar-tree-reveal";
+import type { FileTreeFocusMemory } from "../FileTreePanel/use-file-tree-focus";
 import { startTitleBarDrag } from "../../app/AppWindowChrome";
 import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../app/window-chrome-metrics";
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
-import { useFileTreeStore } from "../../app/stores/file-tree-store";
+import {
+  getCurrentFileTreeMember,
+  getFileTreeWorkspace,
+  renameResultItem,
+  useFileTreeStore,
+} from "../../app/stores/file-tree-store";
+import { useToastStore } from "../../app/stores/toast-store";
 import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
 import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
@@ -29,11 +46,15 @@ import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
 import { protectButtonEditing } from "../../lib/protect-button-editing";
-import { WorkspaceSearchResults } from "../WorkspaceSearch/WorkspaceSearchResults";
+import {
+  WorkspaceSearchResults,
+  type WorkspaceSearchRenameHandle,
+} from "../WorkspaceSearch/WorkspaceSearchResults";
 import { useWorkspaceSearch } from "../WorkspaceSearch/use-workspace-search";
 import { collectSearchResults } from "../FileTreePanel/utils";
 import { searchRelativePath, shortestSearchPaths } from "../WorkspaceSearch/search-display-path";
-import { SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
+import { canHandOffSidebarFocus, SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
+import { captureSidebarFocusOwner } from "./sidebar-focus-ownership";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -88,19 +109,82 @@ export function AppSidebar({
   const searchRequest = useWorkspaceSearchUiStore((state) => state.requestId);
   const handledSearchRequest = useRef(searchRequest);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const renameRef = useRef<WorkspaceSearchRenameHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const returnFocused = useRef(false);
   const openFolderButtonRef = useRef<HTMLButtonElement>(null);
+  const showFileSearch = sidebarMode === "files" && isFileSearchOpen;
+  const showSearchRef = useRef(showFileSearch);
+  showSearchRef.current = showFileSearch;
+  const showTreeForReveal = useCallback(() => {
+    const restoreSearch = isFileSearchOpen;
+    setSidebarMode("files");
+    if (!isSidebarVisible) setSidebarVisible(true, "file-tree");
+    setIsFileSearchOpen(false);
+    return () => setIsFileSearchOpen(restoreSearch);
+  }, [isFileSearchOpen, isSidebarVisible, setSidebarMode]);
+  const { revealTreeMember, pendingTreeReveal } = useSidebarTreeReveal(showTreeForReveal);
+  useEffect(
+    () =>
+      workspaceNavigation.bindRevealTreeMember(
+        revealTreeMember,
+        t("sidebar.workspaceRevealInTree"),
+        (isCurrent) => {
+          const lease = captureSidebarFocusOwner();
+          const lifetime = new AbortController();
+          let userTookOver = false;
+          const cancel = (event: Event) => {
+            if (event.isTrusted) userTookOver = true;
+          };
+          for (const type of ["keydown", "wheel", "touchstart", "compositionstart"])
+            window.addEventListener(type, cancel, { capture: true, signal: lifetime.signal });
+          requestAnimationFrame(() => {
+            try {
+              const input = searchInputRef.current;
+              if (
+                !userTookOver &&
+                isCurrent() &&
+                lease.ownsFocus() &&
+                showSearchRef.current &&
+                input?.isConnected
+              )
+                input.focus();
+            } finally {
+              lifetime.abort();
+              lease.release();
+            }
+          });
+        },
+      ),
+    [revealTreeMember, t, workspaceNavigation.bindRevealTreeMember],
+  );
+  const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
+  const {
+    contextMenu,
+    contextMenuOpenRef,
+    openContextMenu,
+    closeContextMenu,
+    runContextMenuAction,
+    bindContextMenuFocus,
+    dismissContextMenu,
+    isContextMenuCurrent,
+  } = useFileTreeContextMenu();
+  useLayoutEffect(() => {
+    if (!isSidebarVisible || sidebarMode !== "files") closeContextMenu();
+  }, [closeContextMenu, isSidebarVisible, sidebarMode]);
 
   // 由把手展开时把焦点交给「文件」按钮（§3.5）：把手随后卸载，焦点必须落在侧栏内的
-  // 可聚焦元素上，不能掉回 body。快捷键 / 菜单展开不请求焦点，用户可能正在编辑器里打字。
+  // 可聚焦元素上，不能掉回 body。窄窗从编辑区打开时，主区会变为 inert，也需要交接。
   const filesButtonRef = useRef<HTMLButtonElement>(null);
   const revealFocusRequest = useSidebarChromeStore((state) => state.revealFocusRequest);
+  const revealKeyboardFocus = useSidebarChromeStore((state) => state.revealKeyboardFocus);
   const handledRevealFocus = useRef(revealFocusRequest);
   useEffect(() => {
-    if (!isSidebarVisible || revealFocusRequest === handledRevealFocus.current) {
+    if (!isSidebarVisible) {
+      handledRevealFocus.current = revealFocusRequest;
       return;
     }
+    if (revealFocusRequest === handledRevealFocus.current) return;
     // 展开动画期间 aside 是 inert 的，`focus()` 会被浏览器直接吞掉：
     // 等动画真正结束（inert 解除）再把焦点交给「文件」按钮。
     if (isPanelAnimating) {
@@ -108,9 +192,23 @@ export function AppSidebar({
     }
     handledRevealFocus.current = revealFocusRequest;
     // aside 的 inert 已在本帧解除，下一帧才拿得到可聚焦的按钮。
-    const frame = window.requestAnimationFrame(() => filesButtonRef.current?.focus());
+    const requestId = useSidebarMotionStore.getState().request?.id;
+    const frame = window.requestAnimationFrame(() => {
+      const target = filesButtonRef.current;
+      const motion = useSidebarMotionStore.getState();
+      if (
+        !target ||
+        !useSidebarStore.getState().isSidebarVisible ||
+        motion.active ||
+        motion.request?.id !== requestId ||
+        !canHandOffSidebarFocus()
+      )
+        return;
+      if (revealKeyboardFocus) target.setAttribute("data-keyboard-handoff", "");
+      target.focus({ preventScroll: true });
+    });
     return () => window.cancelAnimationFrame(frame);
-  }, [isSidebarVisible, revealFocusRequest, isPanelAnimating]);
+  }, [isSidebarVisible, revealFocusRequest, revealKeyboardFocus, isPanelAnimating]);
 
   const folder = useFileTreeStore((state) => state.folder);
   const rootPath = folder?.rootPath ?? null;
@@ -122,7 +220,6 @@ export function AppSidebar({
     if (seed !== null && seed !== searchQuery) setSearchQuery(seed);
     setIsFileSearchOpen(true);
   }, [searchRequest, searchQuery, setSearchQuery]);
-  const showFileSearch = sidebarMode === "files" && isFileSearchOpen;
   useEffect(() => {
     if (!showFileSearch || !isSidebarVisible || isPanelAnimating) return;
     const frame = requestAnimationFrame(() => {
@@ -171,7 +268,7 @@ export function AppSidebar({
         <button
           type="button"
           {...SIDEBAR_FOCUS_VACATES_ATTRS}
-          className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[959px]:block"
+          className="fixed inset-0 z-[29] hidden border-0 bg-[rgba(20,27,35,0.12)] max-[960px]:block"
           aria-label={t("sidebar.closeSidebar")}
           onClick={() => setSidebarVisible(false, "drawer")}
         />
@@ -185,10 +282,10 @@ export function AppSidebar({
         className={cx(
           // 宽度 / flex-basis **不再做过渡**（§4.3 红线：布局属性不做动画）：折叠与展开的整段
           // 运动由 `sidebarPanelMotion` 用 transform 编排，DOM 这里只负责两个静态终态。
-          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[959px]:fixed max-[959px]:inset-y-0 max-[959px]:left-0 max-[959px]:z-30 max-[959px]:shadow-[var(--theme-shadow)]",
+          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[960px]:fixed max-[960px]:inset-y-0 max-[960px]:left-0 max-[960px]:z-30 max-[960px]:shadow-[var(--theme-shadow)]",
           isPanelAnimating && "pointer-events-none",
           isSidebarVisible &&
-            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[959px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[959px]:min-w-[min(220px,calc(100vw_-_64px))] max-[959px]:max-w-[calc(100vw_-_64px)] max-[959px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
+            "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[960px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[960px]:min-w-[min(220px,calc(100vw_-_64px))] max-[960px]:max-w-[calc(100vw_-_64px)] max-[960px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
           pendingCollapse
             ? "opacity-45 -translate-x-1.5 motion-reduce:translate-x-0"
             : isSidebarVisible
@@ -243,6 +340,7 @@ export function AppSidebar({
                 type="button"
                 className={cx(
                   sidebarIconButtonBaseClassName,
+                  "data-[keyboard-handoff]:focus:outline-2 data-[keyboard-handoff]:focus:outline-offset-1 data-[keyboard-handoff]:focus:outline-[var(--theme-primary)]",
                   sidebarMode === "files"
                     ? sidebarIconButtonActiveClassName
                     : sidebarIconButtonInactiveClassName,
@@ -252,6 +350,7 @@ export function AppSidebar({
                 aria-label={t("sidebar.files")}
                 title={t("sidebar.files")}
                 onClick={() => setSidebarMode("files")}
+                onBlur={(event) => event.currentTarget.removeAttribute("data-keyboard-handoff")}
               >
                 <FolderIcon aria-hidden="true" />
               </button>
@@ -383,6 +482,71 @@ export function AppSidebar({
                   groups={search.view.groups}
                   progress={search.view.progress}
                   status={search.view.status}
+                  renameRef={renameRef}
+                  renamePort={{
+                    renameResultItem: (request) => renameResultItem(fileService, request),
+                    sourceIsCurrent: (session, path) => {
+                      const workspace = getFileTreeWorkspace();
+                      return (
+                        workspace.workspaceSession === session &&
+                        Boolean(getCurrentFileTreeMember(workspace, path))
+                      );
+                    },
+                    sessionIsCurrent: (session) =>
+                      useFileTreeStore.getState().workspaceSession === session,
+                    onFailureAfterExit: (message) =>
+                      useToastStore.getState().showErrorToast(message),
+                    busyMessage: t("sidebar.workspaceRenameBusy"),
+                    staleMessage: t("sidebar.workspaceTargetStale"),
+                  }}
+                  onFileContextMenu={(event, node) => {
+                    const workspaceSession = useFileTreeStore.getState().workspaceSession;
+                    const inputVersion = useWorkspaceSearchUiStore.getState().inputVersion;
+                    const panel = event.currentTarget.closest("[data-sidebar-panel-content]");
+                    const sourcePaths = Array.from(
+                      panel?.querySelectorAll<HTMLButtonElement>("button[data-search-path]") ?? [],
+                      (row) => row.dataset.searchPath,
+                    ).filter((path): path is string => path !== undefined);
+                    const sourceIndex = sourcePaths.indexOf(node.path);
+                    const sourceIsCurrent = () =>
+                      showSearchRef.current &&
+                      useSidebarStore.getState().isSidebarVisible &&
+                      useFileTreeStore.getState().workspaceSession === workspaceSession &&
+                      useWorkspaceSearchUiStore.getState().inputVersion === inputVersion;
+                    openContextMenu(event, {
+                      workspaceSession,
+                      sourcePath: node.path,
+                      trigger: event.currentTarget,
+                      isCurrent: sourceIsCurrent,
+                      onRestoreFocus: () => {
+                        if (!sourceIsCurrent()) return;
+                        const input = searchInputRef.current;
+                        const currentPanel = input?.closest("[data-sidebar-panel-content]");
+                        if (!input?.isConnected || !currentPanel) return;
+                        const rows = Array.from(
+                          currentPanel.querySelectorAll<HTMLButtonElement>(
+                            "button[data-search-path]",
+                          ),
+                        );
+                        const rowsByPath = new Map(
+                          rows.map((row) => [row.dataset.searchPath, row] as const),
+                        );
+                        const orderedPaths = [
+                          node.path,
+                          ...sourcePaths.slice(sourceIndex + 1),
+                          ...sourcePaths.slice(0, sourceIndex).reverse(),
+                        ];
+                        const path = orderedPaths.find((candidate) => rowsByPath.has(candidate));
+                        const destination =
+                          path === undefined ? input : (rowsByPath.get(path) ?? input);
+                        // Choose once: if focus ownership changes, do not try another candidate.
+                        destination.focus({ preventScroll: true });
+                      },
+                      onRequestRename: ({ workspaceSession: session, sourcePath }) => {
+                        renameRef.current?.requestRename(session, sourcePath);
+                      },
+                    });
+                  }}
                   onEscape={() => searchInputRef.current?.focus()}
                   onOpenFile={(node) => {
                     if (node.kind === "markdown") void workspaceNavigation.openFile(node.path);
@@ -444,10 +608,28 @@ export function AppSidebar({
                 </div>
               )
             ) : sidebarMode === "files" ? (
-              <FileTreePanel fileService={fileService} />
+              <FileTreePanel
+                fileService={fileService}
+                focusMemory={fileTreeFocusMemory}
+                showContextMenu={openContextMenu}
+                contextMenuOpenRef={contextMenuOpenRef}
+                revealTreeMember={revealTreeMember}
+                pendingTreeReveal={isSidebarVisible && !isPanelAnimating ? pendingTreeReveal : null}
+                searchQuery=""
+                searchInputRef={searchInputRef}
+              />
             ) : (
               <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
             )}
+            {isSidebarVisible && sidebarMode === "files" && contextMenu ? (
+              <FileTreeContextMenu
+                menu={contextMenu}
+                onClose={dismissContextMenu}
+                onRunAction={runContextMenuAction}
+                onBindElement={bindContextMenuFocus}
+                isCurrent={isContextMenuCurrent}
+              />
+            ) : null}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-[52px] bg-[linear-gradient(to_bottom,transparent_0%,var(--theme-chrome)_86%)]"

@@ -66,7 +66,20 @@ const editorAndHostActions = {
 };
 
 const actions: DesktopEditorActions = {
+  workspaceSearch: null,
+  workspaceNavigation: {
+    origin: null,
+    clear: noop,
+    navigate: async () => false,
+    openFile: async () => false,
+    returnToOrigin: async () => false,
+    bindRevealTreeMember: () => noop,
+  },
+  getOpenedSource: () => null,
+  decideDiscard: async () => ({ kind: "cancelled" }),
+  replaceDocument: () => undefined,
   dispatchCommand: asyncNoop,
+  saveForImageInsertion: async () => ({ status: "did-not-save" }),
   getCommandContext: () => ({
     document: runtime.document,
     actions: editorAndHostActions as never,

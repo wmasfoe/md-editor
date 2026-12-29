@@ -312,6 +312,7 @@ export function openViewFind(view: RendererViewAdapter): boolean {
  * 面板 mount 会同步聚焦查找框，微任务和下一帧再聚焦一次，避免被那次聚焦盖掉。
  */
 export function openViewReplace(view: RendererViewAdapter): boolean {
+  if (view.state.readOnly) return false;
   const cmView = resolveEditorView(view);
   if (!cmView) {
     return false;
@@ -454,6 +455,7 @@ export function fixAllViewMarkdownLint(
   config?: Record<string, unknown>,
   engine?: MarkdownLintEngine,
 ): MarkdownLintFixAllResult {
+  if (view.state.readOnly) return { appliedCount: 0, remainingCount: 0 };
   const target = view.editorView ?? (view as unknown as EditorView);
   return fixAllMarkdownLintIssues(target, config, engine);
 }

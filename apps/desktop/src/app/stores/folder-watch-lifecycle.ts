@@ -6,6 +6,11 @@ import {
 } from "../../desktop/folder-watcher-events";
 import { useFileActionStore } from "./file-action-store";
 
+export type AuthorizedWorkspaceScope = Readonly<{
+  rootPath: string;
+  workspaceSession: number;
+}>;
+
 interface WatchPorts {
   readonly install: typeof watchFolder;
   readonly stop: typeof unwatchFolder;
@@ -21,10 +26,18 @@ function matches(left: FolderWatchOwner | null, right: FolderWatchOwner): boolea
   );
 }
 
+function matchesScope(
+  left: AuthorizedWorkspaceScope | null,
+  right: AuthorizedWorkspaceScope,
+): boolean {
+  return left?.rootPath === right.rootPath && left.workspaceSession === right.workspaceSession;
+}
+
 export function createFolderWatchLifecycle(ports: WatchPorts) {
   let requested: FolderWatchOwner | null = null;
   let installed: FolderWatchOwner | null = null;
   let pending: FolderWatchOwner | null = null;
+  let authorized: AuthorizedWorkspaceScope | null = null;
   let workspaceSession = 0;
   let workspaceRoot: string | null = null;
   let commands = Promise.resolve();
@@ -33,6 +46,7 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshAfterInstall = false;
   const recovered = new Set<(owner: FolderWatchOwner) => void>();
+  const scopeAuthorized = new Set<(scope: AuthorizedWorkspaceScope) => void>();
 
   function enqueue(command: () => Promise<void>): void {
     commands = commands.then(command);
@@ -60,15 +74,24 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
     retryTimer = undefined;
     enqueue(async () => {
       if (requested !== owner) return;
+      let scopeReady = false;
       try {
         await ports.setScope(rootPath, session);
         if (requested !== owner) return;
+        scopeReady = true;
+        const nextScope: AuthorizedWorkspaceScope = { rootPath, workspaceSession: session };
+        const shouldNotifyScope = !matchesScope(authorized, nextScope) || refreshAfterInstall;
+        authorized = nextScope;
+        if (shouldNotifyScope) {
+          for (const listener of scopeAuthorized) listener(nextScope);
+        }
         await ports.install(owner);
         // Even if the request became obsolete while in flight, native state was replaced.
         installed = owner;
         if (requested === owner) retries = 0;
       } catch (error) {
         if (requested === owner) {
+          if (!scopeReady) authorized = null;
           refreshAfterInstall = true;
           ports.reportError(error);
           if (requested !== owner) return;
@@ -122,6 +145,7 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
       workspaceRoot = rootPath;
       requested = null;
       pending = null;
+      authorized = null;
       refreshAfterInstall = false;
       retries = 0;
       clearTimeout(retryTimer);
@@ -150,6 +174,19 @@ export function createFolderWatchLifecycle(ports: WatchPorts) {
       return () => {
         recovered.delete(listener);
       };
+    },
+    subscribeToScopeAuthorized(listener: (scope: AuthorizedWorkspaceScope) => void) {
+      scopeAuthorized.add(listener);
+      return () => {
+        scopeAuthorized.delete(listener);
+      };
+    },
+    authorizedScope() {
+      return authorized &&
+        authorized.rootPath === workspaceRoot &&
+        authorized.workspaceSession === workspaceSession
+        ? authorized
+        : null;
     },
     pendingRecovery() {
       return refreshAfterInstall && requested === installed ? requested : null;

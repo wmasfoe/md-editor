@@ -628,7 +628,8 @@ test("更多操作菜单不包含 AI 入口", async ({ page }) => {
 
   // 先等菜单真正挂载并锁定条目数，避免面板未渲染时 [] 让「没有 AI」空转。
   await expect(page.getByRole("menuitem", { name: "关系", exact: true })).toBeVisible();
-  await expect(page.getByRole("menuitem")).toHaveCount(6);
+  await expect(page.getByRole("menuitem", { name: "锁定编辑", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem")).toHaveCount(7);
   // 按旧文案断言缺席：将来换成不带 "AI" 字样的名字加回来也会被挡住。
   await expect(page.getByRole("menuitem", { name: /语法|续写|设置/u })).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: "导出为 HTML", exact: true })).toBeVisible();
