@@ -10,9 +10,7 @@
  */
 
 import type { ClassDimensionId, StatDimensionId, StyleDimensionId } from "./dimensions.ts";
-
-/** 落盘文档版本，与 Rust `style_learning::store` 校验的版本一致 */
-export const STYLE_DOCUMENT_VERSION = 1;
+import { STYLE_DOCUMENT_VERSION } from "./contract.ts";
 
 export type StyleRuleStatus = "draft" | "active" | "retired";
 

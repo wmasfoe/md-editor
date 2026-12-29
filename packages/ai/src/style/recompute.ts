@@ -9,7 +9,7 @@
  */
 
 import { applyObservations, observeGlobal, observeSamples } from "./aggregate.ts";
-import { isUserStyleExcluded } from "./identity.ts";
+import { isUserStyleExcluded } from "./contract.ts";
 import type { StyleProfileDocument, WorkspaceStyleProfileRecord } from "./types.ts";
 
 /**

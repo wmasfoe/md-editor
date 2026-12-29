@@ -6,8 +6,8 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
+import { STYLE_DOCUMENT_VERSION } from "@md-editor/ai/style-contract";
 import {
-  STYLE_DOCUMENT_VERSION,
   createEmptyStyleExclusionsDocument,
   createEmptyStyleProfileDocument,
   type StyleExclusionsDocument,
@@ -15,14 +15,16 @@ import {
   type StyleProfileDocument,
   type StyleSampleScanResult,
 } from "@md-editor/ai/style";
+import {
+  STYLE_EXCLUSIONS_CHANGED_EVENT,
+  STYLE_PROFILE_CHANGED_EVENT,
+} from "./style-learning-events";
+import { useStyleLearningStore } from "./style-learning-store";
 
 type StyleDocumentKind = "profile" | "exclusions";
 
 /** 存储层拒绝基于过期副本写入时返回的错误（与 Rust `STALE_DOCUMENT_ERROR` 一致） */
 const STALE_DOCUMENT_ERROR = "style-learning-stale";
-/** 画像文档变化（保存或清除）时广播给所有窗口的事件 */
-export const STYLE_PROFILE_CHANGED_EVENT = "md-editor-style-profile-changed";
-export const STYLE_EXCLUSIONS_CHANGED_EVENT = "md-editor-style-exclusions-changed";
 const MAX_UPDATE_ATTEMPTS = 5;
 
 async function loadDocument<T>(kind: StyleDocumentKind): Promise<T | null> {
@@ -88,11 +90,33 @@ export function loadStyleProfile(): Promise<StyleProfileDocument | null> {
   return loadDocument<StyleProfileDocument>("profile");
 }
 
+export function hydrateStyleLearningData(): () => void {
+  let disposed = false;
+  void Promise.all([loadStyleProfile(), loadStyleExclusions()])
+    .then(([profile, exclusions]) => {
+      if (disposed) return;
+      const store = useStyleLearningStore.getState();
+      store.setProfile(profile);
+      store.setExclusions(exclusions);
+    })
+    .catch(() => undefined);
+  return () => {
+    disposed = true;
+  };
+}
+
 /** 修改画像的唯一入口：基于最新文档修改，冲突时重试，并通知所有窗口 */
 export function updateStyleProfile(
   mutate: (latest: StyleProfileDocument) => StyleProfileDocument,
 ): Promise<StyleProfileDocument> {
   return updateDocument("profile", createEmptyStyleProfileDocument, mutate);
+}
+
+/** 主动编辑画像后同步本窗口的内存镜像。 */
+export async function updateLocalStyleProfile(
+  mutate: (latest: StyleProfileDocument) => StyleProfileDocument,
+): Promise<void> {
+  useStyleLearningStore.getState().setProfile(await updateStyleProfile(mutate));
 }
 
 /** 清除画像、样本特征与采纳 AI 段记录；排除列表单独保留。清除后通知所有窗口 */

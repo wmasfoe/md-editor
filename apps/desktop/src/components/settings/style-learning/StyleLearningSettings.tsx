@@ -9,13 +9,13 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { STANDARD_LOCAL_MODEL_ID, isLiteLocalModel, type AiSettings } from "@md-editor/ai";
+import { isUserStyleExcluded } from "@md-editor/ai/style-contract";
 import {
   STYLE_DIMENSIONS,
   STYLE_DIMENSION_DISABLED,
   STAT_DIMENSION_IDS,
   CLASS_DIMENSION_IDS,
   createEmptyStyleExclusionsDocument,
-  isUserStyleExcluded,
   isRealSampleId,
   mergeStyleProfile,
   styleDimensionValues,

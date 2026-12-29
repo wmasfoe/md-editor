@@ -6,6 +6,7 @@
  * 学习协调器写入，设置页与写作请求读取。画像只在本机保存，这里只是内存镜像。
  */
 import { create } from "zustand";
+import { STYLE_DOCUMENT_VERSION } from "@md-editor/ai/style-contract";
 import type {
   StyleExclusionsDocument,
   StyleProfileDocument,
@@ -24,8 +25,7 @@ export interface StyleLearningStore {
 
 export const useStyleLearningStore = create<StyleLearningStore>((set) => ({
   profile: null,
-  // 与 STYLE_DOCUMENT_VERSION = 1 保持一致，避免启动路径静态拉入整个 `@md-editor/ai/style` barrel。
-  exclusions: { version: 1, workspaces: {} },
+  exclusions: { version: STYLE_DOCUMENT_VERSION, workspaces: {} },
   verifiedRoot: null,
   // 广播事件与本地写入的回调可能乱序到达：同一数据代次只接受不更旧的 revision。
   setProfile: (profile) =>
@@ -33,6 +33,13 @@ export const useStyleLearningStore = create<StyleLearningStore>((set) => ({
   setExclusions: (exclusions) => set({ exclusions }),
   setVerifiedRoot: (verifiedRoot) => set({ verifiedRoot }),
 }));
+
+/** 文件树操作和其他窗口的广播都更新同一份排除列表。 */
+export function subscribeToStyleExclusions(listener: () => void): () => void {
+  return useStyleLearningStore.subscribe((state, previous) => {
+    if (state.exclusions !== previous.exclusions) listener();
+  });
+}
 
 /** 当前工作区对应的已关联画像 */
 export function findLinkedWorkspaceProfile(
