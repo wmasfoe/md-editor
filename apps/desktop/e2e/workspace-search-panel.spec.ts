@@ -594,7 +594,7 @@ for (const mode of ["unstamped", "stamped"] as const) {
 
     if (stamped) {
       await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(savedSearchDraft);
-      await expect(page.locator("button[data-search-row]:disabled")).toHaveCount(0);
+      await expect(page.locator("button[data-search-row][aria-disabled=true]")).toHaveCount(0);
     } else {
       await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(searchTarget);
       await expect
@@ -605,7 +605,7 @@ for (const mode of ["unstamped", "stamped"] as const) {
         .locator("button[data-search-anchor]")
         .filter({ hasText: "draft needle 01" })
         .first();
-      await expect(oldDraftRow).toBeDisabled();
+      await expect(oldDraftRow).toHaveAttribute("aria-disabled", "true");
       const retainedSelection = await searchSelection(page);
       await oldDraftRow.dispatchEvent("click");
       expect(await searchSelection(page)).toEqual(retainedSelection);
@@ -636,7 +636,7 @@ for (const mode of ["unstamped", "stamped"] as const) {
     }
     await expect(page.getByRole("button", { name: "saved-search-draft.md · 26" })).toBeVisible();
     await expect(page.getByRole("button", { name: "未命名文档 · 26" })).toHaveCount(0);
-    await expect(page.locator("button[data-search-row]:disabled")).toHaveCount(0);
+    await expect(page.locator("button[data-search-row][aria-disabled=true]")).toHaveCount(0);
     const finalAnchor = await readSearchScrollAnchor(targetRow);
     expect(finalAnchor.scrollTop).toBeGreaterThan(0);
     if (stamped) expect(finalAnchor.firstVisible).toBe(initialAnchor.firstVisible);
@@ -795,7 +795,7 @@ test("a late recheck error releases the retained first-save view without moving 
     .locator("button[data-search-anchor]")
     .filter({ hasText: "needle in draft" })
     .first();
-  await expect(oldDraftRow).toBeDisabled();
+  await expect(oldDraftRow).toHaveAttribute("aria-disabled", "true");
   const retainedSelection = await searchSelection(page);
   await oldDraftRow.dispatchEvent("click");
   expect(await searchSelection(page)).toEqual(retainedSelection);
@@ -807,7 +807,7 @@ test("a late recheck error releases the retained first-save view without moving 
   );
   await expect(page.locator(".file-tree-scrollbar")).toContainText("搜索失败");
   await expect(page.getByRole("button", { name: /needle in draft/ })).toHaveCount(0);
-  await expect(page.locator("button[data-search-row]:disabled")).toHaveCount(0);
+  await expect(page.locator("button[data-search-row][aria-disabled=true]")).toHaveCount(0);
   await expect(page.locator(".cm-content")).toBeFocused();
   expect((await searchSnapshot(page)).filePath).toBe(searchTarget);
 
