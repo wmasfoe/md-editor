@@ -16,6 +16,7 @@ import { TITLE_BAR_HEIGHT_CLASS, type TitleBarVariant } from "./window-chrome-me
 export interface AppToast {
   readonly id: number;
   readonly message: string;
+  readonly tone?: "error";
   /** 可选操作（例如“撤销”），点击后关闭提示 */
   readonly action?: { readonly label: string; readonly run: () => void };
   /** 自定义展示时长；缺省使用编辑器 toast 的默认值。 */
@@ -251,8 +252,9 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
     return null;
   }
 
-  // 根据通知文案语义推断视觉指示状态
-  const isError = /失败|错误|未能|异常|未找到|未就绪/.test(activeToast.message);
+  // A file-action failure keeps its error state in every locale.
+  const isError =
+    activeToast.tone === "error" || /失败|错误|未能|异常|未找到|未就绪/.test(activeToast.message);
   const isSuccess = !isError && /已|成功|就绪|完成/.test(activeToast.message);
 
   // 层叠：全局提示永远在最上面——包括模态对话框（z-[60]/z-[70]）的遮罩之上，
@@ -260,6 +262,7 @@ export function EditorToast({ toast }: { readonly toast: AppToast | null }) {
   return (
     <div
       data-toast={activeToast.id}
+      data-toast-tone={isError ? "error" : isSuccess ? "success" : undefined}
       className="pointer-events-none fixed inset-x-0 top-3.5 z-[80] flex justify-center px-4"
       role="region"
       aria-live="polite"

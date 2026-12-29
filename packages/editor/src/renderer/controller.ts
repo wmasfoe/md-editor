@@ -67,6 +67,7 @@ import {
   dismissViewSuggestion,
   duplicateViewBlock,
   executeViewFormatting,
+  executeViewHistory,
   fixAllViewMarkdownLint,
   flushPendingViewEdits,
   moveViewBlockDown,
@@ -241,6 +242,8 @@ export class CodeMirrorRendererController {
       language: () => (this.#view ? this.#view.state.field(lintLanguageField) : options.language),
       finishComposition: composition.onCompositionEnd,
       commitIsolatedEdit: (spec) => this.#documentProtocolContext().commitIsolatedEdit(spec),
+      runPropertyHistory: (direction) =>
+        executeViewHistory(this.#documentProtocolContext(), direction),
       editGraphicalCodeBlock: () => this.#graphicalCodeEditors.openShortcut(),
       formattingKeymapCompartment: this.#formattingKeymapCompartment,
       editorKeymapCompartment: this.#editorKeymapCompartment,

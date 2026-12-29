@@ -497,6 +497,9 @@ export const zh = {
     openFolder: "打开文件夹",
     searchPlaceholder: "搜索文件...",
     noResults: "没有匹配的文件。",
+    newFileInRoot: "在{{name}}中新建文件",
+    keyboardHintMac: "方向键浏览；Return 重命名；⌘↓ 打开；Esc 返回正文",
+    keyboardHintOther: "方向键浏览；Enter 打开；F2 重命名；Esc 返回正文",
     contextMenu: {
       newFile: "新建文件",
       newMdxFile: "新建 MDX 文件",
@@ -506,13 +509,16 @@ export const zh = {
       revealInFinder: "在访达中显示",
       revealInExplorer: "在文件资源管理器中显示",
       rename: "重命名",
+      renameInTree: "在文件树中重命名",
       delete: "删除",
     },
     errors: {
       nameEmpty: "文件名不能为空",
       alreadyExists: "已存在同名文件或文件夹",
       deleteFailed: "删除失败: {{error}}",
+      renameConflict: "同一文件夹已有 {{name}}，请换个名称",
       renameFailed: "重命名失败: {{error}}",
+      revealMissing: "无法在文件树中定位此项目。",
       createFailed: "创建失败: {{error}}",
     },
     drag: {
@@ -646,6 +652,19 @@ export const zh = {
       },
     },
 
+    frontmatter: {
+      title: "属性",
+      source: "编辑 YAML 源码",
+      viewSource: "查看 YAML 源码",
+      empty: "没有可直接编辑的简单属性。请查看下方的 YAML 源码。",
+      emptyValue: "空值",
+      save: "保存",
+      cancel: "取消",
+      invalid: "请输入同一 YAML 类型的有效值。",
+      stale: "文档已更改，请重新打开该属性后编辑。",
+      unavailable: "当前无法编辑此属性。",
+      loadError: "无法打开属性。请查看下方的 YAML 源码。",
+    },
     codeBlock: {
       toolbarAria: "代码块操作",
       languageAria: "代码语言",
@@ -761,6 +780,16 @@ export const zh = {
       dragTo: "拖到另一个节点以连接",
       unsafeSource: "此更改包含无法安全编辑的 Mermaid 语法",
       unsupportedChange: "此更改不支持图形编辑",
+    },
+    footnote: {
+      preview: "脚注预览",
+      navigation: "脚注导航",
+      jump: "跳转到定义",
+      back: "返回引用",
+      missing: "未找到脚注定义。",
+      conflict: "此脚注有多个匹配的定义。",
+      empty: "此脚注没有正文。",
+      stale: "脚注已变更，请重新选择引用。",
     },
     suggestion: {
       originalTextAria: "建议替换的原文",

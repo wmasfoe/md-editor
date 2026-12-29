@@ -1,33 +1,72 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "@md-editor/i18n";
+import { isComposingKeyboardEvent } from "../../lib/keyboard";
+
+export interface InlineInputCommitSource {
+  /** 键盘 Enter 提交（确认后焦点回到重命名/新建结果行）。 */
+  readonly kind: "keyboard" | "blur";
+  readonly input: HTMLInputElement;
+}
 
 export interface InlineInputProps {
   readonly defaultValue: string;
   readonly paddingLeft: number;
-  readonly onCommit: (name: string) => void;
+  readonly action?: "rename" | "newFile" | "newFolder";
+  readonly canAutoFocus?: () => boolean;
+  readonly onCommit: (name: string, source: InlineInputCommitSource) => void | Promise<void>;
   readonly onCancel: () => void;
 }
 
 /**
- * 苹果风格行内编辑输入框：
- * 1. 自动选中文件名主干（保留扩展名）；
- * 2. 具有柔和内阴影与主题主色聚焦环；
- * 3. 支持 Enter 提交与 Escape 撤销。
+ * 树内行内编辑输入框（重命名 / 新建）：
+ * 1. 挂载即聚焦并自动选中文件名主干（保留扩展名）；
+ * 2. Enter 提交、Escape 取消，每个编辑会话最多 settle 一次（Enter 后紧跟的
+ *    blur 不会二次提交，Escape 取消后的失焦也不会误触发保存）；
+ * 3. IME 组字期间不处理 Enter/Escape，交给输入法先消费候选与取消；
+ * 4. Escape 阻止冒泡/默认行为，避免连带关闭窄窗抽屉或触发外层快捷键。
  */
-export function InlineInput({ defaultValue, paddingLeft, onCommit, onCancel }: InlineInputProps) {
+export function InlineInput({
+  defaultValue,
+  paddingLeft,
+  action = "rename",
+  canAutoFocus,
+  onCommit,
+  onCancel,
+}: InlineInputProps) {
+  const { t } = useTranslation();
   const inputRef = useRef<HTMLInputElement>(null);
+  const settledRef = useRef(false);
+  const composingRef = useRef(false);
+  const [pending, setPending] = useState(false);
+  const canAutoFocusOnMount = useRef(canAutoFocus);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = inputRef.current;
-    if (!el) return;
+    if (!el || canAutoFocusOnMount.current?.() === false) return;
     el.focus();
     // 自动选中主干文件名（排除 .md / .mdx 等后缀）
     const dotIndex = el.value.lastIndexOf(".");
     el.setSelectionRange(0, dotIndex > 0 ? dotIndex : el.value.length);
   }, []);
 
-  const commit = () => {
-    const val = inputRef.current?.value ?? "";
-    onCommit(val);
+  const settle = (kind: "commit" | "cancel", source: "keyboard" | "blur" = "blur") => {
+    if (settledRef.current) return;
+    settledRef.current = true;
+    if (kind === "cancel") {
+      onCancel();
+      return;
+    }
+    const input = inputRef.current;
+    if (!input) return;
+    const commit = onCommit(input.value, { kind: source, input });
+    if (commit) {
+      setPending(true);
+      const finish = () => {
+        settledRef.current = false;
+        setPending(false);
+      };
+      void commit.then(finish, finish);
+    }
   };
 
   return (
@@ -35,17 +74,31 @@ export function InlineInput({ defaultValue, paddingLeft, onCommit, onCancel }: I
       <input
         ref={inputRef}
         type="text"
+        data-file-tree-inline-input=""
+        aria-label={t(`fileTree.contextMenu.${action}`)}
+        readOnly={pending}
         defaultValue={defaultValue}
         className="h-6 w-full min-w-0 rounded-md border border-[var(--theme-primary)] bg-[var(--theme-surface)] px-2 text-[13px] leading-tight text-[var(--theme-title)] ring-2 ring-[var(--theme-primary-soft)] outline-none"
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commit();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            onCancel();
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+        }}
+        onBlur={() => {
+          // 失焦提交沿用原有行内编辑语义；取消/已提交后的会话由 settledRef 拦下。
+          settle("commit");
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== "Escape") return;
+          // Keep candidate acceptance/cancellation in the IME without closing the drawer.
+          event.stopPropagation();
+          if (composingRef.current || isComposingKeyboardEvent(event.nativeEvent)) {
+            return;
           }
+          event.preventDefault();
+          if (event.repeat) return;
+          settle(event.key === "Enter" ? "commit" : "cancel", "keyboard");
         }}
       />
     </div>

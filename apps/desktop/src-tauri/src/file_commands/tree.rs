@@ -237,7 +237,8 @@ fn build_markdown_tree_at(
         name: folder_name(path),
         path: path_to_string(path),
         kind: MarkdownFileTreeNodeKind::Directory,
-        children: Some(children),
+        // A directory at the depth limit was never read, so its children are unknown.
+        children: (depth < MAX_TREE_DEPTH).then_some(children),
         mtime_ms: None,
         size: None,
     }))

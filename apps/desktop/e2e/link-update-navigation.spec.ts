@@ -81,14 +81,20 @@ function treeRow(page: Page, path: string) {
   return page.locator(`[data-file-tree-node="${path}"]`);
 }
 
+/** 无障碍展开态在 treeitem 外层（行命中区只放视觉与 data-file-tree-node）。 */
+function treeItem(page: Page, path: string) {
+  return page.locator(`[data-file-tree-item="${path}"]`);
+}
+
 /** 展开文件夹（默认只展开根与当前文档的祖先目录）。 */
 async function expandFolder(page: Page, path: string): Promise<void> {
+  const item = treeItem(page, path);
   const row = treeRow(page, path);
   await expect(row).toBeVisible();
-  if ((await row.getAttribute("aria-expanded")) === "false") {
+  if ((await item.getAttribute("aria-expanded")) === "false") {
     await row.click();
   }
-  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(item).toHaveAttribute("aria-expanded", "true");
 }
 
 /**
@@ -292,7 +298,7 @@ test("E4 忽略提示：不写任何文件，也不留下清单", async ({ page 
   // 松手后 250ms 内的 click 属于拖拽尾巴，会被产品主动吃掉：先等这个窗口过去。
   await page.waitForTimeout(300);
   await treeRow(page, `${ROOT}/notes`).click();
-  await expect(treeRow(page, `${ROOT}/notes`)).toHaveAttribute("aria-expanded", "false");
+  await expect(treeItem(page, `${ROOT}/notes`)).toHaveAttribute("aria-expanded", "false");
 });
 
 test("E6 非法拖拽：同名冲突与自身位置都被就地拒绝，文件不动", async ({ page }) => {
@@ -509,7 +515,7 @@ test("E16 图片资产改名：计划改写图片引用，应用后文档链接�
 
   // 1) 图片行可以改名，输入框预填完整文件名（含扩展名）。
   await treeRow(page, `${ROOT}/assets/img.png`).click({ button: "right" });
-  await page.getByRole("button", { name: "重命名" }).click();
+  await page.getByRole("menuitem", { name: "重命名" }).click();
   const nameInput = page.locator('input[type="text"]');
   await expect(nameInput).toHaveValue("img.png");
   // 输入框只选中主干：直接键入新主干就保留了扩展名。

@@ -23,6 +23,13 @@ import type {
   WorkspaceTextEditPayload,
   WorkspaceTextEditResult,
 } from "../types";
+import { findFileTreeNode } from "../app/files/file-tree-mutations";
+import {
+  fileTreeNameExtension,
+  fileTreeRenameTargetName,
+  isFileTreeChildName,
+  withDefaultMarkdownExtension,
+} from "../app/files/file-tree-item-names";
 
 const EPOCH_STORAGE_KEY = "md-editor:e2e:save-runtime-epoch";
 const DEFAULT_FIXTURE_PATH = "/fixtures/s1-scroll.md";
@@ -104,6 +111,36 @@ let currentRegistration: NativeSaveRuntimeRegistration | null = null;
 let folderEmpty = false;
 const saveBehaviors: E2eSaveBehavior[] = [];
 const saveLog: E2eSaveLogEntry[] = [];
+const treeMutationCounts = { create: 0, rename: 0, delete: 0 };
+const openedMarkdownPaths: string[] = [];
+function createHeldTreeReceipt() {
+  let resolve: (() => void) | undefined;
+  const promise = new Promise<void>((resume) => {
+    resolve = resume;
+  });
+  return { promise, resolve: () => resolve?.() };
+}
+
+let heldCreateReceipt: ReturnType<typeof createHeldTreeReceipt> | null = null;
+let heldRenameReceipt: ReturnType<typeof createHeldTreeReceipt> | null = null;
+
+export function holdE2eTreeCreateReceipt(): void {
+  heldCreateReceipt = createHeldTreeReceipt();
+}
+
+export function releaseE2eTreeCreateReceipt(): void {
+  heldCreateReceipt?.resolve();
+  heldCreateReceipt = null;
+}
+
+export function holdE2eTreeRenameReceipt(): void {
+  heldRenameReceipt = createHeldTreeReceipt();
+}
+
+export function releaseE2eTreeRenameReceipt(): void {
+  heldRenameReceipt?.resolve();
+  heldRenameReceipt = null;
+}
 
 export interface E2eSaveBehavior {
   readonly status: "success" | "warning" | "failure" | "cancel" | "indeterminate";
@@ -126,6 +163,8 @@ export interface E2ePlatformDiagnostics {
   readonly maxConcurrentNativeJobs: number;
   readonly registration: NativeSaveRuntimeRegistration | null;
   readonly saveLog: readonly E2eSaveLogEntry[];
+  readonly treeMutationCounts: Readonly<typeof treeMutationCounts>;
+  readonly openedMarkdownPaths: readonly string[];
 }
 
 export function attachE2eSaveRuntime(): Promise<NativeSaveRuntimeRegistration> {
@@ -156,6 +195,8 @@ export function getE2ePlatformDiagnostics(): E2ePlatformDiagnostics {
     maxConcurrentNativeJobs,
     registration: currentRegistration,
     saveLog: Object.freeze([...saveLog]),
+    treeMutationCounts: Object.freeze({ ...treeMutationCounts }),
+    openedMarkdownPaths: Object.freeze([...openedMarkdownPaths]),
   });
 }
 
@@ -167,9 +208,21 @@ export function setE2eFolderEmpty(empty: boolean): void {
   folderEmpty = empty;
 }
 
+/** 可选的合成工作区根路径/空目录（仅 e2e 夹具；默认 `/fixtures`）。 */
+let workspaceRoot = "/fixtures";
+let workspaceEmptyDirectories: readonly string[] = [];
+
 export function setE2eWorkspaceFiles(documents: Readonly<Record<string, string>>): void {
   files.clear();
   for (const [path, markdown] of Object.entries(documents)) files.set(path, markdown);
+}
+
+export function setE2eWorkspaceRoot(rootPath: string): void {
+  workspaceRoot = normalizePath(rootPath);
+}
+
+export function setE2eWorkspaceEmptyDirectories(paths: readonly string[]): void {
+  workspaceEmptyDirectories = paths.map(normalizePath);
 }
 
 export function readE2eMarkdown(path: string): string | null {
@@ -318,6 +371,7 @@ function createE2eFileAdapter(): FileServiceAdapter {
       return fixtureFolder();
     },
     async readMarkdownFile(path) {
+      openedMarkdownPaths.push(path);
       const document = documentAt(path);
       if (!document) {
         throw new Error(`Fixture does not exist: ${path}`);
@@ -333,21 +387,57 @@ function createE2eFileAdapter(): FileServiceAdapter {
       return fixtureFolder();
     },
     async createMarkdownTreeItem(input) {
-      const extension = input.kind === "markdown" && !/\.mdx?$/u.test(input.name) ? ".md" : "";
-      const path = `${input.parentPath}/${input.name}${extension}`.replace(/\/+/gu, "/");
-      if (input.kind === "markdown") {
-        files.set(path, "");
+      treeMutationCounts.create += 1;
+      const held = heldCreateReceipt;
+      try {
+        const name = requireFixtureChildName(input.name);
+        const path = joinPath(
+          input.parentPath,
+          input.kind === "markdown" ? withDefaultMarkdownExtension(name) : name,
+        );
+        if (findFileTreeNode(fixtureFolder().tree, path))
+          throw new Error(`${path} already exists.`);
+        if (input.kind === "markdown") {
+          requireFixtureMarkdownName(basename(path));
+          files.set(path, "");
+        } else {
+          workspaceEmptyDirectories = [...workspaceEmptyDirectories, path];
+        }
+        return { folder: fixtureFolder(), affectedPath: path };
+      } finally {
+        // Keep even a conflict pending so tests can leave and revisit the input.
+        if (held) await held.promise;
       }
-      return { folder: fixtureFolder(), affectedPath: path };
     },
     async renameMarkdownTreeItem(input) {
-      const nextPath = `${input.path.slice(0, input.path.lastIndexOf("/"))}/${input.name}`;
-      const markdown = files.get(input.path);
-      if (markdown !== undefined) {
-        files.delete(input.path);
-        files.set(nextPath, markdown);
+      treeMutationCounts.rename += 1;
+      const tree = fixtureFolder().tree;
+      const source = findFileTreeNode(tree, input.path);
+      if (!source) throw new Error(`Missing fixture: ${input.path}`);
+      const name = fileTreeRenameTargetName(source, requireFixtureChildName(input.name));
+      if (source.kind === "markdown") requireFixtureMarkdownName(name);
+      if (source.kind === "asset") {
+        const original = fileTreeNameExtension(source.name);
+        if (!FIXTURE_IMAGE_EXTENSIONS.test(original ?? ""))
+          throw new Error("Only Markdown files and image assets can be renamed here.");
+        if (fileTreeNameExtension(name)?.toLowerCase() !== original?.toLowerCase())
+          throw new Error(`Images must keep their file extension (.${original}).`);
       }
-      return { folder: fixtureFolder(), affectedPath: nextPath };
+      const nextPath = `${input.path.slice(0, input.path.lastIndexOf("/"))}/${name}`;
+      if (findFileTreeNode(tree, nextPath)) {
+        throw new Error(`${nextPath} already exists.`);
+      }
+      const members = Array.from(files).filter(([path]) => isSameOrChildPath(path, input.path));
+      for (const [path, markdown] of members) {
+        files.delete(path);
+        files.set(`${nextPath}${path.slice(input.path.length)}`, markdown);
+      }
+      workspaceEmptyDirectories = workspaceEmptyDirectories.map((path) =>
+        isSameOrChildPath(path, input.path) ? `${nextPath}${path.slice(input.path.length)}` : path,
+      );
+      const result = { folder: fixtureFolder(), affectedPath: nextPath };
+      await heldRenameReceipt?.promise;
+      return result;
     },
     async moveMarkdownTreeItem(input) {
       if (isSameOrChildPath(input.parentPath, input.path)) {
@@ -371,7 +461,11 @@ function createE2eFileAdapter(): FileServiceAdapter {
       return { folder: fixtureFolder(), affectedPath: nextPath };
     },
     async deleteMarkdownTreeItem(input) {
-      files.delete(input.path);
+      treeMutationCounts.delete += 1;
+      for (const path of files.keys()) if (isSameOrChildPath(path, input.path)) files.delete(path);
+      workspaceEmptyDirectories = workspaceEmptyDirectories.filter(
+        (path) => !isSameOrChildPath(path, input.path),
+      );
       return { folder: fixtureFolder(), affectedPath: null };
     },
   };
@@ -517,8 +611,25 @@ function documentAt(path: string): MarkdownDocumentFile | null {
     : { filePath: path, markdown, version: e2eContentVersion(markdown) };
 }
 
-/** Markdown 文件后缀（与原生目录扫描一致：只有 md/mdx 进入引用索引）。 */
-const MARKDOWN_FILE_PATTERN = /\.mdx?$/iu;
+// Keep these extension sets aligned with the native file commands.
+const FIXTURE_MARKDOWN_EXTENSIONS = /^(md|mdx|markdown|mdown|mkd)$/iu;
+const FIXTURE_IMAGE_EXTENSIONS = /^(png|jpg|jpeg|webp|gif|svg)$/iu;
+
+function requireFixtureChildName(rawName: string): string {
+  const name = rawName.trim();
+  if (!name) throw new Error("Name cannot be empty.");
+  if (!isFileTreeChildName(name)) throw new Error("Name must be a single file or folder name.");
+  return name;
+}
+
+function isFixtureMarkdownName(name: string): boolean {
+  return FIXTURE_MARKDOWN_EXTENSIONS.test(fileTreeNameExtension(name) ?? "");
+}
+
+function requireFixtureMarkdownName(name: string): void {
+  if (!isFixtureMarkdownName(name))
+    throw new Error("Markdown files must use .md, .mdx, or .markdown.");
+}
 
 /** 建树用的可变节点（对外仍以只读的文件树节点形状返回）。 */
 interface MutableFixtureNode {
@@ -531,40 +642,23 @@ interface MutableFixtureNode {
 }
 
 function fixtureFolder(): MarkdownFolder {
+  const rootPath = normalizePath(workspaceRoot);
+  const rootName = rootPath.slice(rootPath.lastIndexOf("/") + 1) || rootPath;
   const tree: MutableFixtureNode = {
     kind: "directory",
-    name: "fixtures",
-    path: "/fixtures",
+    name: rootName,
+    path: rootPath,
     children: [],
   };
-  if (folderEmpty) return { rootPath: "/fixtures", rootName: "fixtures", tree };
+  const directories = new Map<string, MutableFixtureNode>([[rootPath, tree]]);
+  const rootSegments = rootPath.split("/").filter((segment) => segment.length > 0);
 
-  // 目录节点由文件路径推导：拖拽需要真实的文件夹行做放置目标，分组展示也需要真实的层级。
-  // 之前把每个文件都平铺在根下，拖拽类用例根本没有可放的目录。
-  const directories = new Map<string, MutableFixtureNode>([["/fixtures", tree]]);
-  // ES2022 target: sorting this fresh array is local and cannot mutate fixture state.
-  // oxlint-disable-next-line unicorn/no-array-sort
-  const sortedPaths = [...files.keys()].sort();
-
-  for (const path of sortedPaths) {
+  const ensureDirectoryChain = (path: string): MutableFixtureNode => {
     const segments = path.split("/").filter((segment) => segment.length > 0);
-    if (segments[0] !== "fixtures") continue;
     let parent = tree;
-    for (let index = 1; index < segments.length; index += 1) {
+    for (let index = rootSegments.length; index < segments.length; index += 1) {
       const nodePath = `/${segments.slice(0, index + 1).join("/")}`;
       const name = segments[index]!;
-      if (index === segments.length - 1) {
-        const markdown = files.get(path) ?? "";
-        const isMarkdown = MARKDOWN_FILE_PATTERN.test(name);
-        parent.children!.push({
-          kind: isMarkdown ? "markdown" : "asset",
-          name,
-          path: nodePath,
-          mtimeMs: 1_000,
-          size: markdown.length,
-        });
-        break;
-      }
       const existing = directories.get(nodePath);
       if (existing) {
         parent = existing;
@@ -580,7 +674,50 @@ function fixtureFolder(): MarkdownFolder {
       parent.children!.push(directory);
       parent = directory;
     }
+    return parent;
+  };
+
+  if (folderEmpty) return { rootPath, rootName, tree };
+
+  // 目录节点由文件路径推导：拖拽需要真实的文件夹行做放置目标，分组展示也需要真实的层级。
+  // ES2022 target: sorting this fresh array is local and cannot mutate fixture state.
+  // oxlint-disable-next-line unicorn/no-array-sort
+  const sortedPaths = [...files.keys()].sort();
+
+  for (const path of sortedPaths) {
+    if (!isSameOrChildPath(path, rootPath) || path === rootPath) continue;
+    const segments = path.split("/").filter((segment) => segment.length > 0);
+    const name = segments.at(-1);
+    if (!name) continue;
+    const parentBasePath = `/${segments.slice(0, -1).join("/")}`;
+    const parent = ensureDirectoryChain(parentBasePath);
+    const markdown = files.get(path) ?? "";
+    const isMarkdown = isFixtureMarkdownName(name);
+    parent.children!.push({
+      kind: isMarkdown ? "markdown" : "asset",
+      name,
+      path,
+      mtimeMs: 1_000,
+      size: markdown.length,
+    });
   }
 
-  return { rootPath: "/fixtures", rootName: "fixtures", tree };
+  for (const dirPath of workspaceEmptyDirectories) {
+    if (dirPath !== rootPath && !isSameOrChildPath(dirPath, rootPath)) continue;
+    ensureDirectoryChain(dirPath);
+  }
+
+  sortFixtureChildren(tree);
+
+  return { rootPath, rootName, tree };
+}
+
+function sortFixtureChildren(node: MutableFixtureNode): void {
+  if (!node.children) return;
+  // ES2022 target: local fixture array only.
+  // oxlint-disable-next-line unicorn/no-array-sort
+  node.children.sort((left, right) =>
+    left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+  );
+  for (const child of node.children) sortFixtureChildren(child);
 }

@@ -10,7 +10,10 @@ export interface SearchResultRowProps {
   readonly activeFilePath: string | null;
   readonly onOpenFile: (filePath: string) => void;
   readonly onOpenAsset: (node: MarkdownFileTreeNode) => void;
-  readonly onOpenContextMenu: (event: React.MouseEvent, node: MarkdownFileTreeNode) => void;
+  readonly onOpenContextMenu: (
+    event: React.MouseEvent<HTMLButtonElement>,
+    node: MarkdownFileTreeNode,
+  ) => void;
 }
 
 export function SearchResultRow({

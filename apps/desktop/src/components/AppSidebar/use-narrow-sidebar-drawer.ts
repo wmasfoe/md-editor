@@ -5,6 +5,8 @@ import { isComposingKeyboardEvent } from "../../lib/keyboard";
 import { SIDEBAR_EDITOR_REGION_SELECTOR } from "./sidebar-focus";
 import { isNarrowSidebarViewport, NARROW_SIDEBAR_MEDIA_QUERY } from "./sidebar-reveal-geometry";
 
+export { NARROW_SIDEBAR_MEDIA_QUERY };
+
 /**
  * 窄窗抽屉的交互契约（<960px 专用，≥960px 的分栏模式完全不参与）。
  *

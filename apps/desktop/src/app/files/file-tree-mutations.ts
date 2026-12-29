@@ -38,6 +38,32 @@ type PathRelocation =
   | { readonly kind: "removed" }
   | { readonly kind: "relocated"; readonly path: string };
 
+/** Look up the exact tree member, including descendants hidden by the UI. */
+export function findFileTreeNode(
+  root: MarkdownFileTreeNode,
+  path: string,
+): MarkdownFileTreeNode | null {
+  if (root.path === path) return root;
+  for (const child of root.children ?? []) {
+    const node = findFileTreeNode(child, path);
+    if (node) return node;
+  }
+  return null;
+}
+
+/** Use actual ancestry from the tree so exact lookup does not normalize a search result alias. */
+export function findFileTreeAncestors(
+  root: MarkdownFileTreeNode,
+  path: string,
+): readonly string[] | null {
+  if (root.path === path) return [];
+  for (const child of root.children ?? []) {
+    const ancestors = findFileTreeAncestors(child, path);
+    if (ancestors) return [root.path, ...ancestors];
+  }
+  return null;
+}
+
 function relocatePathAfterMutation(
   currentPath: string,
   result: FileTreeMutationResult,

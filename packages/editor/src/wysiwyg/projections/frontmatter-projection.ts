@@ -13,7 +13,13 @@ import {
 } from "../../markdown/frontmatter-yaml.ts";
 import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { fingerprintSource } from "../../markdown/range-types.ts";
+import { readEditorMessageTranslator } from "../../plugins/editor-messages.ts";
+import { propertyEditRevisionField } from "../editing/property-editing.ts";
 import { FrontmatterHeaderWidget } from "../widgets/frontmatter-header-widget.ts";
+import {
+  frontmatterPropertyLabels,
+  FrontmatterPropertiesWidget,
+} from "../widgets/frontmatter-properties-widget.ts";
 
 const FRONTMATTER_HEADER = "frontmatter-header";
 const FRONTMATTER_CLOSING_FENCE = "frontmatter-closing-fence";
@@ -28,6 +34,7 @@ export function buildFrontmatterLayoutDecorations(
   }
   const analysis = analyzeFrontmatterYaml(frontmatter);
   const hasError = analysis.diagnostics.length > 0;
+  const translate = readEditorMessageTranslator(state);
   const ranges: Range<Decoration>[] = [
     Decoration.replace({
       widget: new FrontmatterHeaderWidget({
@@ -44,6 +51,21 @@ export function buildFrontmatterLayoutDecorations(
       state.doc.lineAt(frontmatter.openingFenceRange.from).from,
     ),
   ];
+  if (!hasError && state.field(propertyEditRevisionField, false)) {
+    ranges.push(
+      Decoration.widget({
+        block: true,
+        side: -1,
+        widget: new FrontmatterPropertiesWidget({
+          frontmatter,
+          readOnly: state.readOnly,
+          labels: frontmatterPropertyLabels(translate),
+        }),
+        wysiwygRecordId: record.id,
+        wysiwygRole: "frontmatter-properties",
+      }).range(frontmatter.openingFenceRange.from),
+    );
+  }
 
   for (const lineFrom of frontmatterBodyLineStarts(frontmatter.contentRange, state)) {
     ranges.push(frontmatterLineDecoration(record.id, "body", hasError).range(lineFrom));

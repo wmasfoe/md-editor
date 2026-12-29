@@ -498,6 +498,9 @@ export const zhHant: TranslationSchema = {
     openFolder: "開啟資料夾",
     searchPlaceholder: "搜尋檔案...",
     noResults: "沒有相符的檔案。",
+    newFileInRoot: "在{{name}}中新增檔案",
+    keyboardHintMac: "方向鍵瀏覽；Return 重新命名；⌘↓ 開啟；Esc 返回內文",
+    keyboardHintOther: "方向鍵瀏覽；Enter 開啟；F2 重新命名；Esc 返回內文",
     contextMenu: {
       newFile: "新增檔案",
       newMdxFile: "新增 MDX 檔案",
@@ -507,13 +510,16 @@ export const zhHant: TranslationSchema = {
       revealInFinder: "在 Finder 中顯示",
       revealInExplorer: "在檔案總管中顯示",
       rename: "重新命名",
+      renameInTree: "在檔案樹中重新命名",
       delete: "刪除",
     },
     errors: {
       nameEmpty: "檔案名稱不能為空",
       alreadyExists: "已存在同名檔案或資料夾",
       deleteFailed: "刪除失敗: {{error}}",
+      renameConflict: "同一個資料夾已有 {{name}}，請換個名稱",
       renameFailed: "重新命名失敗: {{error}}",
+      revealMissing: "無法在檔案樹中定位此項目。",
       createFailed: "建立失敗: {{error}}",
     },
     drag: {
@@ -647,6 +653,19 @@ export const zhHant: TranslationSchema = {
       },
     },
 
+    frontmatter: {
+      title: "屬性",
+      source: "編輯 YAML 原始碼",
+      viewSource: "檢視 YAML 原始碼",
+      empty: "沒有可直接編輯的簡單屬性。請檢視下方的 YAML 原始碼。",
+      emptyValue: "空值",
+      save: "儲存",
+      cancel: "取消",
+      invalid: "請輸入相同 YAML 類型的有效值。",
+      stale: "文件已變更，請重新開啟此屬性再編輯。",
+      unavailable: "目前無法編輯此屬性。",
+      loadError: "無法開啟屬性。請檢視下方的 YAML 原始碼。",
+    },
     codeBlock: {
       toolbarAria: "程式碼區塊操作",
       languageAria: "程式碼語言",
@@ -762,6 +781,16 @@ export const zhHant: TranslationSchema = {
       dragTo: "拖曳至另一個節點以連接",
       unsafeSource: "此變更包含需用原始碼編輯的 Mermaid 語法。",
       unsupportedChange: "此變更需使用原始碼編輯。",
+    },
+    footnote: {
+      preview: "註腳預覽",
+      navigation: "註腳導覽",
+      jump: "前往定義",
+      back: "返回引用",
+      missing: "找不到註腳定義。",
+      conflict: "此註腳有多個符合的定義。",
+      empty: "此註腳沒有內文。",
+      stale: "註腳已變更，請重新選取引用。",
     },
     suggestion: {
       originalTextAria: "建議替換的原文",

@@ -45,6 +45,7 @@ import { codeBlockSelectionExtension } from "../../wysiwyg/editing/code-block-se
 import { initialCodeBlockLineNumbersFacet } from "../../wysiwyg/projections/code-block-projection.ts";
 import { initialInlineStyleMarkersFacet } from "../../wysiwyg/projections/inline-heading.ts";
 import { createWysiwygProjectionExtensions } from "../../wysiwyg/index.ts";
+import { footnotePreviewExtension } from "../../footnote-preview/view.ts";
 import { mdxComponentRegistryFacet } from "../../wysiwyg/projections/mdx-projection.ts";
 
 import { focusDimOpacityFacet, focusModeInitialFacet } from "../../wysiwyg/view/focus-mode.ts";
@@ -66,9 +67,15 @@ import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "..
 import { isolatedViewEditFacet, type IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
 import { documentEditPolicyExtension } from "./document-protocol.ts";
+import {
+  createPropertyHistoryKeymap,
+  propertyEditRevisionField,
+} from "../../wysiwyg/editing/property-editing.ts";
+import { frontmatterPropertiesKeymap } from "../../wysiwyg/widgets/frontmatter-properties-widget.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
+  readonly runPropertyHistory: (direction: "undo" | "redo") => boolean;
   readonly language: () => string | undefined;
   readonly commitIsolatedEdit: (spec: IsolatedEditSpec) => boolean;
   readonly finishComposition: () => void;
@@ -122,12 +129,16 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       : [focusDimOpacityFacet.of(context.options.focusDimOpacity)]),
     mdxComponentRegistryFacet.of(context.options.mdxComponents ?? null),
     openLinkTargetFacet.of(context.options.openLinkTarget ?? null),
+    footnotePreviewExtension(context.options.footnoteNavigationShortcut !== false),
     linkInteractionExtension,
     blockToolbarExtension,
     codeBlockSelectionExtension,
     insertionHighlightExtension,
     suggestionExtension,
     isolatedViewEditFacet.of(context.commitIsolatedEdit),
+    propertyEditRevisionField,
+    createPropertyHistoryKeymap(context.runPropertyHistory),
+    frontmatterPropertiesKeymap,
     createWysiwygProjectionExtensions(
       [
         "inline-styles",

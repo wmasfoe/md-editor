@@ -68,14 +68,20 @@ function treeRow(page: Page, path: string): Locator {
   return page.locator(`[data-file-tree-node="${path}"]`);
 }
 
+/** 无障碍展开态在 treeitem 外层（行命中区只放视觉与 data-file-tree-node）。 */
+function treeItem(page: Page, path: string): Locator {
+  return page.locator(`[data-file-tree-item="${path}"]`);
+}
+
 /** 展开文件夹（默认只展开根与当前文档的祖先目录）。 */
 async function expandFolder(page: Page, path: string): Promise<void> {
+  const item = treeItem(page, path);
   const row = treeRow(page, path);
   await expect(row).toBeVisible();
-  if ((await row.getAttribute("aria-expanded")) === "false") {
+  if ((await item.getAttribute("aria-expanded")) === "false") {
     await row.click();
   }
-  await expect(row).toHaveAttribute("aria-expanded", "true");
+  await expect(item).toHaveAttribute("aria-expanded", "true");
 }
 
 /** 资源预览面板（标题栏 + 图片）：整块作为断言范围，避免与文件树里的同名文本混淆。 */
@@ -86,7 +92,7 @@ function assetPreview(page: Page): Locator {
 /** 走产品唯一的改名入口：右键 → 重命名 → 行内输入框（预填完整文件名，只选中主干）。 */
 async function renameTreeItem(page: Page, path: string, stem: string): Promise<void> {
   await treeRow(page, path).click({ button: "right" });
-  await page.getByRole("button", { name: "重命名" }).click();
+  await page.getByRole("menuitem", { name: "重命名" }).click();
   const nameInput = page.locator('input[type="text"]');
   await expect(nameInput).toHaveValue(path.slice(path.lastIndexOf("/") + 1));
   await page.keyboard.type(stem);
@@ -138,7 +144,7 @@ test("E18 删除被预览的图片：预览关闭，回到文档而不是留下�
   await expect(page.locator(".cm-editor")).toBeHidden();
 
   await treeRow(page, IMAGE_PATH).click({ button: "right" });
-  await page.getByRole("button", { name: "删除" }).click();
+  await page.getByRole("menuitem", { name: "删除" }).click();
   // 确认弹窗的根节点是无尺寸的定位壳（可见的是里面的面板），断言标题而不是容器。
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading")).toBeVisible();
