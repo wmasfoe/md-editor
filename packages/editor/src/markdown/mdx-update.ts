@@ -89,7 +89,7 @@ export function previousMdxScanState(previous: PreviousMdxIndex): MdxScanState |
   };
 }
 
-/** Only edits hitting verified candidate tags can change an existing component. */
+/** Find edits hitting candidate tags verified by the Markdown tree. */
 function touchesEffectiveTag(
   tags: readonly MdxTagRange[] | null,
   effectiveCandidates: readonly SourceRange[] | null,
@@ -131,15 +131,12 @@ function contextEditAffected(
  * 旧脏区（旧坐标）直接查记录；新脏区（新坐标）查映射后的旧记录范围。
  */
 export function mdxRecordsTouched(
-  records: readonly MarkdownRangeRecord[],
+  mdxRecords: readonly MarkdownRangeRecord[],
   transaction: Transaction,
   oldDirty: readonly SourceRange[],
   newDirty: readonly SourceRange[],
 ): boolean {
-  for (const record of records) {
-    if (record.kind !== "mdx-jsx") {
-      continue;
-    }
+  for (const record of mdxRecords) {
     if (touchesAny(record.blockRange, oldDirty)) {
       return true;
     }
@@ -153,11 +150,10 @@ export function mdxRecordsTouched(
 
 /** 记录内容是否真的被本轮变更命中（零长度插入要求严格在记录内部）。 */
 export function mdxRecordsIntersectChangedRanges(
-  records: readonly MarkdownRangeRecord[],
+  mdxRecords: readonly MarkdownRangeRecord[],
   changedRanges: readonly SourceRange[],
 ): boolean {
-  for (const record of records) {
-    if (record.kind !== "mdx-jsx") continue;
+  for (const record of mdxRecords) {
     for (const range of changedRanges) {
       if (range.from === range.to) {
         if (range.from > record.fullRange.from && range.from < record.fullRange.to) {
@@ -177,10 +173,8 @@ export function mdxRecordsIntersectChangedRanges(
  * 的受影响事务发生。
  */
 export function planMdxUpdate(input: MdxUpdateInput): MdxUpdatePlan {
-  const tracksCandidates = input.mdxMode || input.mdxAutoMode;
-  const scan = tracksCandidates ? input.scan : null;
-  const candidates = scan?.state.candidates ?? null;
-  const tags = scan?.state.tags ?? null;
+  const candidates = input.scan?.state.candidates ?? null;
+  const tags = input.scan?.state.tags ?? null;
   const codeRanges = filtersMdxContextKind(input.contextRanges, "code");
   const effectiveCandidates =
     candidates === null

@@ -1,4 +1,5 @@
 import type { Parser } from "@lezer/common";
+import { parser as lezerMarkdownParser } from "@lezer/markdown";
 import type { fromMarkdown as FromMarkdownFn } from "mdast-util-from-markdown";
 import type { mdxJsxFromMarkdown as MdxJsxFromMarkdownFn } from "mdast-util-mdx-jsx";
 import type { mdxMd as MdxMdFn } from "micromark-extension-mdx-md";
@@ -8,7 +9,7 @@ import { findFrontmatterSourceRange } from "@md-editor/markdown-fidelity";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { getOptionalModule } from "../module-loader.ts";
-import { findMdxExpressionEnd } from "./mdx-expression-ranges.ts";
+import { findMdxExpressionEnd, quotedMdxSource } from "./mdx-expression-ranges.ts";
 import { findMdxModuleEnd, hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import { collectVoidLineBreakRanges, neutralizeVoidLineBreaks } from "./mdx-void-break.ts";
 import { sourceRangesOverlap } from "./range-types.ts";
@@ -142,21 +143,31 @@ function hasDynamicCalloutContent(node: MdxAstNode): boolean {
 
 function collectMdxCodeRanges(root: MdxAstNode, source: string, jsxParser: Parser): SourceRange[] {
   const ranges: SourceRange[] = [];
+  let markdownTree: ReturnType<typeof lezerMarkdownParser.parse> | undefined;
   let coveredTo = findFrontmatterSourceRange(source)?.fullRange.to ?? 0;
-  function visit(node: MdxAstNode, topLevel = false, quoteDepth = 0): void {
+  function visit(
+    node: MdxAstNode,
+    quoteDepth = 0,
+    quoteEnd = source.length,
+    followingBlock?: MdxAstNode | null,
+  ): void {
     const to = node.position?.end?.offset;
     if (to !== undefined && to <= coveredTo) return;
     const from = node.position?.start?.offset;
-    // A Setext underline inside a module template can make its first lines a heading.
+    // Only document-level blocks can begin ESM. Setext may affect the provisional node type.
     if (
-      topLevel &&
+      followingBlock !== undefined &&
       (node.type === "paragraph" || node.type === "heading") &&
       from !== undefined &&
       from >= coveredTo &&
       to !== undefined &&
       hasMdxModuleStart(source.slice(from, to))
     ) {
-      coveredTo = findMdxModuleEnd(jsxParser, source, from, to);
+      const nextFlowStart =
+        followingBlock?.type === "mdxJsxFlowElement"
+          ? followingBlock.position?.start?.offset
+          : undefined;
+      coveredTo = findMdxModuleEnd(jsxParser, source, from, to, nextFlowStart);
       ranges.push({ from, to: coveredTo });
     }
     if (node.type === "text" && from !== undefined && to !== undefined) {
@@ -170,13 +181,30 @@ function collectMdxCodeRanges(root: MdxAstNode, source: string, jsxParser: Parse
         let escapeStart = start;
         while (escapeStart > from && source[escapeStart - 1] === "\\") escapeStart -= 1;
         if ((start - escapeStart) % 2 !== 0) continue;
-        const end = findMdxExpressionEnd(jsxParser, source, start, quoteDepth);
-        coveredTo = end === -1 ? source.length : end;
+        const offset = quoteDepth > 0 ? start : 0;
+        const code =
+          quoteDepth > 0
+            ? quotedMdxSource(
+                (markdownTree ??= lezerMarkdownParser.parse(source)),
+                source,
+                start,
+                quoteEnd,
+                quoteDepth,
+              )
+            : source;
+        const end = findMdxExpressionEnd(jsxParser, code, start - offset);
+        coveredTo = end < 0 ? source.length : end + offset;
         ranges.push({ from: start, to: coveredTo });
       }
     }
-    const childQuoteDepth = node.type === "blockquote" ? quoteDepth + 1 : quoteDepth;
-    for (const child of node.children ?? []) visit(child, node === root, childQuoteDepth);
+    if (node.type === "blockquote") {
+      quoteDepth += 1;
+      quoteEnd = to ?? quoteEnd;
+    }
+    const children = node.children ?? [];
+    for (const [index, child] of children.entries()) {
+      visit(child, quoteDepth, quoteEnd, node === root ? (children[index + 1] ?? null) : undefined);
+    }
   }
   visit(root);
   return ranges;

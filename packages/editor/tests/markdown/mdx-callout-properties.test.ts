@@ -1,7 +1,9 @@
 import { EditorState } from "@codemirror/state";
+import { history, isolateHistory, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { parser } from "@lezer/markdown";
 import { beforeAll, describe, expect, it } from "vitest";
+import { provideWysiwygDiagnostics, WysiwygDiagnostics } from "../../src/diagnostics.ts";
 import {
   encodeMdxCalloutProperty,
   readMdxCalloutProperties,
@@ -226,6 +228,13 @@ describe("static MDX Callout properties", () => {
       "a multiline expression in a Markdown blockquote",
       `> > {f(\n> >   1 / 2, "${expressionDecoy}"\n> > )}`,
     ],
+    ["a Markdown quote in a list item", `- item\n    > {f(\n    > "${expressionDecoy}")}`],
+    [
+      "a Markdown quote in a numbered list item",
+      `1.  item\n    > {f(\n    > "${expressionDecoy}")}`,
+    ],
+    ["a tab-indented Markdown quote in a list item", `- item\n\t> {f(\n\t> "${expressionDecoy}")}`],
+    ["a greater-than operator after a quote prefix", `> {1\n> > ("${expressionDecoy}", 0)}`],
     ["a JSX apostrophe", `{<span>It's</span> && fn("' }") && fn("${expressionDecoy}")}`],
     ...["\r", "\u2028", "\u2029"].map((lineEnd) => [
       `a line comment ending in U+${lineEnd.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -305,6 +314,8 @@ describe("static MDX Callout properties", () => {
     ["compact named import", `import{a}from"${moduleDecoy}"\n\n`],
     ["compact namespace import", `import*as a from"${moduleDecoy}"\n\n`],
     ["compact side-effect import", `import"${moduleDecoy}"\n\n`],
+    ["compact import continued after a blank line", `import{a}from\n\n"${moduleDecoy}"\n\n`],
+    ["compact export continued after a blank line", `export*\n\nfrom"${moduleDecoy}"\n\n`],
   ])("rejects a decoy in a %s and keeps the following Callout", (_description, moduleSource) => {
     const source = moduleSource + realCallout;
     const decoyFrom = source.indexOf(moduleDecoy);
@@ -331,6 +342,63 @@ describe("static MDX Callout properties", () => {
     expect(
       readMdxCalloutProperties(source, { from: moduleSource.length, to: source.length })[0]?.value,
     ).toBe("real");
+  });
+
+  it.each([
+    ["import{a}from", `"${moduleDecoy}"`],
+    ["export*", `from"${moduleDecoy}"`],
+  ])("keeps verified JSX after %s across typing and undo", (prefix, continuation) => {
+    const original = `${prefix}\n\n${realCallout}`;
+    let state = EditorState.create({
+      doc: original,
+      extensions: [markdown(), mdxModeFacet.of(true), history(), markdownRangeIndexField],
+    });
+    function checkFresh() {
+      const text = state.doc.toString();
+      const fresh = buildMarkdownRangeIndex(text, parser.parse(text), { mdxMode: true });
+      const incremental = state.field(markdownRangeIndexField);
+      expect(incremental.byKind("mdx-jsx")).toEqual(fresh.byKind("mdx-jsx"));
+      expect(incremental.mdxSourceOnlyCallouts).toEqual(fresh.mdxSourceOnlyCallouts);
+      expect(projectedCallouts(state)).not.toContain(moduleDecoy);
+    }
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    checkFresh();
+    let position = prefix.length;
+    for (const character of continuation) {
+      state = state.update({
+        changes: { from: position++, insert: character },
+        annotations: isolateHistory.of("full"),
+      }).state;
+      checkFresh();
+    }
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    for (let index = 0; index < continuation.length; index += 1) {
+      expect(
+        undo({
+          state,
+          dispatch: (transaction) => {
+            state = transaction.state;
+          },
+        }),
+      ).toBe(true);
+      checkFresh();
+    }
+    expect(state.doc.toString()).toBe(original);
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+  });
+
+  it.each([
+    "import{a}from /*",
+    "export* from `",
+    "export default (",
+    "export default /unfinished",
+    'import{a}from"',
+    'import{a}from"escaped\\"',
+  ])("protects both Callouts while module syntax remains unclosed (%s)", (prefix) => {
+    const source = `${prefix}\n\n${moduleDecoy}\n\n${realCallout}`;
+    expect(parseMdxJsxElements(source)).toEqual([]);
+    const from = source.indexOf(moduleDecoy);
+    expect(readMdxCalloutProperties(source, { from, to: from + moduleDecoy.length })).toEqual([]);
   });
 
   it.each(["explicit", "automatic"])(
@@ -483,5 +551,49 @@ describe("static MDX Callout properties", () => {
     expect(projectedCallouts(invalid)).toEqual([]);
     const restored = invalid.update({ changes: { from, to: from + 6, insert: "value" } }).state;
     expect(projectedCallouts(restored)).toEqual([realCallout]);
+  });
+
+  it("rechecks an expression when its last token-separating space is removed", () => {
+    const source = `{a b}\n\n${realCallout}`;
+    const state = EditorState.create({
+      doc: source,
+      extensions: [markdown(), mdxModeFacet.of(true), markdownRangeIndexField],
+    });
+    expect(projectedCallouts(state)).toEqual([]);
+    const joined = state.update({ changes: { from: 2, to: 3 } }).state;
+    expect(projectedCallouts(joined)).toEqual([realCallout]);
+    const split = joined.update({ changes: { from: 2, insert: " " } }).state;
+    expect(projectedCallouts(split)).toEqual([]);
+  });
+
+  it("retains a distant Callout without extracting MDX for 30 spaces inside a separator", () => {
+    const diagnostics = new WysiwygDiagnostics();
+    const source =
+      "A paragraph with text for the editor.\n\n".repeat(375) +
+      `{[${Array.from({ length: 80 }, (_, index) => index).join(", ")}]}\n\n${realCallout}`;
+    let state = EditorState.create({
+      doc: source,
+      extensions: [
+        markdown(),
+        mdxModeFacet.of(true),
+        provideWysiwygDiagnostics(diagnostics),
+        markdownRangeIndexField,
+      ],
+    });
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    const before = diagnostics.snapshot().mdxExtractionCount;
+    const offset = source.indexOf("{[") + 4;
+    for (let index = 0; index < 30; index += 1) {
+      state = state.update({ changes: { from: offset + index, insert: " " } }).state;
+    }
+    expect(diagnostics.snapshot().mdxExtractionCount).toBe(before);
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    const text = state.doc.toString();
+    const fresh = buildMarkdownRangeIndex(text, parser.parse(text), { mdxMode: true });
+    const [actual] = state.field(markdownRangeIndexField).byKind("mdx-jsx");
+    const [expected] = fresh.byKind("mdx-jsx");
+    expect(actual?.fullRange).toEqual(expected?.fullRange);
+    expect(actual?.renderPolicy).toBe(expected?.renderPolicy);
+    expect(actual?.mdxBlock).toEqual(expected?.mdxBlock);
   });
 });

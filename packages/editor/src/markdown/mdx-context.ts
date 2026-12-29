@@ -34,7 +34,7 @@ const CODE_RECORD_KINDS: ReadonlySet<string> = new Set(["deferred-code", "inline
 const HTML_RECORD_KINDS: ReadonlySet<string> = new Set(["html", "deferred-html"]);
 
 function contextRangeKey(range: MdxContextRange): string {
-  return `${range.kind}:${range.from}:${range.to}`;
+  return `${range.kind}:${rangeKey(range)}`;
 }
 
 function dedupeSortedContextRanges(ranges: readonly MdxContextRange[]): MdxContextRange[] {
@@ -172,9 +172,11 @@ export function filterMdxCandidatesByContext(
   candidates: readonly SourceRange[],
   codeRanges: readonly SourceRange[],
   parsedBoundary: number,
+  previousStarts?: ReadonlySet<number>,
 ): SourceRange[] {
   return candidates.filter(
-    (candidate) => candidate.from < parsedBoundary && !positionInRanges(codeRanges, candidate.from),
+    ({ from }) =>
+      (from < parsedBoundary || previousStarts?.has(from)) && !positionInRanges(codeRanges, from),
   );
 }
 
@@ -196,11 +198,12 @@ export function resolveEffectiveMdxCandidates(input: {
     const mapped = mapRange(previous, input.changes);
     if (mapped) previousStarts.add(mapped.from);
   }
-  return input.candidates.filter((candidate) => {
-    if (positionInRanges(input.codeRanges, candidate.from)) return false;
-    if (candidate.from < input.parsedBoundary) return true;
-    return previousStarts.has(candidate.from);
-  });
+  return filterMdxCandidatesByContext(
+    input.candidates,
+    input.codeRanges,
+    input.parsedBoundary,
+    previousStarts,
+  );
 }
 
 /**

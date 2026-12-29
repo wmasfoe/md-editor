@@ -1,4 +1,4 @@
-import type { Parser } from "@lezer/common";
+import type { Parser, SyntaxNodeRef, Tree } from "@lezer/common";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 
 /**
@@ -62,35 +62,62 @@ function findTypographyExpressionEnd(source: string, start: number): number {
 }
 
 /** Return the closing brace's end offset once the JSX grammar confirms the boundary. */
-export function findMdxExpressionEnd(
-  parser: Parser,
-  source: string,
-  start: number,
-  quoteDepth: number,
-): number {
+export function findMdxExpressionEnd(parser: Parser, source: string, start: number): number {
   const firstBrace = source.indexOf("}", start + 1);
   if (firstBrace === -1) return -1;
 
   // MDX braces contain an expression, just like a JS template interpolation. The
   // synthetic prefix lets Lezer distinguish division, regex, JSX and nested templates.
   // Grow the prefix only when it might end inside the expression.
-  // Strip Markdown container markers from continuation lines while retaining offsets.
-  const quotePrefix =
-    quoteDepth > 0 ? new RegExp(`([\\r\\n])((?: {0,3}>[ \\t]?){1,${quoteDepth}})`, "gu") : null;
   let end = firstBrace + 1;
   for (;;) {
-    const prefix = source.slice(start, end);
-    const code = quotePrefix
-      ? prefix.replace(
-          quotePrefix,
-          (_match, lineBreak: string, markers: string) => lineBreak + markers.replaceAll(">", " "),
-        )
-      : prefix;
-    const closing = findInterpolationEnd(parser, "`$" + code);
+    const closing = findInterpolationEnd(parser, "`$" + source.slice(start, end));
     if (closing >= 0) return start + closing - 2;
     if (end === source.length) return -1;
     end = Math.min(source.length, start + 2 * (end - start));
   }
+}
+
+/** Mask parsed container markers while keeping JavaScript offsets in source coordinates. */
+export function quotedMdxSource(
+  tree: Tree,
+  source: string,
+  from: number,
+  to: number,
+  depth: number,
+): string {
+  let normalized = "";
+  let end = from;
+  let lastMarker = from;
+  let remaining = depth;
+  tree.iterate({
+    from,
+    to,
+    enter(node) {
+      if (node.name !== "QuoteMark" || node.from < from || node.to > to) return;
+      if (/[\r\n]/u.test(source.slice(lastMarker, node.from))) remaining = depth;
+      lastMarker = node.to;
+      // A deeper marker on a continuation line can be JavaScript's greater-than operator.
+      if (remaining === 0) return;
+      remaining -= 1;
+      normalized += source.slice(end, node.from) + " ";
+      end = node.to;
+    },
+  });
+  return normalized + source.slice(end, to);
+}
+
+/** Lezer can emit literal tokens even when the source has no closing delimiter. */
+export function isIncompleteJsToken(node: SyntaxNodeRef, source: string): boolean {
+  if (node.type.isError) return true;
+  const { name, from, to } = node;
+  if (name === "String") {
+    return to - from < 2 || source[from] !== source[to - 1] || node.node.lastChild?.to === to;
+  }
+  // Look for the closing slash outside escapes and character classes in the parsed token.
+  return (
+    name === "RegExp" && !/^\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//u.test(source.slice(from, to))
+  );
 }
 
 function findInterpolationEnd(parser: Parser, input: string): number {
@@ -106,7 +133,7 @@ function findInterpolationEnd(parser: Parser, input: string): number {
     let from = 0;
     interpolation.cursor().iterate((node) => {
       // Error recovery can pair a brace from a later paragraph with an incomplete expression.
-      if (node.type.isError) incomplete = true;
+      if (isIncompleteJsToken(node, input)) incomplete = true;
       if (node.name !== "LineComment") return;
       const offset = input.slice(node.from, node.to).search(/[\r\u2028\u2029]/u);
       if (offset < 0) return;

@@ -32,8 +32,14 @@ import type {
   MarkdownSyntaxKind,
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
-import { sourceRangeContains, sourceRangesOverlap } from "./range-types.ts";
-import { insertRecord, mapRange, mergeRanges, touchesAny } from "./extractors/common.ts";
+import { freezeSourceRange, sourceRangeContains, sourceRangesOverlap } from "./range-types.ts";
+import {
+  insertRecord,
+  mapRange,
+  mergeRanges,
+  rangesTouch,
+  touchesAny,
+} from "./extractors/common.ts";
 import { coverageOfTree, projectCoverage } from "./coverage.ts";
 import { mergeSortedRecords } from "./record-merge.ts";
 import { createFrontmatterRecord } from "./extractors/frontmatter.ts";
@@ -98,8 +104,6 @@ export interface MarkdownRangeIndexBuildOptions {
   readonly mdxEffectiveCandidateRanges?: readonly SourceRange[] | null;
   /** 增量构建复用/更新后的 MDX 大写标签范围（含合法 br）。 */
   readonly mdxTagRanges?: readonly MdxTagRange[] | null;
-  /** 增量更新时是否真的需要提取 MDX 组件（未受影响事务可复用映射后的旧记录）。 */
-  readonly extractMdxElements?: boolean;
   /** 已知的 MDX 元素和源码保留范围，供增量构建复用。 */
   readonly mdxProjection?: MdxDocumentProjection;
   /** 增量为保留的既有 mdx-jsx 记录范围：重建脏区时跳过覆盖它们的 HTML 节点。 */
@@ -170,11 +174,9 @@ export class MarkdownRangeIndex {
     this.mdxModeActive = mdxModeActive;
     this.mdxRecords = Object.freeze(this.records.filter((record) => record.kind === "mdx-jsx"));
     this.mdxSourceOnlyCallouts = Object.freeze(
-      mdxProjection?.sourceOnlyCallouts.map((range) => Object.freeze(range)) ?? [],
+      mdxProjection?.sourceOnlyCallouts.map(freezeSourceRange) ?? [],
     );
-    this.mdxCodeRanges = Object.freeze(
-      mdxProjection?.codeRanges.map((range) => Object.freeze(range)) ?? [],
-    );
+    this.mdxCodeRanges = Object.freeze(mdxProjection?.codeRanges.map(freezeSourceRange) ?? []);
     const contextRanges = mdxContextRanges ?? contextRangesFromRecords(this.records);
     this.mdxContextRanges = Object.freeze(contextRanges.map((range) => Object.freeze(range)));
     const prefixMaximumEnds: number[] = [];
@@ -429,14 +431,13 @@ export function buildMarkdownRangeIndex(
   const mdxModeActive =
     options.mdxMode === true ||
     (options.mdxAutoMode === true && (mdxEffectiveCandidateRanges?.length ?? 0) > 0);
-  const extractMdx = options.extractMdxElements ?? true;
   const includeRanges = options.includeRanges ?? null;
   // 显式 .mdx 保留整文解析器语义；自动 .md 只用有效候选（排除代码内标签）触发/过滤。
   const parseCandidates =
     options.mdxMode === true ? mdxCandidateRanges : mdxEffectiveCandidateRanges;
   const mdxProjection =
     options.mdxProjection ??
-    (mdxModeActive && extractMdx
+    (mdxModeActive
       ? collectMdxProjection(source, parseCandidates, mdxEffectiveCandidateRanges, mdxTagRanges)
       : { elements: [], sourceOnlyCallouts: [], codeRanges: [] });
   const parsedElements = filterMdxElementsByRanges(mdxProjection.elements, includeRanges);
@@ -492,8 +493,10 @@ function updateMarkdownRangeIndex(
   transaction: Transaction,
 ): MarkdownRangeIndex {
   const diagnostics = getWysiwygDiagnostics(transaction.state);
-  const oldSource = transaction.startState.doc.toString();
-  const newSource = transaction.newDoc.toString();
+  const oldDoc = transaction.startState.doc;
+  const newDoc = transaction.newDoc;
+  const oldSource = oldDoc.toString();
+  const newSource = newDoc.toString();
   const changedRanges = collectChangedRanges(transaction);
   const oldChangedRanges = changedRanges.map(({ oldRange }) => oldRange);
   const newChangedRanges = changedRanges.map(({ newRange }) => newRange);
@@ -616,20 +619,27 @@ function updateMarkdownRangeIndex(
   const finalMdx = parsedCompletely ? planForTree(tree, newDirty, true) : preliminaryMdx;
   const mdxPlan = finalMdx.plan;
   const mdxContextRanges = finalMdx.contextRanges;
-  const codeBoundariesChanged =
+  const mayHaveCode =
     mayHaveCallouts &&
     (oldSource.includes("{") ||
       newSource.includes("{") ||
       hasMdxModuleStart(oldSource, true) ||
-      hasMdxModuleStart(newSource, true)) &&
-    (touchesMdxCodeBoundary(transaction.startState.doc, oldChangedRanges) ||
-      touchesMdxCodeBoundary(transaction.newDoc, newChangedRanges));
+      hasMdxModuleStart(newSource, true));
+  const codeBoundariesChanged =
+    mdxPlan.active &&
+    (mayHaveCode || previous.mdxCodeRanges.length > 0) &&
+    changedRanges.some(
+      ({ oldRange, newRange }) =>
+        !preservesSpacing(oldDoc, newDoc, oldRange, newRange) &&
+        (previous.mdxCodeRanges.some((range) => rangesTouch(range, oldRange)) ||
+          (mayHaveCode &&
+            (touchesMdxCodeBoundary(oldDoc, oldRange) ||
+              touchesMdxCodeBoundary(newDoc, newRange)))),
+    );
   let mdxExtractionNeeded =
     mdxPlan.extractElements ||
-    (mdxPlan.active &&
-      (frontmatterBoundaryChanged ||
-        codeBoundariesChanged ||
-        previous.mdxCodeRanges.some((range) => touchesAny(range, oldChangedRanges)))) ||
+    (mdxPlan.active && frontmatterBoundaryChanged) ||
+    codeBoundariesChanged ||
     previous.mdxSourceOnlyCallouts.some((range) => touchesAny(range, oldChangedRanges));
   if (
     !mdxExtractionNeeded &&
@@ -781,11 +791,26 @@ function updateMarkdownRangeIndex(
   return reference.attach(index, reference.of(rebuilt));
 }
 
+/** A retained intra-line space preserves JS token separation and Markdown indentation. */
+function preservesSpacing(
+  oldDoc: Text,
+  newDoc: Text,
+  oldRange: SourceRange,
+  newRange: SourceRange,
+): boolean {
+  const { from, to } = oldRange;
+  if (!/^ *$/u.test(oldDoc.sliceString(from, to) + newDoc.sliceString(newRange.from, newRange.to)))
+    return false;
+  const line = oldDoc.lineAt(from);
+  const left = line.text.slice(0, from - line.from);
+  const right = line.text.slice(to - line.from);
+  return (left.endsWith(" ") || right.startsWith(" ")) && left.trim() !== "" && right.trim() !== "";
+}
+
 /** Existing JavaScript ranges track edits within code. These checks catch newly exposed openers. */
-function touchesMdxCodeBoundary(doc: Text, ranges: readonly SourceRange[]): boolean {
-  return ranges.some(
-    ({ from, to }) =>
-      /[{}<>"'$`\\/*()[\];\r\n\u2028\u2029]/u.test(doc.sliceString(from, to)) ||
-      hasMdxModuleStart(doc.sliceString(doc.lineAt(from).from, doc.lineAt(to).to), true),
+function touchesMdxCodeBoundary(doc: Text, { from, to }: SourceRange): boolean {
+  return (
+    /[{}<>"'$`\\/*()[\];\r\n\u2028\u2029]/u.test(doc.sliceString(from, to)) ||
+    hasMdxModuleStart(doc.sliceString(doc.lineAt(from).from, doc.lineAt(to).to), true)
   );
 }

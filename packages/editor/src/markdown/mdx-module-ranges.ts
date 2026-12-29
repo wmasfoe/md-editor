@@ -1,4 +1,5 @@
 import type { Parser } from "@lezer/common";
+import { isIncompleteJsToken } from "./mdx-expression-ranges.ts";
 
 const MODULE_START = /^[ \t]*(?:(?:import|export)(?=[\s{*]|\/[*/])|import(?=['"]))/u;
 const MODULE_LINE = new RegExp(MODULE_START.source, "mu");
@@ -11,6 +12,7 @@ function inspectModulePrefix(
   parser: Parser,
   source: string,
   recoverBoundary = true,
+  nextFlowStart?: number,
 ): number | null {
   let to = 0;
   for (let node = parser.parse(source).topNode.firstChild; node; node = node.nextSibling) {
@@ -19,10 +21,10 @@ function inspectModulePrefix(
       continue;
     }
     if (node.name !== "ImportDeclaration" && node.name !== "ExportDeclaration") break;
-    let hasError = false;
+    let errors = 0;
     let boundary = -1;
     node.cursor().iterate((child) => {
-      if (child.type.isError) hasError = true;
+      if (isIncompleteJsToken(child, source)) errors += 1;
       // JavaScript can consume an adjacent Markdown Callout as a comparison. The
       // grammar gives us the operator position without searching literals or comments.
       if (
@@ -41,7 +43,25 @@ function inspectModulePrefix(
       // Confirm the exact prefix makes a complete declaration before trusting the split.
       if (end !== null && prefix.slice(end).trim() === "") return end;
     }
-    if (hasError) return null;
+    if (errors > 0) {
+      const missing = node.lastChild;
+      const clause = missing?.prevSibling?.name;
+      const next = node.nextSibling?.firstChild;
+      // Only a single missing module clause may recover, where both parsers
+      // agree the following flow JSX starts outside this declaration.
+      if (
+        errors === 1 &&
+        nextFlowStart !== undefined &&
+        (clause === "from" || clause === "Star") &&
+        missing?.type.isError &&
+        missing.from === nextFlowStart &&
+        missing.to === nextFlowStart &&
+        next?.name === "JSXElement" &&
+        next.from === nextFlowStart
+      )
+        return nextFlowStart;
+      return null;
+    }
     to = node.to;
   }
   return to || null;
@@ -53,11 +73,17 @@ export function findMdxModuleEnd(
   source: string,
   from: number,
   paragraphEnd: number,
+  nextFlowStart?: number,
 ): number {
   // A multiline declaration can span provisional Markdown blocks. Parse the suffix
   // if the paragraph alone does not contain a complete declaration.
   const end =
     inspectModulePrefix(parser, source.slice(from, paragraphEnd)) ??
-    inspectModulePrefix(parser, source.slice(from));
+    inspectModulePrefix(
+      parser,
+      source.slice(from),
+      true,
+      nextFlowStart === undefined ? undefined : nextFlowStart - from,
+    );
   return end === null ? source.length : from + end;
 }
