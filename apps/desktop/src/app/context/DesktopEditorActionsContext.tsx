@@ -28,7 +28,9 @@ export interface DesktopEditorActions {
    * 过期预览（文档版本 / 选区 / 原文任一不符）只提示、不改文档。
    */
   readonly applyCjkTypography: () => void;
-  readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
+  readonly prepareWorkspaceImageRefresh: (
+    documentPath: string,
+  ) => (() => Promise<void>) | undefined;
   readonly openAbout: () => Promise<void>;
   /**
    * 处理外部变更差异审阅窗口的三种选择。

@@ -1,10 +1,22 @@
 //! Read-only access for background operations scoped to an opened workspace.
 
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
 };
+
+#[derive(Debug)]
+pub(super) struct WorkspaceBoundary(PathBuf);
+
+impl fmt::Display for WorkspaceBoundary {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} is outside the workspace", self.0.display())
+    }
+}
+
+impl std::error::Error for WorkspaceBoundary {}
 
 pub(super) struct WorkspaceAccess {
     directory: File,
@@ -34,14 +46,23 @@ impl WorkspaceAccess {
         Ok((file, opened))
     }
 
-    pub(super) fn checked_path(&self, file: &File) -> io::Result<PathBuf> {
-        let opened = opened_path(file)?;
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn verify_root_unchanged(&self) -> io::Result<()> {
         if opened_path(&self.directory)? != self.root {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Workspace root moved while inspecting a file",
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn checked_path(&self, file: &File) -> io::Result<PathBuf> {
+        let opened = opened_path(file)?;
+        self.verify_root_unchanged()?;
         self.check_path(&opened)?;
         Ok(opened)
     }
@@ -52,7 +73,7 @@ impl WorkspaceAccess {
         }
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("{} is outside the workspace", path.display()),
+            WorkspaceBoundary(path.to_path_buf()),
         ))
     }
 }
