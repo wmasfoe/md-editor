@@ -533,8 +533,12 @@ export function WorkspaceSearchResults(props: Props) {
             })}
         </section>
       )}
-      <div aria-live="polite" className="px-2 py-1 text-[12px] text-[var(--theme-control-subtle)]">
-        {progress && (
+      <div
+        aria-live="polite"
+        aria-busy={reverifying || undefined}
+        className="px-2 py-1 text-[12px] text-[var(--theme-control-subtle)]"
+      >
+        {!reverifying && progress && (
           <span className="sr-only">
             {t("sidebar.workspaceFileNames")} {names.length}; {t("sidebar.workspaceContents")}{" "}
             {t("sidebar.workspaceCounts", {

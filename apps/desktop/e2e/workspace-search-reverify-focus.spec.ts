@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { openSyntheticApp } from "./workspace-search-e2e-helpers";
 
 test.setTimeout(120_000);
 
@@ -12,15 +12,6 @@ const targetNeedle = [
   targetMarkdown.indexOf("needle"),
   targetMarkdown.indexOf("needle") + 6,
 ] as const;
-
-async function openSyntheticApp(page: Page) {
-  page.on("pageerror", (error) => console.error("Synthetic fixture page error:", error));
-  await page.goto("/");
-  expect(new URL(page.url()).origin).toBe(new URL("/", test.info().project.use.baseURL).origin);
-  await expect(page.getByRole("heading", { name: "Inkpoint" })).toBeVisible({ timeout: 60_000 });
-  await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/s1-scroll.md"));
-  await expect(page.locator(".cm-editor")).toHaveCount(1);
-}
 
 const snapshot = (page: Page) =>
   page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().snapshot);
@@ -61,6 +52,7 @@ test("retained first-save rows keep keyboard focus and block stale activation", 
     },
   );
   const searchInput = page.getByRole("searchbox", { name: "搜索工作区" });
+  const searchAnnouncement = page.locator('[data-sidebar-panel-content] [aria-live="polite"]');
   await page.getByRole("button", { name: "搜索文件", exact: true }).click();
   await searchInput.fill("needle");
   await expect(page.getByRole("button", { name: /正文.*2 个文件.*2 处/ })).toBeVisible();
@@ -126,6 +118,8 @@ test("retained first-save rows keep keyboard focus and block stale activation", 
   await draftRow.focus();
   expect(await draftRow.evaluate((row) => row === document.activeElement)).toBe(true);
   await expect(draftRow).toHaveAttribute("aria-disabled", "true", { timeout: 5_000 });
+  expect(await searchAnnouncement.getAttribute("aria-busy")).toBe("true");
+  expect(await searchAnnouncement.textContent()).not.toContain("2 个文件 · 2 处");
   expect(await draftRow.getAttribute("disabled")).toBeNull();
   expect(await draftRow.evaluate((row) => row === document.activeElement)).toBe(true);
 
@@ -218,6 +212,8 @@ test("retained first-save rows keep keyboard focus and block stale activation", 
   await expect(page.getByRole("button", { name: "a-saved-draft.md · 1" })).toBeVisible();
   await expect(page.getByRole("button", { name: /未命名文档/ })).toHaveCount(0);
   await expect(page.locator('button[data-search-row][aria-disabled="true"]')).toHaveCount(0);
+  await expect(searchAnnouncement).not.toHaveAttribute("aria-busy", "true");
+  await expect(searchAnnouncement).toContainText("2 个文件 · 2 处");
   await expect(page.locator("button[data-search-row]:disabled")).toHaveCount(0);
   await expect(page.locator(".cm-content")).toBeFocused();
 
