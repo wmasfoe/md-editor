@@ -193,7 +193,7 @@ describe("AI showcase flow data and suggestion tracking", () => {
     }
   });
 
-  it("remaps English grammar coordinates after accepting demand -> demands", () => {
+  it("keeps the comma attached when English suggestions are accepted in order", () => {
     const data = SHOWCASE_AI_FLOW_DATA.en;
     const demandItem = data.grammarItems[0];
     expect(demandItem.originalText).toBe("demand");
@@ -203,13 +203,17 @@ describe("AI showcase flow data and suggestion tracking", () => {
     const remapped = remapGrammarItemsAfterEdit(data.grammarItems, demandItem);
     const recalled = remapped[1];
     expect(recalled.id).toBe(data.grammarItems[1].id);
-    expect(markdown.slice(recalled.from, recalled.to)).toBe("thoughts");
+    expect(markdown.slice(recalled.from, recalled.to)).toBe(recalled.originalText);
 
     markdown = applySampleEdit(markdown, recalled);
-    expect(markdown).not.toContain("thoughtss");
-    expect(markdown).toContain("true thinking demands a quiet sanctuary");
+    expect(markdown).toBe(
+      "In an era of relentless distraction, true thinking demands a quiet sanctuary. Between thoughtful margins, thoughts crystallize into lasting prose.",
+    );
     const afterSecond = remapGrammarItemsAfterEdit(remapped, recalled);
     expect(markdown.slice(afterSecond[2].from, afterSecond[2].to)).toBe("lasting prose.");
+    expect(applySampleEdit(markdown, afterSecond[2])).toContain(
+      "Between thoughtful margins, thoughts crystallize into enduring prose.",
+    );
   });
 
   it.each(["zh", "en"] as const)(
@@ -228,7 +232,7 @@ describe("AI showcase flow data and suggestion tracking", () => {
       const expectedEdits =
         locale === "zh"
           ? ["书写的本真。", "所取代；然而"]
-          : ["thinking demands", ", thoughts crystallize into enduring prose."];
+          : ["thinking demands", "margins, thoughts crystallize into enduring prose."];
       for (const text of expectedEdits) expect(markdown).toContain(text);
       const continuation = flow.continuationSteps.map(({ text }) => text).join("");
       expect(continuation).toMatch(locale === "zh" ? /^在宣纸/ : /^ With each stroke,/);
@@ -256,6 +260,27 @@ describe("AI showcase flow data and suggestion tracking", () => {
       grammarIndex: 3,
       enterContinuation: true,
     });
+  });
+
+  it("skips the English comma suggestion and continues from the unchanged passage", () => {
+    const { initialMarkdown, grammarItems, continuationSteps } = SHOWCASE_AI_FLOW_DATA.en;
+    const first = grammarItems[0];
+    const afterFirst = applySampleEdit(initialMarkdown, first);
+    const active = remapGrammarItemsAfterEdit(grammarItems, first);
+    const tracker = new ShowcaseSuggestionTracker();
+    tracker.replace(active, (index) => ({ stage: "grammar", index }));
+    tracker.take(first.id);
+    tracker.retain(activeSuggestionItemIds(active.slice(2)));
+
+    const dismissal = resolveGrammarDismissal({ activeIndex: 2 }, active.length);
+    expect(dismissal.enterContinuation).toBe(false);
+    expect(tracker.take(active[1].id)).toBeUndefined();
+    const next = active[dismissal.grammarIndex];
+    expect(tracker.take(next.id)).toEqual({ stage: "grammar", index: 2 });
+    const continued = applySampleEdit(afterFirst, next) + continuationSteps[0].text;
+    expect(continued).toContain(
+      "Between thoughtful margins thoughts crystallize into enduring prose. With each stroke,",
+    );
   });
 
   it("only consumes a known accepted suggestion id once and ignores unknown ids", () => {

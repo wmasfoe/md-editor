@@ -130,7 +130,7 @@ export const SHOWCASE_AI_FLOW_DATA: Record<SiteFeaturesUiLocale, AiShowcaseFlowD
         explanation: "Subject-verb agreement: singular subject requires 'demands'",
       },
       {
-        originalText: "thoughts",
+        originalText: " thoughts",
         replacement: ", thoughts",
         explanation: "Introductory prepositional phrase requires a trailing comma",
       },
