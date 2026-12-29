@@ -236,12 +236,12 @@ export async function ensureSentryInitialized(): Promise<void> {
 
   initPromise = (async () => {
     try {
-      const Sentry = await import("@sentry/react");
+      const { init } = await import("./sentry-sdk.ts");
 
       const isDev = isDevelopmentEnvironment();
       const version = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown";
 
-      Sentry.init({
+      init({
         dsn: SENTRY_DSN,
         // 与 source map 上传的 release 一致，且不设置 dist。见 sentry-release.ts。
         release: sentryReleaseName(version),
@@ -281,10 +281,10 @@ export async function ensureSentryInitialized(): Promise<void> {
 export async function captureStyleLearningError(error: unknown): Promise<void> {
   if (isDevelopmentEnvironment() || !isErrorReportingEnabled) return;
   try {
-    const Sentry = await import("@sentry/react");
-    Sentry.withScope((scope) => {
+    const { captureException, withScope } = await import("./sentry-sdk.ts");
+    withScope((scope) => {
       scope.setTag("feature", "style-learning");
-      Sentry.captureException(error);
+      captureException(error);
     });
   } catch {
     // Sentry 不可用时不影响学习本身
