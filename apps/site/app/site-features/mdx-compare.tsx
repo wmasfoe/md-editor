@@ -1,3 +1,4 @@
+import React from "react";
 import type { SiteFeaturesCopy } from "./copy";
 
 export interface MdxCompareProps {

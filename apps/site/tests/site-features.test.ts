@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   getSiteFeaturesCopy,
@@ -17,6 +19,7 @@ import {
   setAiMode,
   updateAiText,
 } from "../app/site-features/logic";
+import { MdxCompare } from "../app/site-features/mdx-compare";
 
 const indexSource = readFileSync(
   new URL("../app/site-features/index.tsx", import.meta.url),
@@ -147,6 +150,54 @@ describe("AI demo state machine", () => {
     expect(dismissed.status).toBe("dismissed");
     expect(dismissed.suggestion).toBeNull();
     expect(dismissed.text).toBe(initial.text);
+    expect(acceptAiSuggestion(dismissed)).toBe(dismissed);
+  });
+
+  it.each([
+    {
+      locale: "zh-CN",
+      polished: "清晨的桌面很安静。我想把昨天没写完的句子，接着写下去。",
+      separator: "",
+    },
+    {
+      locale: "en-US",
+      polished:
+        "The desk is quiet in the morning. I want to finish the sentence I left unfinished yesterday.",
+      separator: " ",
+    },
+  ])(
+    "polishes the current $locale draft and continues from the accepted text",
+    ({ locale, polished, separator }) => {
+      const copy = getSiteFeaturesCopy(locale);
+      const initial = createAiDemoState(copy);
+      const prefix = `${copy.article.title}\n\n`;
+      const suffix = `\n\n${copy.article.quote}`;
+      const draft = updateAiText(initial, `${prefix}${initial.text}${suffix}`);
+      const suggesting = requestAiSuggestion(draft, "polish", copy);
+      expect(suggesting.text).toBe(draft.text);
+      expect(suggesting.suggestion?.nextText).toBe(`${prefix}${polished}${suffix}`);
+
+      const accepted = acceptAiSuggestion(suggesting);
+      expect(acceptAiSuggestion(accepted)).toBe(accepted);
+      expect(requestAiSuggestion(accepted, "polish", copy).status).toBe("clean");
+
+      const continued = acceptAiSuggestion(requestAiSuggestion(accepted, "continue", copy));
+      expect(continued.text).toBe(
+        `${prefix}${polished}${suffix}${separator}${copy.sections.ai.draft.continuationText}`,
+      );
+    },
+  );
+
+  it("accepts only the latest request when a new suggestion replaces a pending one", () => {
+    const copy = getSiteFeaturesCopy("en");
+    const initial = createAiDemoState(copy);
+    const polish = requestAiSuggestion(initial, "polish", copy);
+    const continuation = requestAiSuggestion(polish, "continue", copy);
+
+    expect(continuation.suggestion?.kind).toBe("continue");
+    expect(acceptAiSuggestion(continuation).text).toBe(
+      `${initial.text} ${copy.sections.ai.draft.continuationText}`,
+    );
   });
 
   it("appends continuations with locale-aware spacing", () => {
@@ -172,6 +223,7 @@ describe("AI demo state machine", () => {
     expect(edited.text).toBe("新的开头。");
     expect(edited.suggestion).toBeNull();
     expect(edited.status).toBe("idle");
+    expect(acceptAiSuggestion(edited)).toBe(edited);
 
     expect(setAiMode(edited, "cloud").mode).toBe("cloud");
     expect(resetAiDemo(copy)).toEqual(initial);
@@ -186,5 +238,25 @@ describe("MDX comparison source", () => {
     expect(source).toContain('<Callout type="info" title="Local-first">');
     expect(source).toContain("  Documents and components stay on disk.");
     expect(source.endsWith("</Callout>")).toBe(true);
+  });
+
+  it.each(["zh-CN", "en-US"])("renders matching MDX source and effect for %s", (locale) => {
+    const copy = getSiteFeaturesCopy(locale);
+    const { rendered } = copy.sections.mdx;
+    const html = renderToStaticMarkup(createElement(MdxCompare, { copy }));
+    const highlightedCode = html.match(/<code>[\s\S]*?<\/code>/)?.[0];
+    const plainCode = renderToStaticMarkup(createElement("code", null, buildMdxSource(rendered)));
+
+    expect(highlightedCode?.replaceAll(/<\/?span(?: [^>]*)?>/g, "")).toBe(plainCode);
+    const effect = html.split('data-mdx-pane="effect"')[1];
+    for (const text of [
+      rendered.heading,
+      rendered.paragraph,
+      rendered.calloutTitle,
+      rendered.calloutBody,
+    ]) {
+      const escaped = renderToStaticMarkup(createElement("span", null, text)).slice(6, -7);
+      expect(effect).toContain(`>${escaped}</p>`);
+    }
   });
 });
