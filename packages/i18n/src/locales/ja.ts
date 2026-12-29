@@ -664,6 +664,19 @@ export const ja: TranslationSchema = {
       },
     },
 
+    frontmatter: {
+      title: "プロパティ",
+      source: "YAML ソースを編集",
+      viewSource: "YAML ソースを表示",
+      empty: "直接編集できる単純なプロパティがありません。下の YAML ソースを確認してください。",
+      emptyValue: "空欄",
+      save: "保存",
+      cancel: "キャンセル",
+      invalid: "同じ YAML 型の有効な値を入力してください。",
+      stale: "ドキュメントが変更されました。プロパティを開き直して編集してください。",
+      unavailable: "現在このプロパティを編集できません。",
+      loadError: "プロパティを開けませんでした。下の YAML ソースを確認してください。",
+    },
     codeBlock: {
       toolbarAria: "コードブロックの操作",
       languageAria: "コード言語",

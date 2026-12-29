@@ -15,7 +15,7 @@
  * - `focusDimOpacity` → state facet 解析出的 dim 强度（经 [0.30,0.50] 硬夹）；
  * - `syntaxPluginHostPorts` → 渲染器 state 里能读到注入的翻译端口（经 facet 生效）。
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi as vitest } from "vitest";
 import { createDocumentState } from "@md-editor/core";
 import { SyntaxPluginRegistry as SdkRegistry } from "@md-editor/plugin-sdk/syntax";
 
@@ -92,7 +92,7 @@ describe("M-9 bridge options 真的生效（删掉生产转发会红）", () => 
     expect(content?.style.getPropertyValue("--cm-md-focus-dim-opacity")).toBe("0.5");
   });
 
-  it("syntaxPluginHostPorts 的翻译端口被编辑器真实调用（折叠按钮文案）", () => {
+  it("syntaxPluginHostPorts 的翻译端口被编辑器真实调用（折叠按钮文案）", async () => {
     const calls: string[] = [];
     // 标题块会渲染折叠按钮，按钮的 aria-label 走 `syntaxPluginHostPortsFacet.translateEditorMessage`
     // （见 wysiwyg/blocks/block-toolbar.ts 的 resolveFoldToggleLabels）——
@@ -106,8 +106,11 @@ describe("M-9 bridge options 真的生效（删掉生产转发会红）", () => 
         },
       },
     });
-    expect(calls).toContain("editor.fold.expand");
-    expect(calls).toContain("editor.fold.collapse");
+    // 初次语法解析可能移到后台，折叠按钮会在投影更新后读取文案。
+    await vitest.waitFor(() => {
+      expect(calls).toContain("editor.fold.expand");
+      expect(calls).toContain("editor.fold.collapse");
+    });
   });
 });
 

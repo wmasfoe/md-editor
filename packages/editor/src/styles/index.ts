@@ -36,6 +36,7 @@ import { lintCss } from "./lint-css.ts";
 import { graphicalCodeEditorCss } from "./graphical-code-editor-css.ts";
 import { mathCss } from "./math-css.ts";
 import { mermaidCss } from "./mermaid-css.ts";
+import { propertyCss } from "./property-css.ts";
 import { searchCss } from "./search-css.ts";
 import { tableCss } from "./table-css.ts";
 
@@ -55,6 +56,7 @@ export const EDITOR_STYLE_CSS = [
   coreEditorCss,
   tableCss,
   codeBlockCss,
+  propertyCss,
   searchCss,
   directiveCss,
   mathCss,

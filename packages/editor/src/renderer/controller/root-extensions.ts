@@ -66,9 +66,15 @@ import type { MarkdownLintEngine } from "../../lint/engine.ts";
 import type { CodeMirrorRendererOptions, MdxModePolicy, ViewAxisState } from "../types.ts";
 import { isolatedViewEditFacet, type IsolatedEditSpec } from "./isolated-edit-commit.ts";
 import { mdxModeCompartment } from "./mdx-mode.ts";
+import {
+  createPropertyHistoryKeymap,
+  propertyEditRevisionField,
+} from "../../wysiwyg/editing/property-editing.ts";
+import { frontmatterPropertiesKeymap } from "../../wysiwyg/widgets/frontmatter-properties-widget.ts";
 
 /** Constructor-only extension assembly; no controller state is retained here. */
 export interface RootExtensionContext {
+  readonly runPropertyHistory: (direction: "undo" | "redo") => boolean;
   readonly language: () => string | undefined;
   readonly commitIsolatedEdit: (spec: IsolatedEditSpec) => boolean;
   readonly finishComposition: () => void;
@@ -129,6 +135,9 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
     insertionHighlightExtension,
     suggestionExtension,
     isolatedViewEditFacet.of(context.commitIsolatedEdit),
+    propertyEditRevisionField,
+    createPropertyHistoryKeymap(context.runPropertyHistory),
+    frontmatterPropertiesKeymap,
     createWysiwygProjectionExtensions(
       [
         "inline-styles",

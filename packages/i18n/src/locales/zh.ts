@@ -636,6 +636,19 @@ export const zh = {
       },
     },
 
+    frontmatter: {
+      title: "属性",
+      source: "编辑 YAML 源码",
+      viewSource: "查看 YAML 源码",
+      empty: "没有可直接编辑的简单属性。请查看下方的 YAML 源码。",
+      emptyValue: "空值",
+      save: "保存",
+      cancel: "取消",
+      invalid: "请输入同一 YAML 类型的有效值。",
+      stale: "文档已更改，请重新打开该属性后编辑。",
+      unavailable: "当前无法编辑此属性。",
+      loadError: "无法打开属性。请查看下方的 YAML 源码。",
+    },
     codeBlock: {
       toolbarAria: "代码块操作",
       languageAria: "代码语言",
