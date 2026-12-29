@@ -20,7 +20,7 @@ export function createLazySurface<Props extends object>(
         (component) => (Loaded = component),
         (error: unknown) => {
           pending = undefined;
-          console.error("[desktop] Failed to load an on-demand surface", error);
+          console.debug("[desktop] On-demand surface load failed");
           throw error;
         },
       );

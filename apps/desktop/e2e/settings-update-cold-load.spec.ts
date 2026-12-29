@@ -19,6 +19,12 @@ for (const theme of ["light", "dark"] as const) {
   }, testInfo) => {
     const errors: Error[] = [];
     page.on("pageerror", (error) => errors.push(error));
+    const loadDiagnostics: string[] = [];
+    page.on("console", (message) => {
+      if (message.text().startsWith("[desktop] On-demand surface load failed")) {
+        loadDiagnostics.push(message.text());
+      }
+    });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     await page.setViewportSize({ width: 760, height: 520 });
     const aiRequests = await failFirstRequest(page, aiPath);
@@ -62,6 +68,9 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.getByTestId("ai-style-learning-toggle")).toBeVisible();
     expect(aiRequests()).toBe(2);
     expect(styleRequests()).toBe(2);
+    expect(loadDiagnostics).toEqual(
+      Array<string>(2).fill("[desktop] On-demand surface load failed"),
+    );
     expect(errors).toEqual([]);
   });
 }
