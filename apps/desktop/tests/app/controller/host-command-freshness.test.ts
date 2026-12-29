@@ -102,6 +102,9 @@ vi.mock("../../../src/app/events/window-guards", () => ({
 vi.mock("../../../src/desktop/folder-watcher-events", () => ({
   listenToFolderChanged: vi.fn(),
   listenToFolderMissing: vi.fn(),
+  watchFolder: vi.fn(),
+  unwatchFolder: vi.fn(),
+  setWorkspaceStyleScope: vi.fn(),
 }));
 vi.mock("../../../src/desktop/file-open-events", () => ({
   listenToDesktopFileOpens: () => () => undefined,

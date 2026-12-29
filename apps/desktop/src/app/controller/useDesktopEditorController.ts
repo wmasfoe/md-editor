@@ -17,9 +17,8 @@ import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
 import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
-import { listenToFolderChanged, listenToFolderMissing } from "../../desktop/folder-watcher-events";
-import { areDocumentPathsEquivalent, unwatchFolder } from "../../desktop/file-adapter";
-import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
+import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
+import { useSystemFileOpen } from "./use-system-file-open";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
 import { mdxComponents, runtime } from "../runtime/editor-runtime";
@@ -52,8 +51,16 @@ import { useConfirmationStore } from "../stores/confirmation-store";
 import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
-import { useFileTreeStore } from "../stores/file-tree-store";
-import { createFolderWatchReactions } from "./folder-watch-reactions";
+import {
+  beginWorkspaceNavigation,
+  endWorkspaceNavigation,
+  ownsWorkspaceNavigation,
+  useFileTreeStore,
+} from "../stores/file-tree-store";
+import {
+  useWorkspaceFolderWatch,
+  type WorkspaceFolderOperations,
+} from "./use-workspace-folder-watch";
 import {
   closeInvalidatedConflictReview,
   conflictReviewTargetsDocument,
@@ -73,11 +80,13 @@ import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
+  readonly workspaceOperations?: WorkspaceFolderOperations;
 }
 
 export function useDesktopEditorController({
   fileService,
   showToast,
+  workspaceOperations,
 }: UseDesktopEditorControllerInput): DesktopEditorActions {
   const {
     settings,
@@ -117,7 +126,6 @@ export function useDesktopEditorController({
   const refreshFolderForDocumentPathWithService = useFileTreeStore(
     (state) => state.refreshFolderForDocumentPath,
   );
-  const showOpenedFolder = useFileTreeStore((state) => state.showOpenedFolder);
   const refreshFolderForDocumentPath = useCallback(
     (documentPath: string) => refreshFolderForDocumentPathWithService(fileService, documentPath),
     [fileService, refreshFolderForDocumentPathWithService],
@@ -131,7 +139,7 @@ export function useDesktopEditorController({
     runFileAction,
     setHasActiveDocument,
     setOpenedAsset,
-    showOpenedFolder,
+    commitNavigation: workspaceOperations?.commitNavigation,
     showToast,
   });
   const {
@@ -143,7 +151,7 @@ export function useDesktopEditorController({
     openFolder,
     openRecentDocument,
     openRecentFile,
-    replaceDocument,
+    openWorkspaceDocumentAtPath,
     saveDocument,
     switchMode: switchDocumentMode,
   } = docActions;
@@ -834,12 +842,21 @@ export function useDesktopEditorController({
         return;
       }
 
-      await runFileAction("正在打开链接", async () => {
+      const intent = beginWorkspaceNavigation();
+      try {
         const linked = await inspectLocalLinkTarget(
           current.filePath!,
           href,
           useFileTreeStore.getState().folder?.rootPath ?? null,
         );
+        const latest = runtime.document.getSnapshot();
+        if (
+          !ownsWorkspaceNavigation(intent) ||
+          latest.documentGeneration !== current.documentGeneration ||
+          latest.filePath !== current.filePath ||
+          latest.contentRevision !== current.contentRevision
+        )
+          return;
         if (!linked) {
           showToast("无法解析链接目标。");
           return;
@@ -851,48 +868,43 @@ export function useDesktopEditorController({
         }
 
         if (linked.kind === "markdown") {
-          if (!(await ensureDiscardAllowed())) return;
-          const document = await fileService.openDocumentAtPath(linked.path);
-          replaceDocument(document);
-          await refreshFolderForDocumentPath(document.filePath);
-          if (parts.fragment) {
-            jumpToMarkdownFragment(document.markdown, parts.fragment);
+          const opened = await openWorkspaceDocumentAtPath(linked.path, { intent });
+          const displayed = runtime.document.getSnapshot();
+          if (
+            opened &&
+            parts.fragment &&
+            opened.filePath === displayed.filePath &&
+            opened.documentGeneration === displayed.documentGeneration &&
+            opened.contentRevision === displayed.contentRevision
+          ) {
+            jumpToMarkdownFragment(opened.markdown, parts.fragment);
           }
           return;
         }
 
         await openExternalTarget(linked.path);
-      });
+      } catch (error) {
+        if (ownsWorkspaceNavigation(intent)) {
+          await runFileAction("正在打开链接", () => {
+            throw error;
+          });
+        }
+      } finally {
+        endWorkspaceNavigation(intent);
+      }
     },
     [
-      ensureDiscardAllowed,
-      fileService,
       getRendererPorts,
       jumpToMarkdownFragment,
       openAssetPath,
-      refreshFolderForDocumentPath,
-      replaceDocument,
+      openWorkspaceDocumentAtPath,
       runFileAction,
       showToast,
     ],
   );
 
   // --- lifecycle bindings ---
-  // Keep the OS listener stable across renders, including while an unsaved-file
-  // confirmation is pending. Opening uses the existing protected document action.
-  const systemFileOpenRef = useRef({ openRecentFile, showToast });
-  systemFileOpenRef.current = { openRecentFile, showToast };
-  useEffect(
-    () =>
-      listenToDesktopFileOpens(
-        (path) => systemFileOpenRef.current.openRecentFile(path),
-        (error) =>
-          systemFileOpenRef.current.showToast(
-            error instanceof Error ? error.message : String(error),
-          ),
-      ),
-    [],
-  );
+  useSystemFileOpen(openRecentFile, showToast);
   useEffect(
     () => bindRuntimeKeyboardShortcuts(dispatchCommand, settings),
     [dispatchCommand, settings],
@@ -956,30 +968,6 @@ export function useDesktopEditorController({
       }),
     [],
   );
-
-  useEffect(() => {
-    // 监听触发的后台刷新失败不能冒成全局 unhandledrejection：工作区被删除/改名时
-    // 这类拒绝会稳定地变成 Sentry 告警，而用户什么也看不到。策略见
-    // `folder-watch-reactions.ts`（停止监听 + 只提示一次 + 根目录消失时清空状态）。
-    const reactions = createFolderWatchReactions({
-      refreshFolder: () => useFileTreeStore.getState().refreshOpenedFolder(fileService),
-      clearFolder: () => useFileTreeStore.getState().clearFolder(),
-      stopWatching: () => {
-        void unwatchFolder();
-      },
-      notify: (notice) => {
-        showToast(
-          t(notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed"),
-        );
-      },
-    });
-    const disposeChanged = listenToFolderChanged(reactions.onFolderChanged);
-    const disposeMissing = listenToFolderMissing(reactions.onFolderMissing);
-    return () => {
-      disposeChanged?.();
-      disposeMissing?.();
-    };
-  }, [fileService, showToast, t]);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 959px)");
@@ -1167,16 +1155,17 @@ export function useDesktopEditorController({
     [saveDocument, showToast, t],
   );
 
-  // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
-    ensureDiscardAllowed,
-    fileService,
-    replaceDocument,
-    refreshFolderForDocumentPath,
+    openWorkspaceDocumentAtPath,
     getRendererPorts,
     getSnapshot: runtime.document.getSnapshot,
     arePathsEquivalent: areDocumentPathsEquivalent,
   });
+  const prepareWorkspaceImageRefresh = useWorkspaceFolderWatch(
+    fileService,
+    showToast,
+    workspaceOperations,
+  );
 
   return {
     dispatchCommand,
@@ -1188,7 +1177,7 @@ export function useDesktopEditorController({
     runEditorUpdateAction,
     insertBlock,
     applyCjkTypography,
-    refreshFolderForDocumentPath,
+    prepareWorkspaceImageRefresh,
     openAbout,
     resolveExternalConflict,
   };

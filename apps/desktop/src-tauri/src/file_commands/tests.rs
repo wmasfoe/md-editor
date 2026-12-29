@@ -1845,3 +1845,143 @@ fn markdown_commit_verifies_the_baseline_before_renaming() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn workspace_root_presence_distinguishes_directories_files_and_unknowns() {
+    use super::tree::{classify_workspace_root, WorkspaceRootPresence};
+    use std::io::{Error, ErrorKind};
+
+    let path = unique_test_directory("workspace-root-presence");
+    fs::create_dir_all(&path).unwrap();
+    assert_eq!(
+        classify_workspace_root(fs::symlink_metadata(&path)),
+        WorkspaceRootPresence::Present
+    );
+    fs::remove_dir_all(&path).unwrap();
+    assert_eq!(
+        classify_workspace_root(fs::symlink_metadata(&path)),
+        WorkspaceRootPresence::Missing
+    );
+    fs::write(&path, "not a directory").unwrap();
+    assert_eq!(
+        classify_workspace_root(fs::symlink_metadata(&path)),
+        WorkspaceRootPresence::Missing
+    );
+    fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(path.parent().unwrap(), &path).unwrap();
+        assert_eq!(
+            classify_workspace_root(fs::symlink_metadata(&path)),
+            WorkspaceRootPresence::Unknown
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::TimedOut,
+        ErrorKind::InvalidInput,
+    ] {
+        assert_eq!(
+            classify_workspace_root(Err(Error::from(kind))),
+            WorkspaceRootPresence::Unknown
+        );
+    }
+}
+
+#[test]
+fn workspace_root_path_normalization_handles_windows_verbatim_and_unc_prefixes() {
+    use super::path_utils::{
+        normalize_workspace_root_path, strip_verbatim_prefix, workspace_root_paths_match,
+    };
+
+    assert_eq!(
+        strip_verbatim_prefix(r"\\?\C:\Users\runner\workspace"),
+        PathBuf::from(r"C:\Users\runner\workspace")
+    );
+    assert_eq!(
+        strip_verbatim_prefix(r"\\?\UNC\fileserver\notes\workspace"),
+        PathBuf::from(r"\\fileserver\notes\workspace")
+    );
+    assert_eq!(
+        strip_verbatim_prefix(r"\\?\unc\fileserver\notes\workspace"),
+        PathBuf::from(r"\\fileserver\notes\workspace")
+    );
+    // 无法还原为标准 DOS/UNC 的设备路径保持原样，避免被截断为相对路径。
+    assert_eq!(
+        strip_verbatim_prefix(r"\\?\Volume{1234-5678}\workspace"),
+        PathBuf::from(r"\\?\Volume{1234-5678}\workspace")
+    );
+    assert_eq!(
+        normalize_workspace_root_path("/private/tmp/workspace"),
+        PathBuf::from("/private/tmp/workspace")
+    );
+
+    assert!(workspace_root_paths_match(
+        r"C:\Users\runner\workspace",
+        r"\\?\C:\Users\runner\workspace"
+    ));
+    assert!(workspace_root_paths_match(
+        r"\\fileserver\notes\workspace",
+        r"\\?\UNC\fileserver\notes\workspace"
+    ));
+    assert!(workspace_root_paths_match(
+        r"\\fileserver\notes\workspace",
+        r"\\?\unc\fileserver\notes\workspace"
+    ));
+    // 保留大小写区分、UNC share 隔离、设备路径边界与 `..` 拒绝语义。
+    assert!(!workspace_root_paths_match(
+        r"C:\Users\Runner\workspace",
+        r"C:\Users\runner\workspace"
+    ));
+    assert!(!workspace_root_paths_match(
+        r"\\?\UNC\fileserver\share-a\workspace",
+        r"\\fileserver\share-b\workspace"
+    ));
+    assert!(!workspace_root_paths_match(
+        r"\\?\Volume{1234-5678}\workspace",
+        r"Volume{1234-5678}\workspace"
+    ));
+    assert!(!workspace_root_paths_match(
+        "/private/tmp/workspace",
+        "/private/tmp/other/../workspace"
+    ));
+}
+
+#[test]
+fn canonical_workspace_directory_validates_canonical_directory_identity() {
+    use super::tree::canonical_workspace_directory;
+
+    let root = canonical_test_directory("canonical-workspace-dir");
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let file = root.join("note.md");
+    fs::write(&file, "# note").unwrap();
+
+    assert_eq!(
+        canonical_workspace_directory(&path_to_string(&root)).unwrap(),
+        root
+    );
+    assert!(canonical_workspace_directory(&path_to_string(&sub.join(".."))).is_err());
+    assert!(canonical_workspace_directory(&path_to_string(&file)).is_err());
+    assert!(canonical_workspace_directory(&path_to_string(&root.join("missing"))).is_err());
+
+    #[cfg(unix)]
+    {
+        let link = root.join("link-to-sub");
+        std::os::unix::fs::symlink(&sub, &link).unwrap();
+        assert!(canonical_workspace_directory(&path_to_string(&link)).is_err());
+    }
+
+    #[cfg(windows)]
+    {
+        let verbatim = fs::canonicalize(&root).unwrap();
+        assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(
+            canonical_workspace_directory(&path_to_string(&verbatim)).unwrap(),
+            root
+        );
+    }
+
+    fs::remove_dir_all(root).unwrap();
+}

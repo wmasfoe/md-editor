@@ -58,17 +58,40 @@ pub(crate) fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// 去除 Windows 路径中的 UNC 扩展长度前缀（`\\?\` 或 `\\?\UNC\`），转换为标准 DOS/UNC 路径。
+/// 去除 Windows 路径中的扩展长度前缀（`\\?\` 或 `\\?\UNC\`），转换为标准 DOS/UNC 路径。
+///
+/// 仅剥离可等价还原为标准 DOS（`\\?\C:...`）或 UNC（`\\?\UNC\...`）的前缀，
+/// 避免误伤 `\\?\Volume{...}\` 等无法去掉前缀的设备路径。
 pub(crate) fn strip_verbatim_prefix<P: AsRef<Path>>(path: P) -> PathBuf {
     let path = path.as_ref();
     let s = path.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
+    if s.get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        PathBuf::from(format!(r"\\{}", &s[8..]))
     } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            PathBuf::from(rest)
+        } else {
+            path.to_path_buf()
+        }
     } else {
         path.to_path_buf()
     }
+}
+
+/// 统一工作区根路径表示：剥离 Windows `\\?\` / `\\?\UNC\` verbatim 前缀，
+/// 不折叠 `..`、不忽略大小写、不解析符号链接。
+pub(crate) fn normalize_workspace_root_path<P: AsRef<Path>>(path: P) -> PathBuf {
+    strip_verbatim_prefix(path)
+}
+
+/// 判断两个工作区根路径是否指向同一个规范根路径。
+///
+/// 在剥离 Windows verbatim 前缀后按路径组件精确比较，保留大小写敏感性与 `..` 拒绝语义。
+pub(crate) fn workspace_root_paths_match<A: AsRef<Path>, B: AsRef<Path>>(a: A, b: B) -> bool {
+    normalize_workspace_root_path(a) == normalize_workspace_root_path(b)
 }
 
 /// 计算目标路径相对于工作区根目录的相对路径。

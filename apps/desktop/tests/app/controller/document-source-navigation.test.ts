@@ -49,10 +49,23 @@ async function mountNavigation(filePath: string | null, markdown = MARKDOWN) {
     update({ ...document, documentGeneration: snapshot.documentGeneration + 1 });
   });
   const deps: DocumentSourceNavigationDeps = {
-    ensureDiscardAllowed: confirm,
-    fileService: { openDocumentAtPath: open },
-    replaceDocument: replace,
-    refreshFolderForDocumentPath: refresh,
+    openWorkspaceDocumentAtPath: async (path, { signal }) => {
+      const initial = snapshot;
+      if (!(await confirm()) || signal.aborted) return null;
+      const authorized = snapshot;
+      const document = await open(path);
+      if (
+        signal.aborted ||
+        initial.documentGeneration !== snapshot.documentGeneration ||
+        initial.contentRevision !== snapshot.contentRevision ||
+        authorized.filePath !== snapshot.filePath
+      )
+        return null;
+      replace(document);
+      const landed = snapshot;
+      await refresh(document.filePath);
+      return landed;
+    },
     getRendererPorts: () =>
       ({ status: "available", ports: { scrollToLine } }) as ReturnType<
         DocumentSourceNavigationDeps["getRendererPorts"]

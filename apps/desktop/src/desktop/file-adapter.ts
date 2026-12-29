@@ -24,6 +24,10 @@ import type {
   WorkspaceTextEditPayload,
   WorkspaceTextEditResult,
 } from "../types";
+import type {
+  WorkspaceSearchPorts,
+  WorkspaceSearchRead,
+} from "../app/search/workspace-search-types";
 
 /**
  * 创建用于 Tauri 桌面端的文件系统操作适配器。
@@ -109,6 +113,31 @@ export function createDesktopNativeSaveAdapter(): NativeSaveAdapter {
       });
     },
   };
+}
+
+let workspaceSearchReaderOverride: WorkspaceSearchPorts["read"] | undefined;
+
+/** Installs a synthetic reader in browser E2E builds, which have no native IPC. */
+export function setWorkspaceSearchReaderOverride(reader: WorkspaceSearchPorts["read"]): void {
+  if (import.meta.env.MODE === "e2e") workspaceSearchReaderOverride = reader;
+}
+
+/** Read or check one Markdown file without opening it or granting asset access. */
+export function readWorkspaceSearchFile(
+  rootPath: string,
+  path: string,
+  metadataOnly: boolean,
+  livePath: string | null,
+): Promise<WorkspaceSearchRead> {
+  if (workspaceSearchReaderOverride)
+    return workspaceSearchReaderOverride(rootPath, path, metadataOnly, livePath);
+  assertDesktopRuntime();
+  return invoke<WorkspaceSearchRead>("read_workspace_search_file", {
+    rootPath,
+    path,
+    metadataOnly,
+    livePath,
+  });
 }
 
 /**
@@ -258,36 +287,6 @@ export function setWorkspaceTextEditsOverride(applier: WorkspaceTextEditsApplier
 export function areDocumentPathsEquivalent(left: string, right: string): Promise<boolean> {
   if (!isTauri()) return Promise.resolve(false);
   return invoke<boolean>("are_document_paths_equivalent", { left, right });
-}
-
-/**
- * 启动对目标文件夹的底层文件系统变更监听（由 notify crate 支持）。
- *
- * @param path 目标工作空间根目录绝对路径
- */
-export async function watchFolder(path: string): Promise<void> {
-  if (!isTauri()) {
-    return;
-  }
-  try {
-    await invoke("watch_folder", { path });
-  } catch (error) {
-    console.warn("Failed to watch folder:", path, error);
-  }
-}
-
-/**
- * 停止对当前监听文件夹的后台监控进程。
- */
-export async function unwatchFolder(): Promise<void> {
-  if (!isTauri()) {
-    return;
-  }
-  try {
-    await invoke("unwatch_folder");
-  } catch (error) {
-    console.warn("Failed to unwatch folder:", error);
-  }
 }
 
 /**

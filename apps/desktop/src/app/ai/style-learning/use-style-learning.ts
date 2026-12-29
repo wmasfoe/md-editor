@@ -12,6 +12,7 @@ import { desktopLocalAiBridge, onLocalAiUse, readLocalAiModelStatus } from "../l
 import { runtime } from "../../runtime/editor-runtime";
 import { useAppSettings } from "../../settings-context";
 import { useFileTreeStore } from "../../stores/file-tree-store";
+import { folderWatchLifecycle } from "../../stores/folder-watch-lifecycle";
 import type { DesktopEditorActions } from "../../context/DesktopEditorActionsContext";
 import { useToastStore } from "../../stores/toast-store";
 import { listenToFolderChanged } from "../../../desktop/folder-watcher-events";
@@ -80,6 +81,7 @@ export function useStyleLearning(
   const { t } = useTranslation();
   const { settings } = useAppSettings();
   const rootPath = useFileTreeStore((state) => state.folder?.rootPath ?? null);
+  const workspaceSession = useFileTreeStore((state) => state.workspaceSession);
   const coordinatorRef = useRef<StyleLearningCoordinator | null>(null);
   const enabled = settings.ai.styleLearning.enabled;
   const openDocumentFromTree = actions.openDocumentFromTree;
@@ -130,7 +132,9 @@ export function useStyleLearning(
         coordinator.noteWorkspaceChanged();
       }
     });
-    const unlistenFolder = listenToFolderChanged(() => coordinator.noteWorkspaceChanged());
+    const unlistenFolder = listenToFolderChanged((owner) => {
+      if (folderWatchLifecycle.owns(owner)) coordinator.noteWorkspaceChanged();
+    });
     // 写作模型为 Lite 时，用户刚用过本地模型就不为学习切换到 Standard。
     const unlistenLocalAi = onLocalAiUse(() => coordinator.noteLocalAiUse());
     // 设置页或文件树排除/恢复文件后立即重新聚合，并在空闲时补读恢复的文件。
@@ -165,20 +169,45 @@ export function useStyleLearning(
     if (!enabled) clearPendingEditFeedback();
   }, [enabled]);
 
-  // 打开或切换工作区时先做身份校验（不需要模型）；通过之前只使用全局画像与自定义规则。
+  // 打开、切换或异步授权/恢复工作区后做身份校验（不需要模型）；通过之前只使用全局画像与自定义规则。
   useEffect(() => {
     useStyleLearningStore.getState().setVerifiedRoot(null);
     if (!isTauri() || !enabled || !rootPath) return;
-    const controller = new AbortController();
-    void verifyStyleWorkspace(rootPath, controller.signal)
-      .then((linked) => {
-        if (linked && !controller.signal.aborted) {
-          useStyleLearningStore.getState().setVerifiedRoot(rootPath);
-        }
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [enabled, rootPath]);
+
+    let controller: AbortController | null = null;
+    const runVerify = () => {
+      controller?.abort();
+      const next = new AbortController();
+      controller = next;
+      void verifyStyleWorkspace(rootPath, next.signal)
+        .then((linked) => {
+          if (!next.signal.aborted) {
+            useStyleLearningStore.getState().setVerifiedRoot(linked ? rootPath : null);
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    const unsubscribe = folderWatchLifecycle.subscribeToScopeAuthorized((authorized) => {
+      if (authorized.rootPath === rootPath && authorized.workspaceSession === workspaceSession) {
+        runVerify();
+      }
+    });
+
+    const currentAuthorized = folderWatchLifecycle.authorizedScope();
+    if (
+      currentAuthorized &&
+      currentAuthorized.rootPath === rootPath &&
+      currentAuthorized.workspaceSession === workspaceSession
+    ) {
+      runVerify();
+    }
+
+    return () => {
+      unsubscribe();
+      controller?.abort();
+    };
+  }, [enabled, rootPath, workspaceSession]);
 
   // 设置、模型状态或工作区变化时更新学习前提。
   useEffect(() => {
