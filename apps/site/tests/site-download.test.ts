@@ -69,14 +69,20 @@ describe("site-download copy", () => {
     expect(resolveSiteDownloadLocale("")).toBe("en");
   });
 
-  it("keeps concise Chinese and English copy with the main heading", () => {
+  it("uses the direct download heading without a repeated slogan", () => {
     const zh = getSiteDownloadCopy("zh-CN");
     const en = getSiteDownloadCopy("en-US");
 
     expect(zh.locale).toBe("zh");
     expect(en.locale).toBe("en");
-    expect(zh.title).toBe("下一篇，从这里开始。");
-    expect(en.title).toBe("The next page starts here.");
+    expect(zh.title).toBe("下载 Inkpoint");
+    expect(en.title).toBe("Download Inkpoint");
+    expect(zh.architectureLabel).toBe("架构");
+    expect(en.architectureLabel).toBe("Architecture");
+    expect(zh).not.toHaveProperty("lead");
+    expect(en).not.toHaveProperty("lead");
+    expect(zh).not.toHaveProperty("recommended");
+    expect(en).not.toHaveProperty("recommended");
     expect(zh.downloadFor).toContain("{target}");
     expect(en.downloadFor).toContain("{target}");
     expect(zh.mobileHint).toContain("{version}");
@@ -296,6 +302,16 @@ describe("site-download module guards", () => {
     expect(panelSource).toContain("<summary");
     expect(panelSource).toContain("install.extra");
     expect(copyButtonSource).toContain("navigator.clipboard?.writeText");
+  });
+
+  it("omits the repeated slogan and decorative brand icons", () => {
+    expect(panelSource).not.toContain("copy.lead");
+    expect(panelSource).not.toContain("copy.recommended");
+    expect(panelSource).not.toContain("react-icons");
+    expect(panelSource).not.toContain("PlatformGlyph");
+    expect(cssSource).not.toContain(".lead");
+    expect(cssSource).not.toContain(".badge");
+    expect(cssSource).not.toContain(".tabIcon");
   });
 
   it("keeps copy and version sources real instead of hardcoding builds", () => {

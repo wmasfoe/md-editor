@@ -1,6 +1,7 @@
 /*
  * 官网下载专区：沿用壳层注入的 --site-* 纸墨变量；
  * 未注入时用 light-dark() 与 data-theme 兜底，模块自身不重定义壳层变量。
+ * 区块底色与壳层页脚共用 --site-bg，底部不留分隔线，衔接为同一张纸面。
  */
 
 .section {
@@ -44,33 +45,20 @@
   width: 100%;
   max-width: 1120px;
   margin-inline: auto;
-  padding: clamp(56px, 7.5vw, 104px) clamp(16px, 5vw, 40px);
+  padding: clamp(48px, 6vw, 88px) clamp(16px, 5vw, 40px) clamp(40px, 5vw, 72px);
   display: flex;
   flex-direction: column;
   align-items: center;
 }
 
-.header {
-  max-width: 720px;
-}
-
 .title {
   margin: 0;
   color: var(--sd-ink);
-  font-size: clamp(2rem, 4.4vw, 3.4rem);
+  font-size: clamp(1.75rem, 3.6vw, 2.5rem);
   font-weight: 500;
-  letter-spacing: -0.025em;
-  line-height: 1.14;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   text-wrap: balance;
-}
-
-.lead {
-  max-width: 580px;
-  margin: 20px auto 0;
-  color: var(--sd-muted);
-  font-size: clamp(1rem, 1.35vw, 1.125rem);
-  line-height: 1.75;
-  text-wrap: pretty;
 }
 
 /* 平台切换 */
@@ -81,7 +69,7 @@
   gap: 2px;
   width: 100%;
   max-width: 560px;
-  margin-top: clamp(28px, 4vw, 40px);
+  margin-top: clamp(20px, 3vw, 28px);
   padding: 4px;
   border-radius: 999px;
   background: var(--sd-wash);
@@ -92,7 +80,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
   min-width: 0;
   min-height: 44px;
   padding: 0 6px;
@@ -114,20 +101,10 @@
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.tabIcon {
-  display: none;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  font-size: 14px;
-}
-
 .tab[aria-selected="true"] {
   background: var(--sd-surface);
   color: var(--sd-ink);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--sd-ink) 12%, transparent),
-    0 0 0 1px var(--sd-line);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--sd-ink) 12%, transparent);
 }
 
 .tab:active {
@@ -144,7 +121,7 @@
 .panel {
   width: 100%;
   max-width: 680px;
-  margin-top: clamp(24px, 3.5vw, 36px);
+  margin-top: clamp(20px, 3vw, 28px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -289,7 +266,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
   max-width: 100%;
   min-height: 48px;
   padding: 0 22px;
@@ -306,12 +282,6 @@
     background-color 140ms ease-out,
     color 140ms ease-out,
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.primaryIcon {
-  flex: none;
-  width: 16px;
-  height: 16px;
 }
 
 .primary:active {
@@ -424,17 +394,6 @@
 .summaryTitle {
   min-width: 0;
   text-wrap: pretty;
-}
-
-.badge {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--sd-accent) 10%, transparent);
-  color: var(--sd-accent);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.5;
 }
 
 .chevron {
@@ -569,7 +528,7 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 0 10px;
+  gap: 0 20px;
   margin-top: 14px;
   color: var(--sd-muted);
   font-size: 13px;
@@ -593,11 +552,6 @@
   outline: 2px solid var(--sd-accent);
   outline-offset: 3px;
   border-radius: 4px;
-}
-
-.linkSep {
-  color: var(--sd-muted);
-  opacity: 0.7;
 }
 
 .srOnly {
@@ -647,12 +601,6 @@
   .links a:hover {
     color: var(--sd-ink);
     text-decoration-color: currentColor;
-  }
-}
-
-@media (min-width: 480px) {
-  .tabIcon {
-    display: inline-flex;
   }
 }
 

@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { FaAndroid, FaApple, FaLinux, FaWindows } from "react-icons/fa6";
 import { buildDownloadCatalog, getPlatformInstall, listSitePlatforms } from "../../lib/downloads";
 import { useDistribution } from "../../lib/distribution/context";
 import { isMobilePlatform, SITE_PLATFORM_LABELS, type SitePlatform } from "../../lib/platform";
@@ -37,19 +36,6 @@ interface UserAgentDataLike {
 function getUserAgentData(): UserAgentDataLike | undefined {
   if (typeof navigator === "undefined") return undefined;
   return (navigator as Navigator & { userAgentData?: UserAgentDataLike }).userAgentData;
-}
-
-function PlatformGlyph({ platform, className }: { platform: SitePlatform; className?: string }) {
-  if (platform === "macos" || platform === "ios") {
-    return <FaApple className={className} aria-hidden="true" />;
-  }
-  if (platform === "windows") {
-    return <FaWindows className={className} aria-hidden="true" />;
-  }
-  if (platform === "linux") {
-    return <FaLinux className={className} aria-hidden="true" />;
-  }
-  return <FaAndroid className={className} aria-hidden="true" />;
 }
 
 interface SiteDownloadPanelProps {
@@ -232,12 +218,9 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
       aria-labelledby="site-download-title"
     >
       <div className={styles.container}>
-        <header className={styles.header}>
-          <h2 id="site-download-title" className={styles.title}>
-            {copy.title}
-          </h2>
-          <p className={styles.lead}>{copy.lead}</p>
-        </header>
+        <h2 id="site-download-title" className={styles.title}>
+          {copy.title}
+        </h2>
 
         <div className={styles.tabs} role="tablist" aria-label={copy.platformLabel}>
           {platforms.map((item, index) => {
@@ -258,10 +241,7 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
                 onClick={() => setPlatform(item)}
                 onKeyDown={(event) => handleTabKeyDown(event, item)}
               >
-                <span className={styles.tabIcon} aria-hidden="true">
-                  <PlatformGlyph platform={item} />
-                </span>
-                <span>{SITE_PLATFORM_LABELS[item]}</span>
+                {SITE_PLATFORM_LABELS[item]}
               </button>
             );
           })}
@@ -315,8 +295,7 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
                   href={activeAsset.href}
                   download={activeAsset.fileName}
                 >
-                  <PlatformGlyph platform={platform} className={styles.primaryIcon} />
-                  <span>{downloadLabel}</span>
+                  {downloadLabel}
                 </a>
               ) : (
                 <p className={styles.gate} role="status">
@@ -325,14 +304,14 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
               )}
             </div>
 
-            {activeAsset && activeFormat ? (
+            {displayVersion || (activeAsset && activeFormat) ? (
               <p className={styles.meta}>
-                <span>{activeFormat}</span>
+                {activeAsset && activeFormat ? <span>{activeFormat}</span> : null}
+                {activeAsset && activeFormat && displayVersion ? (
+                  <span aria-hidden="true">·</span>
+                ) : null}
                 {displayVersion ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{copy.version.replace("{version}", displayVersion)}</span>
-                  </>
+                  <span>{copy.version.replace("{version}", displayVersion)}</span>
                 ) : null}
               </p>
             ) : null}
@@ -355,9 +334,6 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
                 <details key={platform} className={styles.details}>
                   <summary className={styles.summary}>
                     <span className={styles.summaryTitle}>{install.title}</span>
-                    {install.recommended ? (
-                      <span className={styles.badge}>{copy.recommended}</span>
-                    ) : null}
                     <span className={styles.chevron} aria-hidden="true" />
                   </summary>
                   <div className={styles.commandRow}>
@@ -390,11 +366,6 @@ export function SiteDownloadPanel({ locale, latestVersion }: SiteDownloadPanelPr
                 <a href={historyUrl} target="_blank" rel="noreferrer">
                   {copy.releaseHistory}
                 </a>
-              ) : null}
-              {historyUrl ? (
-                <span className={styles.linkSep} aria-hidden="true">
-                  ·
-                </span>
               ) : null}
               <a href={catalog.allPackagesUrl} target="_blank" rel="noreferrer">
                 {copy.allReleases}

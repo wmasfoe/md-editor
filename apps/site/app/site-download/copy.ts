@@ -5,7 +5,6 @@ export type SiteDownloadLocale = "zh" | "en";
 export interface SiteDownloadCopy {
   readonly locale: SiteDownloadLocale;
   readonly title: string;
-  readonly lead: string;
   readonly platformLabel: string;
   readonly architectureLabel: string;
   readonly choosePlatform: string;
@@ -21,7 +20,6 @@ export interface SiteDownloadCopy {
   readonly mobileGuide: string;
   readonly releaseHistory: string;
   readonly allReleases: string;
-  readonly recommended: string;
   readonly copy: string;
   readonly copied: string;
   readonly copyFailed: string;
@@ -39,10 +37,9 @@ export function resolveSiteDownloadLocale(locale: string): SiteDownloadLocale {
 const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
   zh: {
     locale: "zh",
-    title: "下一篇，从这里开始。",
-    lead: "选择平台与架构，下载 Inkpoint。",
+    title: "下载 Inkpoint",
     platformLabel: "选择平台",
-    architectureLabel: "选择架构",
+    architectureLabel: "架构",
     choosePlatform: "请选择平台。",
     chooseArchitecture: "请选择架构。",
     architectureHint: "未能识别设备架构，请手动选择匹配的安装包。",
@@ -56,7 +53,6 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     mobileGuide: "查看编译方法",
     releaseHistory: "历史版本",
     allReleases: "全部版本",
-    recommended: "推荐",
     copy: "复制",
     copied: "已复制",
     copyFailed: "复制失败",
@@ -72,10 +68,9 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
   },
   en: {
     locale: "en",
-    title: "The next page starts here.",
-    lead: "Choose a platform and architecture to download Inkpoint.",
+    title: "Download Inkpoint",
     platformLabel: "Choose platform",
-    architectureLabel: "Choose architecture",
+    architectureLabel: "Architecture",
     choosePlatform: "Choose a platform.",
     chooseArchitecture: "Choose an architecture.",
     architectureHint: "We couldn't identify your device architecture. Choose the matching build.",
@@ -89,7 +84,6 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     mobileGuide: "Build from source",
     releaseHistory: "Release history",
     allReleases: "All releases",
-    recommended: "Recommended",
     copy: "Copy",
     copied: "Copied",
     copyFailed: "Copy failed",
