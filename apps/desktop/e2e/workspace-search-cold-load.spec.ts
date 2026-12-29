@@ -73,6 +73,7 @@ test("cold search loads its results module once and reuses it on reopen", async 
   expect(requests[0]?.resourceType()).toBe("script");
   const response = await requests[0]?.response();
   expect(response?.status()).toBe(200);
+  // Playwright returns null once the response body finishes without an error.
   expect(await response?.finished()).toBeNull();
 
   await page.keyboard.press("Escape");
