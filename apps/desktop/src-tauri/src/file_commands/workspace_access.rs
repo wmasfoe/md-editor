@@ -46,14 +46,23 @@ impl WorkspaceAccess {
         Ok((file, opened))
     }
 
-    pub(super) fn checked_path(&self, file: &File) -> io::Result<PathBuf> {
-        let opened = opened_path(file)?;
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn verify_root_unchanged(&self) -> io::Result<()> {
         if opened_path(&self.directory)? != self.root {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Workspace root moved while inspecting a file",
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn checked_path(&self, file: &File) -> io::Result<PathBuf> {
+        let opened = opened_path(file)?;
+        self.verify_root_unchanged()?;
         self.check_path(&opened)?;
         Ok(opened)
     }

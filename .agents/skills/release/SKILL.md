@@ -9,7 +9,7 @@ This skill guides agents through the end-to-end lifecycle for versioning, change
 
 ## 1. Operating Principles
 
-1. **Strict Platform Symmetry**: Every client platform (`desktop`, `web`, `site`, `utools`, `worker`) has a clear, isolated release lifecycle and namespace.
+1. **Strict Platform Symmetry**: Every client platform (`desktop`, `web`, `site`, `utools`) has a clear, isolated release lifecycle and namespace.
 2. **Single Source of Truth in Git**:
    - **NEVER** build or upload binaries out-of-band without committing the version bump and changelog to the Git repository.
    - Version files (`package.json`, `build.gradle.kts`, `tauri.conf.json`, `Cargo.toml`) and `CHANGELOG.md` (plus `CHANGELOG_EN.md`) must be updated and committed together.
@@ -30,7 +30,6 @@ This skill guides agents through the end-to-end lifecycle for versioning, change
 | **Desktop App** | `pnpm release:desktop` | `pnpm release:desktop:version` | `v*` (e.g. `v0.12.1`) | `.github/workflows/release-desktop.yml` | `apps/desktop/package.json`<br>`src-tauri/tauri.conf.json`<br>`src-tauri/Cargo.toml`<br>`apps/desktop/CHANGELOG*.md` | Cloudflare R2 (`/inkpoint/desktop/`)<br>Homebrew Tap<br>GitHub Releases |
 | **Web Playground** | `pnpm release:web` | `pnpm release:web:version`<br>`pnpm release:web:publish` | `web-v*` (archival tag only) | `.github/workflows/release-web.yml` | `apps/web/package.json`<br>`apps/web/CHANGELOG*.md` | Vercel Production (`editor.jiaqi.im/playground`) |
 | **Official Site** | `pnpm release:site` | N/A | Triggered on release or manual | Vercel CLI Prebuilt Deploy | Sourced from Desktop & Web changelogs | Vercel Production (`editor.jiaqi.im`) |
-| **Distribution Worker** | `pnpm deploy:worker` | N/A | Manual / Infrastructure deploy | Cloudflare Worker CLI | `infra/distribution-worker` | Cloudflare Edge (`download.jiaqi.im`) |
 | **uTools Plugin** | Manual Review | `apps/utools/package.json` | `utools-v*` | `.github/workflows/release-utools.yml` | `apps/utools/package.json`<br>`apps/utools/CHANGELOG*.md` | uTools Developer Center (manual submission) |
 | **Public NPM Packages** | `pnpm release:packages` | `pnpm changeset:version` | `<pkg>@<version>` | `.github/workflows/release-npm-packages.yml` | `packages/*/package.json`<br>`packages/*/CHANGELOG.md` | npm registry (`https://registry.npmjs.org`) |
 
@@ -54,7 +53,8 @@ This skill guides agents through the end-to-end lifecycle for versioning, change
    - Creates commit `chore(release): release vX.Y.Z` and annotated tag `vX.Y.Z`.
    - Pushes tag to origin, triggering `.github/workflows/release-desktop.yml`.
    - GitHub Actions builds macOS (DMG + updater), Linux (AppImage + DEB), and Windows (Setup EXE).
-   - Uploads artifacts to Cloudflare R2, updates `version.json`, purges CDN cache, and triggers `pnpm release:site`.
+   - Publishes through the Download Center SDK or the legacy R2 path, according to `DESKTOP_DOWNLOAD_PUBLISH_MODE`, then triggers `pnpm release:site`.
+   - The [downloads repository](https://github.com/wmasfoe/downloads) serves both public download domains. See the [desktop publishing runbook](../../../docs/agent/release/desktop_downloads_sdk.md) for the release modes and public compatibility checks.
 
 ### 3.2 Mobile (Android / iOS)
 Mobile is no longer released: there is no release script, no tag-triggered CI, and no changelog to update. The site and the distribution gateway only offer the last published builds (Android 0.2.1, iOS 0.2.1). Newer builds are compiled locally:
@@ -86,14 +86,7 @@ pnpm build:ios       # dist-mobile/Inkpoint-<version>-unsigned.ipa (needs macOS 
    - Reads `apps/desktop/CHANGELOG.md` and `apps/web/CHANGELOG.md`.
    - `/changelog` route uses Next.js ISR (`export const revalidate = 300`) for high-performance edge caching.
 
-### 3.5 Distribution Worker Deployment (`infra/distribution-worker`)
-1. **Deploy Worker**:
-   ```bash
-   pnpm deploy:worker
-   ```
-2. Deploys updated Cloudflare Worker handling download redirects, device directories, and release API metadata.
-
-### 3.6 Public NPM Packages Release (`packages/*`)
+### 3.5 Public NPM Packages Release (`packages/*`)
 1. **Prerequisite**: Ensure `NPM_TOKEN` is configured in GitHub Repository Secrets (**Settings -> Secrets and variables -> Actions**).
 2. **Changeset generation**: When modifying public packages (`core`, `editor`, `plugin-sdk`, `shared`, `markdown-fidelity`, `plugin-host`), run `pnpm changeset` in your PR branch, choose the SemVer type, write an English description, and commit `.changeset/*.md`.
 3. **Automated Versioning**: When changesets merge into `main`, `.github/workflows/release-npm-packages.yml` automatically updates the "chore(release): version npm packages" PR with bumped versions and changelogs.

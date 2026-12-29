@@ -79,7 +79,7 @@ use session::{
     load_draft_file, load_history_index, load_history_snapshot, load_persisted_session,
     save_draft_file, save_history_index, save_history_snapshot, save_persisted_session,
 };
-use settings::load_app_settings;
+use settings::{command_palette_pins, load_app_settings};
 use settings_window::{close_settings_window, open_settings_window};
 use style_learning::{
     clear_style_learning_document, get_style_learning_root, load_style_learning_document,
@@ -272,6 +272,7 @@ pub fn run() {
             reveal_file_tree_item_in_finder,
             load_recent_files,
             load_app_settings,
+            command_palette_pins,
             external_plugins_safe_start,
             load_external_plugins,
             save_external_plugin,

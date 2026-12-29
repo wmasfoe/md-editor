@@ -910,6 +910,9 @@ export const zh = {
     navigate: "↑↓ 导航",
     run: "Enter 执行",
     commandCount: "{{count}} 个命令",
+    pinned: "已固定",
+    pinCommand: "固定命令：{{title}}",
+    pinSaveFailed: "固定命令保存失败，已恢复原状态。",
   },
   dialogs: {
     unsavedTitle: "未保存的更改",
