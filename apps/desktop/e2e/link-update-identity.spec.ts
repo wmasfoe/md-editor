@@ -31,7 +31,7 @@ test("undo keeps a locked same-content document intact after the recorded path r
   const result = await page.evaluate(
     async (fixture) => {
       const modulePath = "/src/app/stores/link-update-store.ts";
-      const { connectLinkUpdate, useLinkUpdateStore } = (await import(
+      const { connectLinkUpdate, loadLinkUpdateRuntime, useLinkUpdateStore } = (await import(
         modulePath
       )) as typeof LinkUpdateStoreModule;
       const extractingPath = "/src/app/references/reference-extraction.ts";
@@ -75,6 +75,8 @@ test("undo keeps a locked same-content document intact after the recorded path r
           waitForReadyAfter: async () => true,
         }),
       };
+      // This fixture supplies a plan directly, so load the runtime a path change normally loads.
+      await loadLinkUpdateRuntime();
       connectLinkUpdate({
         indexStore,
         fileService: {} as LinkUpdateConnectInput["fileService"],
