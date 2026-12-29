@@ -23,6 +23,9 @@ import type * as FolderWatcherEvents from "../../../src/desktop/folder-watcher-e
 import { t } from "@md-editor/i18n";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import type * as AppUi from "@md-editor/app-ui";
+import { createDefaultSettings } from "../../../src/app/settings/app-settings";
+
+const settings = createDefaultSettings();
 
 const mocks = vi.hoisted(() => ({
   document: null as unknown as DocumentState,
@@ -135,7 +138,7 @@ vi.mock("../../../src/desktop/file-adapter", () => ({
 
 vi.mock("../../../src/app/settings-context", () => ({
   useAppSettings: () => ({
-    settings: { keymaps: {}, updateChannel: "stable" },
+    settings,
     updateStatus: { state: "idle" },
   }),
 }));

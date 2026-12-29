@@ -71,6 +71,11 @@ vi.mock("../../../src/app/ai/local-ai-model", async () => ({
   readSystemSpecs: vi.fn(async () => null),
 }));
 
+// The mount-time profile probe belongs to local data cleanup, not to native menu persistence.
+vi.mock("../../../src/app/ai/style-learning/style-learning-storage", () => ({
+  loadStyleProfile: async () => null,
+}));
+
 vi.mock("../../../src/desktop/settings-window", () => ({
   hideCurrentSettingsWindow: mockHideWindow,
   revealCurrentSettingsWindow: mockRevealWindow,
