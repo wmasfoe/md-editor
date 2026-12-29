@@ -111,7 +111,7 @@ function CopyButton({ value }: { value: string }) {
       type="button"
       onClick={handleCopy}
       aria-label={copied ? t.download.copiedButton : t.download.copyButton}
-      className="liquid-glass-button-light inline-flex min-h-8 shrink-0 cursor-pointer items-center rounded-lg px-2.5 text-xs font-medium text-ink-soft sm:min-h-0 sm:py-1"
+      className="site-quiet-control shrink-0 cursor-pointer"
     >
       {copied ? t.download.copiedButton : t.download.copyButton}
     </button>

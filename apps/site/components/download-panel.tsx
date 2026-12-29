@@ -18,7 +18,7 @@ import {
   type WindowsReleaseDownloads,
 } from "../lib/windows-downloads";
 import { InstallCommand } from "./install-command";
-import { LiquidGlassSegmentedControl } from "./liquid-glass-segmented-control";
+import { SegmentedControl } from "./segmented-control";
 
 function PlatformGlyph({ platform, className }: { platform: SitePlatform; className?: string }) {
   if (platform === "macos" || platform === "ios") {
@@ -81,9 +81,8 @@ export function DownloadPanel({ initialPlatform, version }: DownloadPanelProps) 
 
   return (
     <div className="w-full">
-      {/* 平台切换：高通透液态玻璃轨道与物理水滴滑块 */}
       <div className="mx-auto mt-8 w-full max-w-md sm:mt-10 sm:max-w-xl">
-        <LiquidGlassSegmentedControl
+        <SegmentedControl
           items={platforms}
           value={platform}
           onChange={setPlatform}
@@ -95,24 +94,17 @@ export function DownloadPanel({ initialPlatform, version }: DownloadPanelProps) 
         <div
           id="download-panel"
           role="tabpanel"
-          aria-labelledby={`download-tab-${platform}`}
+          aria-labelledby={`segmented-tab-${platform}`}
           className="flex justify-center px-2"
         >
           <a
             href={current.primary.href}
             download={current.primary.fileName}
             aria-label={`${current.primary.label}，${current.format}`}
-            className="liquid-glass-button-dark group relative mt-4 inline-flex h-12 w-full max-w-xs cursor-pointer items-center justify-center overflow-hidden rounded-full px-5 text-sm font-medium text-white sm:h-12 sm:w-fit sm:px-7"
+            className="site-primary-action site-quiet-control mt-4 min-w-0 gap-2"
           >
-            {/* 顶层液态镜面微光扫掠 */}
-            <span
-              aria-hidden
-              className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/15 to-transparent transition-transform duration-700 ease-out group-hover:translate-x-full"
-            />
-            <span className="relative z-10 inline-flex items-center gap-2.5 font-medium tracking-tight">
-              <PlatformGlyph platform={platform} className="h-4 w-4 shrink-0 opacity-90" />
-              <span>{current.primary.label}</span>
-            </span>
+            <PlatformGlyph platform={platform} className="size-4 shrink-0" />
+            <span className="my-2 whitespace-normal">{current.primary.label}</span>
           </a>
         </div>
       </div>

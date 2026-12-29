@@ -2,14 +2,13 @@
 
 import React, {
   useCallback,
-  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
-export interface LiquidGlassSegmentedControlProps<T extends string> {
+interface SegmentedControlProps<T extends string> {
   items: T[];
   value: T;
   onChange: (value: T) => void;
@@ -53,16 +52,7 @@ function findNearestEnabledIndex<T extends string>(
   return targetIdx;
 }
 
-/**
- * Apple 物理液态光学玻璃分段控制器 (Liquid Glass Segmented Control)
- *
- * 核心设计原则：
- * 1. 物理真实性：底层为通透晶莹的悬浮水滴药丸（Liquid Glass Pill），带顶部钻石镜面高光弧与多层柔和悬浮阴影；
- * 2. 保证字体绝对清晰：文字层独立居于光学滤镜之上，杜绝色散拉伸、杂色边缘与模糊锯齿；
- * 3. 丝滑阻尼物理滑动：采用 Apple fluid deceleration 缓动曲线与连续拖拽跟随；
- * 4. 原生支持项目置灰禁用：不可点击、键盘自动跳过、半透明置灰。
- */
-export function LiquidGlassSegmentedControl<T extends string>({
+export function SegmentedControl<T extends string>({
   items,
   value,
   onChange,
@@ -72,44 +62,19 @@ export function LiquidGlassSegmentedControl<T extends string>({
   disabledItems = [],
   ariaLabel,
   className = "",
-}: LiquidGlassSegmentedControlProps<T>) {
+}: SegmentedControlProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null);
   const activeIndex = items.indexOf(value);
   const count = items.length;
 
-  // 容器像素宽度
-  const [, setTrackW] = useState(0);
-  const trackWRef = useRef(0);
-
   // 连续位置状态（用于拖拽跟随）
   const [dragPos, setDragPos] = useState<number | null>(null);
-  const isDraggingRef = useRef(false);
   const isPointerDownRef = useRef(false);
   const dragCtx = useRef<{ startX: number; hasMoved: boolean; targetIdxOnDown: number }>({
     startX: 0,
     hasMoved: false,
     targetIdxOnDown: -1,
   });
-
-  // 测量容器实际尺寸
-  useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const measure = () => {
-      const r = el.getBoundingClientRect();
-      if (r.width > 0) {
-        const w = Math.round(r.width);
-        if (w !== trackWRef.current) {
-          trackWRef.current = w;
-          setTrackW(w);
-        }
-      }
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
 
   const transitionTo = useCallback(
     (targetIndex: number) => {
@@ -161,7 +126,6 @@ export function LiquidGlassSegmentedControl<T extends string>({
     if (!isPointerDownRef.current) return;
     if (!dragCtx.current.hasMoved && Math.abs(e.clientX - dragCtx.current.startX) > 4) {
       dragCtx.current.hasMoved = true;
-      isDraggingRef.current = true;
     }
     if (dragCtx.current.hasMoved) {
       applyPointerX(e.clientX);
@@ -178,7 +142,6 @@ export function LiquidGlassSegmentedControl<T extends string>({
     }
 
     if (dragCtx.current.hasMoved) {
-      isDraggingRef.current = false;
       if (dragPos !== null) {
         const rawTarget = Math.round(dragPos);
         const enabledTarget = findNearestEnabledIndex(rawTarget, items, disabledItems);
@@ -250,36 +213,27 @@ export function LiquidGlassSegmentedControl<T extends string>({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`liquid-glass-track relative h-12 touch-pan-y select-none overflow-hidden rounded-full p-1 ${
+      className={`relative h-12 touch-pan-y select-none overflow-hidden rounded-xl bg-surface-soft p-1 ${
         isDragging ? "cursor-grabbing" : "cursor-default"
       } ${className}`}
     >
-      {/*
-        Apple Liquid Glass 底层滑块透镜：
-        纯净、高通透物理水滴卡片，居于文字下层，杜绝文字锯齿与色散拉伸
-      */}
       {activeIndex >= 0 && (
         <div
           aria-hidden
-          className={`liquid-glass-pill absolute top-1 bottom-1 z-0 rounded-full ${
+          className={`absolute inset-y-1 left-1 rounded-lg bg-accent/12 ${
             isDragging
-              ? "transition-none shadow-[0_8px_24px_-2px_rgba(28,25,23,0.16),0_3px_8px_rgba(28,25,23,0.08)] scale-[1.02]"
-              : "transition-[left,width,box-shadow,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]"
+              ? "transition-none"
+              : "transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
           }`}
           style={{
-            left: `calc(4px + ${effectivePos} * (100% - 8px) / ${count})`,
             width: `calc((100% - 8px) / ${count})`,
+            transform: `translateX(${effectivePos * 100}%)`,
           }}
-        >
-          {/* 顶层钻石镜面反射微光弧 */}
-          <span className="pointer-events-none absolute inset-x-3 top-0 h-[1px] bg-gradient-to-r from-transparent via-white to-transparent" />
-        </div>
+        />
       )}
 
-      {/* 
-        中间高保真无畸变排版文字层
-      */}
       <div
+        aria-hidden
         className="relative z-10 grid h-full w-full pointer-events-none items-center"
         style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
       >
@@ -294,7 +248,7 @@ export function LiquidGlassSegmentedControl<T extends string>({
               title={itemTitle}
               className={`flex items-center justify-center text-[13px] transition-colors sm:text-sm ${
                 isDisabled
-                  ? "opacity-40 text-muted/60 select-none"
+                  ? "opacity-55 text-muted select-none"
                   : isActive
                     ? "font-medium text-ink"
                     : "font-medium text-muted"
@@ -306,9 +260,6 @@ export function LiquidGlassSegmentedControl<T extends string>({
         })}
       </div>
 
-      {/* 
-        顶层无障碍与交互透明按钮层
-      */}
       <div
         className="absolute inset-1 z-20 grid"
         style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
@@ -335,7 +286,7 @@ export function LiquidGlassSegmentedControl<T extends string>({
                 tabIndex={isActive ? 0 : -1}
                 title={itemTitle}
                 onClick={() => !isDisabled && transitionTo(idx)}
-                className={`inline-flex h-full w-full items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                className={`inline-flex h-full w-full items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
                   isDisabled ? "cursor-not-allowed pointer-events-none" : "cursor-pointer"
                 }`}
               >

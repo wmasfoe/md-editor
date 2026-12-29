@@ -1,80 +1,93 @@
 "use client";
 
 import Link from "next/link";
-import type { DownloadCatalog } from "../lib/downloads";
+import { usePathname } from "next/navigation";
 import { useI18n } from "../lib/i18n/context";
-import { GITHUB_REPO_URL, PLAYGROUND_PATH } from "../lib/site-links";
-import { HeaderDownloadButton } from "./header-download-button";
+import type { Locale } from "../lib/i18n/types";
+import { PLAYGROUND_PATH } from "../lib/site-links";
 import { InkpointWordmark } from "./inkpoint-wordmark";
 import { LanguageSwitcher } from "./language-switcher";
+import { ThemeSwitcher } from "./theme-switcher";
 
-type SiteHeaderProps = {
-  catalog: DownloadCatalog | null;
-};
+const labels = {
+  en: {
+    features: "Features",
+    log: "Changelog",
+    online: "Try online",
+    appearance: "Appearance",
+    language: "Language",
+    system: "System",
+    light: "Light",
+    dark: "Dark",
+  },
+  zh: {
+    features: "功能",
+    log: "更新日志",
+    online: "在线体验",
+    appearance: "外观",
+    language: "语言",
+    system: "跟随系统",
+    light: "浅色",
+    dark: "深色",
+  },
+  "zh-Hant": {
+    features: "功能",
+    log: "更新日誌",
+    online: "線上體驗",
+    appearance: "外觀",
+    language: "語言",
+    system: "跟隨系統",
+    light: "淺色",
+    dark: "深色",
+  },
+  ja: {
+    features: "機能",
+    log: "更新履歴",
+    online: "オンライン体験",
+    appearance: "外観",
+    language: "言語",
+    system: "システム",
+    light: "ライト",
+    dark: "ダーク",
+  },
+} satisfies Record<Locale, Record<string, string>>;
 
-export function SiteHeader({ catalog }: SiteHeaderProps) {
-  const { t } = useI18n();
+export function SiteHeader() {
+  const { locale, t } = useI18n();
+  const copy = labels[locale];
+  const pathname = usePathname();
+  const homeAnchor = pathname === "/" ? "#" : "/#";
 
   return (
-    <header className="sticky top-0 z-40 border-b border-line/80 bg-canvas/80 backdrop-blur-md pt-[env(safe-area-inset-top,0px)]">
-      <div className="mx-auto flex h-12 max-w-5xl items-center justify-between gap-2 px-3 sm:h-14 sm:gap-3 sm:px-8">
-        <Link
-          href="/"
-          className="group flex min-w-0 items-center gap-1.5 text-sm font-medium tracking-tight text-ink sm:gap-2.5"
-        >
-          <img
-            src="/logo.png"
-            alt=""
-            width={28}
-            height={28}
-            aria-hidden
-            className="h-6 w-6 shrink-0 rounded-lg transition-transform group-hover:scale-[1.03] sm:h-7 sm:w-7"
-          />
-          <InkpointWordmark className="min-w-0 max-sm:text-[0.95rem]" />
+    <header className="site-header">
+      <div className="site-wrap site-header-layout">
+        <Link href="/" className="site-brand-link site-quiet-control" aria-label="Inkpoint">
+          <InkpointWordmark />
         </Link>
 
-        <nav className="flex shrink-0 items-center gap-1 sm:gap-2.5" aria-label={t.header.navAria}>
+        <nav className="site-header-links" aria-label={t.header.navAria}>
+          <a className="site-quiet-control" href={`${homeAnchor}features`}>
+            {copy.features}
+          </a>
           <Link
+            className="site-quiet-control"
             href="/changelog"
-            className="inline-flex min-h-10 items-center rounded-full px-2.5 py-1.5 text-[13px] text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink sm:min-h-0 sm:px-3 sm:text-sm"
+            aria-current={pathname === "/changelog" ? "page" : undefined}
           >
-            <span className="sm:hidden">{t.header.changelogShort}</span>
-            <span className="hidden sm:inline">{t.header.changelog}</span>
+            {copy.log}
           </Link>
-          <a
-            href={PLAYGROUND_PATH}
-            target="_blank"
-            rel="noreferrer"
-            className="group inline-flex min-h-10 items-center gap-1 rounded-full px-2.5 py-1.5 text-[13px] text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink sm:min-h-0 sm:px-3 sm:text-sm"
-          >
-            <span className="sm:hidden">{t.header.playgroundShort}</span>
-            <span className="hidden sm:inline">{t.header.playground}</span>
-            <svg
-              className="h-3 w-3 opacity-60 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              strokeWidth={2}
-              aria-hidden
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"
-              />
-            </svg>
+          <a className="site-quiet-control" href={PLAYGROUND_PATH} target="_blank" rel="noreferrer">
+            {copy.online}
           </a>
-          <a
-            href={GITHUB_REPO_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="hidden min-h-10 items-center rounded-full px-2.5 py-1.5 text-[13px] text-ink-soft transition-colors hover:bg-surface-soft hover:text-ink sm:inline-flex sm:min-h-0 sm:px-3 sm:text-sm"
-          >
-            {t.header.github}
+          <a className="site-quiet-control" href={`${homeAnchor}download`}>
+            {t.header.download}
           </a>
-          {catalog ? <HeaderDownloadButton catalog={catalog} /> : null}
-          <LanguageSwitcher />
         </nav>
+
+        <div className="site-header-options">
+          <ThemeSwitcher label={copy.appearance} options={copy} />
+          <LanguageSwitcher label={copy.language} />
+        </div>
       </div>
     </header>
   );
