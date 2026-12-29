@@ -1,8 +1,7 @@
 import type { Parser } from "@lezer/common";
 
-const MODULE_START = /^[ \t]*(?:import|export)(?=[ \t\r\n]|\/\*)/u;
+const MODULE_START = /^[ \t]*(?:(?:import|export)(?=[\s{*]|\/[*/])|import(?=['"]))/u;
 const MODULE_LINE = new RegExp(MODULE_START.source, "mu");
-const CALLOUT_PREFIX = "<Callout";
 
 export function hasMdxModuleStart(source: string, acrossLines = false): boolean {
   return (acrossLines ? MODULE_LINE : MODULE_START).test(source);
@@ -30,9 +29,8 @@ function inspectModulePrefix(
         recoverBoundary &&
         boundary < 0 &&
         child.name === "CompareOp" &&
-        source.startsWith(CALLOUT_PREFIX, child.from) &&
-        /[\s/>]/u.test(source[child.from + CALLOUT_PREFIX.length] ?? "") &&
-        hasStatementSeparator(source, child.from)
+        /^<Callout(?=[\s/>])/u.test(source.slice(child.from)) &&
+        /[;\n\r][ \t]*$/u.test(source.slice(0, child.from))
       ) {
         boundary = child.from;
       }
@@ -47,16 +45,6 @@ function inspectModulePrefix(
     to = node.to;
   }
   return to || null;
-}
-
-function hasStatementSeparator(source: string, boundary: number): boolean {
-  for (let index = boundary - 1; index >= 0; index -= 1) {
-    const character = source[index];
-    if (character !== " " && character !== "\t") {
-      return character === ";" || character === "\n" || character === "\r";
-    }
-  }
-  return false;
 }
 
 /** Resolve module declarations using the installed JSX grammar without evaluating their contents. */

@@ -120,26 +120,25 @@ export function updateMdxContextRanges(
   return dedupeSortedContextRanges([...carried, ...fresh]);
 }
 
-/** 新旧上下文结构（含种类/边界）是否发生实质变化。 */
-export function mdxContextRangesChanged(
-  previous: readonly MdxContextRange[],
+function rangeKey(range: SourceRange): string {
+  return `${range.from}:${range.to}`;
+}
+
+/** Compare mapped boundaries of candidates, or of context ranges of a single kind. */
+export function mdxRangesChanged(
+  previous: readonly SourceRange[],
   changes: ChangeDesc,
-  next: readonly MdxContextRange[],
+  next: readonly SourceRange[],
 ): boolean {
   const previousKeys = new Set<string>();
   for (const range of previous) {
     const mapped = mapRange(range, changes);
-    if (!mapped) {
-      previousKeys.add(`removed:${contextRangeKey(range)}`);
-      continue;
-    }
-    previousKeys.add(contextRangeKey({ ...mapped, kind: range.kind }));
+    if (!mapped) return true;
+    previousKeys.add(rangeKey(mapped));
   }
-  if (previousKeys.size !== next.length) return true;
-  for (const range of next) {
-    if (!previousKeys.has(contextRangeKey(range))) return true;
-  }
-  return false;
+  return (
+    previousKeys.size !== next.length || next.some((range) => !previousKeys.has(rangeKey(range)))
+  );
 }
 
 /** 过滤指定种类的上下文范围。 */

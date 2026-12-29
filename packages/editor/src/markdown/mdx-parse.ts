@@ -68,6 +68,7 @@ export interface MdxJsxElement {
 export interface MdxDocumentProjection {
   readonly elements: readonly MdxJsxElement[];
   readonly sourceOnlyCallouts: readonly SourceRange[];
+  readonly codeRanges: readonly SourceRange[];
 }
 
 interface MdxAstPosition {
@@ -88,10 +89,6 @@ interface MdxAstNode {
   children?: readonly MdxAstNode[];
   data?: { estree?: unknown };
   value?: string;
-}
-
-interface MdxCodeRange extends SourceRange {
-  readonly kind: "expression" | "module";
 }
 
 /**
@@ -143,14 +140,10 @@ function hasDynamicCalloutContent(node: MdxAstNode): boolean {
   return node.children?.some(hasDynamicCalloutContent) ?? false;
 }
 
-function collectMdxCodeRanges(
-  root: MdxAstNode,
-  source: string,
-  jsxParser: Parser,
-): readonly MdxCodeRange[] {
-  const ranges: MdxCodeRange[] = [];
+function collectMdxCodeRanges(root: MdxAstNode, source: string, jsxParser: Parser): SourceRange[] {
+  const ranges: SourceRange[] = [];
   let coveredTo = findFrontmatterSourceRange(source)?.fullRange.to ?? 0;
-  function visit(node: MdxAstNode, topLevel = false): void {
+  function visit(node: MdxAstNode, topLevel = false, quoteDepth = 0): void {
     const to = node.position?.end?.offset;
     if (to !== undefined && to <= coveredTo) return;
     const from = node.position?.start?.offset;
@@ -164,7 +157,7 @@ function collectMdxCodeRanges(
       hasMdxModuleStart(source.slice(from, to))
     ) {
       coveredTo = findMdxModuleEnd(jsxParser, source, from, to);
-      ranges.push({ from, to: coveredTo, kind: "module" });
+      ranges.push({ from, to: coveredTo });
     }
     if (node.type === "text" && from !== undefined && to !== undefined) {
       // The provisional tree finds prose, skipping code and quoted attributes.
@@ -177,12 +170,13 @@ function collectMdxCodeRanges(
         let escapeStart = start;
         while (escapeStart > from && source[escapeStart - 1] === "\\") escapeStart -= 1;
         if ((start - escapeStart) % 2 !== 0) continue;
-        const end = findMdxExpressionEnd(source, start, true);
+        const end = findMdxExpressionEnd(jsxParser, source, start, quoteDepth);
         coveredTo = end === -1 ? source.length : end;
-        ranges.push({ from: start, to: coveredTo, kind: "expression" });
+        ranges.push({ from: start, to: coveredTo });
       }
     }
-    for (const child of node.children ?? []) visit(child, node === root);
+    const childQuoteDepth = node.type === "blockquote" ? quoteDepth + 1 : quoteDepth;
+    for (const child of node.children ?? []) visit(child, node === root, childQuoteDepth);
   }
   visit(root);
   return ranges;
@@ -198,17 +192,31 @@ export function parseMdxDocument(source: string): MdxDocumentProjection | null {
   const parser = getOptionalModule<MdxParserBundle>(MDX_PARSER_KEY);
   // 解析器按需加载中：该块保持 partial（源码可见），就绪后重解析。
   if (!parser) return null;
-  const hasModule = hasMdxModuleStart(source, true);
-  const initial = parseMdxRoot(parser, source);
-  const sourceOnlyCallouts =
-    !initial && hasModule ? collectModuleCalloutRanges(parser, source) : [];
-  const root = initial ?? retryMdxRoot(parser, source, sourceOnlyCallouts);
-  if (!root) return null;
-  const codeRanges =
-    source.includes("{") || hasModule ? collectMdxCodeRanges(root, source, parser.jsxParser) : [];
+  let root = parseMdxRoot(parser, source);
+  const hasCode = source.includes("{") || hasMdxModuleStart(source, true);
+  // The provisional JSX parse can fail on an unmatched tag in JavaScript.
+  // Plain Markdown can still locate expression openers and module starts in prose.
+  const scanRoot = hasCode ? (root ?? parseMdxRoot(parser, source, false)) : null;
+  let codeRanges = scanRoot ? collectMdxCodeRanges(scanRoot, source, parser.jsxParser) : [];
+  const sourceOnlyCallouts: SourceRange[] = [];
+  const withoutCodeTags = neutralizeCodeTags(source, codeRanges, sourceOnlyCallouts);
+  if (!root || withoutCodeTags !== source) {
+    const neutralized = neutralizeVoidLineBreaks(
+      withoutCodeTags,
+      collectVoidLineBreakRanges(withoutCodeTags),
+    );
+    if (neutralized === source) return null;
+    const retry = parseMdxRoot(parser, neutralized);
+    if (!retry) return null;
+    // A recovered JSX tree may expose prose that was an opaque HTML block in plain Markdown.
+    if (!root && hasCode) {
+      codeRanges = codeRanges.concat(collectMdxCodeRanges(retry, source, parser.jsxParser));
+    }
+    root = retry;
+  }
   const elements: MdxJsxElement[] = [];
   collect(root, elements, source, codeRanges, sourceOnlyCallouts);
-  return { elements, sourceOnlyCallouts };
+  return { elements, sourceOnlyCallouts, codeRanges };
 }
 
 /** 单次 MDX 解析；失败(抛错)返回 `null`，由调用方决定是否重试或降级。 */
@@ -228,45 +236,26 @@ function parseMdxRoot(parser: MdxParserBundle, source: string, jsx = true): MdxA
   }
 }
 
-function collectModuleCalloutRanges(parser: MdxParserBundle, source: string): SourceRange[] {
-  // An incomplete tag inside JavaScript text may abort the provisional MDX tree.
-  // Use a plain Markdown tree to recover module starts outside fences and containers.
-  const markdown = parseMdxRoot(parser, source, false);
-  return markdown
-    ? collectMdxCodeRanges(markdown, source, parser.jsxParser)
-        .filter(
-          ({ kind, from, to }) =>
-            kind === "module" && /<\/?Callout(?=[\s/>]|$)/u.test(source.slice(from, to)),
-        )
-        .map(({ from, to }) => ({ from, to }))
-    : [];
-}
-
 /**
- * 有界重试：把已确认的模块内伪标签及合法非自闭合换行标签等长中和，**只再解析一次**。
- *
- * 重试文本与原文字节长度、行结构、UTF-16 偏移完全一致，因此解析产物里的 position
- * 可以按原坐标直接回填；提取内容时仍从**原始** source 取值，占位字符不会外泄。
- * 中和范围为空时不做第二次解析，保持「无证据不重试」。
+ * 防止 JavaScript 内的伪标签干扰 JSX 解析。替换保留原文的行结构和 UTF-16 偏移，
+ * 解析出的坐标可直接用于读取原始源码。
  */
-function retryMdxRoot(
-  parser: MdxParserBundle,
+function neutralizeCodeTags(
   source: string,
-  moduleRanges: readonly SourceRange[],
-): MdxAstNode | null {
-  let withoutModuleTags = "";
+  codeRanges: readonly SourceRange[],
+  sourceOnlyCallouts: SourceRange[],
+): string {
+  let withoutCodeTags = "";
   let end = 0;
-  for (const { from, to } of moduleRanges) {
-    withoutModuleTags += source.slice(end, from) + source.slice(from, to).replaceAll("<", "x");
+  for (const range of codeRanges) {
+    const { from, to } = range;
+    const code = source.slice(from, to);
+    if (!/<\/?[\p{ID_Start}>]/u.test(code)) continue;
+    if (/<\/?Callout(?=[\s/>]|$)/u.test(code)) sourceOnlyCallouts.push(range);
+    withoutCodeTags += source.slice(end, from) + code.replaceAll("<", "x");
     end = to;
   }
-  withoutModuleTags += source.slice(end);
-  const neutralized = neutralizeVoidLineBreaks(
-    withoutModuleTags,
-    collectVoidLineBreakRanges(withoutModuleTags),
-  );
-  if (neutralized === source) return null;
-  return parseMdxRoot(parser, neutralized);
+  return withoutCodeTags + source.slice(end);
 }
 
 function collect(
@@ -277,17 +266,19 @@ function collect(
   sourceOnlyCallouts?: SourceRange[],
 ): void {
   if (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") {
-    const element = toElement(node, source, codeRanges);
+    const callout = node.name === "Callout";
+    const from = node.position?.start?.offset;
+    const to = node.position?.end?.offset;
+    const range = callout && from !== undefined && to !== undefined ? { from, to } : null;
+    const code = range && codeRanges.find((candidate) => sourceRangesOverlap(candidate, range));
+    const element = code ? null : toElement(node, source, codeRanges);
     if (element) {
       out.push(element);
-    } else if (node.name === "Callout") {
+    } else if (callout) {
       // A source-only Callout must not have an inner component projected over its source.
-      const from = node.position?.start?.offset;
-      const to = node.position?.end?.offset;
-      if (sourceOnlyCallouts && from !== undefined && to !== undefined) {
-        const code = codeRanges.find((range) => sourceRangesOverlap(range, { from, to }));
+      if (sourceOnlyCallouts && range) {
         sourceOnlyCallouts.push(
-          code ? { from: Math.min(from, code.from), to: Math.max(to, code.to) } : { from, to },
+          code ? { from: Math.min(range.from, code.from), to: Math.max(range.to, code.to) } : range,
         );
       }
       return;
@@ -319,9 +310,6 @@ function toElement(
     name === "Callout"
       ? { literals: new Array<MdxCalloutLiteral>(), names: new Set<string>() }
       : null;
-  if (callout && codeRanges.some((range) => sourceRangesOverlap(range, { from, to }))) {
-    return null;
-  }
   const attributes: MdxJsxAttribute[] = [];
   for (const attribute of node.attributes ?? []) {
     if (attribute.type !== "mdxJsxAttribute" || typeof attribute.name !== "string") {

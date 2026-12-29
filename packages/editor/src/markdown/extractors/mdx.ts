@@ -310,9 +310,15 @@ export function collectMdxProjection(
   effectiveCandidates: readonly SourceRange[] | null,
   tagRanges: readonly MdxTagRange[] | null,
 ): MdxDocumentProjection {
-  if (!candidates?.length) return { elements: [], sourceOnlyCallouts: [] };
+  if (!candidates?.length) return { elements: [], sourceOnlyCallouts: [], codeRanges: [] };
   const parsed = parseMdxDocument(source);
-  if (parsed) return { ...parsed, sourceOnlyCallouts: mergeRanges(parsed.sourceOnlyCallouts) };
+  if (parsed) {
+    return {
+      ...parsed,
+      codeRanges: mergeRanges(parsed.codeRanges),
+      sourceOnlyCallouts: mergeRanges(parsed.sourceOnlyCallouts),
+    };
+  }
 
   // A missing or failed AST gives no element boundaries. Keep the known opening/closing
   // tokens visible, including isolated closing tags in their own Lezer HTML block.
@@ -328,7 +334,7 @@ export function collectMdxProjection(
       (raw.endsWith("/>") ? rejected : open).push(tag);
     }
   }
-  return { elements: [], sourceOnlyCallouts: mergeRanges([...rejected, ...open]) };
+  return { elements: [], sourceOnlyCallouts: mergeRanges([...rejected, ...open]), codeRanges: [] };
 }
 
 /** 只保留起点属于指定候选集合的 MDX 元素（自动模式排除代码内的解析产物）。 */
