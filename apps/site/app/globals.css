@@ -16,7 +16,6 @@
   --site-seal: light-dark(#b23b2c, #e28d82);
   --site-primary-text: light-dark(#fcfaf5, #191715);
   --site-hover: color-mix(in srgb, var(--site-ink) 6%, transparent);
-  --site-shadow: light-dark(rgb(36 33 30 / 0.12), rgb(0 0 0 / 0.28));
   --site-gutter: clamp(1rem, 5vw, 3rem);
   --site-nav-height: 3.5rem;
 }
@@ -119,8 +118,7 @@ html[data-theme="dark"] {
 
   .site-header-links,
   .site-header-options,
-  .site-footer-links,
-  .site-hero-actions {
+  .site-footer-links {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -208,26 +206,6 @@ html[data-theme="dark"] {
     font-size: 0.875rem;
   }
 
-  .site-home-hero {
-    padding-top: clamp(3.5rem, 8vw, 7rem);
-    padding-bottom: clamp(2rem, 6vw, 5rem);
-    text-align: center;
-  }
-
-  .site-hero-heading {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1.25rem;
-    color: var(--site-ink);
-    font-size: clamp(1.375rem, 3vw, 2.5rem);
-    font-weight: 500;
-    letter-spacing: -0.02em;
-    line-height: 1.25;
-    text-wrap: balance;
-  }
-
-  .site-hero-description,
   .site-download-description {
     max-width: 54ch;
     margin: 1rem auto 0;
@@ -235,12 +213,6 @@ html[data-theme="dark"] {
     font-size: clamp(1rem, 1.6vw, 1.125rem);
     line-height: 1.65;
     text-wrap: pretty;
-  }
-
-  .site-hero-actions {
-    justify-content: center;
-    gap: 0.75rem;
-    margin-block: 1.5rem clamp(2.5rem, 6vw, 4.5rem);
   }
 
   .site-primary-action {
@@ -254,12 +226,6 @@ html[data-theme="dark"] {
       background: color-mix(in srgb, var(--site-accent) 95%, var(--site-primary-text));
       color: var(--site-primary-text);
     }
-  }
-
-  .site-preview {
-    max-width: 60rem;
-    margin-inline: auto;
-    box-shadow: 0 16px 48px -16px var(--site-shadow);
   }
 
   .site-demo-section {
@@ -288,7 +254,6 @@ html[data-theme="dark"] {
   }
 
   .inkpoint-wordmark {
-    gap: 0.18em;
     color: var(--site-ink);
     font-family: var(--font-display);
     font-size: 1.3125rem;
@@ -301,21 +266,9 @@ html[data-theme="dark"] {
     line-height: 1;
   }
 
-  .inkpoint-wordmark[data-size="hero"] {
-    font-size: clamp(3rem, 8.5vw, 5.5rem);
-    font-variation-settings:
-      "SOFT" 66,
-      "WONK" 1,
-      "opsz" 72;
-  }
-
   .ink-wash {
     color: color-mix(in srgb, var(--site-ink) 91%, var(--site-blot));
     filter: url("#inkpoint-ink-wash-nav");
-  }
-
-  .inkpoint-wordmark[data-size="hero"] .ink-wash {
-    filter: url("#inkpoint-ink-wash-hero");
   }
 
   .inkpoint-blot {
@@ -325,25 +278,6 @@ html[data-theme="dark"] {
     margin-inline: 0.01em;
     transform: translateY(0.1em);
     fill: var(--site-blot);
-  }
-
-  .inkpoint-seal {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    align-self: flex-end;
-    justify-content: center;
-    width: 2.6em;
-    height: 2.6em;
-    margin-bottom: 0.1em;
-    border: 1px solid currentColor;
-    border-radius: 2px;
-    color: var(--site-seal);
-    font-family: "LXGW WenKai", "霞鹜文楷", "PingFang SC", serif;
-    font-size: clamp(0.6875rem, 1.5vw, 0.875rem);
-    font-weight: 500;
-    letter-spacing: 0;
-    line-height: 1;
   }
 
   @media (max-width: 45rem) {

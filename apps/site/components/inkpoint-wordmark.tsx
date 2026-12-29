@@ -1,12 +1,11 @@
 type InkpointWordmarkProps = {
-  size?: "nav" | "hero";
   className?: string;
 };
 
-/** Fraunces letters are softened with ink wash. The original ink blot is a separate shape. */
-export function InkpointWordmark({ size = "nav", className }: InkpointWordmarkProps) {
+/** Keep the original ink blot separate so lettering effects never affect its shape. */
+export function InkpointWordmark({ className }: InkpointWordmarkProps) {
   return (
-    <span className={["inkpoint-wordmark", className].filter(Boolean).join(" ")} data-size={size}>
+    <span className={["inkpoint-wordmark", className].filter(Boolean).join(" ")}>
       <span className="inkpoint-wordmark-letters" aria-hidden>
         <span className="ink-wash italic">Ink</span>
         <span className="ink-wash">P</span>
@@ -16,12 +15,6 @@ export function InkpointWordmark({ size = "nav", className }: InkpointWordmarkPr
         <span className="ink-wash">int</span>
       </span>
       <span className="sr-only">Inkpoint</span>
-      {size === "hero" && (
-        <span aria-hidden className="inkpoint-seal" lang="zh-CN">
-          <span>墨</span>
-          <span>点</span>
-        </span>
-      )}
     </span>
   );
 }
