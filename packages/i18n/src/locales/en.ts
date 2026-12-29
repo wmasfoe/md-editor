@@ -494,6 +494,11 @@ export const en: TranslationSchema = {
     openFolder: "Open Folder",
     searchPlaceholder: "Search files...",
     noResults: "No matching files.",
+    newFileInRoot: "New file in {{name}}",
+    keyboardHintMac:
+      "Arrow keys to browse; Return to rename; ⌘↓ to open; Esc to return to the editor",
+    keyboardHintOther:
+      "Arrow keys to browse; Enter to open; F2 to rename; Esc to return to the editor",
     contextMenu: {
       newFile: "New File",
       newMdxFile: "New MDX File",
@@ -503,13 +508,16 @@ export const en: TranslationSchema = {
       revealInFinder: "Reveal in Finder",
       revealInExplorer: "Reveal in File Explorer",
       rename: "Rename",
+      renameInTree: "Rename in File Tree",
       delete: "Delete",
     },
     errors: {
       nameEmpty: "File name cannot be empty",
       alreadyExists: "A file or folder with this name already exists",
       deleteFailed: "Failed to delete: {{error}}",
+      renameConflict: "This folder already has {{name}}. Choose a different name.",
       renameFailed: "Failed to rename: {{error}}",
+      revealMissing: "This item could not be located in the file tree.",
       createFailed: "Failed to create: {{error}}",
     },
     drag: {

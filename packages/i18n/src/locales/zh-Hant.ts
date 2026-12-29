@@ -488,6 +488,9 @@ export const zhHant: TranslationSchema = {
     openFolder: "開啟資料夾",
     searchPlaceholder: "搜尋檔案...",
     noResults: "沒有相符的檔案。",
+    newFileInRoot: "在{{name}}中新增檔案",
+    keyboardHintMac: "方向鍵瀏覽；Return 重新命名；⌘↓ 開啟；Esc 返回內文",
+    keyboardHintOther: "方向鍵瀏覽；Enter 開啟；F2 重新命名；Esc 返回內文",
     contextMenu: {
       newFile: "新增檔案",
       newMdxFile: "新增 MDX 檔案",
@@ -497,13 +500,16 @@ export const zhHant: TranslationSchema = {
       revealInFinder: "在 Finder 中顯示",
       revealInExplorer: "在檔案總管中顯示",
       rename: "重新命名",
+      renameInTree: "在檔案樹中重新命名",
       delete: "刪除",
     },
     errors: {
       nameEmpty: "檔案名稱不能為空",
       alreadyExists: "已存在同名檔案或資料夾",
       deleteFailed: "刪除失敗: {{error}}",
+      renameConflict: "同一個資料夾已有 {{name}}，請換個名稱",
       renameFailed: "重新命名失敗: {{error}}",
+      revealMissing: "無法在檔案樹中定位此項目。",
       createFailed: "建立失敗: {{error}}",
     },
     drag: {

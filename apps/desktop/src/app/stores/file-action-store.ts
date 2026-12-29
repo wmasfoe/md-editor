@@ -12,6 +12,10 @@ export interface FileActionStore {
   showFileActionError: (error: unknown) => void;
 }
 
+function showFileActionError(error: unknown): void {
+  useToastStore.getState().showErrorToast(formatActionError(error, "文件操作失败。"));
+}
+
 // 文件操作反馈是 desktop 全局交互状态；调用方只提供动作本身，不再各自维护 overlay/toast。
 export const useFileActionStore = create<FileActionStore>((set) => ({
   pendingAction: null,
@@ -25,14 +29,12 @@ export const useFileActionStore = create<FileActionStore>((set) => ({
     try {
       await action();
     } catch (error) {
-      useToastStore.getState().showToast(formatActionError(error, "文件操作失败。"));
+      showFileActionError(error);
     } finally {
       if (showOverlay) {
         set({ pendingAction: null });
       }
     }
   },
-  showFileActionError: (error) => {
-    useToastStore.getState().showToast(formatActionError(error, "文件操作失败。"));
-  },
+  showFileActionError,
 }));

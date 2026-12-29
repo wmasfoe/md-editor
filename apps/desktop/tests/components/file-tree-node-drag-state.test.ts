@@ -59,6 +59,9 @@ function render(drag: FileTreeDragState | null): void {
         onOpenContextMenu: vi.fn(),
         onCommitEdit: vi.fn(),
         onCancelEdit: vi.fn(),
+        registerRow: vi.fn(),
+        onRowFocus: vi.fn(),
+        onRowKeyDown: vi.fn(),
       }),
     ),
   );
