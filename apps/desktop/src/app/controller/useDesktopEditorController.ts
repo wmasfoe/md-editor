@@ -130,8 +130,14 @@ export function useDesktopEditorController({
       refreshFolderForDocumentPathWithService(fileService, documentPath, proof),
     [fileService, refreshFolderForDocumentPathWithService],
   );
-  const { workspaceSearch, openWorkspaceSearch, recordOpenedSource, getOpenedSource } =
-    useWorkspaceSearchWindow();
+  const {
+    workspaceSearch,
+    workspaceSearchBundle,
+    retryWorkspaceSearch,
+    openWorkspaceSearch,
+    recordOpenedSource,
+    getOpenedSource,
+  } = useWorkspaceSearchWindow();
   const docActions = useDocumentActionsController({
     enableMarkdownLint: settings.editor?.enableMarkdownLint,
     fileService,
@@ -1072,6 +1078,8 @@ export function useDesktopEditorController({
 
   return {
     workspaceSearch,
+    workspaceSearchBundle,
+    retryWorkspaceSearch,
     workspaceNavigation,
     getOpenedSource,
     decideDiscard,

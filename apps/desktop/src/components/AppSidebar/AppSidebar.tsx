@@ -1,6 +1,4 @@
 import {
-  Suspense,
-  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -49,11 +47,6 @@ import { captureSidebarFocusOwner } from "./sidebar-focus-ownership";
 
 import { FileTreeContextMenu } from "../FileTreePanel/FileTreeContextMenu";
 
-const WorkspaceSearchPanel = lazy(async () => {
-  const module = await import("../../app/search/workspace-search-bundle");
-  return { default: module.WorkspaceSearchPanel };
-});
-
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
   readonly sidebarWidth: number;
@@ -99,23 +92,34 @@ export function AppSidebar({
   const isPanelAnimating = useSidebarMotionStore((state) => state.active);
   const { outline, activeOutlineId } = useEditorUiState();
   const { jumpToTocItem } = useEditorUiActions();
-  const { dispatchCommand, workspaceNavigation } = useDesktopEditorActions();
+  const {
+    dispatchCommand,
+    workspaceNavigation,
+    workspaceSearch,
+    workspaceSearchBundle,
+    retryWorkspaceSearch,
+  } = useDesktopEditorActions();
+  const WorkspaceSearchPanel = workspaceSearchBundle?.WorkspaceSearchPanel;
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const [searchQuery, setSearchQueryState] = useState("");
   const [caseSensitive, setCaseSensitiveState] = useState(false);
+  const invalidateSearchInput = useCallback(() => {
+    workspaceSearch?.cancel();
+    useWorkspaceSearchUiStore.getState().invalidateInput();
+  }, [workspaceSearch]);
   const updateSearchQuery = useCallback(
     (value: string) => {
       if (value === searchQuery) return;
-      useWorkspaceSearchUiStore.getState().invalidateInput();
+      invalidateSearchInput();
       setSearchQueryState(value);
     },
-    [searchQuery],
+    [invalidateSearchInput, searchQuery],
   );
   const toggleCaseSensitive = useCallback(() => {
-    useWorkspaceSearchUiStore.getState().invalidateInput();
+    invalidateSearchInput();
     setCaseSensitiveState((previous) => !previous);
-  }, []);
+  }, [invalidateSearchInput]);
   const clearSearchQuery = useCallback(() => setSearchQueryState(""), []);
   const searchRequest = useWorkspaceSearchUiStore((state) => state.requestId);
   const handledSearchRequest = useRef(searchRequest);
@@ -493,8 +497,10 @@ export function AppSidebar({
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             {showFileSearch ? (
               folder ? (
-                <Suspense fallback={null}>
+                WorkspaceSearchPanel ? (
                   <WorkspaceSearchPanel
+                    // Keep each result list tied to its input, including before effects run.
+                    key={`${caseSensitive}:${searchQuery}`}
                     active={showFileSearch}
                     rootPath={folder.rootPath}
                     tree={folder.tree}
@@ -508,7 +514,26 @@ export function AppSidebar({
                     searchInputRef={searchInputRef}
                     openContextMenu={openContextMenu}
                   />
-                </Suspense>
+                ) : retryWorkspaceSearch ? (
+                  <div className="px-4 py-2 text-[13px] text-[var(--theme-title)]">
+                    <p role="status">{t("sidebar.workspaceFailed")}</p>
+                    <button
+                      type="button"
+                      onKeyDown={protectButtonEditing}
+                      className={cx(
+                        sidebarIconButtonBaseClassName,
+                        sidebarIconButtonInactiveClassName,
+                        "w-auto px-2",
+                      )}
+                      onClick={() => {
+                        searchInputRef.current?.focus();
+                        retryWorkspaceSearch();
+                      }}
+                    >
+                      {t("graph.retry")}
+                    </button>
+                  </div>
+                ) : null
               ) : (
                 <div
                   className="flex flex-col items-start gap-3 px-4 py-4 text-[13px] text-[var(--theme-control-text)]"
