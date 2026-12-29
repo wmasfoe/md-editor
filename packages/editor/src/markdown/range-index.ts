@@ -1,8 +1,5 @@
 /**
  * @file range-index.ts
- * @description Markdown 文档语法范围索引（Range Index）核心模块。
- *
- * ## 架构角色
  * Range Index 是 WYSIWYG 渲染管道的结构化骨架：
  * 1. 在 Lezer AST 解析树之上构建块级与内联语法范围记录（`MarkdownRangeRecord`）；
  * 2. 维护区间前缀最大值数组（`#prefixMaximumEnds`），通过二分查找实现 O(log N + K) 的点查与重叠查询；
@@ -770,7 +767,6 @@ function updateMarkdownRangeIndex(
     includeRanges: newDirty,
     mdxProtectedRanges: protectedMdxRanges,
     referenceContext: referenceUpdate,
-    // Both lists are already sorted, so the builder can merge before indexing.
     mappedRecords: mapped,
   });
   diagnostics?.recordMappedRanges(mapped.length);
