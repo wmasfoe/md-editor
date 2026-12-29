@@ -1,91 +1,116 @@
-export type FolderWatchNotice = "folder-missing" | "folder-refresh-failed";
-export type WorkspaceRootPresence = "present" | "missing" | "unknown";
+import type { FolderWatchOwner } from "../../desktop/folder-watcher-events";
+import type { WorkspaceRootPresence } from "../../desktop/workspace-root-presence";
 
-export interface FolderWatchScope {
-  readonly session: number;
-  readonly rootPath: string;
-  /** Native watcher identity supplied by the desktop integration when available. */
-  readonly watchId?: number | string;
-}
+export type FolderWatchNotice = "folder-missing" | "folder-refresh-failed";
 
 export interface FolderWatchPorts {
-  getScope(): FolderWatchScope | null;
-  refreshFolder(scope: FolderWatchScope): Promise<void>;
-  inspectRoot(scope: FolderWatchScope): Promise<WorkspaceRootPresence>;
-  clearFolder(scope: FolderWatchScope): "cleared" | "busy" | "stale";
-  whenWritesSettle(): Promise<void>;
-  stopWatching(scope: FolderWatchScope): void;
+  owns(owner: FolderWatchOwner): boolean;
+  refreshRevision(): number;
+  refreshFolder(owner: FolderWatchOwner, stillOwned: () => boolean): Promise<void>;
+  deferMissing(workspaceSession: number, recheck: () => void): boolean;
+  inspectRoot(owner: FolderWatchOwner): Promise<WorkspaceRootPresence>;
+  clearFolder(workspaceSession: number, canClear: () => boolean): "cleared" | "busy" | "stale";
+  readonly whenIdle?: (() => Promise<void>) | undefined;
+  rearm(owner: FolderWatchOwner): void;
+  stopWatching(owner: FolderWatchOwner): void;
   notify(notice: FolderWatchNotice): void;
 }
 
-function sameScope(left: FolderWatchScope | null, right: FolderWatchScope): boolean {
-  return (
-    !!left &&
-    left.session === right.session &&
-    left.rootPath === right.rootPath &&
-    left.watchId === right.watchId
-  );
+interface RootCheck {
+  readonly owner: FolderWatchOwner;
+  readonly revision: number;
+  failedRefresh: boolean;
+  sawMissing: boolean;
+}
+
+function matches(
+  previous: RootCheck | undefined,
+  owner: FolderWatchOwner,
+  revision: number,
+): boolean {
+  return previous?.owner.watchId === owner.watchId && previous.revision === revision;
 }
 
 export function createFolderWatchReactions(ports: FolderWatchPorts) {
-  let pending: { scope: FolderWatchScope } | null = null;
-  let lastRefresh = 0;
   let disposed = false;
-  const isCurrent = (scope: FolderWatchScope) => !disposed && sameScope(ports.getScope(), scope);
+  let pending: RootCheck | undefined;
+  let lastFailure: RootCheck | undefined;
+  const owns = (owner: FolderWatchOwner) => !disposed && ports.owns(owner);
 
-  async function recheck(ticket: { scope: FolderWatchScope }) {
-    const { scope } = ticket;
-    const stillPending = () => pending === ticket && isCurrent(scope);
-    while (stillPending()) {
-      const refresh = lastRefresh;
-      await ports.whenWritesSettle();
-      if (!stillPending()) return;
-      let presence: WorkspaceRootPresence;
+  function probe(check: RootCheck): void {
+    const { owner, revision } = check;
+    const valid = () => {
+      if (pending !== check || !owns(owner)) return false;
+      if (revision === ports.refreshRevision()) return true;
+      // A rebuilt directory may have a new filesystem identity after a successful refresh.
+      if (check.sawMissing) ports.rearm(owner);
+      return false;
+    };
+    let deferred = false;
+    const canClear = () => {
+      if (!valid()) return false;
+      deferred = ports.deferMissing(owner.workspaceSession, () => probe(check));
+      return !deferred;
+    };
+    if (!canClear()) return;
+    void (async () => {
       try {
-        presence = await ports.inspectRoot(scope);
+        while (valid()) {
+          const status = await ports.inspectRoot(owner).catch(() => "unknown");
+          if (!valid()) return;
+          if (status !== "missing") {
+            if (status === "present" && check.sawMissing) ports.rearm(owner);
+            if (check.failedRefresh && owns(owner) && !matches(lastFailure, owner, revision)) {
+              lastFailure = check;
+              ports.notify("folder-refresh-failed");
+            }
+            return;
+          }
+          check.sawMissing = true;
+          check.failedRefresh = false;
+          if (!canClear()) return;
+          const result = ports.clearFolder(owner.workspaceSession, canClear);
+          if (result === "cleared") {
+            if (!disposed) ports.notify("folder-missing");
+            ports.stopWatching(owner);
+          }
+          if (result !== "busy" || !ports.whenIdle) return;
+          await ports.whenIdle();
+        }
       } catch {
-        presence = "unknown";
+        if (valid()) ports.notify("folder-refresh-failed");
+      } finally {
+        if (!deferred && pending === check) pending = undefined;
       }
-      if (!stillPending()) return;
-      if (refresh !== lastRefresh) break;
-      if (presence !== "missing") break;
-      const result = ports.clearFolder(scope);
-      if (result === "busy") continue;
-      if (result === "cleared") {
-        ports.stopWatching(scope);
-        ports.notify("folder-missing");
-      }
-      break;
+    })();
+  }
+
+  function checkRoot(owner: FolderWatchOwner, revision: number, failedRefresh: boolean) {
+    if (!owns(owner) || revision !== ports.refreshRevision()) return;
+    if (pending && matches(pending, owner, revision)) {
+      pending.failedRefresh ||= failedRefresh;
+      pending.sawMissing ||= !failedRefresh;
+      return;
     }
-    if (pending === ticket) pending = null;
+    const check = { owner, revision, failedRefresh, sawMissing: !failedRefresh };
+    pending = check;
+    probe(check);
   }
 
   return {
-    onFolderChanged(scope = ports.getScope()) {
-      if (!scope || !isCurrent(scope)) return;
-      const receipt = pending;
-      void ports.refreshFolder(scope).then(
-        () => {
-          if (!isCurrent(scope)) return;
-          lastRefresh++;
-          if (receipt && pending === receipt && sameScope(receipt.scope, scope)) pending = null;
-        },
-        () => {
-          if (!isCurrent(scope) || (pending && sameScope(pending.scope, scope))) return;
-          ports.stopWatching(scope);
-          ports.notify("folder-refresh-failed");
-        },
-      );
+    refresh(owner: FolderWatchOwner) {
+      if (!owns(owner)) return;
+      const revision = ports.refreshRevision();
+      void ports
+        .refreshFolder(owner, () => owns(owner))
+        .catch(() => checkRoot(owner, revision, true));
     },
-    onFolderMissing(scope = ports.getScope()) {
-      if (!scope || !isCurrent(scope) || (pending && sameScope(pending.scope, scope))) return;
-      const ticket = { scope };
-      pending = ticket;
-      void recheck(ticket);
+    onFolderMissing(owner: FolderWatchOwner) {
+      checkRoot(owner, ports.refreshRevision(), false);
     },
     dispose() {
       disposed = true;
-      pending = null;
+      pending = undefined;
     },
   };
 }

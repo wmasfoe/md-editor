@@ -17,7 +17,7 @@ import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
-import { listenToDesktopFileOpens } from "../../desktop/file-open-events";
+import { useSystemFileOpen } from "./use-system-file-open";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { mdxComponents, runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
@@ -50,8 +50,11 @@ import { useConfirmationStore } from "../stores/confirmation-store";
 import { type PendingBlockInsertion, useDocumentUiStore } from "../stores/document-ui-store";
 import { recordModeMenuChecked } from "../stores/mode-menu-store";
 import { useFileActionStore } from "../stores/file-action-store";
-import { prepareWorkspaceImageRefresh, useFileTreeStore } from "../stores/file-tree-store";
-import { bindFolderWatchReactions } from "./bind-folder-watch-reactions";
+import { useFileTreeStore } from "../stores/file-tree-store";
+import {
+  useWorkspaceFolderWatch,
+  type WorkspaceFolderOperations,
+} from "./use-workspace-folder-watch";
 import {
   closeInvalidatedConflictReview,
   conflictReviewTargetsDocument,
@@ -70,16 +73,21 @@ import { dispatchDiagramCommand } from "./diagram-commands";
 import { getBlockInsertionReadOnlyNotice } from "./block-insertion-feedback";
 import { LOCK_DOCUMENT, UNLOCK_DOCUMENT } from "../runtime/document-lock-commands";
 import { useDocumentEditLock, withDocumentLockCommands } from "./use-document-edit-lock";
-import type { WorkspaceFolderRefreshProof } from "../runtime/workspace-operations";
+import {
+  applicationWorkspaceOperations,
+  type WorkspaceFolderRefreshProof,
+} from "../runtime/workspace-operations";
 
 export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
+  readonly workspaceOperations?: WorkspaceFolderOperations;
 }
 
 export function useDesktopEditorController({
   fileService,
   showToast,
+  workspaceOperations,
 }: UseDesktopEditorControllerInput): DesktopEditorActions {
   const {
     settings,
@@ -134,6 +142,7 @@ export function useDesktopEditorController({
     runFileAction,
     setHasActiveDocument,
     setOpenedAsset,
+    commitNavigation: workspaceOperations?.commitNavigation,
     showToast,
   });
   const {
@@ -819,21 +828,7 @@ export function useDesktopEditorController({
   });
 
   // --- lifecycle bindings ---
-  // Keep the OS listener stable across renders, including while an unsaved-file
-  // confirmation is pending. Opening uses the existing protected document action.
-  const systemFileOpenRef = useRef({ openRecentFile, showToast });
-  systemFileOpenRef.current = { openRecentFile, showToast };
-  useEffect(
-    () =>
-      listenToDesktopFileOpens(
-        (path) => systemFileOpenRef.current.openRecentFile(path),
-        (error) =>
-          systemFileOpenRef.current.showToast(
-            error instanceof Error ? error.message : String(error),
-          ),
-      ),
-    [],
-  );
+  useSystemFileOpen(openRecentFile, showToast);
   useEffect(
     () => bindRuntimeKeyboardShortcuts(dispatchCommand, settings),
     [dispatchCommand, settings],
@@ -896,16 +891,6 @@ export function useDesktopEditorController({
         void runEditorUpdateActionRef.current();
       }),
     [],
-  );
-
-  useEffect(
-    () =>
-      bindFolderWatchReactions(fileService, (notice) => {
-        showToast(
-          t(notice === "folder-missing" ? "toasts.folderMissing" : "toasts.folderRefreshFailed"),
-        );
-      }),
-    [fileService, showToast, t],
   );
 
   useEffect(() => {
@@ -1081,11 +1066,6 @@ export function useDesktopEditorController({
     [saveDocument, showToast, t],
   );
 
-  const prepareImageRefresh = useCallback(
-    (path: string) => prepareWorkspaceImageRefresh(fileService, path),
-    [fileService],
-  );
-
   // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
     openWorkspaceDocumentAtPath,
@@ -1093,6 +1073,11 @@ export function useDesktopEditorController({
     getSnapshot: runtime.document.getSnapshot,
     arePathsEquivalent: areDocumentPathsEquivalent,
   });
+  const prepareWorkspaceImageRefresh = useWorkspaceFolderWatch(
+    fileService,
+    showToast,
+    workspaceOperations ?? applicationWorkspaceOperations,
+  );
 
   return {
     dispatchCommand,
@@ -1105,8 +1090,7 @@ export function useDesktopEditorController({
     runEditorUpdateAction,
     insertBlock,
     applyCjkTypography,
-    refreshFolderForDocumentPath,
-    prepareWorkspaceImageRefresh: prepareImageRefresh,
+    prepareWorkspaceImageRefresh,
     openAbout,
     resolveExternalConflict,
   };

@@ -52,21 +52,17 @@ describe("desktop document controller boundaries", () => {
     expect(recent).toContain("fileService.openDocumentAtPath(filePath)");
     const folder = part("const openFolder =", "const openWorkspaceDocumentAtPath =");
     expect(folder).toContain("navigateWorkspace(");
-    expect(folder).toContain("fileService.openDocumentAtPath(firstMarkdownPath)");
+    expect(folder).toContain("fileService.openDocumentAtPath(candidatePath)");
     const tree = part("const openDocumentFromTree =", "  return {");
     expect(tree).toContain("openWorkspaceDocumentAtPath(filePath)");
     expect(desktopControllerSource).toContain("useWysiwygLinkNavigation({");
     expect(linkNavigationSource).toContain("openWorkspaceDocumentAtPath(linked.path, { intent })");
-    const commit = part(
-      "const committed = applicationWorkspaceOperations.commitNavigation",
-      "if (committed)",
-    );
+    expect(documentActionsSource).toContain("applicationWorkspaceOperations.commitNavigation");
+    const commit = part("const committed = commitNavigation", "if (committed)");
     expect(commit).toMatch(
       /commitNavigation\(\s*\(\) =>\s*canLand\(\) &&\s*commitWorkspaceNavigation\(/u,
     );
-    expect(commit).toContain("if (!loaded.document) return startBlankDocument()");
-    expect(commit).toContain("replaceDocument(loaded.document)");
-    expect(commit).toContain('result.status === "applied" || result.status === "noop"');
+    expect(commit).toMatch(/\? replaceDocument\(loaded\.document\)\s*:\s*startBlankDocument\(\)/u);
     expect(documentActionsSource).toMatch(
       /if \(!document \|\| windowOperations\.isSaving\(\)\) \{[\s\S]{0,120}return false;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
     );

@@ -30,7 +30,6 @@ export interface DesktopEditorActions {
    * 过期预览（文档版本 / 选区 / 原文任一不符）只提示、不改文档。
    */
   readonly applyCjkTypography: () => void;
-  readonly refreshFolderForDocumentPath: (documentPath: string) => Promise<void>;
   readonly prepareWorkspaceImageRefresh: (
     documentPath: string,
   ) => (() => Promise<void>) | undefined;

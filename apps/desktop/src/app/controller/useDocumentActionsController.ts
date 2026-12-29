@@ -33,7 +33,7 @@ import type {
 } from "@md-editor/file-system";
 import { t } from "@md-editor/i18n";
 import type { OpenedAsset } from "../../types";
-import { findFirstMarkdownPath } from "../files/file-tree-mutations";
+import { iterateMarkdownPaths } from "../files/file-tree-mutations";
 import { documentEditLock, runtime } from "../runtime/editor-runtime";
 import {
   applicationWorkspaceOperations,
@@ -75,9 +75,10 @@ import {
   ownsWorkspaceNavigation,
   prepareWorkspaceForDocument,
   useFileTreeStore,
+  type CommitWorkspaceNavigation,
   type WorkspaceNavigationIntent,
 } from "../stores/file-tree-store";
-import { isSameOrChildPath } from "@md-editor/file-system";
+import { desktopPathStyle, workspacePathContains } from "../files/workspace-path";
 import {
   isImageFirstSaveCurrent,
   ownImageFirstSavePath,
@@ -108,6 +109,8 @@ interface UseDocumentActionsControllerOptions {
   readonly setHasActiveDocument: Dispatch<SetStateAction<boolean>>;
   /** 设置当前打开的非 Markdown 资产（如图片预览） */
   readonly setOpenedAsset: Dispatch<SetStateAction<OpenedAsset | null>>;
+  /** Optional synchronous window-operation guard around the final navigation commit. */
+  readonly commitNavigation?: CommitWorkspaceNavigation | undefined;
   /** 弹出轻提示 Toast */
   readonly showToast: (message: string | null) => void;
 }
@@ -117,6 +120,8 @@ type WorkspaceOpen = {
   readonly folder?: MarkdownFolder;
 };
 
+const defaultCommitNavigation: CommitWorkspaceNavigation = (commit) =>
+  applicationWorkspaceOperations.commitNavigation(commit);
 let nextDesktopOperationSequence = 1;
 
 /**
@@ -140,6 +145,7 @@ export function useDocumentActionsController({
   runFileAction,
   setHasActiveDocument,
   setOpenedAsset,
+  commitNavigation = defaultCommitNavigation,
   showToast,
 }: UseDocumentActionsControllerOptions) {
   /**
@@ -260,14 +266,14 @@ export function useDocumentActionsController({
       );
       // 打开即观测：原生读到的文本与内容版本一起成为「期望基线」。
       // 只在替换真正落地时登记，否则基线会指向一份根本没被装载的内容。
-      if (replaced.status !== "applied" && replaced.status !== "noop") return replaced;
-      if (runtime.document.getSnapshot().filePath !== document.filePath) return;
+      if (replaced.status !== "applied" && replaced.status !== "noop") return false;
+      const opened = runtime.document.getSnapshot();
+      if (opened.filePath !== document.filePath) return false;
       adoptOpenedDocument({
         filePath: document.filePath,
         markdown: document.markdown,
         ...(document.version === undefined ? {} : { version: document.version }),
       });
-      const openedGeneration = runtime.document.getSnapshot().documentGeneration;
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
@@ -277,14 +283,14 @@ export function useDocumentActionsController({
         void checkPendingDraft(document.filePath).then((draft) => {
           const current = runtime.document.getSnapshot();
           if (
-            current.documentGeneration === openedGeneration &&
-            current.filePath === document.filePath
+            current.documentGeneration === opened.documentGeneration &&
+            current.filePath === opened.filePath
           ) {
             useDocumentUiStore.getState().setPendingDraft(draft);
           }
         });
       });
-      return replaced;
+      return true;
     },
     [rememberRecentDocument, setHasActiveDocument, setOpenedAsset, showToast],
   );
@@ -783,7 +789,11 @@ export function useDocumentActionsController({
             if (
               loaded.folder &&
               loaded.document &&
-              !isSameOrChildPath(loaded.document.filePath, loaded.folder.rootPath)
+              !workspacePathContains(
+                loaded.document.filePath,
+                loaded.folder.rootPath,
+                desktopPathStyle(),
+              )
             ) {
               throw new Error("所选文件夹的首篇文档已不在工作区内。");
             }
@@ -796,19 +806,13 @@ export function useDocumentActionsController({
                 prepared = null;
               }
             }
-            const committed = applicationWorkspaceOperations.commitNavigation(
+            const committed = commitNavigation(
               () =>
                 canLand() &&
                 commitWorkspaceNavigation(
                   intent,
                   prepared,
-                  () => {
-                    if (!loaded.document) return startBlankDocument();
-                    const result = replaceDocument(loaded.document);
-                    return Boolean(
-                      result && (result.status === "applied" || result.status === "noop"),
-                    );
-                  },
+                  () => (loaded.document ? replaceDocument(loaded.document) : startBlankDocument()),
                   loaded.folder !== undefined,
                 ),
             );
@@ -829,6 +833,7 @@ export function useDocumentActionsController({
       }
     },
     [
+      commitNavigation,
       ensureDiscardAllowed,
       fileService,
       getRendererPorts,
@@ -855,9 +860,7 @@ export function useDocumentActionsController({
     async (filePath: string) => {
       await navigateWorkspace(
         "正在打开",
-        async () => ({
-          document: await fileService.openDocumentAtPath(filePath),
-        }),
+        async () => ({ document: await fileService.openDocumentAtPath(filePath) }),
         { onReadFailure: () => recentFilesStore.remove(filePath) },
       );
     },
@@ -875,10 +878,23 @@ export function useDocumentActionsController({
     await navigateWorkspace("正在打开文件夹", async (canLand) => {
       const folder = await fileService.openFolder();
       if (!folder || !canLand()) return null;
-      const firstMarkdownPath = findFirstMarkdownPath(folder.tree);
-      const document = firstMarkdownPath
-        ? await fileService.openDocumentAtPath(firstMarkdownPath)
-        : null;
+      const pathStyle = desktopPathStyle();
+      let document: MarkdownDocumentFile | null = null;
+      // 跳过指向工作区外的符号链接或不可读候选项，避免单篇异常文档阻断整个文件夹打开。
+      for (const candidatePath of iterateMarkdownPaths(folder.tree)) {
+        if (!canLand()) return null;
+        let opened: MarkdownDocumentFile;
+        try {
+          opened = await fileService.openDocumentAtPath(candidatePath);
+        } catch {
+          continue;
+        }
+        if (!canLand()) return null;
+        if (workspacePathContains(opened.filePath, folder.rootPath, pathStyle)) {
+          document = opened;
+          break;
+        }
+      }
       return { folder, document };
     });
   }, [fileService, navigateWorkspace]);
@@ -890,9 +906,7 @@ export function useDocumentActionsController({
     ) =>
       navigateWorkspace(
         "正在打开",
-        async () => ({
-          document: await fileService.openDocumentAtPath(filePath),
-        }),
+        async () => ({ document: await fileService.openDocumentAtPath(filePath) }),
         options,
       ),
     [fileService, navigateWorkspace],

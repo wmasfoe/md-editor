@@ -3,14 +3,18 @@
 //! 负责递归扫描文件系统目录结构、过滤构建工作区 Markdown 与资产节点树，
 //! 并向 Tauri 注册资产协议访问权限。
 
-use std::{fs, path::Path, time::UNIX_EPOCH};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 use super::{
     path_utils::{
         canonicalize_existing_path, folder_name, is_image_asset_path, is_markdown_path,
-        path_to_string, strip_verbatim_prefix,
+        path_to_string, strip_verbatim_prefix, workspace_root_paths_match,
     },
     types::{MarkdownFileTreeNode, MarkdownFileTreeNodeKind, MarkdownFolder},
 };
@@ -26,7 +30,6 @@ const MAX_TREE_DEPTH: usize = 32;
 #[tauri::command]
 pub(crate) async fn open_markdown_folder(
     app: tauri::AppHandle,
-    style_scope: tauri::State<'_, StyleLearningScope>,
 ) -> Result<Option<MarkdownFolder>, String> {
     let selected = app
         .dialog()
@@ -43,8 +46,6 @@ pub(crate) async fn open_markdown_folder(
         .map_err(|error| format!("Selected folder path is not readable: {error}"))?;
     let path = canonicalize_existing_path(&path_to_string(&path), "root folder").unwrap_or(path);
     let _ = allow_asset_directory(&app, &path);
-    // 风格学习只允许读取用户当前打开的工作区。
-    style_scope.set_root(&path);
     Ok(Some(build_markdown_folder(&path)?))
 }
 
@@ -52,16 +53,25 @@ pub(crate) async fn open_markdown_folder(
 #[tauri::command]
 pub(crate) fn refresh_markdown_folder(
     app: tauri::AppHandle,
-    style_scope: tauri::State<'_, StyleLearningScope>,
     root_path: String,
 ) -> Result<MarkdownFolder, String> {
-    let root = canonicalize_existing_path(&root_path, "root folder")?;
+    let root = canonical_workspace_directory(&root_path)?;
     let _ = allow_asset_directory(&app, &root);
-    // 会话恢复时前端通过刷新重新打开上次的工作区，同样登记为学习范围。
-    style_scope.set_root(&root);
     build_markdown_folder(&root)
 }
 
+pub(crate) fn canonical_workspace_directory(root_path: &str) -> Result<PathBuf, String> {
+    let root = canonicalize_existing_path(root_path, "root folder")?;
+    if !workspace_root_paths_match(&root, root_path)
+        || classify_workspace_root(fs::symlink_metadata(root_path))
+            != WorkspaceRootPresence::Present
+    {
+        return Err(format!(
+            "Workspace root is no longer a canonical directory: {root_path}"
+        ));
+    }
+    Ok(root)
+}
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum WorkspaceRootPresence {
@@ -70,15 +80,16 @@ pub(crate) enum WorkspaceRootPresence {
     Unknown,
 }
 
-pub(super) fn classify_workspace_root(
+pub(crate) fn classify_workspace_root(
     result: std::io::Result<fs::Metadata>,
 ) -> WorkspaceRootPresence {
     match result {
-        Ok(_) => WorkspaceRootPresence::Present,
+        Ok(metadata) if metadata.is_dir() => WorkspaceRootPresence::Present,
+        Ok(metadata) if metadata.is_file() => WorkspaceRootPresence::Missing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             WorkspaceRootPresence::Missing
         }
-        Err(_) => WorkspaceRootPresence::Unknown,
+        Ok(_) | Err(_) => WorkspaceRootPresence::Unknown,
     }
 }
 
@@ -90,7 +101,7 @@ pub(crate) async fn inspect_workspace_root_presence(
     style_scope: tauri::State<'_, StyleLearningScope>,
     expected_root: String,
 ) -> Result<WorkspaceRootPresence, &'static str> {
-    if window.label() != "main" {
+    if !crate::platform_contract::is_main_webview(window.label()) {
         return Ok(WorkspaceRootPresence::Unknown);
     }
     let Ok(root) = style_scope.expect_root(&expected_root) else {

@@ -6,7 +6,12 @@ import type {
   RuntimeFileService,
 } from "@md-editor/file-system";
 import type { TreeItemKind } from "../../types";
-import { dirname, isSameOrChildPath, isSamePath } from "@md-editor/file-system";
+import {
+  desktopPathStyle,
+  workspacePathContains,
+  workspacePathIdentity,
+  workspacePathParent,
+} from "../files/workspace-path";
 import { t } from "@md-editor/i18n";
 import {
   resolveOpenAssetMutation,
@@ -25,7 +30,6 @@ import { useConfirmationStore } from "./confirmation-store";
 import { useDocumentUiStore } from "./document-ui-store";
 import { useFileActionStore } from "./file-action-store";
 import { useSidebarStore } from "./sidebar-store";
-import { watchFolder } from "../../desktop/file-adapter";
 import { clearDocumentDiskBaseline, followDocumentPath } from "../controller/document-disk-sync";
 import { setSidebarVisible } from "../controller/sidebar-visibility";
 import { syncStyleLearningRename } from "../ai/style-learning/style-exclusions";
@@ -36,6 +40,7 @@ import {
   publishLinkWorkspaceSession,
   scheduleLinkUpdateAfterPathChange,
 } from "./link-update-store";
+import { folderWatchLifecycle } from "./folder-watch-lifecycle";
 
 function syncStyleLearningRenameForTree(
   rootPath: string,
@@ -50,6 +55,7 @@ function syncStyleLearningRenameForTree(
 
 export interface FileTreeStore {
   folder: MarkdownFolder | null;
+  /** Changes for explicit opens (including the same root), closes and implicit root switches. */
   workspaceSession: number;
   refreshFolderForDocumentPath: (
     fileService: RuntimeFileService,
@@ -67,7 +73,10 @@ export interface FileTreeStore {
     expectedSession?: number,
   ) => boolean;
   /** 清空当前工作区（监听根目录已消失时调用）。 */
-  clearFolder: (expectedSession?: number) => "cleared" | "busy" | "stale";
+  clearFolder: (
+    expectedSession?: number,
+    commitNavigation?: CommitWorkspaceNavigation,
+  ) => "cleared" | "busy" | "stale";
   createTreeItem: (
     fileService: RuntimeFileService,
     parentPath: string,
@@ -160,6 +169,7 @@ function assertDocumentMutationApplied(status: string, operation: string): void 
 }
 
 export type WorkspaceNavigationIntent = Readonly<{ workspaceSession: number }>;
+export type CommitWorkspaceNavigation = (commit: () => boolean) => boolean;
 type PublishedFolder = (folder: MarkdownFolder, session: number) => void;
 
 let activeNavigation: WorkspaceNavigationIntent | null = null;
@@ -169,6 +179,11 @@ let workspaceUserNavigationVersion = 0;
 let deferredMissing: (() => void) | undefined;
 let deferredDocumentRefresh: (() => void) | undefined;
 let latestRefresh = 0;
+let committedRefresh = 0;
+
+export function getWorkspaceRefreshRevision(): number {
+  return committedRefresh;
+}
 
 /** Call at the user action, before confirmation or file reads. */
 export function beginWorkspaceNavigation(
@@ -192,7 +207,6 @@ export function isWorkspaceUserNavigationCurrent(session: number, version: numbe
     workspaceUserNavigationVersion === version
   );
 }
-
 export function ownsWorkspaceNavigation(intent: WorkspaceNavigationIntent): boolean {
   return (
     activeNavigation === intent &&
@@ -231,18 +245,22 @@ function publishWorkspace(
     deferredMissing = undefined;
     deferredDocumentRefresh = undefined;
     const previous = useFileTreeStore.getState().folder;
+    const style = desktopPathStyle();
     publishLinkWorkspaceSession(
-      !!previous && !!folder && isSamePath(previous.rootPath, folder.rootPath),
+      !!previous &&
+        !!folder &&
+        workspacePathIdentity(previous.rootPath, style) ===
+          workspacePathIdentity(folder.rootPath, style),
     );
     useFileTreeStore.setState({ folder, workspaceSession });
     if (!current()) return false;
+    folderWatchLifecycle.setWorkspace(folder?.rootPath ?? null, workspaceSession);
     if (!folder) {
       useDocumentUiStore.getState().closeAssetPreview();
     } else {
       useSidebarStore.getState().setSidebarMode("files");
       // Reuse the sidebar motion entry so an explicit folder open expands it normally.
       if (reveal && current()) setSidebarVisible(true, "file-tree");
-      if (current()) void watchFolder(folder.rootPath);
     }
     if (!current()) return false;
     if (folder && useFileTreeStore.getState().folder === folder)
@@ -254,10 +272,11 @@ function publishWorkspace(
 }
 
 function isExpectedRoot(folder: MarkdownFolder, rootPath: string): boolean {
+  const style = desktopPathStyle();
   return (
     folder.tree.kind === "directory" &&
-    isSamePath(folder.rootPath, rootPath) &&
-    isSamePath(folder.tree.path, folder.rootPath)
+    workspacePathIdentity(folder.rootPath, style) === workspacePathIdentity(rootPath, style) &&
+    workspacePathIdentity(folder.tree.path, style) === workspacePathIdentity(folder.rootPath, style)
   );
 }
 
@@ -267,34 +286,20 @@ export async function prepareWorkspaceForDocument(
   documentPath: string,
 ): Promise<MarkdownFolder | undefined> {
   const { folder } = useFileTreeStore.getState();
-  if (folder && isSameOrChildPath(documentPath, folder.rootPath)) return;
-  const rootPath = dirname(documentPath);
+  const style = desktopPathStyle();
+  if (folder && workspacePathContains(documentPath, folder.rootPath, style)) return;
+  const rootPath = workspacePathParent(documentPath, style);
   const prepared = await fileService.refreshFolder(rootPath);
-  if (!isExpectedRoot(prepared, rootPath) || !isSameOrChildPath(documentPath, prepared.rootPath)) {
+  if (
+    !isExpectedRoot(prepared, rootPath) ||
+    !workspacePathContains(documentPath, prepared.rootPath, style)
+  ) {
     throw new Error("The opened document's workspace directory changed.");
   }
   return prepared;
 }
 
-/** Capture the current tree before an image write and refresh only that workspace. */
-export function prepareWorkspaceImageRefresh(
-  fileService: RuntimeFileService,
-  documentPath: string,
-) {
-  const { folder, workspaceSession } = useFileTreeStore.getState();
-  if (!folder || !isSameOrChildPath(documentPath, folder.rootPath)) return;
-  return () =>
-    useFileTreeStore.getState().refreshOpenedFolder(fileService, () => {
-      const current = useFileTreeStore.getState();
-      return (
-        current.workspaceSession === workspaceSession &&
-        current.folder?.rootPath === folder.rootPath
-      );
-    });
-}
-
-/** The caller holds the window guard for this synchronous commit. */
-
+/** The window guard may wrap this synchronous commit. All file and tree reads precede it. */
 export function commitWorkspaceNavigation(
   intent: WorkspaceNavigationIntent,
   folder: MarkdownFolder | null | undefined,
@@ -359,8 +364,9 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           }),
       );
     };
+    const style = desktopPathStyle();
     const currentFolder = get().folder;
-    if (currentFolder && isSameOrChildPath(documentPath, currentFolder.rootPath)) {
+    if (currentFolder && workspacePathContains(documentPath, currentFolder.rootPath, style)) {
       if (ownsDocument()) await refreshCurrentFolder(() => activeNavigation === null);
       return;
     }
@@ -373,7 +379,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         if (!ownsWorkspaceNavigation(intent) || !ownsOriginalSession() || !ownsSavedDocument())
           return;
         const root = get().folder?.rootPath;
-        if (!root || !isSameOrChildPath(documentPath, root)) {
+        if (!root || !workspacePathContains(documentPath, root, style)) {
           applicationWorkspaceOperations.commitNavigation(() =>
             commitWorkspaceNavigation(
               intent,
@@ -436,6 +442,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       if (!current()) return;
       if (!isExpectedRoot(refreshed, folder.rootPath))
         throw new Error("The refreshed workspace root changed.");
+      committedRefresh += 1;
       set({ folder: refreshed });
       if (
         get().folder === refreshed &&
@@ -444,7 +451,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
         stillOwned()
       ) {
         onPublished?.(refreshed, workspaceSession);
-        void watchFolder(refreshed.rootPath);
+        folderWatchLifecycle.retry(refreshed.rootPath, workspaceSession);
       }
     } catch (error) {
       if (current()) throw error;
@@ -457,17 +464,23 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       commitDocument?.();
       return true;
     }, expectedSession),
-  clearFolder: (expectedSession = get().workspaceSession) => {
+  clearFolder: (
+    expectedSession = get().workspaceSession,
+    commitNavigation?: CommitWorkspaceNavigation,
+  ) => {
     if (get().workspaceSession !== expectedSession || !get().folder) return "stale";
-    const cleared = applicationWorkspaceOperations.commitNavigation(() => {
+    const commit = () => {
+      if (get().workspaceSession !== expectedSession || !get().folder) return false;
       activeNavigation = null;
       return publishWorkspace(null);
-    }, expectedSession);
+    };
+    const cleared = commitNavigation
+      ? commitNavigation(commit)
+      : applicationWorkspaceOperations.commitNavigation(commit, expectedSession);
     return cleared ? "cleared" : "busy";
   },
   createTreeItem: async (fileService, parentPath, kind, name) => {
-    const folder = get().folder;
-    const session = get().workspaceSession;
+    const { folder, workspaceSession } = get();
     if (!folder) {
       return;
     }
@@ -481,13 +494,13 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           name,
           kind,
         });
-        if (get().workspaceSession !== session) return;
+        if (get().workspaceSession !== workspaceSession) return;
         set({ folder: result.folder });
         applyFileTreeMutation(result);
       });
   },
   renameTreeItem: async (fileService, node, name) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
     if (!folder || name === node.name) {
       return;
     }
@@ -497,6 +510,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     const baselineScanGeneration = captureScanGeneration();
 
     await useFileActionStore.getState().runFileAction("正在重命名", async () => {
+      if (get().workspaceSession !== workspaceSession) return;
       const release = windowOperations.tryAcquireExclusive();
       if (!release) throw new Error(t("documentEditLock.operationBusy"));
       try {
@@ -505,6 +519,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           path: node.path,
           name,
         });
+        if (get().workspaceSession !== workspaceSession) return;
         set({ folder: result.folder });
         applyFileTreeMutation(result, node.path);
         if (result.affectedPath) {
@@ -538,7 +553,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     });
   },
   moveTreeItem: async (fileService, node, parentPath) => {
-    const folder = get().folder;
+    const { folder, workspaceSession } = get();
     if (!folder) {
       return;
     }
@@ -547,6 +562,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     const baselineScanGeneration = captureScanGeneration();
 
     try {
+      if (get().workspaceSession !== workspaceSession) return;
       const release = windowOperations.tryAcquireExclusive();
       if (!release) throw new Error(t("documentEditLock.operationBusy"));
       try {
@@ -555,6 +571,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           path: node.path,
           parentPath,
         });
+        if (get().workspaceSession !== workspaceSession) return;
         set({ folder: result.folder });
         // previousPath 必须传：打开文档的路径与保存基线靠它跟随到新位置。
         applyFileTreeMutation(result, node.path);
@@ -589,8 +606,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     }
   },
   deleteTreeItem: async (fileService, node) => {
-    const folder = get().folder;
-    const session = get().workspaceSession;
+    const { folder, workspaceSession } = get();
     if (!folder) {
       return;
     }
@@ -602,12 +618,12 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       confirmLabel: "删除",
       destructive: true,
     });
-    if (choice !== "confirm") {
+    if (choice !== "confirm" || get().workspaceSession !== workspaceSession) {
       return;
     }
 
     await useFileActionStore.getState().runFileAction("正在删除", async () => {
-      if (get().workspaceSession !== session) return;
+      if (get().workspaceSession !== workspaceSession) return;
       const release = windowOperations.tryAcquireExclusive();
       if (!release) throw new Error(t("documentEditLock.operationBusy"));
       try {
@@ -615,6 +631,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
           rootPath: folder.rootPath,
           path: node.path,
         });
+        if (get().workspaceSession !== workspaceSession) return;
         set({ folder: result.folder });
         applyFileTreeMutation(result, node.path);
         documentEditLock.removeTreePath(node.path);

@@ -18,6 +18,7 @@ pub(crate) mod document;
 pub(crate) mod mutations;
 pub(crate) mod path_utils;
 pub(crate) mod save_target;
+pub(crate) mod search;
 pub(crate) mod tree;
 pub(crate) mod types;
 mod workspace_access;

@@ -204,6 +204,19 @@ button {
   font-family: inherit;
 }
 
+/* 命令面板行尾固定按钮（B2）：已固定常显；未固定只在桌面精细指针下随行 hover /
+   键盘焦点（focus-within）显示；触屏（无 hover / 粗指针）默认常显以保证可发现。 */
+@media (hover: hover) and (pointer: fine) {
+  .command-palette-pin[aria-pressed="false"] {
+    opacity: 0;
+  }
+
+  .command-palette-row:hover .command-palette-pin[aria-pressed="false"],
+  .command-palette-row:focus-within .command-palette-pin[aria-pressed="false"] {
+    opacity: 1;
+  }
+}
+
 /* 标题栏 AI 活动指示灯：呼吸式明暗与微缩放，prefers-reduced-motion 下由工具类取消。 */
 @keyframes ai-titlebar-breathe {
   0%,
