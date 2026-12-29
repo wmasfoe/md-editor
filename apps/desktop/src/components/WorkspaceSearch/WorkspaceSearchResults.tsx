@@ -33,6 +33,12 @@ import {
 const row =
   "flex w-full min-w-0 items-center gap-1 rounded-lg border-0 px-2 py-1 text-left text-[13px] text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-primary)]";
 
+function isActivationKey(event: KeyboardEvent<HTMLElement>): boolean {
+  return (
+    event.key === "Enter" || event.key === " " || event.key === "Spacebar" || event.code === "Space"
+  );
+}
+
 export interface WorkspaceSearchRenameHandle {
   requestRename(workspaceSession: number, sourcePath: string): boolean;
 }
@@ -98,6 +104,8 @@ export function WorkspaceSearchResults(props: Props) {
     renameRef,
   } = props;
   const rootRef = useRef<HTMLDivElement>(null);
+  const reverifyingRef = useRef(reverifying);
+  reverifyingRef.current = reverifying;
   const pendingMatch = useWorkspaceSearchUiStore((state) => state.pendingMatch);
   const selectedMatch = useWorkspaceSearchUiStore((state) => state.selectedMatch);
   const defaultOpenId = useRef<string | undefined>(undefined);
@@ -217,7 +225,7 @@ export function WorkspaceSearchResults(props: Props) {
     renameRef,
     () => ({
       requestRename(workspaceSession, sourcePath) {
-        if (reverifying) return false;
+        if (reverifyingRef.current) return false;
         const index = visibleNames.findIndex((node) => node.path === sourcePath);
         const node = visibleNames[index];
         if (
@@ -239,10 +247,10 @@ export function WorkspaceSearchResults(props: Props) {
         return true;
       },
     }),
-    [visibleNames, namesOpen, renamePort, query, caseSensitive, rootPath, reverifying],
+    [visibleNames, namesOpen, renamePort, query, caseSensitive, rootPath],
   );
   const editingIsCurrent = (state: RenameState) =>
-    !reverifying &&
+    !reverifyingRef.current &&
     Boolean(renamePort?.sessionIsCurrent(state.workspaceSession)) &&
     useWorkspaceSearchUiStore.getState().inputVersion === state.inputVersion &&
     latestSearch.current.query === state.query &&
@@ -281,8 +289,28 @@ export function WorkspaceSearchResults(props: Props) {
     ? Object.values(progress.issueCounts).reduce((sum, count) => sum + count, 0) - failures
     : 0;
 
+  const preventRetainedMouseDown = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!reverifyingRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const activate = (event: MouseEvent<HTMLButtonElement>, action: () => void) => {
+    if (reverifyingRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    action();
+  };
+  const contextMenu = (event: MouseEvent<HTMLButtonElement>, action?: () => void) => {
+    if (reverifyingRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    action?.();
+  };
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (reverifying) return;
     protectButtonEditing(event);
     if (isComposingKeyboardEvent(event.nativeEvent)) return;
     if (event.key === "Escape") {
@@ -291,17 +319,28 @@ export function WorkspaceSearchResults(props: Props) {
       onEscape();
       return;
     }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const rows = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-search-row]"),
-    );
-    const index = rows.indexOf(document.activeElement as HTMLButtonElement);
-    const next =
-      event.key === "ArrowDown" ? Math.min(rows.length - 1, index + 1) : Math.max(0, index - 1);
-    if (rows[next]) {
-      event.preventDefault();
-      rows[next].focus();
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const rows = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-search-row]"),
+      );
+      const index = rows.indexOf(document.activeElement as HTMLButtonElement);
+      const next =
+        event.key === "ArrowDown" ? Math.min(rows.length - 1, index + 1) : Math.max(0, index - 1);
+      if (rows[next]) {
+        event.preventDefault();
+        rows[next].focus();
+      }
+      return;
     }
+    if (reverifyingRef.current && isActivationKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+  function onKeyUp(event: KeyboardEvent<HTMLDivElement>) {
+    if (!reverifyingRef.current || !isActivationKey(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
   }
   function header(
     label: string,
@@ -318,9 +357,10 @@ export function WorkspaceSearchResults(props: Props) {
         className={cx(row, "font-medium text-[var(--theme-title)]")}
         aria-expanded={open}
         aria-current={current ? "page" : undefined}
-        disabled={reverifying}
         aria-disabled={reverifying || undefined}
-        onClick={reverifying ? undefined : toggle}
+        onMouseDown={preventRetainedMouseDown}
+        onClick={(event) => activate(event, toggle)}
+        onContextMenu={(event) => contextMenu(event)}
       >
         <ChevronRightIcon
           className={cx("size-3 shrink-0", open && "rotate-90")}
@@ -334,6 +374,7 @@ export function WorkspaceSearchResults(props: Props) {
     <div
       ref={rootRef}
       onKeyDown={onKeyDown}
+      onKeyUp={onKeyUp}
       onScroll={(event) => captureAnchor(event.currentTarget)}
       className="file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1.5 pb-14 pt-1 [overflow-anchor:none]"
     >
@@ -383,13 +424,11 @@ export function WorkspaceSearchResults(props: Props) {
                     )}
                     title={node.path}
                     aria-current={node.path === activePath ? "page" : undefined}
-                    disabled={reverifying}
                     aria-disabled={reverifying || undefined}
-                    onClick={reverifying ? undefined : () => onOpenFile(node)}
-                    onContextMenu={
-                      reverifying
-                        ? (event) => event.preventDefault()
-                        : (event) => onFileContextMenu?.(event, node)
+                    onMouseDown={preventRetainedMouseDown}
+                    onClick={(event) => activate(event, () => onOpenFile(node))}
+                    onContextMenu={(event) =>
+                      contextMenu(event, () => onFileContextMenu?.(event, node))
                     }
                   >
                     <span className="min-w-0 truncate">{displayPath(node.path)}</span>
@@ -401,9 +440,10 @@ export function WorkspaceSearchResults(props: Props) {
                   type="button"
                   data-search-row
                   className={row}
-                  disabled={reverifying}
                   aria-disabled={reverifying || undefined}
-                  onClick={reverifying ? undefined : () => setExpandedNames(true)}
+                  onMouseDown={preventRetainedMouseDown}
+                  onClick={(event) => activate(event, () => setExpandedNames(true))}
+                  onContextMenu={(event) => contextMenu(event)}
                 >
                   {t("sidebar.workspaceShowMore", { count: names.length - visibleNames.length })}
                 </button>
@@ -460,15 +500,16 @@ export function WorkspaceSearchResults(props: Props) {
                             snippet: match.context.text,
                           })}
                           aria-current={current ? "location" : undefined}
-                          disabled={reverifying}
                           aria-disabled={reverifying || undefined}
+                          onMouseDown={preventRetainedMouseDown}
+                          onContextMenu={(event) => contextMenu(event)}
                           className={cx(
                             row,
                             "pl-6 active:bg-[var(--theme-control-active)]",
                             (current || pending) &&
                               "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]",
                           )}
-                          onClick={reverifying ? undefined : () => onOpenMatch(group, match)}
+                          onClick={(event) => activate(event, () => onOpenMatch(group, match))}
                         >
                           <span className="shrink-0 tabular-nums">{match.line}</span>
                           <span className="min-w-0 truncate">
