@@ -2,7 +2,7 @@ import { EditorView } from "@codemirror/view";
 import { resolveDesktopShortcuts } from "../settings/shortcuts/effective";
 import { FILE_TREE_MENU_ACTION_PREFIX } from "../../desktop/file-tree-context-menu";
 import { listenToDesktopMenuActions } from "../../desktop/menu-events";
-import { isComposingKeyboardEvent, matchesRuntimeKeymap } from "../../lib/keyboard";
+import { matchesRuntimeKeymap } from "../../lib/keyboard";
 import type { KeyboardShortcut } from "../../types";
 import type { AppSettings } from "../settings/app-settings";
 import { runtime } from "../runtime/editor-runtime";
@@ -78,6 +78,13 @@ export function bindRuntimeKeyboardShortcuts(
     }
     return shortcuts;
   };
+  let compositionTarget: EventTarget | null = null;
+  const onCompositionStart = (event: Event) => {
+    compositionTarget = event.target;
+  };
+  const clearComposition = (event: Event) => {
+    if (compositionTarget === event.target) compositionTarget = null;
+  };
   const listener = (event: KeyboardEvent) => {
     if (isSettingsShortcutCaptureTarget(event.target)) {
       return;
@@ -89,18 +96,24 @@ export function bindRuntimeKeyboardShortcuts(
     }
     const target = event.target as HTMLElement | null;
     if (shortcut.commandId === "workspace.search") {
-      // Moving focus to search can commit a draft in an inline editor on blur.
+      // Some inputs compose outside CodeMirror, and a keydown can omit its IME flag.
+      const editor = target?.closest?.<HTMLElement>("[data-desktop-editor-root] .cm-editor");
+      if (target === compositionTarget || (editor && EditorView.findFromDOM(editor)?.composing))
+        return;
+
+      // Only the document's table cells and the two search surfaces may give up text focus.
+      const input = target?.closest?.("input, textarea, select");
       const editable = target?.closest?.<HTMLElement>("[contenteditable]");
       if (
-        isFormattingShortcutBlockedTarget(target) ||
-        target?.closest?.("input, textarea, select") ||
-        (editable?.isContentEditable && !editable.classList.contains("cm-content"))
-      ) {
-        return;
-      }
-      // The editor can still be composing when the browser omits the event flag.
-      const editor = target?.closest?.<HTMLElement>("[data-desktop-editor-root] .cm-editor");
-      if (isComposingKeyboardEvent(event) || (editor && EditorView.findFromDOM(editor)?.composing))
+        input
+          ? !input.matches(
+              "[data-workspace-search-input], .cm-search-liquid-panel input.cm-search-input",
+            )
+          : editable?.isContentEditable &&
+            !editable.matches(
+              ".cm-content, .cm-content .cm-md-table-widget .cm-md-table-widget__cell-editor",
+            )
+      )
         return;
     }
 
@@ -161,8 +174,16 @@ export function bindRuntimeKeyboardShortcuts(
     shortcut.run(event);
   };
 
-  window.addEventListener("keydown", listener, { capture: true });
-  return () => window.removeEventListener("keydown", listener, { capture: true });
+  window.addEventListener("compositionstart", onCompositionStart, true);
+  window.addEventListener("compositionend", clearComposition, true);
+  window.addEventListener("focusout", clearComposition, true);
+  window.addEventListener("keydown", listener, true);
+  return () => {
+    window.removeEventListener("compositionstart", onCompositionStart, true);
+    window.removeEventListener("compositionend", clearComposition, true);
+    window.removeEventListener("focusout", clearComposition, true);
+    window.removeEventListener("keydown", listener, true);
+  };
 }
 
 interface ShortcutEventTarget {

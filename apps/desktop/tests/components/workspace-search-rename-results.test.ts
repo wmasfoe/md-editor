@@ -101,6 +101,20 @@ async function mountSearchRename() {
   };
 }
 
+it("trims padding for filename matching and renders no filenames for whitespace alone", async () => {
+  const search = await mountSearchRename();
+  try {
+    await search.setQuery("  ALPHA  ");
+    expect(search.row(alpha)).not.toBeNull();
+    expect(search.row(bravo)).toBeNull();
+    await search.setQuery("   ");
+    expect(search.row(alpha)).toBeNull();
+    expect(search.row(bravo)).toBeNull();
+  } finally {
+    await search.dispose();
+  }
+});
+
 it("keeps a search rename inline through refresh and focuses the next matching result", async () => {
   const search = await mountSearchRename();
   try {

@@ -483,6 +483,7 @@ export function AppSidebar({
               )}
               <input
                 ref={searchInputRef}
+                data-workspace-search-input
                 type="search"
                 className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--theme-primary)] [&::-webkit-search-cancel-button]:hidden"
                 value={searchQuery}

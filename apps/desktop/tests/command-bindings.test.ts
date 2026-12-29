@@ -113,12 +113,14 @@ describe("createRuntimeKeyboardShortcuts", () => {
 
   it("allows rebinding workspace search and leaves text inputs and IME composition alone", () => {
     const originalWindow = globalThis.window;
-    let listener: ((event: KeyboardEvent) => void) | undefined;
+    const listeners = new Map<string, (event: Event) => void>();
     (globalThis as unknown as { window: unknown }).window = {
-      addEventListener: (_type: string, callback: (event: KeyboardEvent) => void) => {
-        listener = callback;
+      addEventListener: (type: string, callback: (event: Event) => void) => {
+        listeners.set(type, callback);
       },
-      removeEventListener: () => {},
+      removeEventListener: (type: string) => {
+        listeners.delete(type);
+      },
     };
     try {
       const settings = createDefaultSettings();
@@ -126,7 +128,7 @@ describe("createRuntimeKeyboardShortcuts", () => {
       const unbind = bindRuntimeKeyboardShortcuts(dispatch, settings);
       const preventDefault = vi.fn();
       const pressSearch = (options: Partial<KeyboardEvent>) =>
-        listener!(
+        listeners.get("keydown")!(
           createKeyEvent({ key: "F", code: "KeyF", shiftKey: true, preventDefault, ...options }),
         );
       const { window } = new JSDOM(`
@@ -134,14 +136,22 @@ describe("createRuntimeKeyboardShortcuts", () => {
         <textarea></textarea>
         <select><option>Choice</option></select>
         <div contenteditable id="dialog-editable"></div>
+        <input type="search" data-workspace-search-input id="workspace-search">
         <div data-desktop-editor-root>
           <div class="cm-editor">
             <div class="cm-content" contenteditable>
               <div class="cm-line" id="body">Body</div>
               <input id="widget-input">
               <div contenteditable="plaintext-only" id="widget-editable"></div>
+              <div class="cm-md-table-widget">
+                <div contenteditable="plaintext-only" class="cm-md-table-widget__cell-editor" id="table-cell"></div>
+              </div>
             </div>
-            <input id="editor-find">
+            <div class="cm-search-liquid-panel">
+              <input class="cm-search-input" id="editor-find">
+              <input class="cm-search-input cm-replace-input" id="editor-replace">
+              <input id="unrelated-panel-input">
+            </div>
           </div>
         </div>
       `);
@@ -153,8 +163,6 @@ describe("createRuntimeKeyboardShortcuts", () => {
         try {
           pressSearch({ target: body });
           composing.mockReturnValue({ composing: false } as EditorView);
-          pressSearch({ target: body, isComposing: true });
-          pressSearch({ target: body, keyCode: 229 });
           for (const selector of [
             "#rename",
             "textarea",
@@ -163,7 +171,7 @@ describe("createRuntimeKeyboardShortcuts", () => {
             "#dialog-editable",
             "#widget-input",
             "#widget-editable",
-            "#editor-find",
+            "#unrelated-panel-input",
           ]) {
             const target = window.document.querySelector(selector)!;
             // jsdom does not derive isContentEditable from the DOM attribute.
@@ -174,9 +182,30 @@ describe("createRuntimeKeyboardShortcuts", () => {
           }
           expect(dispatch).not.toHaveBeenCalled();
           expect(preventDefault).not.toHaveBeenCalled();
-          pressSearch({ target: body });
-          expect(dispatch.mock.calls).toEqual([["workspace.search"]]);
-          expect(preventDefault).toHaveBeenCalledTimes(1);
+          for (const selector of [
+            "#body",
+            "#table-cell",
+            "#editor-find",
+            "#editor-replace",
+            "#workspace-search",
+          ]) {
+            const target = window.document.querySelector(selector)!;
+            if (target.hasAttribute("contenteditable")) {
+              Object.defineProperty(target, "isContentEditable", { value: true });
+            }
+            dispatch.mockClear();
+            preventDefault.mockClear();
+            pressSearch({ target, isComposing: true });
+            pressSearch({ target, keyCode: 229 });
+            listeners.get("compositionstart")!({ target } as Event);
+            pressSearch({ target });
+            expect(dispatch).not.toHaveBeenCalled();
+            expect(preventDefault).not.toHaveBeenCalled();
+            listeners.get("compositionend")!({ target } as Event);
+            pressSearch({ target });
+            expect(dispatch.mock.calls).toEqual([["workspace.search"]]);
+            expect(preventDefault).toHaveBeenCalledTimes(1);
+          }
         } finally {
           composing.mockRestore();
         }
@@ -184,6 +213,7 @@ describe("createRuntimeKeyboardShortcuts", () => {
         window.close();
       }
       unbind();
+      expect(listeners.size).toBe(0);
       settings.shortcuts = [
         ...settings.shortcuts,
         {
@@ -211,8 +241,8 @@ describe("createRuntimeKeyboardShortcuts", () => {
 
     const mockListeners: Array<(event: KeyboardEvent) => void> = [];
     (globalThis as unknown as { window: unknown }).window = {
-      addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => {
-        mockListeners.push(listener);
+      addEventListener: (type: string, listener: (event: KeyboardEvent) => void) => {
+        if (type === "keydown") mockListeners.push(listener);
       },
       removeEventListener: () => {},
     };
@@ -336,8 +366,8 @@ describe("createRuntimeKeyboardShortcuts", () => {
     const originalWindow = globalThis.window;
     let listener!: (event: KeyboardEvent) => void;
     (globalThis as unknown as { window: unknown }).window = {
-      addEventListener: (_type: string, handler: (event: KeyboardEvent) => void) => {
-        listener = handler;
+      addEventListener: (type: string, handler: (event: KeyboardEvent) => void) => {
+        if (type === "keydown") listener = handler;
       },
       removeEventListener: () => {},
     };
@@ -436,8 +466,8 @@ describe("createRuntimeKeyboardShortcuts", () => {
     const originalWindow = globalThis.window;
     const listeners: Array<(event: KeyboardEvent) => void> = [];
     (globalThis as unknown as { window: unknown }).window = {
-      addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => {
-        listeners.push(listener);
+      addEventListener: (type: string, listener: (event: KeyboardEvent) => void) => {
+        if (type === "keydown") listeners.push(listener);
       },
       removeEventListener: () => {},
     };
@@ -538,8 +568,8 @@ describe("createRuntimeKeyboardShortcuts", () => {
     const originalWindow = globalThis.window;
     const listeners: Array<(event: KeyboardEvent) => void> = [];
     (globalThis as unknown as { window: unknown }).window = {
-      addEventListener: (_type: string, listener: (event: KeyboardEvent) => void) => {
-        listeners.push(listener);
+      addEventListener: (type: string, listener: (event: KeyboardEvent) => void) => {
+        if (type === "keydown") listeners.push(listener);
       },
       removeEventListener: () => {},
     };
