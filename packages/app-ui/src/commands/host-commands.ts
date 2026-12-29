@@ -54,6 +54,8 @@ export interface HostCommandActionHandlers {
   readonly openSettings?: () => HostCommandResult;
   readonly openAbout?: () => HostCommandResult;
   readonly toggleSidebarPrimary?: () => HostCommandResult;
+  readonly searchWorkspace?: () => HostCommandResult;
+  readonly returnFromWorkspaceSearch?: () => HostCommandResult;
   readonly continueAiWriting?: () => HostCommandResult;
   readonly fixAiGrammar?: () => HostCommandResult;
   /** 打开表格尺寸对话框（命令 `table.insert`）；实际插入由宿主实现。 */
@@ -205,6 +207,20 @@ export const HOST_COMMANDS: readonly HostCommandDefinition[] = [
     action: "toggleSidebarPrimary",
   },
   {
+    id: "workspace.search",
+    title: "Search Workspace",
+    group: "视图",
+    keywords: ["搜索", "workspace", "search"],
+    action: "searchWorkspace",
+  },
+  {
+    id: "workspace.returnFromSearch",
+    title: "Return to Original Document",
+    group: "视图",
+    keywords: ["返回原文", "return", "search"],
+    action: "returnFromWorkspaceSearch",
+  },
+  {
     id: "ai.continueWriting",
     title: "Continue Writing with AI",
     group: "AI",
@@ -264,6 +280,7 @@ export const HOST_COMMAND_KEYMAPS: readonly KeymapDescriptor[] = [
   { id: "mdx.openComponentMenu", key: "Mod-Shift-M", commandId: "mdx.openComponentMenu" },
   { id: "table.insert", key: "Mod-Alt-T", commandId: "table.insert" },
   { id: "view.toggleSidebarPrimary", key: "Mod-Shift-B", commandId: "view.toggleSidebarPrimary" },
+  { id: "workspace.search", key: "Mod-Shift-F", commandId: "workspace.search" },
   { id: "settings.open", key: "Mod-,", commandId: "settings.open" },
   { id: "file.save", key: "Mod-s", commandId: "file.save" },
   { id: "file.saveAs", key: "Mod-Alt-S", commandId: "file.saveAs" },

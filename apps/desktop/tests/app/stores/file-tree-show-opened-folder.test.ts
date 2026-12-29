@@ -10,9 +10,12 @@
 import type { MarkdownFolder, RuntimeFileService } from "@md-editor/file-system";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { attachMainWindowWorkspaceSession } from "../../../src/app/main-window-workspace";
+import { applicationWorkspaceOperations } from "../../../src/app/runtime/workspace-operations";
 import {
   beginWorkspaceNavigation,
+  canCommitWorkspaceSearch,
   endWorkspaceNavigation,
+  getWorkspaceUserNavigationVersion,
   useFileTreeStore,
 } from "../../../src/app/stores/file-tree-store";
 import { runtime } from "../../../src/app/runtime/editor-runtime";
@@ -108,6 +111,96 @@ describe("file tree workspace sessions", () => {
     expect(runtime.document.getSnapshot().markdown).toBe("persisted");
   });
 
+  it("does not claim a navigation intent while refreshing the same root", async () => {
+    useFileTreeStore.getState().showOpenedFolder(folder);
+    runtime.document.replaceDocument(
+      { filePath: "/docs/open.md", markdown: "saved", savedMarkdown: "saved" },
+      { kind: "command", commandId: "fixture.saved" },
+    );
+    const session = useFileTreeStore.getState().workspaceSession;
+    const version = getWorkspaceUserNavigationVersion();
+    let finish!: (value: MarkdownFolder) => void;
+    const refreshFolder = vi.fn(
+      () =>
+        new Promise<MarkdownFolder>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pending = useFileTreeStore
+      .getState()
+      .refreshFolderForDocumentPath(
+        { refreshFolder } as unknown as RuntimeFileService,
+        "/docs/open.md",
+      );
+    expect(canCommitWorkspaceSearch(session, version)).toBe(true);
+    finish({ ...folder });
+    await pending;
+    expect(canCommitWorkspaceSearch(session, version)).toBe(true);
+  });
+
+  it("does not publish a prepared root when the shared guard is busy", async () => {
+    useFileTreeStore.getState().showOpenedFolder(folder);
+    const session = useFileTreeStore.getState().workspaceSession;
+    runtime.document.replaceDocument(
+      { filePath: "/saved/note.md", markdown: "persisted", savedMarkdown: "persisted" },
+      { kind: "command", commandId: "fixture.saved" },
+    );
+    const savedFolder = {
+      rootPath: "/saved",
+      rootName: "saved",
+      tree: { ...folder.tree, path: "/saved", children: [] },
+    };
+    const refreshFolder = vi.fn(async () => savedFolder);
+    const guard = vi
+      .spyOn(applicationWorkspaceOperations, "commitNavigation")
+      .mockReturnValueOnce(false);
+    try {
+      await useFileTreeStore
+        .getState()
+        .refreshFolderForDocumentPath(
+          { refreshFolder } as unknown as RuntimeFileService,
+          "/saved/note.md",
+        );
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(useFileTreeStore.getState().folder).toBe(folder);
+      expect(useFileTreeStore.getState().workspaceSession).toBe(session);
+      expect(runtime.document.getSnapshot().markdown).toBe("persisted");
+    } finally {
+      guard.mockRestore();
+    }
+  });
+
+  it("does not treat a thrown commit guard as a root read failure", async () => {
+    useFileTreeStore.getState().showOpenedFolder(folder);
+    runtime.document.replaceDocument(
+      { filePath: "/saved/note.md", markdown: "persisted", savedMarkdown: "persisted" },
+      { kind: "command", commandId: "fixture.saved" },
+    );
+    const savedFolder = {
+      rootPath: "/saved",
+      rootName: "saved",
+      tree: { ...folder.tree, path: "/saved", children: [] },
+    };
+    const guard = vi
+      .spyOn(applicationWorkspaceOperations, "commitNavigation")
+      .mockImplementationOnce(() => {
+        throw new Error("guard failure");
+      });
+    try {
+      await expect(
+        useFileTreeStore
+          .getState()
+          .refreshFolderForDocumentPath(
+            { refreshFolder: async () => savedFolder } as unknown as RuntimeFileService,
+            "/saved/note.md",
+          ),
+      ).rejects.toThrow("guard failure");
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(useFileTreeStore.getState().folder).toBe(folder);
+    } finally {
+      guard.mockRestore();
+    }
+  });
   it("keeps an origin through an ordinary refresh and invalidates it on a real session reopen", async () => {
     useFileTreeStore.getState().showOpenedFolder(folder);
     const path = "/docs/open.md";

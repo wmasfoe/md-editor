@@ -55,6 +55,12 @@ export const DEFAULT_SHORTCUT_TEMPLATES: readonly Omit<ShortcutSetting, "key">[]
     defaultKey: defaultKeyOf("editor.find"),
   },
   {
+    id: "workspace.search",
+    commandId: "workspace.search",
+    label: "搜索工作区",
+    defaultKey: defaultKeyOf("workspace.search"),
+  },
+  {
     id: "editor.replace",
     commandId: "editor.replace",
     label: "文档内替换",

@@ -22,10 +22,10 @@ describe("desktop host command wiring", () => {
     }
   });
 
-  it("runtime 覆盖 54 个唯一命令并包含格式化、搜索、锁定与宿主插入 UI", () => {
+  it("runtime 覆盖 56 个唯一命令并包含格式化、搜索、锁定与宿主插入 UI", () => {
     const ids = runtime.commands.list().map((command) => command.id);
-    expect(ids).toHaveLength(54);
-    expect(new Set(ids).size).toBe(54);
+    expect(ids).toHaveLength(56);
+    expect(new Set(ids).size).toBe(56);
     for (const id of [
       "format.bold",
       "format.paragraph",
@@ -33,6 +33,8 @@ describe("desktop host command wiring", () => {
       "editor.replace",
       "file.lockEditing",
       "file.unlockEditing",
+      "workspace.search",
+      "workspace.returnFromSearch",
       "mdx.openComponentMenu",
       "table.insert",
       "insert.mermaid.flowchart",
@@ -46,6 +48,7 @@ describe("desktop host command wiring", () => {
       expect.arrayContaining([
         "format.bold",
         "editor.find",
+        "workspace.search",
         "mdx.openComponentMenu",
         "table.insert",
         "view.toggleSource",

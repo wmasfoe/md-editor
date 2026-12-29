@@ -95,6 +95,7 @@ import {
   useDocumentLockAnnouncement,
 } from "./controller/use-document-edit-lock";
 import { AppSettingsProvider, useAppSettings } from "./settings-context";
+import { resolveDesktopShortcuts } from "./settings/shortcuts/effective";
 import { useToast } from "./controller/useToast";
 import { getLoadingDescription } from "./loading-state";
 import { useDocumentUiStore } from "./stores/document-ui-store";
@@ -413,6 +414,11 @@ function MainApp({
           sidebarWidth={sidebarWidth}
           shouldShowOverlayTitleBar={shouldShowOverlayTitleBar}
           isPendingCollapse={isSidebarPendingCollapse}
+          findShortcut={
+            resolveDesktopShortcuts(settings.shortcuts, runtime.keymaps.list()).occupied.find(
+              (shortcut) => shortcut.commandId === "editor.find",
+            )?.key
+          }
         />
 
         {/* 侧边栏宽度调节器（含拖拽虚线预览与指针跟踪） */}

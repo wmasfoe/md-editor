@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   disk: null as { filePath: string; markdown: string; version: string } | null,
   showToast: vi.fn(),
   pendingDraft: vi.fn(),
+  openedSource: vi.fn(),
   /** 在「保存进行中」这一刻跑的副作用（模拟监听事件与保存抢跑）。 */
   duringSave: null as (() => Promise<void>) | null,
   outcome: null as SaveOutcome | null,
@@ -114,6 +115,7 @@ function Probe(): null {
     fileService,
     getRendererPorts: () => ({ status: "unavailable" }) as never,
     refreshFolderForDocumentPath: async () => undefined,
+    onOpenedSource: mocks.openedSource,
     requestConfirmation: async () => "secondary",
     runFileAction: (label, action) => Promise.resolve(action()).then(() => undefined),
     setHasActiveDocument: () => undefined,
@@ -150,6 +152,37 @@ afterEach(() => {
 });
 
 describe("document save after a rejected write", () => {
+  it("does not publish side effects when replacing the document is refused", async () => {
+    const before = mocks.document.getSnapshot();
+    const reservation = mocks.document.reserveExternalEdit({
+      operationId: "test:busy",
+      expectedGeneration: before.documentGeneration,
+      expectedContentRevision: before.contentRevision,
+    });
+    expect(reservation.status).toBe("reserved");
+    if (reservation.status !== "reserved") throw new Error("Reservation failed");
+    const result = actions!.replaceDocument({ filePath: "/notes/other.md", markdown: "other" });
+    expect(result?.status).toBe("busy");
+    expect(mocks.document.getSnapshot()).toBe(before);
+    expect(mocks.showToast).not.toHaveBeenCalled();
+    expect(mocks.pendingDraft).not.toHaveBeenCalled();
+    expect(mocks.openedSource).not.toHaveBeenCalled();
+    mocks.document.releaseExternalEdit(reservation.reservation, "cancelled");
+  });
+
+  it("records the requested tree path only after replacement is applied", () => {
+    const result = actions!.replaceDocument(
+      { filePath: "/notes/canonical.md", markdown: "other" },
+      "/notes/alias.md",
+    );
+    expect(result?.status).toBe("applied");
+    expect(mocks.openedSource).toHaveBeenCalledWith(
+      "/notes/alias.md",
+      "/notes/canonical.md",
+      mocks.document.getSnapshot().documentGeneration,
+    );
+  });
+
   it("still ends a rejected save in an actionable review when the disk cannot be read", async () => {
     adoptOpenedDocument({ filePath: FILE, markdown: "disk\n", version: "sha256:open" });
     mocks.outcome = {

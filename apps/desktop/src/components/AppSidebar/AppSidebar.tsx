@@ -2,14 +2,24 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
 } from "react";
-import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowLeftIcon,
+  FolderIcon,
+  MagnifyingGlassIcon,
+  QueueListIcon,
+} from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
-import { DocumentBar, OutlinePanel, useEditorUiActions, useEditorUiState } from "@md-editor/app-ui";
+import {
+  DocumentBar,
+  OutlinePanel,
+  formatKeymapParts,
+  useEditorUiActions,
+  useEditorUiState,
+} from "@md-editor/app-ui";
 import { useTranslation } from "@md-editor/i18n";
 import { FileTreePanel } from "../FileTreePanel";
 import { FileTreeContextMenu } from "../FileTreePanel/FileTreeContextMenu";
@@ -21,19 +31,36 @@ import { MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS } from "../../app/window-chrome-metr
 import { useDesktopEditorActions } from "../../app/context/DesktopEditorActionsContext";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { useDocumentUiStore } from "../../app/stores/document-ui-store";
-import { useFileTreeStore } from "../../app/stores/file-tree-store";
+import {
+  getCurrentFileTreeMember,
+  getFileTreeWorkspace,
+  renameResultItem,
+  useFileTreeStore,
+} from "../../app/stores/file-tree-store";
+import { useToastStore } from "../../app/stores/toast-store";
+import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
 import { useSidebarStore } from "../../app/stores/sidebar-store";
 import { useSidebarChromeStore } from "../../app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../app/stores/sidebar-motion-store";
 import { setSidebarVisible } from "../../app/controller/sidebar-visibility";
 import { cx } from "../../lib/cx";
-import { countMatchedFiles } from "./file-search";
+import { isComposingKeyboardEvent } from "../../lib/keyboard";
+import { protectButtonEditing } from "../../lib/protect-button-editing";
+import {
+  WorkspaceSearchResults,
+  type WorkspaceSearchRenameHandle,
+} from "../WorkspaceSearch/WorkspaceSearchResults";
+import { useWorkspaceSearch } from "../WorkspaceSearch/use-workspace-search";
+import { collectSearchResults } from "../FileTreePanel/utils";
+import { searchRelativePath, shortestSearchPaths } from "../WorkspaceSearch/search-display-path";
 import { canHandOffSidebarFocus, SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
+import { captureSidebarFocusOwner } from "./sidebar-focus-ownership";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
   readonly sidebarWidth: number;
   readonly shouldShowOverlayTitleBar: boolean;
+  readonly findShortcut?: string;
   /** 拖拽宽度进入折叠阈值（<140px）时为 true，触发轻淡左移预提示 */
   readonly isPendingCollapse?: boolean;
 }
@@ -63,21 +90,32 @@ export function AppSidebar({
   fileService,
   sidebarWidth,
   shouldShowOverlayTitleBar,
+  findShortcut,
   isPendingCollapse = false,
 }: AppSidebarProps) {
   const { t } = useTranslation();
   const snapshot = useDocumentSnapshot();
-  const { hasActiveDocument } = useDocumentUiStore();
+  const { hasActiveDocument, openedAsset } = useDocumentUiStore();
   const { isSidebarVisible, sidebarMode, setSidebarMode } = useSidebarStore();
   // 动画进行中：aside 还挂在屏幕上（正在滑出 / 滑入）但不参与交互，等动画真正结束才解禁。
   const isPanelAnimating = useSidebarMotionStore((state) => state.active);
   const { outline, activeOutlineId } = useEditorUiState();
   const { jumpToTocItem } = useEditorUiActions();
-  const { dispatchCommand } = useDesktopEditorActions();
+  const { dispatchCommand, workspaceNavigation } = useDesktopEditorActions();
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
-  const [fileSearchQuery, setFileSearchQuery] = useState("");
-  const fileSearchInputRef = useRef<HTMLInputElement>(null);
+  const search = useWorkspaceSearch(isFileSearchOpen && sidebarMode === "files");
+  const { query: searchQuery, setQuery: setSearchQuery } = search;
+  const searchRequest = useWorkspaceSearchUiStore((state) => state.requestId);
+  const handledSearchRequest = useRef(searchRequest);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const renameRef = useRef<WorkspaceSearchRenameHandle>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const returnFocused = useRef(false);
+  const openFolderButtonRef = useRef<HTMLButtonElement>(null);
+  const showFileSearch = sidebarMode === "files" && isFileSearchOpen;
+  const showSearchRef = useRef(showFileSearch);
+  showSearchRef.current = showFileSearch;
   const showTreeForReveal = useCallback(() => {
     const restoreSearch = isFileSearchOpen;
     setSidebarMode("files");
@@ -86,6 +124,40 @@ export function AppSidebar({
     return () => setIsFileSearchOpen(restoreSearch);
   }, [isFileSearchOpen, isSidebarVisible, setSidebarMode]);
   const { revealTreeMember, pendingTreeReveal } = useSidebarTreeReveal(showTreeForReveal);
+  useEffect(
+    () =>
+      workspaceNavigation.bindRevealTreeMember(
+        revealTreeMember,
+        t("sidebar.workspaceRevealInTree"),
+        (isCurrent) => {
+          const lease = captureSidebarFocusOwner();
+          const lifetime = new AbortController();
+          let userTookOver = false;
+          const cancel = (event: Event) => {
+            if (event.isTrusted) userTookOver = true;
+          };
+          for (const type of ["keydown", "wheel", "touchstart", "compositionstart"])
+            window.addEventListener(type, cancel, { capture: true, signal: lifetime.signal });
+          requestAnimationFrame(() => {
+            try {
+              const input = searchInputRef.current;
+              if (
+                !userTookOver &&
+                isCurrent() &&
+                lease.ownsFocus() &&
+                showSearchRef.current &&
+                input?.isConnected
+              )
+                input.focus();
+            } finally {
+              lifetime.abort();
+              lease.release();
+            }
+          });
+        },
+      ),
+    [revealTreeMember, t, workspaceNavigation.bindRevealTreeMember],
+  );
   const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
   const {
     contextMenu,
@@ -138,13 +210,53 @@ export function AppSidebar({
     return () => window.cancelAnimationFrame(frame);
   }, [isSidebarVisible, revealFocusRequest, revealKeyboardFocus, isPanelAnimating]);
 
-  const folderTree = useFileTreeStore((s) => s.folder?.tree ?? null);
-  const fileSearchResultCount = useMemo(
-    () => countMatchedFiles(folderTree, fileSearchQuery),
-    [folderTree, fileSearchQuery],
-  );
-
-  const showFileSearch = sidebarMode === "files" && isFileSearchOpen;
+  const folder = useFileTreeStore((state) => state.folder);
+  const rootPath = folder?.rootPath ?? null;
+  const hasFolder = folder !== null;
+  useEffect(() => {
+    if (handledSearchRequest.current === searchRequest) return;
+    handledSearchRequest.current = searchRequest;
+    const seed = useWorkspaceSearchUiStore.getState().seed;
+    if (seed !== null && seed !== searchQuery) setSearchQuery(seed);
+    setIsFileSearchOpen(true);
+  }, [searchRequest, searchQuery, setSearchQuery]);
+  useEffect(() => {
+    if (!showFileSearch || !isSidebarVisible || isPanelAnimating) return;
+    const frame = requestAnimationFrame(() => {
+      const target = hasFolder ? searchInputRef.current : openFolderButtonRef.current;
+      target?.focus();
+      if (target === searchInputRef.current && searchRequest > 0) searchInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rootPath, hasFolder, isPanelAnimating, isSidebarVisible, showFileSearch, searchRequest]);
+  const closeSearch = () => {
+    useWorkspaceSearchUiStore.getState().invalidateInput();
+    workspaceNavigation.clear();
+    search.setQuery("");
+    setIsFileSearchOpen(false);
+    requestAnimationFrame(() => searchButtonRef.current?.focus());
+  };
+  const origin = workspaceNavigation.origin;
+  const originPath = origin?.sourcePath ?? origin?.filePath ?? null;
+  const relativeOrigin =
+    originPath && folder ? searchRelativePath(folder.rootPath, originPath) : null;
+  const originNames = folder
+    ? collectSearchResults(folder.tree, "").map((node) =>
+        searchRelativePath(folder.rootPath, node.path),
+      )
+    : [];
+  const originName = relativeOrigin
+    ? (shortestSearchPaths([...originNames, relativeOrigin]).get(relativeOrigin) ?? relativeOrigin)
+    : t("sidebar.workspaceUntitled");
+  useLayoutEffect(() => {
+    if (!origin && returnFocused.current && document.activeElement === document.body) {
+      searchInputRef.current?.focus();
+      returnFocused.current = false;
+    }
+  }, [origin]);
+  const returnLabel = origin?.viewport
+    ? t("sidebar.workspaceReturnLine", { name: originName, line: origin.viewport.line })
+    : t("sidebar.workspaceReturnFile", { name: originName });
   const pendingCollapse = isSidebarVisible && isPendingCollapse;
 
   return (
@@ -263,7 +375,9 @@ export function AppSidebar({
                 aria-hidden="true"
               />
               <button
+                ref={searchButtonRef}
                 type="button"
+                onKeyDown={protectButtonEditing}
                 className={cx(
                   sidebarIconButtonBaseClassName,
                   isFileSearchOpen
@@ -277,7 +391,8 @@ export function AppSidebar({
                 title={t("sidebar.searchFiles")}
                 onClick={() => {
                   setSidebarMode("files");
-                  setIsFileSearchOpen((current) => !current);
+                  if (isFileSearchOpen && sidebarMode === "files") closeSearch();
+                  else setIsFileSearchOpen(true);
                 }}
               >
                 <MagnifyingGlassIcon aria-hidden="true" />
@@ -285,45 +400,214 @@ export function AppSidebar({
             </div>
           </div>
 
-          {/* 文件搜索输入框（无重边框，使用极淡发丝分隔） */}
-          {showFileSearch ? (
-            <div
-              className="grid min-h-9 shrink-0 grid-cols-[16px_minmax(0,1fr)_minmax(16px,auto)] items-center gap-2 border-b border-[var(--theme-hairline)] bg-[var(--theme-chrome)] px-3 py-1.5 text-[var(--theme-control-subtle)] [&_svg]:size-4 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
-              role="search"
-            >
-              <MagnifyingGlassIcon aria-hidden="true" />
+          {showFileSearch && folder ? (
+            <div className="flex min-h-9 shrink-0 items-center gap-2 px-3 py-1.5" role="search">
+              {origin ? (
+                <button
+                  type="button"
+                  onKeyDown={protectButtonEditing}
+                  aria-label={returnLabel}
+                  title={returnLabel}
+                  onFocus={() => {
+                    returnFocused.current = true;
+                  }}
+                  onBlur={() => {
+                    returnFocused.current = false;
+                  }}
+                  className={cx(sidebarIconButtonBaseClassName, sidebarIconButtonInactiveClassName)}
+                  onClick={() => void workspaceNavigation.returnToOrigin()}
+                >
+                  <ArrowLeftIcon aria-hidden="true" />
+                </button>
+              ) : (
+                <MagnifyingGlassIcon
+                  className="size-4 shrink-0 text-[var(--theme-control-subtle)]"
+                  aria-hidden="true"
+                />
+              )}
               <input
-                ref={fileSearchInputRef}
+                ref={searchInputRef}
                 type="search"
-                className="h-6 min-w-0 border-0 bg-transparent font-sans text-[13px] leading-none text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)]"
-                value={fileSearchQuery}
-                autoFocus
-                placeholder={t("sidebar.searchFilesPlaceholder")}
-                aria-label={t("sidebar.searchFilesAria")}
-                onChange={(event) => setFileSearchQuery(event.target.value)}
+                className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-[var(--theme-title)] outline-none placeholder:text-[var(--theme-control-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--theme-primary)] [&::-webkit-search-cancel-button]:hidden"
+                value={search.query}
+                placeholder={t("sidebar.workspaceSearch")}
+                aria-label={t("sidebar.workspaceSearch")}
+                onChange={(event) => search.setQuery(event.target.value)}
                 onKeyDown={(event) => {
+                  if (isComposingKeyboardEvent(event.nativeEvent)) return;
                   if (event.key === "Escape") {
-                    // 只关搜索栏这一层：`preventDefault` 让窄窗抽屉的 Escape 监听
-                    // 视为「已被最内层消费」，不再顺手收起整个侧栏（只读体检 #5）。
                     event.preventDefault();
-                    setFileSearchQuery("");
-                    setIsFileSearchOpen(false);
+                    event.stopPropagation();
+                    closeSearch();
+                  }
+                  if (event.key === "ArrowDown") {
+                    const first = event.currentTarget
+                      .closest("[data-sidebar-panel-content]")
+                      ?.querySelector<HTMLButtonElement>("button[data-search-row]");
+                    if (first) {
+                      event.preventDefault();
+                      first.focus();
+                    }
                   }
                 }}
               />
-              <span
-                className="min-w-4 text-right text-[11px] leading-none tabular-nums text-[var(--theme-control-subtle)]"
-                aria-live="polite"
-                title={t("sidebar.matchCount")}
+              <button
+                type="button"
+                onKeyDown={protectButtonEditing}
+                aria-label={t("sidebar.workspaceMatchCase")}
+                title={t("sidebar.workspaceMatchCase")}
+                aria-pressed={search.caseSensitive}
+                onClick={() => search.setCaseSensitive(!search.caseSensitive)}
+                className={cx(
+                  sidebarIconButtonBaseClassName,
+                  search.caseSensitive
+                    ? sidebarIconButtonActiveClassName
+                    : sidebarIconButtonInactiveClassName,
+                )}
               >
-                {fileSearchQuery.trim() ? fileSearchResultCount : ""}
-              </span>
+                Aa
+              </button>
             </div>
           ) : null}
 
-          {/* 侧栏主体展示区：根据模式展示文件树或大纲，顶部独立渐隐层防止底部灰带 */}
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-            {sidebarMode === "files" ? (
+            {showFileSearch ? (
+              folder ? (
+                <WorkspaceSearchResults
+                  rootPath={folder.rootPath}
+                  tree={folder.tree}
+                  activePath={snapshot.filePath}
+                  query={search.query}
+                  caseSensitive={search.caseSensitive}
+                  groups={search.view.groups}
+                  progress={search.view.progress}
+                  status={search.view.status}
+                  renameRef={renameRef}
+                  renamePort={{
+                    renameResultItem: (request) => renameResultItem(fileService, request),
+                    sourceIsCurrent: (session, path) => {
+                      const workspace = getFileTreeWorkspace();
+                      return (
+                        workspace.workspaceSession === session &&
+                        Boolean(getCurrentFileTreeMember(workspace, path))
+                      );
+                    },
+                    sessionIsCurrent: (session) =>
+                      useFileTreeStore.getState().workspaceSession === session,
+                    onFailureAfterExit: (message) =>
+                      useToastStore.getState().showErrorToast(message),
+                    busyMessage: t("sidebar.workspaceRenameBusy"),
+                    staleMessage: t("sidebar.workspaceTargetStale"),
+                  }}
+                  onFileContextMenu={(event, node) => {
+                    const workspaceSession = useFileTreeStore.getState().workspaceSession;
+                    const inputVersion = useWorkspaceSearchUiStore.getState().inputVersion;
+                    const panel = event.currentTarget.closest("[data-sidebar-panel-content]");
+                    const sourcePaths = Array.from(
+                      panel?.querySelectorAll<HTMLButtonElement>("button[data-search-path]") ?? [],
+                      (row) => row.dataset.searchPath,
+                    ).filter((path): path is string => path !== undefined);
+                    const sourceIndex = sourcePaths.indexOf(node.path);
+                    const sourceIsCurrent = () =>
+                      showSearchRef.current &&
+                      useSidebarStore.getState().isSidebarVisible &&
+                      useFileTreeStore.getState().workspaceSession === workspaceSession &&
+                      useWorkspaceSearchUiStore.getState().inputVersion === inputVersion;
+                    openContextMenu(event, {
+                      workspaceSession,
+                      sourcePath: node.path,
+                      trigger: event.currentTarget,
+                      isCurrent: sourceIsCurrent,
+                      onRestoreFocus: () => {
+                        if (!sourceIsCurrent()) return;
+                        const input = searchInputRef.current;
+                        const currentPanel = input?.closest("[data-sidebar-panel-content]");
+                        if (!input?.isConnected || !currentPanel) return;
+                        const rows = Array.from(
+                          currentPanel.querySelectorAll<HTMLButtonElement>(
+                            "button[data-search-path]",
+                          ),
+                        );
+                        const rowsByPath = new Map(
+                          rows.map((row) => [row.dataset.searchPath, row] as const),
+                        );
+                        const orderedPaths = [
+                          node.path,
+                          ...sourcePaths.slice(sourceIndex + 1),
+                          ...sourcePaths.slice(0, sourceIndex).reverse(),
+                        ];
+                        const path = orderedPaths.find((candidate) => rowsByPath.has(candidate));
+                        const destination =
+                          path === undefined ? input : (rowsByPath.get(path) ?? input);
+                        // Choose once: if focus ownership changes, do not try another candidate.
+                        destination.focus({ preventScroll: true });
+                      },
+                      onRequestRename: ({ workspaceSession: session, sourcePath }) => {
+                        renameRef.current?.requestRename(session, sourcePath);
+                      },
+                    });
+                  }}
+                  onEscape={() => searchInputRef.current?.focus()}
+                  onOpenFile={(node) => {
+                    if (node.kind === "markdown") void workspaceNavigation.openFile(node.path);
+                    else {
+                      useWorkspaceSearchUiStore.getState().cancelNavigation();
+                      useDocumentUiStore.getState().openAssetFromTree(node);
+                    }
+                  }}
+                  onOpenMatch={(group, match) => {
+                    const generation = search.view.generation;
+                    if (generation !== null)
+                      void workspaceNavigation.navigate(generation, group, match);
+                  }}
+                />
+              ) : (
+                <div
+                  className="flex flex-col items-start gap-3 px-4 py-4 text-[13px] text-[var(--theme-control-text)]"
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && !isComposingKeyboardEvent(event.nativeEvent)) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeSearch();
+                    }
+                  }}
+                >
+                  <p className="m-0 text-[var(--theme-title)]">{t("sidebar.workspaceNoFolder")}</p>
+                  <button
+                    ref={openFolderButtonRef}
+                    type="button"
+                    className="rounded-lg bg-[var(--theme-primary-fill)] px-3 py-1.5 text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)]"
+                    onClick={() => {
+                      void dispatchCommand("file.openFolder").finally(() => {
+                        if (!useFileTreeStore.getState().folder)
+                          openFolderButtonRef.current?.focus();
+                      });
+                    }}
+                  >
+                    {t("sidebar.workspaceOpenFolder")}
+                  </button>
+                  {hasActiveDocument && !openedAsset && (
+                    <button
+                      type="button"
+                      className="rounded-lg border-0 bg-transparent text-left focus-visible:outline-2 focus-visible:outline-[var(--theme-primary)]"
+                      onClick={() => {
+                        if (window.innerWidth < 960) setSidebarVisible(false, "drawer");
+                        void dispatchCommand("editor.find");
+                      }}
+                    >
+                      {t("sidebar.workspaceFindDocument")}
+                      {findShortcut && (
+                        <span className="ml-2 inline-flex gap-1 whitespace-nowrap text-[var(--theme-control-subtle)]">
+                          {formatKeymapParts(findShortcut).map((part, index) => (
+                            <kbd key={`${part}-${index}`}>{part}</kbd>
+                          ))}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )
+            ) : sidebarMode === "files" ? (
               <FileTreePanel
                 fileService={fileService}
                 focusMemory={fileTreeFocusMemory}
@@ -331,8 +615,8 @@ export function AppSidebar({
                 contextMenuOpenRef={contextMenuOpenRef}
                 revealTreeMember={revealTreeMember}
                 pendingTreeReveal={isSidebarVisible && !isPanelAnimating ? pendingTreeReveal : null}
-                searchQuery={showFileSearch ? fileSearchQuery : ""}
-                searchInputRef={fileSearchInputRef}
+                searchQuery=""
+                searchInputRef={searchInputRef}
               />
             ) : (
               <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />

@@ -14,7 +14,6 @@ import {
   workspacePathIdentity,
   workspacePathParent,
 } from "../files/workspace-path";
-import { t } from "@md-editor/i18n";
 import {
   findFileTreeNode,
   resolveOpenAssetMutation,
@@ -344,6 +343,10 @@ export function isWorkspaceUserNavigationCurrent(session: number, version: numbe
     workspaceUserNavigationVersion === version
   );
 }
+/** Call synchronously inside the window guard before committing a search navigation. */
+export function canCommitWorkspaceSearch(session: number, version: number): boolean {
+  return activeNavigation === null && isWorkspaceUserNavigationCurrent(session, version);
+}
 export function ownsWorkspaceNavigation(intent: WorkspaceNavigationIntent): boolean {
   return (
     activeNavigation === intent &&
@@ -470,7 +473,6 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     const ownsSavedDocument = () => ownsDocument() && (proof?.stillOwned() ?? true);
     const ownsOriginalSession = () => !proof || getWorkspaceSession() === proof.expectedSession;
     if (!ownsOriginalSession() || !ownsSavedDocument()) return;
-
     // Save and Continue can assign a path before the pending navigation lands or cancels.
     if (activeNavigation) {
       const { workspaceSession } = get();

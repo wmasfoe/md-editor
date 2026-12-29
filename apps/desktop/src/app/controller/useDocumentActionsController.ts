@@ -101,6 +101,7 @@ interface UseDocumentActionsControllerOptions {
     documentPath: string,
     proof?: WorkspaceFolderRefreshProof,
   ) => Promise<void>;
+  readonly onOpenedSource?: (sourcePath: string, canonicalPath: string, generation: number) => void;
   /** 弹出未保存防丢二次确认弹窗 */
   readonly requestConfirmation: (confirmation: ConfirmationState) => Promise<ConfirmationChoice>;
   /** 包装长耗时文件操作（显示顶部加载状态等） */
@@ -118,6 +119,7 @@ interface UseDocumentActionsControllerOptions {
 type WorkspaceOpen = {
   readonly document: MarkdownDocumentFile | null;
   readonly folder?: MarkdownFolder;
+  readonly sourcePath?: string;
 };
 
 const defaultCommitNavigation: CommitWorkspaceNavigation = (commit) =>
@@ -141,6 +143,7 @@ export function useDocumentActionsController({
   getRendererPorts,
   enableMarkdownLint = true,
   refreshFolderForDocumentPath,
+  onOpenedSource,
   requestConfirmation,
   runFileAction,
   setHasActiveDocument,
@@ -245,10 +248,10 @@ export function useDocumentActionsController({
    * 全量替换当前文档模型（打开新文档时调用）。
    */
   const replaceDocument = useCallback(
-    (document: MarkdownDocumentFile | null) => {
+    (document: MarkdownDocumentFile | null, sourcePath?: string) => {
       if (!document || windowOperations.isSaving()) {
         if (document) showToast(t("documentEditLock.operationBusy"));
-        return false;
+        return undefined;
       }
 
       const currentFilePath = runtime.document.getSnapshot().filePath;
@@ -266,14 +269,15 @@ export function useDocumentActionsController({
       );
       // 打开即观测：原生读到的文本与内容版本一起成为「期望基线」。
       // 只在替换真正落地时登记，否则基线会指向一份根本没被装载的内容。
-      if (replaced.status !== "applied" && replaced.status !== "noop") return false;
+      if (replaced.status !== "applied" && replaced.status !== "noop") return replaced;
       const opened = runtime.document.getSnapshot();
-      if (opened.filePath !== document.filePath) return false;
+      if (opened.filePath !== document.filePath) return undefined;
       adoptOpenedDocument({
         filePath: document.filePath,
         markdown: document.markdown,
         ...(document.version === undefined ? {} : { version: document.version }),
       });
+      if (sourcePath) onOpenedSource?.(sourcePath, document.filePath, opened.documentGeneration);
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
@@ -290,9 +294,9 @@ export function useDocumentActionsController({
           }
         });
       });
-      return true;
+      return replaced;
     },
-    [rememberRecentDocument, setHasActiveDocument, setOpenedAsset, showToast],
+    [onOpenedSource, rememberRecentDocument, setHasActiveDocument, setOpenedAsset, showToast],
   );
 
   /**
@@ -812,12 +816,24 @@ export function useDocumentActionsController({
                 commitWorkspaceNavigation(
                   intent,
                   prepared,
-                  () => (loaded.document ? replaceDocument(loaded.document) : startBlankDocument()),
+                  () => {
+                    if (!loaded.document) return startBlankDocument();
+                    const result = replaceDocument(loaded.document);
+                    return Boolean(
+                      result && (result.status === "applied" || result.status === "noop"),
+                    );
+                  },
                   loaded.folder !== undefined,
                 ),
             );
             if (committed) {
               landed = runtime.document.getSnapshot();
+              if (
+                loaded.sourcePath &&
+                loaded.document &&
+                landed.filePath === loaded.document.filePath
+              )
+                onOpenedSource?.(loaded.sourcePath, landed.filePath, landed.documentGeneration);
               if (folderFailure)
                 showToast("文件已打开，但无法读取所在文件夹。当前没有打开的工作区。");
             } else if (windowOperations.isSaving()) {
@@ -837,6 +853,7 @@ export function useDocumentActionsController({
       ensureDiscardAllowed,
       fileService,
       getRendererPorts,
+      onOpenedSource,
       replaceDocument,
       runFileAction,
       showToast,
@@ -852,7 +869,7 @@ export function useDocumentActionsController({
   const openDocument = useCallback(async () => {
     await navigateWorkspace("正在打开", async () => {
       const document = await fileService.openDocument();
-      return document ? { document } : null;
+      return document ? { document, sourcePath: document.filePath } : null;
     });
   }, [fileService, navigateWorkspace]);
 
@@ -860,7 +877,10 @@ export function useDocumentActionsController({
     async (filePath: string) => {
       await navigateWorkspace(
         "正在打开",
-        async () => ({ document: await fileService.openDocumentAtPath(filePath) }),
+        async () => ({
+          document: await fileService.openDocumentAtPath(filePath),
+          sourcePath: filePath,
+        }),
         { onReadFailure: () => recentFilesStore.remove(filePath) },
       );
     },
@@ -880,6 +900,7 @@ export function useDocumentActionsController({
       if (!folder || !canLand()) return null;
       const pathStyle = desktopPathStyle();
       let document: MarkdownDocumentFile | null = null;
+      let sourcePath: string | undefined;
       // 跳过指向工作区外的符号链接或不可读候选项，避免单篇异常文档阻断整个文件夹打开。
       for (const candidatePath of iterateMarkdownPaths(folder.tree)) {
         if (!canLand()) return null;
@@ -892,10 +913,11 @@ export function useDocumentActionsController({
         if (!canLand()) return null;
         if (workspacePathContains(opened.filePath, folder.rootPath, pathStyle)) {
           document = opened;
+          sourcePath = candidatePath;
           break;
         }
       }
-      return { folder, document };
+      return { folder, document, ...(sourcePath ? { sourcePath } : {}) };
     });
   }, [fileService, navigateWorkspace]);
 
@@ -906,7 +928,10 @@ export function useDocumentActionsController({
     ) =>
       navigateWorkspace(
         "正在打开",
-        async () => ({ document: await fileService.openDocumentAtPath(filePath) }),
+        async () => ({
+          document: await fileService.openDocumentAtPath(filePath),
+          sourcePath: filePath,
+        }),
         options,
       ),
     [fileService, navigateWorkspace],

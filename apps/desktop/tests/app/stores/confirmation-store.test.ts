@@ -1,20 +1,28 @@
 import { expect, it } from "vitest";
 import { useConfirmationStore } from "../../../src/app/stores/confirmation-store";
 
-it("settles a displaced confirmation without deciding the active request", async () => {
+it("preserves the visible confirmation, rejects a second request and accepts a later request", async () => {
   const { requestConfirmation, resolveConfirmation } = useConfirmationStore.getState();
-  const previous = requestConfirmation({
-    title: "Previous",
+  const first = requestConfirmation({
+    title: "First",
     description: "Synthetic",
     confirmLabel: "Confirm",
   });
-  const current = requestConfirmation({
-    title: "Current",
+  const second = requestConfirmation({
+    title: "Second",
     description: "Synthetic",
     confirmLabel: "Confirm",
   });
-  await expect(previous).resolves.toBe("cancel");
-  expect(useConfirmationStore.getState().confirmation?.title).toBe("Current");
+  await expect(second).resolves.toBe("cancel");
+  expect(useConfirmationStore.getState().confirmation?.title).toBe("First");
   resolveConfirmation("secondary");
-  await expect(current).resolves.toBe("secondary");
+  await expect(first).resolves.toBe("secondary");
+  const third = requestConfirmation({
+    title: "Third",
+    description: "Synthetic",
+    confirmLabel: "Confirm",
+  });
+  expect(useConfirmationStore.getState().confirmation?.title).toBe("Third");
+  resolveConfirmation("confirm");
+  await expect(third).resolves.toBe("confirm");
 });

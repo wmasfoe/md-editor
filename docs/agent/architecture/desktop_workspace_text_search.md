@@ -33,12 +33,14 @@ function runSearch(query: string, caseSensitive: boolean) {
 
 窗口操作守卫通过 `useDesktopEditorController({ ..., workspaceOperations })` 注入。`workspaceOperations.commitNavigation(commit)` 包裹实际导航和清理的同步提交，读盘、用户确认和根状态探测在守卫外。清理没获得准入且归属仍有效时，`workspaceOperations.whenIdle()` 释放等待。随后重新核对导航、根、会话、安装 ID 与最近成功刷新，再探测根状态。只有原生明确确认原目录消失，且实际清理后，才按原监听条件停止及提示。存在或未知的根保留复核能力，已经恢复的目录可在同会话使用新监听 ID。
 
-文件名结果中的 Markdown 条目可在保存确认后调用 `await search.resolveTreeMember({ workspaceSession, path: entry.path, signal })`。`path` 取真实树条目的原样路径，树没有独立条目 ID。`disk.document` 是本次受限读取的完整文档及原始字节版本，可直接提交。`live` 是已打开文档且支持别名，不重复装载。两者都须在宿主提交入口同步检查 `result.isCurrent()`。`stale.reason` 提供失效、取消或读取原因。文件名激活没有正文命中范围，也不改变工作区。图片继续用既有预览入口。
+显式激活文件名结果中的 Markdown 条目时，先调用 `await search.resolveTreeMember({ workspaceSession, path: entry.path, signal })`，再决定是否需要保存确认。`path` 取真实树条目的原样路径，树没有独立条目 ID。`disk.document` 是本次受限读取的完整文档及原始字节版本，可直接提交。`live` 是已打开文档且支持别名，不重复装载。两者都须在宿主提交入口同步检查 `result.isCurrent()`。`stale.reason` 提供失效、取消或读取原因。文件名激活没有正文命中范围，也不改变工作区。确认或捕获原点导致等待后，磁盘目标需再次受限复核同一规范路径和原始版本；中途变为实时稿时重新按 live 处理。图片继续用既有预览入口。
 
 点击结果时，宿主先刷新编辑器的待提交改动。对需要切换文档的磁盘结果，沿用桌面保存确认，并在确认完成后调用 `await search.resolve(generation, group, signal)`。遇到 `stale` 时刷新结果。服务在检查前后核对当前代次、工作区会话及最新树成员。实时稿检查当前文档代际与正文版本，磁盘结果使用同一受限读取复核规范路径与原始字节版本。
 
 - `live` 的文档已打开。提交选区前再次确认当前路径、文档代际与正文版本。
-- `disk` 返回本次通过复核的文件快照，包含规范路径、原始正文和磁盘版本。显式打开流程可用它交给既有文档替换与基线接线。完成后确认当前根、已加载文档身份与版本，并核对编辑器的 LF 文本等于 `normalizeLineEndings(document.markdown)`，再应用命中范围。跨异步步骤时同时检查 `search.isCurrent(generation)`。
+- `disk` 返回本次通过复核的文件快照，包含规范路径、原始正文和磁盘版本。显式打开流程可用它交给既有文档替换与基线接线。提交前最后一次同步检查 `search.isCurrent(generation)`、输入版本、会话、成员、目标和离开授权。切稿会使原查询代次自然失效，因此提交后绑定实际 `applied.snapshot` 的代际、修订、规范路径和原始版本，以独立输入版本与导航序号跟踪用户意图；自动重扫不算用户取消。等待 renderer 时反复核对端口、客户端、完整 LF 正文和命中范围，只有仍匹配才定位一次。换词、明确取消、再次导航、手动操作、切会话或修订改变均废止迟到定位，不能撤销已成功的切稿或丢失返回原点。
+
+跨文件替换在异步确认、受限读取之后执行。集成层通过 `apps/desktop/src/app/runtime/workspace-operations.ts` 的窗口级 `tryAcquireNavigationCommit(expectedWorkspaceSession)` 在同一同步调用内完成最终复核和替换，并在 `finally` 释放；区间内不等待对话框、读取或渲染。
 
 后台扫描和复核只用 `read_workspace_search_file`。原生层用工作区与目标的实际句柄约束边界，只读取受支持的普通 Markdown 文件。句柄规范路径等于当前稿时先返回元信息，实时稿参与匹配，包括通过可见别名找到的当前稿。空稿和超限稿仍占据覆盖位置。磁盘上限为 2 MiB，多读一字节用于区分增长与恰达上限，再解码和计算版本。六个读取额度供扫描、导航复核和原点复核共用，已发出 IPC 在返回时释放额度。取消或销毁会即时结算调用方，已在执行的读取依然计入额度。
 

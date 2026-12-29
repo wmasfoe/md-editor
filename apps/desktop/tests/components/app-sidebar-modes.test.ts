@@ -50,7 +50,20 @@ const asyncNoop = async () => {};
 const noop = () => {};
 
 const actions: DesktopEditorActions = {
+  workspaceSearch: null,
+  workspaceNavigation: {
+    origin: null,
+    clear: noop,
+    navigate: async () => false,
+    openFile: async () => false,
+    returnToOrigin: async () => false,
+    bindRevealTreeMember: () => noop,
+  },
+  getOpenedSource: () => null,
+  decideDiscard: async () => ({ kind: "cancelled" }),
+  replaceDocument: () => undefined,
   dispatchCommand: asyncNoop,
+  saveForImageInsertion: async () => ({ status: "did-not-save" }),
   getCommandContext: () => ({ document: undefined as never, actions: {} }),
   openDocumentFromTree: asyncNoop,
   openDocumentAtSourceLine: asyncNoop,
@@ -252,7 +265,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expectFileTreeBody(sidebar);
   });
 
-  it("在大纲模式下点击搜索入口会切回文件模式并展开搜索条", async () => {
+  it("在大纲模式下点击搜索入口会切回文件模式并提示打开文件夹", async () => {
     const dom = await renderSidebar();
     const sidebar = getSidebarElement(dom);
 
@@ -263,8 +276,12 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     await act(async () => buttonByLabel(t("sidebar.searchFiles")).click());
     expect(useSidebarStore.getState().sidebarMode).toBe("files");
     expect(buttonByLabel(t("sidebar.files")).getAttribute("data-active")).toBe("true");
-    expect(sidebar.querySelector('[role="search"]')).not.toBeNull();
-    expectFileTreeBody(sidebar);
+    expect(sidebar.textContent).toContain(t("sidebar.workspaceNoFolder"));
+    expect(
+      [...sidebar.querySelectorAll("button")].some(
+        (button) => button.textContent === t("sidebar.workspaceOpenFolder"),
+      ),
+    ).toBe(true);
   });
 
   it("底部悬浮 dock 渲染对称无边框原生图标（无 ink-glass-orb 与 border-t 横条）", async () => {

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
 import {
   bindRuntimeKeyboardShortcuts,
   createRuntimeKeyboardShortcuts,
+  type DesktopCommandDispatcher,
 } from "../src/app/events/command-bindings";
 import { runtime } from "../src/app/runtime/editor-runtime";
 import { createDefaultSettings } from "../src/app/settings/persistence/storage";
@@ -106,6 +108,55 @@ describe("createRuntimeKeyboardShortcuts", () => {
     expect(orderedList).toBeDefined();
     orderedList!.run(createKeyEvent({ shiftKey: true, key: "O", code: "KeyO" }));
     expect(dispatched).toEqual(["format.orderedList"]);
+  });
+
+  it("allows rebinding workspace search and leaves IME composition alone", () => {
+    const originalWindow = globalThis.window;
+    let listener: ((event: KeyboardEvent) => void) | undefined;
+    (globalThis as unknown as { window: unknown }).window = {
+      addEventListener: (_type: string, callback: (event: KeyboardEvent) => void) => {
+        listener = callback;
+      },
+      removeEventListener: () => {},
+    };
+    try {
+      const settings = createDefaultSettings();
+      const dispatch = vi.fn();
+      const unbind = bindRuntimeKeyboardShortcuts(dispatch, settings);
+      const preventDefault = vi.fn();
+      listener!(
+        createKeyEvent({
+          key: "F",
+          code: "KeyF",
+          shiftKey: true,
+          isComposing: true,
+          preventDefault,
+        }),
+      );
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(preventDefault).not.toHaveBeenCalled();
+      listener!(createKeyEvent({ key: "F", code: "KeyF", shiftKey: true, preventDefault }));
+      expect(dispatch).toHaveBeenCalledWith("workspace.search");
+      unbind();
+      settings.shortcuts = [
+        ...settings.shortcuts,
+        {
+          id: "workspace.search",
+          commandId: "workspace.search",
+          label: "Search",
+          defaultKey: "Mod-Shift-F",
+          key: "Mod-Shift-J",
+        },
+      ];
+      const custom = createRuntimeKeyboardShortcuts(dispatch, settings);
+      expect(
+        custom
+          .find((shortcut) => shortcut.commandId === "workspace.search")
+          ?.matches(createKeyEvent({ key: "J", code: "KeyJ", shiftKey: true })),
+      ).toBe(true);
+    } finally {
+      globalThis.window = originalWindow;
+    }
   });
 
   it("bindRuntimeKeyboardShortcuts 不会在普通 input/textarea 输入框内拦截 format.* 快捷键", () => {
@@ -271,6 +322,68 @@ describe("createRuntimeKeyboardShortcuts", () => {
     expect(preventDefault).not.toHaveBeenCalled();
     unbind();
     globalThis.window = originalWindow;
+  });
+
+  it("dispatches rebound block shortcuts only from the focused desktop document", () => {
+    const { window } = new JSDOM(`
+      <div data-desktop-editor-root>
+        <div class="cm-content" contenteditable="true" tabindex="0" id="body">
+          <div contenteditable="plaintext-only" tabindex="-1" id="cell"></div>
+          <input id="field">
+        </div>
+      </div>
+      <button id="sidebar">Sidebar</button>
+      <div class="cm-content" contenteditable="true" tabindex="0" id="other-editor"></div>
+    `);
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", window.document);
+    const settings = createDefaultSettings();
+    const commandIds = ["block.moveUp", "block.moveDown", "block.duplicate", "block.delete"];
+    const keys = ["7", "8", "9", "0"];
+    settings.shortcuts = settings.shortcuts.map((shortcut) => {
+      const index = commandIds.indexOf(shortcut.id);
+      return index < 0 ? shortcut : { ...shortcut, key: `Mod-Shift-Alt-${keys[index]}` };
+    });
+    const dispatch = vi.fn<DesktopCommandDispatcher>().mockResolvedValue(undefined);
+    const unbind = bindRuntimeKeyboardShortcuts(dispatch, settings);
+    const press = (target: HTMLElement, key: string, extra?: KeyboardEventInit) =>
+      target.dispatchEvent(
+        new window.KeyboardEvent("keydown", {
+          key,
+          code: `Digit${key}`,
+          metaKey: true,
+          altKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+          ...extra,
+        }),
+      );
+    const element = (id: string) => window.document.getElementById(id)!;
+    try {
+      for (const id of ["sidebar", "field", "other-editor"]) {
+        element(id).focus();
+        for (const key of keys) expect(press(element(id), key)).toBe(true);
+      }
+      for (const key of keys) expect(press(element("body"), key)).toBe(true);
+      expect(dispatch).not.toHaveBeenCalled();
+
+      element("body").focus();
+      expect(press(element("body"), "0", { isComposing: true })).toBe(true);
+      expect(
+        press(element("body"), "0", { ctrlKey: true, metaKey: false, modifierAltGraph: true }),
+      ).toBe(true);
+      for (const key of keys) expect(press(element("body"), key)).toBe(false);
+      expect(dispatch.mock.calls.flat()).toEqual(commandIds);
+
+      element("cell").focus();
+      expect(press(element("cell"), "9")).toBe(false);
+      expect(dispatch).toHaveBeenLastCalledWith("block.duplicate");
+    } finally {
+      unbind();
+      vi.unstubAllGlobals();
+      window.close();
+    }
   });
 
   it("leaves editor-owned find/replace to the editor, allows the search panel, and skips settings capture", () => {

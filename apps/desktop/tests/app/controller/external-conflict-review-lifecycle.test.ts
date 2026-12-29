@@ -203,6 +203,10 @@ import {
   resetDocumentDiskSyncState,
 } from "../../../src/app/controller/document-disk-sync";
 import { desktopDiskSyncPorts } from "../../../src/app/controller/desktop-disk-sync-ports";
+vi.mock("../../../src/app/controller/use-workspace-search-window", () => ({
+  useWorkspaceSearchWindow: () => ({ workspaceSearch: null, openWorkspaceSearch: vi.fn() }),
+}));
+
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
 import { useDocumentActionsController } from "../../../src/app/controller/useDocumentActionsController";
 import { useConfirmationStore } from "../../../src/app/stores/confirmation-store";

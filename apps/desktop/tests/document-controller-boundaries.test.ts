@@ -50,9 +50,11 @@ describe("desktop document controller boundaries", () => {
     const recent = part("const openRecentFile =", "const openRecentDocument =");
     expect(recent).toContain("navigateWorkspace(");
     expect(recent).toContain("fileService.openDocumentAtPath(filePath)");
+    expect(recent).toContain("sourcePath: filePath");
     const folder = part("const openFolder =", "const openWorkspaceDocumentAtPath =");
     expect(folder).toContain("navigateWorkspace(");
     expect(folder).toContain("fileService.openDocumentAtPath(candidatePath)");
+    expect(folder).toContain("sourcePath = candidatePath");
     const tree = part("const openDocumentFromTree =", "  return {");
     expect(tree).toContain("openWorkspaceDocumentAtPath(filePath)");
     expect(desktopControllerSource).toContain("useWysiwygLinkNavigation({");
@@ -62,9 +64,12 @@ describe("desktop document controller boundaries", () => {
     expect(commit).toMatch(
       /commitNavigation\(\s*\(\) =>\s*canLand\(\) &&\s*commitWorkspaceNavigation\(/u,
     );
-    expect(commit).toMatch(/\? replaceDocument\(loaded\.document\)\s*:\s*startBlankDocument\(\)/u);
+    expect(commit).toContain("if (!loaded.document) return startBlankDocument()");
+    expect(commit).toContain("replaceDocument(loaded.document)");
+    expect(commit).toContain('result.status === "applied" || result.status === "noop"');
+    expect(documentActionsSource).toContain("onOpenedSource?.(loaded.sourcePath");
     expect(documentActionsSource).toMatch(
-      /if \(!document \|\| windowOperations\.isSaving\(\)\) \{[\s\S]{0,120}return false;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
+      /if \(!document \|\| windowOperations\.isSaving\(\)\) \{[\s\S]{0,120}return undefined;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
     );
   });
 

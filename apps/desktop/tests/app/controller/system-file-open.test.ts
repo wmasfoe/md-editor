@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   listen: vi.fn(),
   openDocumentAtPath: vi.fn(),
   openFolder: vi.fn(),
+  onOpenedSource: vi.fn(),
   enqueueSaveJob: vi.fn<(job: FileSaveJob) => Promise<SaveOutcome>>(),
   getRendererPorts: vi.fn(),
   confirmation: vi.fn(),
@@ -77,6 +78,7 @@ async function mount() {
         await mocks.refreshFolder(path);
       },
       requestConfirmation: mocks.confirmation,
+      onOpenedSource: mocks.onOpenedSource,
       runFileAction: mocks.runFileAction,
       setHasActiveDocument: (value) => {
         hasActiveDocument = typeof value === "function" ? value(hasActiveDocument) : value;
@@ -123,6 +125,7 @@ beforeEach(() => {
   });
   mocks.openDocumentAtPath.mockReset();
   mocks.openFolder.mockReset();
+  mocks.onOpenedSource.mockReset();
   mocks.enqueueSaveJob.mockReset();
   mocks.getRendererPorts.mockReset().mockReturnValue({ status: "unavailable" });
   mocks.confirmation.mockReset().mockResolvedValue("secondary");
@@ -151,9 +154,10 @@ describe("system file open integration", () => {
     expect(runtime.document.getSnapshot()).toMatchObject({ filePath: null, markdown: "" });
     expect(useFileTreeStore.getState().folder).toBe(folder);
     expect(mocks.openDocumentAtPath).not.toHaveBeenCalled();
+    expect(mocks.onOpenedSource).not.toHaveBeenCalled();
   });
 
-  it("opens the first tree file at its canonical path under the current workspace", async () => {
+  it("records the first tree alias with the landed workspace session and canonical document", async () => {
     const path = "/notes/alias.md";
     const folder = {
       rootPath: "/notes",
@@ -165,6 +169,10 @@ describe("system file open integration", () => {
         children: [{ kind: "markdown" as const, path, name: "alias.md" }],
       },
     };
+    const sessions: number[] = [];
+    mocks.onOpenedSource.mockImplementation(() => {
+      sessions.push(useFileTreeStore.getState().workspaceSession);
+    });
     mocks.openFolder.mockResolvedValue(folder);
     mocks.openDocumentAtPath.mockResolvedValue({
       filePath: "/notes/canonical.md",
@@ -178,6 +186,12 @@ describe("system file open integration", () => {
     expect(snapshot.filePath).toBe("/notes/canonical.md");
     expect(useFileTreeStore.getState().folder).toBe(folder);
     expect(snapshot.markdown).toBe("# open");
+    expect(mocks.onOpenedSource).toHaveBeenCalledWith(
+      path,
+      snapshot.filePath,
+      snapshot.documentGeneration,
+    );
+    expect(sessions).toEqual([useFileTreeStore.getState().workspaceSession]);
   });
 
   it("does not confirm, save or read for a reentrant open during replacement", async () => {

@@ -33,6 +33,9 @@ import {
   resolveExportStyling,
 } from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
+import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
+import { useDesktopWorkspaceSearchNavigation } from "./use-desktop-workspace-search-navigation";
+import { useExternalConflictResolution } from "./use-external-conflict-resolution";
 import {
   cjkTypographyNoticeKey,
   confirmCjkTypographyPreview,
@@ -55,14 +58,9 @@ import {
   useWorkspaceFolderWatch,
   type WorkspaceFolderOperations,
 } from "./use-workspace-folder-watch";
-import {
-  closeInvalidatedConflictReview,
-  conflictReviewTargetsDocument,
-  loadDiskVersion,
-} from "./document-disk-sync";
+import { closeInvalidatedConflictReview } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { useDocumentWatcher } from "./use-document-watcher";
-import { useExternalConflictStore } from "../stores/external-conflict-store";
 import { NARROW_SIDEBAR_MEDIA_QUERY } from "../../components/AppSidebar/sidebar-reveal-geometry";
 import { setSidebarVisible, toggleSidebarVisible } from "./sidebar-visibility";
 import { isUpdateActionBusy, shouldShowEditorUpdateAction } from "../updates/update-status";
@@ -87,7 +85,7 @@ export interface UseDesktopEditorControllerInput {
 export function useDesktopEditorController({
   fileService,
   showToast,
-  workspaceOperations,
+  workspaceOperations = applicationWorkspaceOperations,
 }: UseDesktopEditorControllerInput): DesktopEditorActions {
   const {
     settings,
@@ -133,21 +131,25 @@ export function useDesktopEditorController({
       refreshFolderForDocumentPathWithService(fileService, documentPath, proof),
     [fileService, refreshFolderForDocumentPathWithService],
   );
+  const { workspaceSearch, openWorkspaceSearch, recordOpenedSource, getOpenedSource } =
+    useWorkspaceSearchWindow();
   const docActions = useDocumentActionsController({
     enableMarkdownLint: settings.editor?.enableMarkdownLint,
     fileService,
     getRendererPorts,
     refreshFolderForDocumentPath,
+    onOpenedSource: recordOpenedSource,
     requestConfirmation,
     runFileAction,
     setHasActiveDocument,
     setOpenedAsset,
-    commitNavigation: workspaceOperations?.commitNavigation,
+    commitNavigation: workspaceOperations.commitNavigation,
     showToast,
   });
   const {
     checkLinks,
     createNewDocument,
+    decideDiscard,
     ensureDiscardAllowed,
     openDocument,
     openDocumentFromTree,
@@ -155,10 +157,20 @@ export function useDesktopEditorController({
     openRecentDocument,
     openRecentFile,
     openWorkspaceDocumentAtPath,
+    replaceDocument,
     saveDocument,
     saveForImageInsertion,
     switchMode: switchDocumentMode,
   } = docActions;
+
+  const workspaceNavigation = useDesktopWorkspaceSearchNavigation({
+    search: workspaceSearch,
+    actions: docActions,
+    getOpenedSource,
+    getRendererPorts,
+    showToast,
+    commitNavigation: workspaceOperations.commitNavigation,
+  });
 
   const switchMode = useCallback(
     async (mode: EditorMode): Promise<boolean> => {
@@ -200,13 +212,11 @@ export function useDesktopEditorController({
     return switchMode(currentMode === "source" ? "wysiwyg" : "source");
   }, [switchMode]);
 
-  // --- openAbout ---
   // 命令面板与设置入口共用同一条窗口路径与同一份 i18n 提示。
   const openAbout = useCallback(async () => {
     await openAboutWindowWithToast(showToast);
   }, [showToast]);
 
-  // --- dispatchCommand ---
   // 命令处理器对象：只在依赖变化时重建 —— 每个处理器都闭包住当前文档快照、设置、
   // 渲染器端口与 AI 取消态。域内动作走 core 的契约，宿主自有动作（文件、设置、关于、
   // 侧栏、AI 写作）走应用层的契约；两份契约在同一份对象上并存。
@@ -233,7 +243,11 @@ export function useDesktopEditorController({
     [getRendererPorts, i18n, showToast, t],
   );
 
-  const commandActions = useMemo<EditorActionHandlers & Required<HostCommandActionHandlers>>(
+  const commandActions = useMemo<
+    EditorActionHandlers &
+      Omit<Required<HostCommandActionHandlers>, "returnFromWorkspaceSearch"> &
+      Pick<HostCommandActionHandlers, "returnFromWorkspaceSearch">
+  >(
     () => ({
       newDocument: createNewDocument,
       openDocument,
@@ -705,8 +719,14 @@ export function useDesktopEditorController({
       },
       // 快捷键 / 命令面板 / 原生菜单都从这里收起（§5.2.1）。
       toggleSidebarPrimary: () => toggleSidebarVisible("shortcut"),
+      searchWorkspace: openWorkspaceSearch,
+      ...(workspaceNavigation.origin
+        ? { returnFromWorkspaceSearch: workspaceNavigation.returnToOrigin }
+        : {}),
     }),
     [
+      workspaceNavigation.origin,
+      workspaceNavigation.returnToOrigin,
       checkLinks,
       createNewDocument,
       getRendererPorts,
@@ -717,6 +737,7 @@ export function useDesktopEditorController({
       openFolder,
       openRecentDocument,
       openSettings,
+      openWorkspaceSearch,
       saveDocument,
       settings,
       isManualAiRequestCurrent,
@@ -760,7 +781,6 @@ export function useDesktopEditorController({
     [getCommandContext, getRendererPorts, hasPendingConfirmation],
   );
 
-  // --- runEditorUpdateAction ---
   const runEditorUpdateAction = useCallback(async () => {
     if (!shouldShowEditorUpdateAction(updateStatus) || isUpdateActionBusy(updateStatus)) {
       return;
@@ -995,7 +1015,6 @@ export function useDesktopEditorController({
     [getRendererPorts, i18n, setHasActiveDocument, setOpenedAsset, showToast, t],
   );
 
-  // --- applyCjkTypography ---
   // 预览对话框「应用」的唯一入口。过期校验用**当前**文档版本与选区原文：任一项不符就只提示、
   // 不改文档（端口内部还会再校验一次做二次防御）。
   const applyCjkTypography = useCallback(() => {
@@ -1030,43 +1049,13 @@ export function useDesktopEditorController({
     unreadableNotice: t("toasts.externalChangeUnreadable"),
   });
 
-  // --- resolveExternalConflict ---
   // 审阅属于发起它的那篇文档：文档边界之后的窗口已无作用对象，身份一变就关窗。
   useEffect(() => {
     closeInvalidatedConflictReview(desktopDiskSyncPorts);
   }, [snapshot.filePath, snapshot.documentGeneration]);
 
-  // 差异审阅窗口的三个动作。全部作用于文档状态机与原生落盘，UI 不直接改文档。
-  const resolveExternalConflict = useCallback(
-    async (choice: "load-disk" | "keep-draft" | "save-as") => {
-      const review = useExternalConflictStore.getState().review;
-      useExternalConflictStore.getState().closeReview();
-      if (!review) return;
-      // 派发时独立复核：旧弹窗（换文件、或同一路径的新会话）的回调绝不能作用于当前文档。
-      if (!conflictReviewTargetsDocument(review, runtime.document.getSnapshot())) {
-        showToast(t("toasts.externalChangeReviewExpired"));
-        return;
-      }
+  const resolveExternalConflict = useExternalConflictResolution(saveDocument, showToast);
 
-      if (choice === "load-disk") {
-        // 载入目标就是这份审阅绑定的文档；`loadDiskVersion` 会再校验一次身份。
-        const result = await loadDiskVersion(desktopDiskSyncPorts, review);
-        if (result.kind !== "refreshed") {
-          showToast(t("toasts.externalChangeLoadFailed"));
-        }
-        return;
-      }
-      if (choice === "save-as") {
-        await saveDocument(true);
-        return;
-      }
-      // 保留草稿：审阅窗口已经在上面关掉了，这里不写盘、不改文档。基线也没有前进，
-      // 所以下一次保存仍会被原生守卫拦住并重新弹出审阅，继不静默覆盖磁盘上的新内容。
-    },
-    [saveDocument, showToast, t],
-  );
-
-  // 引用位置跳转：打开 + 定位的组合动作在独立 hook 里（见 use-document-source-navigation）。
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
     openWorkspaceDocumentAtPath,
     getRendererPorts,
@@ -1076,10 +1065,15 @@ export function useDesktopEditorController({
   const prepareWorkspaceImageRefresh = useWorkspaceFolderWatch(
     fileService,
     showToast,
-    workspaceOperations ?? applicationWorkspaceOperations,
+    workspaceOperations,
   );
 
   return {
+    workspaceSearch,
+    workspaceNavigation,
+    getOpenedSource,
+    decideDiscard,
+    replaceDocument,
     dispatchCommand,
     saveForImageInsertion,
     getCommandContext,

@@ -99,6 +99,7 @@ describe("app settings", () => {
     expect(settings.plugins).toEqual(DEFAULT_PLUGIN_SETTINGS);
     expect(settings.shortcuts.map((shortcut) => shortcut.id)).toEqual([
       "editor.find",
+      "workspace.search",
       "editor.replace",
       "editor.editGraphicalCodeBlock",
       "format.bold",
@@ -773,7 +774,7 @@ describe("app settings", () => {
 describe("默认快捷键占用守卫（S8）", () => {
   it("设置模板与命令键位表提供相同的默认 ID 与有效按键", () => {
     const keymaps = mergedBuiltInKeymaps(createBuiltInKeymaps());
-    expect(DEFAULT_SHORTCUT_TEMPLATES).toHaveLength(38);
+    expect(DEFAULT_SHORTCUT_TEMPLATES).toHaveLength(39);
     const effectiveKeyById = new Map(
       keymaps.map((keymap) => [keymap.id, normalizeShortcutKey(keymap.key)] as const),
     );

@@ -90,6 +90,19 @@ vi.mock("../../../src/app/stores/file-tree-store", () => ({
   useFileTreeStore: (select: (state: unknown) => unknown) => select({}),
 }));
 
+vi.mock("../../../src/app/controller/use-workspace-search-window", () => ({
+  useWorkspaceSearchWindow: () => ({ workspaceSearch: null, openWorkspaceSearch: vi.fn() }),
+}));
+
+vi.mock("../../../src/app/controller/use-workspace-folder-watch", () => ({
+  useWorkspaceFolderWatch: vi.fn(),
+  prepareWorkspaceImageRefresh: vi.fn(),
+}));
+
+vi.mock("../../../src/app/controller/use-workspace-search-navigation", () => ({
+  useWorkspaceSearchNavigation: () => ({ origin: null, returnToOrigin: vi.fn() }),
+}));
+
 import { useDesktopEditorController } from "../../../src/app/controller/useDesktopEditorController";
 
 let root: Root;
