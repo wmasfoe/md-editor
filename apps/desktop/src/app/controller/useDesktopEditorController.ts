@@ -16,6 +16,7 @@ import { showHostContinuationSuggestion, showHostSuggestion } from "../ai/sugges
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
+import { bindWindowComposition } from "../events/window-composition";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
 import { useSystemFileOpen } from "./use-system-file-open";
@@ -851,9 +852,26 @@ export function useDesktopEditorController({
 
   // --- lifecycle bindings ---
   useSystemFileOpen(openRecentFile, showToast);
+  const windowComposition = useRef<ReturnType<typeof bindWindowComposition>>(null);
+  useEffect(() => {
+    // Native inputs can stay in composition when a document snapshot rebinds shortcuts.
+    const composition = bindWindowComposition();
+    windowComposition.current = composition;
+    return () => {
+      windowComposition.current = null;
+      composition.dispose();
+    };
+  }, []);
   useEffect(
-    () => bindRuntimeKeyboardShortcuts(dispatchCommand, settings),
-    [dispatchCommand, settings],
+    () =>
+      bindRuntimeKeyboardShortcuts(dispatchCommand, settings, {
+        isInputComposing: (target) => windowComposition.current?.isComposing(target) ?? false,
+        isEditorComposing: () => {
+          const access = getRendererPorts();
+          return access.status === "available" && access.ports.isComposing();
+        },
+      }),
+    [dispatchCommand, getRendererPorts, settings],
   );
   useEffect(() => bindDesktopMenuCommands(dispatchCommand), [dispatchCommand]);
   // Hot Exit 写入侧：退出前读一次光标，让草稿恢复能回到原位置。

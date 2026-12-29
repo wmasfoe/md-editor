@@ -1,4 +1,3 @@
-import { EditorView } from "@codemirror/view";
 import { resolveDesktopShortcuts } from "../settings/shortcuts/effective";
 import { FILE_TREE_MENU_ACTION_PREFIX } from "../../desktop/file-tree-context-menu";
 import { listenToDesktopMenuActions } from "../../desktop/menu-events";
@@ -65,6 +64,10 @@ export function createRuntimeKeyboardShortcuts(
 export function bindRuntimeKeyboardShortcuts(
   dispatchCommand: DesktopCommandDispatcher,
   settings: AppSettings,
+  composition?: {
+    readonly isInputComposing: (target: EventTarget | null) => boolean;
+    readonly isEditorComposing: () => boolean;
+  },
 ) {
   // keymap 来自 core，菜单、命令和快捷键共享同一组 command id，避免各自漂移。
   // 外部插件会在运行中注册或注销快捷键，所以匹配表不能只在绑定时建一次；
@@ -78,13 +81,6 @@ export function bindRuntimeKeyboardShortcuts(
     }
     return shortcuts;
   };
-  let compositionTarget: EventTarget | null = null;
-  const onCompositionStart = (event: Event) => {
-    compositionTarget = event.target;
-  };
-  const clearComposition = (event: Event) => {
-    if (compositionTarget === event.target) compositionTarget = null;
-  };
   const listener = (event: KeyboardEvent) => {
     if (isSettingsShortcutCaptureTarget(event.target)) {
       return;
@@ -96,9 +92,11 @@ export function bindRuntimeKeyboardShortcuts(
     }
     const target = event.target as HTMLElement | null;
     if (shortcut.commandId === "workspace.search") {
-      // Some inputs compose outside CodeMirror, and a keydown can omit its IME flag.
-      const editor = target?.closest?.<HTMLElement>("[data-desktop-editor-root] .cm-editor");
-      if (target === compositionTarget || (editor && EditorView.findFromDOM(editor)?.composing))
+      if (
+        composition?.isInputComposing(target) ||
+        (target?.closest?.("[data-desktop-editor-root] .cm-editor") &&
+          composition?.isEditorComposing())
+      )
         return;
 
       // Only the document's table cells and the two search surfaces may give up text focus.
@@ -174,16 +172,8 @@ export function bindRuntimeKeyboardShortcuts(
     shortcut.run(event);
   };
 
-  window.addEventListener("compositionstart", onCompositionStart, true);
-  window.addEventListener("compositionend", clearComposition, true);
-  window.addEventListener("focusout", clearComposition, true);
   window.addEventListener("keydown", listener, true);
-  return () => {
-    window.removeEventListener("compositionstart", onCompositionStart, true);
-    window.removeEventListener("compositionend", clearComposition, true);
-    window.removeEventListener("focusout", clearComposition, true);
-    window.removeEventListener("keydown", listener, true);
-  };
+  return () => window.removeEventListener("keydown", listener, true);
 }
 
 interface ShortcutEventTarget {

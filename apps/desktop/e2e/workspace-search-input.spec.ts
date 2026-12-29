@@ -86,7 +86,9 @@ test("workspace search keeps file tree create and rename drafts in their inputs"
   expect(await fileState(page)).toEqual(before);
 });
 
-test("workspace search commits a table cell draft exactly once on blur", async ({ page }) => {
+test("the workspace search shortcut leaves a table cell draft committed exactly once", async ({
+  page,
+}) => {
   const markdown = "Before table.\n\n| A | B |\n| --- | --- |\n| one | two |\n";
   await openWorkspace(page, markdown);
   const cell = page.locator("tbody .cm-md-table-widget__cell-editor").first();
@@ -165,7 +167,9 @@ for (const { key, selector } of [
   });
 }
 
-test("repeating the workspace shortcut selects its current query", async ({ page }) => {
+test("workspace search keeps composing across document changes and reselects the query afterward", async ({
+  page,
+}) => {
   await openWorkspace(page);
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.setSelection(2, 7));
   await page.keyboard.press(SEARCH_SHORTCUT);
@@ -173,8 +177,25 @@ test("repeating the workspace shortcut selects its current query", async ({ page
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("Start");
   await search.fill("  Notes  ");
-  await pressDuringComposition(page, search);
+  await search.evaluate((input) => {
+    input.addEventListener("keydown", (event) => {
+      if (event.code === "KeyF" && event.shiftKey) {
+        input.setAttribute("data-test-ime-key", `${event.isComposing}/${event.defaultPrevented}`);
+      }
+    });
+  });
+  await search.dispatchEvent("compositionstart", { bubbles: true, composed: true });
+  const before = await documentState(page);
+  await page.evaluate(() => window.__MD_EDITOR_E2E__!.applyExternalEdit("# Updated\n"));
+  await expect
+    .poll(() => documentState(page))
+    .toMatchObject({ markdown: "# Updated\n", revision: before.revision + 1 });
+  await expect(search).toBeFocused();
+  await page.keyboard.press(SEARCH_SHORTCUT);
+  await expect(search).toHaveAttribute("data-test-ime-key", "false/false");
+  await expect(search).toBeFocused();
   await expect(search).toHaveJSProperty("selectionStart", 9);
+  await search.dispatchEvent("compositionend", { bubbles: true, composed: true });
   await page.keyboard.press(SEARCH_SHORTCUT);
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("  Notes  ");
