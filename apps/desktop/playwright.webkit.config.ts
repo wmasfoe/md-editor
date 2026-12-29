@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 /**
  * Bounded Chromium + WebKit config for the cross-engine editing regressions
  * (hard-break Enter, no-space blockquote input/save, table cell line breaks/undo/rectangular
- * paste, IME composition end, task-checkbox pointer/focus/undo viewport regressions), plus the
+ * paste, IME composition end, Callout property pointer saves and history, task-checkbox
+ * pointer/focus/undo viewport regressions), plus the
  * lazy continuation quote spec.
  *
  * Keeps the existing desktop Chromium suite sharding in playwright.config.ts untouched;
@@ -18,6 +19,7 @@ export default defineConfig({
     /footnote-preview\.spec\.ts$/u,
     /codemirror-react-suggestion-language\.spec\.ts$/u,
     /codemirror-mermaid-host-viewer\.spec\.ts$/u,
+    /codemirror-m4-mdx\.spec\.ts$/u,
     /codemirror-syntax-plugin-translator\.spec\.ts$/u,
     /mermaid-export-readability\.spec\.ts$/u,
     /workspace-text-search\.spec\.ts$/u,

@@ -18,7 +18,7 @@ import type {
 import { matchLineBreakLedHtmlBlock } from "./line-break-html-block.ts";
 import { fingerprintSource, sourceRangesOverlap } from "./range-types.ts";
 import type * as reference from "./reference-definition-sync.ts";
-import { LINE_BREAK_HTML_BLOCK_POLICY } from "./node-policy.ts";
+import { SOURCE_ONLY_HTML_BLOCK_POLICY } from "./node-policy.ts";
 import { resolveAlertMetadata } from "./extractors/alert.ts";
 import { createCodeBlockMetadata } from "./extractors/code-block.ts";
 import { createTableBlockMetadata } from "./extractors/table.ts";
@@ -38,7 +38,7 @@ import {
  * 由合法换行标签引导的 HTMLBlock（独占一行的 `<br>`，或 `<br>\n普通正文`）。
  * 混合 HTML 块（后续还含其它标签）保持原 HTML 投影语义。
  */
-function isLineBreakHtmlBlockSource(source: string, range: SourceRange): boolean {
+function isLineBreakHtmlBlock(source: string, range: SourceRange): boolean {
   return matchLineBreakLedHtmlBlock(source.slice(range.from, range.to)) !== null;
 }
 
@@ -53,27 +53,35 @@ export function visitParserNode(
   includeRanges: readonly SourceRange[] | null,
   blockRange: SourceRange,
   output: MarkdownRangeRecord[],
-  mdxSkipRanges: readonly SourceRange[],
+  mdx: {
+    readonly skipRanges: readonly SourceRange[];
+    readonly sourceOnlyRanges: readonly SourceRange[];
+  },
   pass: reference.ReferenceBuildPass,
   pluginRegistry?: SyntaxPluginRegistry,
 ): void {
   for (let child = node.firstChild; child; child = child.nextSibling) {
-    const childBlockRange = node.name === "Document" ? nodeRange(child) : blockRange;
-    if (includeRanges && !touchesAny(nodeRange(child), includeRanges)) {
+    const childRange = nodeRange(child);
+    const childBlockRange = node.name === "Document" ? childRange : blockRange;
+    if (includeRanges && !touchesAny(childRange, includeRanges)) {
       continue;
     }
+    const sourceOnly =
+      child.name === "HTMLBlock" &&
+      mdx.sourceOnlyRanges.some((range) => sourceRangesOverlap(childRange, range));
     // MDX 组件接管:<Callout> 等在 CM6 语法树中是 HTMLBlock/HTMLTag,
     // 若与 mdx-jsx 元素区间重叠,跳过(不产生 html record,避免双重投影)。
-    if (child.name === "HTMLBlock" || child.name === "HTMLTag" || child.name === "CommentBlock") {
-      const childRange = nodeRange(child);
-      if (mdxSkipRanges.some((range) => childRange.from < range.to && range.from < childRange.to)) {
-        continue;
-      }
+    if (
+      !sourceOnly &&
+      (child.name === "HTMLBlock" || child.name === "HTMLTag" || child.name === "CommentBlock") &&
+      mdx.skipRanges.some((range) => sourceRangesOverlap(childRange, range))
+    ) {
+      continue;
     }
-    if (!frontmatter || !sourceRangesOverlap(nodeRange(child), frontmatter.fullRange)) {
+    if (!frontmatter || !sourceRangesOverlap(childRange, frontmatter.fullRange)) {
       const policy =
-        child.name === "HTMLBlock" && isLineBreakHtmlBlockSource(source, nodeRange(child))
-          ? LINE_BREAK_HTML_BLOCK_POLICY
+        sourceOnly || (child.name === "HTMLBlock" && isLineBreakHtmlBlock(source, childRange))
+          ? SOURCE_ONLY_HTML_BLOCK_POLICY
           : pass.policyFor(child, source, childBlockRange, pluginRegistry);
       if (policy) {
         insertRecord(
@@ -104,7 +112,7 @@ export function visitParserNode(
       includeRanges,
       childBlockRange,
       output,
-      mdxSkipRanges,
+      mdx,
       pass,
       pluginRegistry,
     );

@@ -562,6 +562,15 @@ export const ja: TranslationSchema = {
       empty: "ドキュメントに見出しがありません。",
       navAria: "目次アウトライン",
     },
+    calloutProperties: {
+      invalidType: "次のいずれかの種類を選択してください",
+      title: "タイトル",
+      type: "種類",
+      emptyValue: "空欄",
+      invalid: "コールアウトの有効なプロパティ値を入力してください。",
+      stale: "ドキュメントが変更されました。プロパティを開き直してください。",
+      unavailable: "現在このプロパティは編集できません。",
+    },
     assetPreview: {
       title: "アセットプレビュー",
       dimensions: "サイズ: {{width}} × {{height}}",

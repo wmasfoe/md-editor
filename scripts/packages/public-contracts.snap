@@ -1026,6 +1026,7 @@ export interface MdxComponentsLookup {
     getByComponentName(name: string): {
         readonly component: {
             readonly displayName: string;
+            readonly props?: readonly MdxPropDescriptor[];
         };
     } | undefined;
 }

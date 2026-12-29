@@ -551,6 +551,15 @@ export const zhHant: TranslationSchema = {
       empty: "目前文件沒有標題。",
       navAria: "大綱目錄",
     },
+    calloutProperties: {
+      invalidType: "請選擇下列類型之一",
+      title: "標題",
+      type: "類型",
+      emptyValue: "空白",
+      invalid: "請輸入有效的提示區塊屬性值。",
+      stale: "文件已變更。請重新開啟此屬性進行編輯。",
+      unavailable: "暫時無法編輯此屬性。",
+    },
     assetPreview: {
       title: "資源預覽",
       dimensions: "尺寸: {{width}} × {{height}}",

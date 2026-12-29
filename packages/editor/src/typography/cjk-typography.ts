@@ -30,6 +30,7 @@ import type { EditorState, ChangeSpec } from "@codemirror/state";
 import type { SyntaxNodeRef, Tree } from "@lezer/common";
 import type { MarkdownSyntaxKind, SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { isMdxModeActive, markdownRangeIndexField } from "../markdown/range-index.ts";
+import { collectMdxExpressionRanges } from "../markdown/mdx-expression-ranges.ts";
 import { fingerprintSource } from "../markdown/range-types.ts";
 
 /** 一条待应用的排版编辑：`[from, to)` 的原文 `source` 被替换为 `insert`。 */
@@ -268,67 +269,6 @@ function pushMdxTagRanges(
   }
   out.push({ from: fullRange.from, to: contentRange.from });
   out.push({ from: contentRange.to, to: fullRange.to });
-}
-
-/**
- * MDX 表达式（`{…}`）的受保护范围。
- *
- * MDX 的流式与行内表达式不在任何现成的语法面里：`lang-markdown` 不认识 MDX，范围索引只
- * 产出 `mdx-jsx` 元素记录（带表达式属性/children 的元素还会整段降级丢弃）。而花括号里是
- * JavaScript 正身，补一个空格就会破坏代码（`{fmt("中文abc")}` → `{fmt("中文 abc")}`）。
- * 因此这里按源码扫描补齐这一段。
- *
- * 扫描刻意保守：支持嵌套花括号与字符串字面量（`"` / `'` / `` ` `` 内的花括号不是边界），
- * 未闭合的花括号不产生范围（那不是表达式，只是正文里的一个字符）。宁可多保护一段，
- * 也不改到代码。
- */
-export function collectMdxExpressionRanges(source: string): readonly SourceRange[] {
-  const ranges: SourceRange[] = [];
-  let cursor = 0;
-  while (cursor < source.length) {
-    if (source[cursor] !== "{") {
-      cursor += 1;
-      continue;
-    }
-    const end = findMdxExpressionEnd(source, cursor);
-    if (end === -1) {
-      cursor += 1;
-      continue;
-    }
-    ranges.push({ from: cursor, to: end });
-    cursor = end;
-  }
-  return ranges;
-}
-
-/** 从 `start` 处的 `{` 找到配对 `}` 之后的下标；找不到（未闭合）返回 -1。 */
-function findMdxExpressionEnd(source: string, start: number): number {
-  let depth = 0;
-  let quote: string | null = null;
-  for (let index = start; index < source.length; index += 1) {
-    const character = source[index] ?? "";
-    if (quote !== null) {
-      if (character === "\\") {
-        index += 1;
-        continue;
-      }
-      if (character === quote) quote = null;
-      continue;
-    }
-    if (character === '"' || character === "'" || character === "`") {
-      quote = character;
-      continue;
-    }
-    if (character === "{") {
-      depth += 1;
-      continue;
-    }
-    if (character === "}") {
-      depth -= 1;
-      if (depth === 0) return index + 1;
-    }
-  }
-  return -1;
 }
 
 /**

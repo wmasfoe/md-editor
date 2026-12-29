@@ -3,6 +3,7 @@ import type { FrontmatterSourceRange } from "@md-editor/markdown-fidelity";
 import type { EditorMessageTranslator } from "@md-editor/plugin-sdk/syntax";
 import { markdownRangeIndexField } from "../../markdown/range-index.ts";
 import { createPropertyHistoryHandler } from "../editing/property-editing.ts";
+import { handlePropertyPanelTab } from "./property-input.ts";
 
 const DEFAULT_LABELS = {
   title: "Properties",
@@ -114,22 +115,9 @@ export class FrontmatterPropertiesWidget extends WidgetType {
     details.addEventListener("toggle", () => void render());
     details.addEventListener("keydown", (event) => {
       if (event.isComposing || event.keyCode === 229 || handleHistory(event)) return;
-      if (event.key === "Tab") {
-        // Property controls stay outside the editor's global Tab order. Once inside
-        // the panel, Tab walks its controls and returns to the editor at either end.
-        event.preventDefault();
-        event.stopPropagation();
-        const fields = details.open
-          ? [...body.querySelectorAll<HTMLElement>("button, input")].filter(
-              (field) => !field.closest("[hidden]"),
-            )
-          : [];
-        const controls = [summary, ...fields];
-        const index = controls.findIndex((control) => control === doc.activeElement);
-        const next = controls[index + (event.shiftKey ? -1 : 1)];
-        if (next) next.focus();
-        else view.focus();
-      } else if (event.key === "Escape") {
+      if (handlePropertyPanelTab(event, details.open ? body : null, () => view.focus(), summary))
+        return;
+      if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         if (details.open) {

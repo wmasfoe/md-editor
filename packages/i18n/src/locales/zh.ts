@@ -550,6 +550,15 @@ export const zh = {
       empty: "当前文档没有标题。",
       navAria: "大纲目录",
     },
+    calloutProperties: {
+      invalidType: "请选择以下类型之一",
+      title: "标题",
+      type: "类型",
+      emptyValue: "空",
+      invalid: "请输入有效的提示块属性值。",
+      stale: "文档已更改。请重新打开此属性进行编辑。",
+      unavailable: "暂时无法编辑此属性。",
+    },
     assetPreview: {
       title: "资源预览",
       dimensions: "尺寸: {{width}} × {{height}}",
