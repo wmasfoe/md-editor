@@ -3,9 +3,7 @@
  * @file host-command-freshness.test.ts
  * @description 宿主命令处理器必须看到**当下**的设置与文档，而不是渲染期捕获的那一份。
  *
- * 这条测试盯的是 `useDesktopEditorController` 里 `commandActions` 的 `useMemo` 依赖表：
- * 把 `settings` 或 `snapshot` 从依赖里删掉，下面两条断言就会红。它走真实控制器、真实
- * `runtime.commands.dispatch`、真实 app-ui 宿主命令特性，只有原生端口是假实现。
+ * 走真实控制器、命令注册表和宿主命令特性。复用同一个命令上下文，验证命令执行时读取文档。
  */
 
 import { act, createElement } from "react";
@@ -27,6 +25,7 @@ import * as fileSystem from "@md-editor/file-system";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import type * as ExportController from "../../../src/app/controller/export-controller";
 import {
+  copyDocumentAsHtml,
   exportDocumentAsHtml,
   exportDocumentAsPdf,
 } from "../../../src/app/controller/export-controller";
@@ -55,8 +54,6 @@ vi.mock("../../../src/components/updates/UpdateNoticeDialog", () => ({
 
 const mocks = vi.hoisted(() => ({
   showToast: vi.fn(),
-  /** 导出调用实际拿到的 markdown（每次 exportHtml 追加一条）。 */
-  exportedMarkdown: [] as string[],
   /** 每次导出请求时的设置标记（用来判断设置是否陈旧）。 */
   exportedMarker: [] as string[],
   /** 可变的设置对象：模拟用户在设置窗口里改主题后应用。 */
@@ -68,13 +65,12 @@ vi.mock("../../../src/app/controller/export-controller", async (importOriginal) 
   copyDocumentAsHtml: vi.fn(async () => true),
   // 真实签名是 (documentPath, markdown, styling) —— 少一个参数就会把 markdown 读成 undefined。
   exportDocumentAsHtml: vi.fn(
-    async (_path: string | null, markdown: string, styling: { marker?: string }) => {
-      mocks.exportedMarkdown.push(markdown);
+    async (_path: string | null, _markdown: string, styling: { marker?: string }) => {
       mocks.exportedMarker.push(String(styling?.marker ?? ""));
       return { success: true, filePath: null, message: null };
     },
   ),
-  exportDocumentAsPdf: vi.fn(),
+  exportDocumentAsPdf: vi.fn(async () => ({ success: true, filePath: null, message: null })),
   // 从设置里取一个可辨识的值，用来判断处理器拿到的是哪一版设置。
   resolveExportStyling: vi.fn((settings: { editor?: { proseFontFamily?: string } }) => ({
     marker: settings?.editor?.proseFontFamily ?? "",
@@ -215,7 +211,6 @@ beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
   ports = null;
-  mocks.exportedMarkdown = [];
   mocks.exportedMarker = [];
   mocks.settings = createDefaultSettings() as unknown as Record<string, unknown>;
   vi.stubGlobal("matchMedia", () => ({ addEventListener: vi.fn(), removeEventListener: vi.fn() }));
@@ -289,28 +284,32 @@ describe("host command handler freshness", () => {
     expect(mocks.showToast).not.toHaveBeenCalled();
   });
 
-  it("文档变化后，宿主命令处理器读到新文档（不读渲染期捕获的旧快照）", async () => {
+  it("uses the current document for exports and copy with the same command context", async () => {
     await act(async () => {
       runtime.document.replaceDocument(
-        { markdown: "first\n", savedMarkdown: "first\n", filePath: null },
+        { markdown: "first\n", savedMarkdown: "first\n", filePath: "/notes/first.md" },
         { kind: "command", commandId: "test.first" },
       );
     });
-    await act(async () => {
-      await controller?.dispatchCommand("file.exportHtml");
-    });
-    expect(mocks.exportedMarkdown.at(-1)).toBe("first\n");
-
+    const context = controller!.getCommandContext();
+    const dispatchExports = async (path: string, markdown: string) => {
+      await act(async () => {
+        await runtime.commands.dispatch("file.exportHtml", context);
+        await runtime.commands.dispatch("file.exportPdf", context);
+        await runtime.commands.dispatch("edit.copyAsHtml", context);
+      });
+      expect(exportDocumentAsHtml).toHaveBeenLastCalledWith(path, markdown, expect.any(Object));
+      expect(exportDocumentAsPdf).toHaveBeenLastCalledWith(path, markdown, expect.any(Object));
+      expect(copyDocumentAsHtml).toHaveBeenLastCalledWith(markdown, expect.any(Object));
+    };
+    await dispatchExports("/notes/first.md", "first\n");
     await act(async () => {
       runtime.document.replaceDocument(
-        { markdown: "second\n", savedMarkdown: "second\n", filePath: null },
+        { markdown: "second\n", savedMarkdown: "second\n", filePath: "/notes/second.md" },
         { kind: "command", commandId: "test.second" },
       );
     });
-    await act(async () => {
-      await controller?.dispatchCommand("file.exportHtml");
-    });
-    expect(mocks.exportedMarkdown.at(-1)).toBe("second\n");
+    await dispatchExports("/notes/second.md", "second\n");
   });
 });
 
