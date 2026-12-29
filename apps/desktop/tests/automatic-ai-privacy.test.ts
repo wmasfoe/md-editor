@@ -86,12 +86,14 @@ vi.mock("../src/app/stores/confirmation-store", () => ({
 }));
 
 import { DesktopCodeMirrorEditor } from "../src/components/DesktopCodeMirrorEditor";
+import * as aiRequests from "../src/app/ai/desktop-ai-requests";
 
 interface MakeSettingsOptions {
   readonly backgroundProcessing: boolean;
   readonly cloud?: boolean;
   readonly local?: boolean;
   readonly localStatus?: "available" | "not-downloaded";
+  readonly cloudModel?: string;
 }
 
 function makeSettings({
@@ -99,6 +101,7 @@ function makeSettings({
   cloud = true,
   local = false,
   localStatus = local ? "available" : "not-downloaded",
+  cloudModel = "gpt-4.1-mini",
 }: MakeSettingsOptions) {
   return {
     ai: {
@@ -110,7 +113,7 @@ function makeSettings({
       endpoints: {
         openai: {
           baseUrl: "https://api.openai.com/v1",
-          model: "gpt-4.1-mini",
+          model: cloudModel,
           apiKey: "sk-test",
         },
         anthropic: {
@@ -172,6 +175,10 @@ function typeInEditor() {
   });
 }
 
+function continuationDecision(text: string) {
+  return { action: "continuation", items: [{ action: "continuation", text }] };
+}
+
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
@@ -185,11 +192,86 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("desktop automatic AI privacy switch", () => {
+  it("retries a rejected load once and starts automatic work after recovery", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const load = vi
+      .spyOn(aiRequests, "loadAutomaticAiModules")
+      .mockRejectedValueOnce(new Error("temporary chunk failure"));
+    await render({ backgroundProcessing: true });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(mocks.listeners.size).toBe(0);
+
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    await act(async () => vi.dynamicImportSettled());
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(mocks.listeners.size).toBe(1);
+    act(() => mocks.exposePorts?.(ports));
+    typeInEditor();
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    expect(mocks.predict).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops retrying a persistent failure until every engine is turned off and back on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const load = vi
+      .spyOn(aiRequests, "loadAutomaticAiModules")
+      .mockRejectedValueOnce(new Error("missing chunk"))
+      .mockRejectedValueOnce(new Error("still missing"));
+    await render({ backgroundProcessing: true });
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(mocks.listeners.size).toBe(0);
+
+    await render({ backgroundProcessing: true, cloud: false, local: false });
+    await render({ backgroundProcessing: true });
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(mocks.listeners.size).toBe(1);
+  });
+
+  it.each(["disable", "unmount"])("ignores modules that resolve after %s", async (action) => {
+    const pending =
+      Promise.withResolvers<Awaited<ReturnType<typeof aiRequests.loadAutomaticAiModules>>>();
+    const modules = await aiRequests.loadAutomaticAiModules();
+    vi.spyOn(aiRequests, "loadAutomaticAiModules").mockReturnValueOnce(pending.promise);
+    await render({ backgroundProcessing: true });
+    if (action === "disable") {
+      await render({ backgroundProcessing: true, cloud: false, local: false });
+    } else {
+      act(() => root.render(null));
+    }
+    await act(async () => pending.resolve(modules));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(mocks.listeners.size).toBe(0);
+    expect(mocks.distill).not.toHaveBeenCalled();
+    expect(mocks.predict).not.toHaveBeenCalled();
+  });
+
+  it("aborts the old prediction when the model changes and accepts the next prediction", async () => {
+    const stale = Promise.withResolvers<unknown>();
+    mocks.predict
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(continuationDecision("new model"));
+    await render({ backgroundProcessing: true });
+    act(() => mocks.exposePorts?.(ports));
+    typeInEditor();
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    expect(mocks.predict).toHaveBeenCalledTimes(1);
+    await render({ backgroundProcessing: true, cloudModel: "another-model" });
+    expect(mocks.predict.mock.calls[0]?.[2].signal.aborted).toBe(true);
+    await act(async () => stale.resolve(continuationDecision("old model")));
+    expect(ports.showSuggestion).not.toHaveBeenCalled();
+    typeInEditor();
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    expect(ports.showSuggestion).toHaveBeenCalledOnce();
+    expect(ports.showSuggestion.mock.calls[0]?.[0].items[0].text).toBe("new model");
+  });
+
   it("does not register or start background work while disabled", async () => {
     await render({ backgroundProcessing: false, cloud: false, local: false });
     expect(mocks.listeners.size).toBe(0);
@@ -263,10 +345,7 @@ describe("desktop automatic AI privacy switch", () => {
     expect(mocks.abort).toHaveBeenCalledWith(undefined, "distill");
     expect(mocks.abort).toHaveBeenCalledWith();
     await act(async () => {
-      resolvePrediction({
-        action: "continuation",
-        items: [{ action: "continuation", text: "late" }],
-      });
+      resolvePrediction(continuationDecision("late"));
       await Promise.resolve();
     });
     expect(ports.showSuggestion).not.toHaveBeenCalled();

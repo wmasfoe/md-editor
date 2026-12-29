@@ -23,22 +23,11 @@ import {
   mermaidPlugin,
 } from "@md-editor/syntax-plugins";
 import { useAcceptedAiTextRecorder } from "../app/ai/style-learning/use-accepted-ai-text";
-import type { desktopAiService } from "../app/ai/desktop-ai-service";
-
-let cachedDesktopAiService: typeof desktopAiService | null = null;
-async function loadDesktopAiService(): Promise<typeof desktopAiService> {
-  if (cachedDesktopAiService) return cachedDesktopAiService;
-  const { desktopAiService } = await import("../app/ai/desktop-ai-service");
-  cachedDesktopAiService = desktopAiService;
-  return desktopAiService;
-}
-function loadAutomaticAiModules() {
-  return Promise.all([
-    loadDesktopAiService(),
-    import("@md-editor/ai"),
-    import("../app/ai/style-learning/style-profile-request"),
-  ]);
-}
+import {
+  aiConsentKey,
+  aiRequestConfigKey,
+  loadAutomaticAiModules,
+} from "../app/ai/desktop-ai-requests";
 
 import {
   clearSuggestionOrigins,
@@ -330,84 +319,67 @@ function useAutomaticAiEditing({
   readonly settings: AppSettings;
 }) {
   const abortControllerRef = useRef<AbortController | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const distillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const portsRef = useRef<CodeMirrorEditorPorts | null>(ports);
   const lastAnalyzedTextRef = useRef<string>("");
   const recentlyAcceptedRef = useRef<Map<string, number>>(new Map());
   portsRef.current = ports;
 
-  const criticalAiConfigKey = useMemo(() => {
-    const endpoint = settings.ai.endpoints[settings.ai.provider];
-    return [
-      settings.ai.cloudEnabled,
-      settings.ai.localModel.enabled,
-      settings.ai.localModel.modelId,
-      settings.ai.localModel.status,
-      settings.ai.provider,
-      endpoint?.baseUrl ?? "",
-      endpoint?.model ?? "",
-      endpoint?.apiKey ?? "",
-      settings.ai.features.editing,
-      settings.ai.features.continuation,
-      settings.ai.features.backgroundProcessing,
-      settings.ai.styleLearning.enabled,
-      settings.ai.styleLearning.cloudConsent?.provider ?? "",
-      settings.ai.styleLearning.cloudConsent?.origin ?? "",
-    ].join("|");
-  }, [settings.ai]);
-  const previousCriticalAiConfigKeyRef = useRef(criticalAiConfigKey);
-
-  useEffect(() => {
-    // 当在设置中关闭全部引擎或关闭续写时，立刻撤销当前可能残留的续写建议
-    const anyEngineEnabled = settings.ai.cloudEnabled || settings.ai.localModel.enabled;
-    if (!anyEngineEnabled || !settings.ai.features.continuation) {
-      portsRef.current?.dismissSuggestion();
-      pruneSuggestionOrigins(portsRef.current);
-    }
-  }, [settings.ai.cloudEnabled, settings.ai.features.continuation, settings.ai.localModel.enabled]);
-
-  useEffect(() => {
-    // 设置变更（关闭 AI、切换端点、撤回写作偏好授权等）时及时中断在途请求并撤销残留建议。
-    if (previousCriticalAiConfigKeyRef.current === criticalAiConfigKey) return;
-    previousCriticalAiConfigKeyRef.current = criticalAiConfigKey;
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-    cachedDesktopAiService?.abort();
-    portsRef.current?.dismissSuggestion();
-    pruneSuggestionOrigins(portsRef.current);
-  }, [criticalAiConfigKey]);
-
+  const config = useMemo(() => aiRequestConfigKey(settings.ai), [settings.ai]);
+  const consent = aiConsentKey(settings.ai);
+  const previousConfig = useRef({ config, consent });
   const [autoModules, setAutoModules] =
     useState<Awaited<ReturnType<typeof loadAutomaticAiModules>>>();
   const anyEngineEnabled = settings.ai.cloudEnabled || settings.ai.localModel.enabled;
-  useEffect(() => {
+
+  useLayoutEffect(() => {
+    const previous = previousConfig.current;
+    previousConfig.current = { config, consent };
+    if (previous.config !== config) {
+      autoModules?.[0].desktopAiService.abort();
+    }
+    const changed = previous.config !== config || previous.consent !== consent;
+    if (changed) lastAnalyzedTextRef.current = "";
+    if (changed || !anyEngineEnabled || !settings.ai.features.continuation) {
+      portsRef.current?.dismissSuggestion();
+      pruneSuggestionOrigins(portsRef.current);
+    }
+  }, [anyEngineEnabled, autoModules, config, consent, settings.ai.features.continuation]);
+
+  useLayoutEffect(() => {
     if (!anyEngineEnabled || autoModules) return;
     let cancelled = false;
-    void loadAutomaticAiModules().then(
-      (modules) => {
-        if (!cancelled) setAutoModules(modules);
-      },
-      (error: unknown) => {
-        if (!cancelled) console.error("[AI Auto] 无法加载自动建议", error);
-      },
-    );
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      void loadAutomaticAiModules().then(
+        (modules) => {
+          if (!cancelled) setAutoModules(modules);
+        },
+        (error: unknown) => {
+          if (cancelled) return;
+          console.error("[AI Auto] 无法加载自动建议", error);
+          // 瞬时加载故障只自动重试一次，重新启用引擎时可再次尝试。
+          if (retry === undefined) retry = setTimeout(load, 1000);
+        },
+      );
+    };
+    load();
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [anyEngineEnabled, autoModules]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!anyEngineEnabled || !autoModules) return;
     const [
-      desktopAiService,
+      { desktopAiService },
       { resolveTaskRoute, shouldSkipAutoGec },
       { getStyleProfileForRequest },
     ] = autoModules;
     // 防止已排入事件队列的回调在关闭开关后继续调度后台工作。
     let active = true;
+    let suggestTimer: ReturnType<typeof setTimeout> | undefined;
+    let distillTimer: ReturnType<typeof setTimeout> | undefined;
     const autoSuggestRoute = resolveTaskRoute(settings.ai, {
       task: "unified-edit",
       trigger: "automatic",
@@ -440,69 +412,49 @@ function useAutomaticAiEditing({
 
     const triggerDistillationIfEligible = (markdown: string, filePath?: string | null) => {
       if (!active || markdown.trim().length < 50) return;
-      const route = resolveTaskRoute(settings.ai, {
-        task: "distill",
-        trigger: "automatic",
-        allowLocal: true,
-      });
-      if (!route.ok) return;
       const docKey = filePath || "untitled";
       void desktopAiService
         .scheduleDistillation(docKey, markdown, {
           settings: settings.ai,
-          onUpdate: (ctx) => {
-            if (active && import.meta.env.DEV) {
-              console.debug("[AI DocContext] 后台大模型文档提炼已完成:", ctx);
-            }
-          },
+          onUpdate: import.meta.env.DEV
+            ? (ctx) => {
+                if (active) console.debug("[AI DocContext] 后台大模型文档提炼已完成:", ctx);
+              }
+            : undefined,
         })
         .catch(() => {});
     };
 
-    // 组件挂载时先预热基础大纲，若文档达到长度，延迟 3 秒后在后台低优先级调度大模型宏观提炼
-    const initialSnap = runtime.document.getSnapshot();
-    if (distillEnabled && initialSnap.markdown.trim()) {
-      desktopAiService.documentContext.getOrExtract(
-        initialSnap.filePath || "untitled",
-        initialSnap.markdown,
-      );
-      if (initialSnap.markdown.trim().length >= 50) {
-        distillTimerRef.current = setTimeout(() => {
-          const snap = runtime.document.getSnapshot();
-          triggerDistillationIfEligible(snap.markdown, snap.filePath);
-        }, 3000);
-      }
-    }
+    const scheduleDistill = (delay: number) => {
+      distillTimer = setTimeout(() => {
+        const snap = runtime.document.getSnapshot();
+        triggerDistillationIfEligible(snap.markdown, snap.filePath);
+      }, delay);
+    };
+    // 挂载或切换文档时预热大纲，符合长度要求时再调度后台提炼。
+    const warmDistill = () => {
+      if (!distillEnabled) return;
+      const { markdown, filePath } = runtime.document.getSnapshot();
+      const length = markdown.trim().length;
+      if (length === 0) return;
+      desktopAiService.documentContext.getOrExtract(filePath || "untitled", markdown);
+      if (length >= 50) scheduleDistill(3000);
+    };
+    warmDistill();
 
     const unsubscribe = runtime.document.subscribeTransitions((event) => {
       if (!active) return;
       // 换文档或重置文档时清除缓存、中断正在进行的推理，并在空闲后调度大模型提炼
       if (event.transition.kind === "document-replace") {
         lastAnalyzedTextRef.current = "";
-        if (timerRef.current) {
-          clearTimeout(timerRef.current);
-          timerRef.current = null;
-        }
-        if (distillTimerRef.current) {
-          clearTimeout(distillTimerRef.current);
-          distillTimerRef.current = null;
-        }
+        clearTimeout(suggestTimer);
+        clearTimeout(distillTimer);
         if (abortControllerRef.current) {
           abortControllerRef.current.abort();
           abortControllerRef.current = null;
         }
-        cachedDesktopAiService?.abort(undefined);
-        const snap = runtime.document.getSnapshot();
-        const docKey = snap.filePath || "untitled";
-        if (distillEnabled && snap.markdown.trim()) {
-          desktopAiService.documentContext.getOrExtract(docKey, snap.markdown);
-          if (snap.markdown.trim().length >= 50) {
-            distillTimerRef.current = setTimeout(() => {
-              const currentSnap = runtime.document.getSnapshot();
-              triggerDistillationIfEligible(currentSnap.markdown, currentSnap.filePath);
-            }, 3000);
-          }
-        }
+        desktopAiService.abort(undefined);
+        warmDistill();
         return;
       }
 
@@ -512,15 +464,9 @@ function useAutomaticAiEditing({
           abortControllerRef.current.abort();
           abortControllerRef.current = null;
         }
-        cachedDesktopAiService?.abort(undefined);
-        if (timerRef.current) {
-          clearTimeout(timerRef.current);
-          timerRef.current = null;
-        }
-        if (distillTimerRef.current) {
-          clearTimeout(distillTimerRef.current);
-          distillTimerRef.current = null;
-        }
+        desktopAiService.abort(undefined);
+        clearTimeout(suggestTimer);
+        clearTimeout(distillTimer);
         lastAnalyzedTextRef.current = "";
         return;
       }
@@ -531,28 +477,18 @@ function useAutomaticAiEditing({
       }
 
       // 清除上一次未触发的定时器与未完成的请求
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
+      clearTimeout(suggestTimer);
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
       }
       const snap = runtime.document.getSnapshot();
-      cachedDesktopAiService?.abort(snap.filePath || "untitled", "completion");
-      cachedDesktopAiService?.abort(snap.filePath || "untitled", "gec");
+      desktopAiService.abort(snap.filePath || "untitled", "completion");
+      desktopAiService.abort(snap.filePath || "untitled", "gec");
 
       // 用户打字时，清除旧提炼定时器；当用户完全停止打字 8 秒后（处于思考停顿状态），低优先级在后台触发大模型提炼
-      if (distillTimerRef.current) {
-        clearTimeout(distillTimerRef.current);
-        distillTimerRef.current = null;
-      }
-      if (distillEnabled) {
-        distillTimerRef.current = setTimeout(() => {
-          const latestDocSnap = runtime.document.getSnapshot();
-          triggerDistillationIfEligible(latestDocSnap.markdown, latestDocSnap.filePath);
-        }, 8000);
-      }
+      clearTimeout(distillTimer);
+      if (distillEnabled) scheduleDistill(8000);
 
       if (!autoSuggestEnabled) {
         return;
@@ -572,7 +508,7 @@ function useAutomaticAiEditing({
       const editSignal = runtime.document.getEditSignal?.();
       const canEdit = () =>
         !editSignal?.aborted && runtime.document.getEditSignal?.() === editSignal;
-      timerRef.current = setTimeout(async () => {
+      suggestTimer = setTimeout(async () => {
         if (!active || !canEdit()) return;
         const activePorts = portsRef.current;
         if (!activePorts) {
@@ -815,12 +751,8 @@ function useAutomaticAiEditing({
     return () => {
       active = false;
       unsubscribe();
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
-      if (distillTimerRef.current) {
-        clearTimeout(distillTimerRef.current);
-      }
+      clearTimeout(suggestTimer);
+      clearTimeout(distillTimer);
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
