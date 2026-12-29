@@ -24,11 +24,9 @@ import { cx } from "../../lib/cx";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
 import { protectButtonEditing } from "../../lib/protect-button-editing";
 import { SearchRenameRow, type SearchRenameRowProps } from "./SearchRenameRow";
-import {
-  searchGroupKey,
-  searchMatchKey,
-  useWorkspaceSearchUiStore,
-} from "../../app/stores/workspace-search-ui-store";
+import { searchGroupKey, searchMatchKey } from "../../app/stores/workspace-search-keys";
+import { useWorkspaceSearchSelectionStore } from "../../app/stores/workspace-search-selection-store";
+import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
 
 const row =
   "flex w-full min-w-0 items-center gap-1 rounded-lg border-0 px-2 py-1 text-left text-[13px] text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-primary)]";
@@ -106,8 +104,8 @@ export function WorkspaceSearchResults(props: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const reverifyingRef = useRef(reverifying);
   reverifyingRef.current = reverifying;
-  const pendingMatch = useWorkspaceSearchUiStore((state) => state.pendingMatch);
-  const selectedMatch = useWorkspaceSearchUiStore((state) => state.selectedMatch);
+  const pendingMatch = useWorkspaceSearchSelectionStore((state) => state.pendingMatch);
+  const selectedMatch = useWorkspaceSearchSelectionStore((state) => state.selectedMatch);
   const defaultOpenId = useRef<string | undefined>(undefined);
   const visibleAnchors = useRef<readonly { key: string; top: number }[]>([]);
   const captureAnchor = (root: HTMLDivElement) => {
@@ -180,7 +178,7 @@ export function WorkspaceSearchResults(props: Props) {
         group.matches.some((match) => searchMatchKey(group, match) === selectedMatch),
       )
     ) {
-      useWorkspaceSearchUiStore.getState().forgetMatch(selectedMatch);
+      useWorkspaceSearchSelectionStore.getState().forgetMatch(selectedMatch);
     }
   }, [groups, selectedMatch, status]);
   useEffect(() => {

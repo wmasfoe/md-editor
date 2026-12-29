@@ -14,7 +14,9 @@ import {
   isWorkspaceUserNavigationCurrent,
   useFileTreeStore,
 } from "../stores/file-tree-store";
-import { searchMatchKey, useWorkspaceSearchUiStore } from "../stores/workspace-search-ui-store";
+import { searchMatchKey } from "../stores/workspace-search-keys";
+import { useWorkspaceSearchSelectionStore } from "../stores/workspace-search-selection-store";
+import { useWorkspaceSearchUiStore } from "../stores/workspace-search-ui-store";
 import { useDocumentUiStore } from "../stores/document-ui-store";
 import { desktopPathStyle, workspacePathIdentity } from "../files/workspace-path";
 import { expectedVersionFor } from "./document-disk-sync";
@@ -209,7 +211,9 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
       const startSlowHint = () => {
         slowHint = setTimeout(
           () =>
-            useWorkspaceSearchUiStore.getState().showMatchNavigation(request.sequence, key, true),
+            useWorkspaceSearchSelectionStore
+              .getState()
+              .showMatchNavigation(request.sequence, key, true),
           300,
         );
       };
@@ -237,7 +241,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
         tracking = false;
         for (const type of eventTypes) window.removeEventListener(type, cancelForUser, true);
       };
-      useWorkspaceSearchUiStore.getState().showMatchNavigation(request.sequence, key, false);
+      useWorkspaceSearchSelectionStore.getState().showMatchNavigation(request.sequence, key, false);
       startTracking();
       try {
         if (group.source.kind === "disk" && group.source.filePath !== before.filePath) {
@@ -512,7 +516,7 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
         clearTimeout(slowHint);
         stopTracking();
         if (provisional) search.releaseOrigin(provisional);
-        useWorkspaceSearchUiStore
+        useWorkspaceSearchSelectionStore
           .getState()
           .settleMatchNavigation(request.sequence, positioned ? key : undefined);
       }
