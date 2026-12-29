@@ -8,6 +8,8 @@ const OTHER = `${ROOT}/01-另一文件-with-a-long-name.md`;
 const EMPTY = `${ROOT}/02-empty`;
 const NOTES = `${ROOT}/99-notes`;
 const NESTED = `${NOTES}/nested`;
+const MDX_NOTE = `${NESTED}/00-note.mdx`;
+const MARKDOWN_NOTE = `${NESTED}/01-note.md`;
 const LAST = `${NESTED}/19-note.md`;
 const OUTPUT = resolve(
   process.env.MD_FILE_TREE_LAYOUT_SCREENSHOT_DIR ?? "test-results/file-tree-keyboard-layout",
@@ -40,7 +42,11 @@ async function openWorkspace(page: Page, theme: "light" | "dark") {
     [
       ACTIVE,
       OTHER,
-      ...Array.from({ length: 20 }, (_, i) => `${NESTED}/${String(i).padStart(2, "0")}-note.md`),
+      MDX_NOTE,
+      ...Array.from(
+        { length: 19 },
+        (_, i) => `${NESTED}/${String(i + 1).padStart(2, "0")}-note.md`,
+      ),
     ].map((path) => [path, "# Workspace note\n"]),
   );
   await page.evaluate(
@@ -130,6 +136,61 @@ async function dragSidebarTo(page: Page, width: number) {
   await page.mouse.down();
   await page.mouse.move(width, y, { steps: 10 });
   await page.mouse.up();
+}
+
+const readIconShape = async (glyph: Locator) =>
+  glyph.evaluate((element) => {
+    const path = element.querySelector("path")!;
+    const { x, y, width, height } = path.getBBox();
+    const { stroke, strokeWidth } = getComputedStyle(path);
+    return {
+      viewBox: element.getAttribute("viewBox"),
+      x,
+      y,
+      width,
+      height,
+      stroke,
+      strokeWidth,
+    };
+  });
+
+for (const scale of [1, 2]) {
+  test.describe(`MDX 文件图标 ${scale}×`, () => {
+    test.use({ deviceScaleFactor: scale });
+
+    for (const theme of ["light", "dark"] as const) {
+      test(`220px ${theme} ${scale}×：MDX 与 Markdown 折角轮廓等重，代码符号独立可见`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await openWorkspace(page, theme);
+        await dragSidebarTo(page, 220);
+        await expect(page.locator("[data-sidebar-surface]")).toHaveAttribute(
+          "data-sidebar-width",
+          "220",
+        );
+        expect(await page.evaluate(() => window.devicePixelRatio)).toBe(scale);
+
+        const mdx = row(page, MDX_NOTE).locator("svg");
+        const markdown = row(page, MARKDOWN_NOTE).locator("svg");
+        await expect(mdx).toHaveCount(2);
+        await expect(markdown).toHaveCount(1);
+        await expect(mdx.last()).toBeVisible();
+        const silhouette = await readIconShape(mdx.first());
+        expect(silhouette).toEqual(await readIconShape(markdown));
+        const code = await readIconShape(mdx.last());
+        expect(code).toMatchObject({
+          viewBox: silhouette.viewBox,
+          stroke: silhouette.stroke,
+          strokeWidth: silhouette.strokeWidth,
+        });
+        expect(code.x).toBeGreaterThan(silhouette.x);
+        expect(code.x + code.width).toBeLessThan(silhouette.x + silhouette.width);
+        expect(code.y + code.height).toBeLessThan(silhouette.y + silhouette.height);
+        await capture(page, `mdx-220-${theme}-${scale}x`);
+      });
+    }
+  });
 }
 
 test("长工作区标题保持独立的折叠箭头和新建入口，侧栏顶行与文件树按参考对齐", async ({ page }) => {
