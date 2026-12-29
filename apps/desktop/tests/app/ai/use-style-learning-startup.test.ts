@@ -262,7 +262,13 @@ describe("useStyleLearning cold startup", () => {
     render();
     await vi.waitFor(() => expect(attempt).toBe(1));
     source("/notes/failed.md");
-    await act(async () => load.reject(new Error("unavailable")));
+    const debug = vi.spyOn(console, "debug");
+    try {
+      await act(async () => load.reject(new Error("Could not process /notes/private.md")));
+      expect(debug.mock.calls).toEqual([["[Style Learning] runtime startup failed"]]);
+    } finally {
+      debug.mockRestore();
+    }
     source("/notes/after-rejection.md");
     documentEvent({ transition: { kind: "content" } });
     expect(sequence).toEqual([]);

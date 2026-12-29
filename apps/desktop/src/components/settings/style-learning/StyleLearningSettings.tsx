@@ -40,11 +40,10 @@ import {
   useStyleLearningStore,
 } from "../../../app/ai/style-learning/style-learning-store";
 import {
+  clearLocalStyleProfile,
   clearStyleExclusions,
-  clearStyleProfile,
   updateStyleProfile,
 } from "../../../app/ai/style-learning/style-learning-host";
-import { clearPendingEditFeedback } from "../../../app/ai/style-learning/edit-feedback-buffer";
 import { useStyleLearningData } from "../../../app/ai/style-learning/use-style-learning-data";
 import {
   excludeStylePath,
@@ -272,9 +271,7 @@ function StyleProfileDataSection() {
   const clearAll = async () => {
     // 清除会换新数据代次，正在进行的学习轮次提交时发现代次不同会丢弃结果；
     // 主窗口通过广播事件同步清空，内存中暂存的 AI 原文一并丢弃。
-    clearPendingEditFeedback();
-    await clearStyleProfile();
-    useStyleLearningStore.getState().setProfile(null);
+    await clearLocalStyleProfile(true);
     useToastStore.getState().showToast(t("styleLearning.clearDone"));
   };
 

@@ -126,7 +126,10 @@ export function useStyleLearning(
       .catch(() => {
         // 停止本范围的暂存，重新开启或切换范围时允许再次尝试。
         if (runtimeImport === loading) runtimeImport = undefined;
-        if (!disposed) disposeRuntime();
+        if (!disposed) {
+          console.debug("[Style Learning] runtime startup failed");
+          disposeRuntime();
+        }
       });
     return () => {
       disposed = true;
