@@ -60,7 +60,8 @@ export function useWorkspaceFolderWatch(
         if (!guard) {
           return canClear() ? useFileTreeStore.getState().clearFolder(workspaceSession) : "stale";
         }
-        let outcome: ReturnType<ReturnType<typeof useFileTreeStore.getState>["clearFolder"]> | undefined;
+        let outcome:
+          ReturnType<ReturnType<typeof useFileTreeStore.getState>["clearFolder"]> | undefined;
         guard(() => {
           // The navigation guard is already held by `guard`, so clear without re-entering it.
           outcome = canClear()

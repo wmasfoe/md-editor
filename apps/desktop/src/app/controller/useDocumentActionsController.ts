@@ -66,7 +66,6 @@ import {
 } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
 import { checkPendingDraft, recordDocumentHistory, sessionStore } from "./session-controller";
-import { checkDocumentLinksAndLint } from "./export-controller";
 import { useDocumentUiStore } from "../stores/document-ui-store";
 import {
   beginWorkspaceNavigation,
@@ -78,6 +77,7 @@ import {
   type CommitWorkspaceNavigation,
   type WorkspaceNavigationIntent,
 } from "../stores/file-tree-store";
+import { checkDocumentLinksAndLint } from "./export-controller";
 import { desktopPathStyle, workspacePathContains } from "../files/workspace-path";
 import {
   isImageFirstSaveCurrent,

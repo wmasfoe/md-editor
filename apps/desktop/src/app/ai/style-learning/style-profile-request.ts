@@ -7,12 +7,38 @@
  * 这里只负责取到画像，以及在用户手动续写时询问云端授权。自动幽灵续写从不弹窗。
  */
 import { resolveTaskRoute, type AiSettings } from "@md-editor/ai";
-import { renderStylePrefix, styleCloudScope, type MergedStyleProfile } from "@md-editor/ai/style";
+import {
+  mergeStyleProfile,
+  renderStylePrefix,
+  styleCloudScope,
+  type MergedStyleProfile,
+  type StyleProfileDocument,
+} from "@md-editor/ai/style";
 import { t } from "@md-editor/i18n";
 import { saveAppSettings, type AppSettings } from "../../settings/app-settings";
 import { useConfirmationStore } from "../../stores/confirmation-store";
 import { useFileTreeStore } from "../../stores/file-tree-store";
-import { resolveMergedStyleProfile, useStyleLearningStore } from "./style-learning-store";
+import { findLinkedWorkspaceProfile, useStyleLearningStore } from "./style-learning-store";
+
+/**
+ * 计算某个工作区写作请求使用的合并画像（尚未经过闸门）。
+ * 工作区失去关联或尚未学习时，只使用全局画像与自定义规则。
+ */
+export function resolveMergedStyleProfile(
+  profile: StyleProfileDocument | null,
+  rootPath: string | null | undefined,
+  verifiedRoot: string | null,
+): MergedStyleProfile | undefined {
+  if (!profile) return undefined;
+  // 本次会话尚未通过身份校验的工作区，只使用全局画像与自定义规则。
+  const verified = Boolean(rootPath) && rootPath === verifiedRoot;
+  const merged = mergeStyleProfile({
+    global: profile.global.rules,
+    workspace: verified ? findLinkedWorkspaceProfile(profile, rootPath)?.rules : undefined,
+    custom: profile.custom,
+  });
+  return merged.rules.length > 0 ? merged : undefined;
+}
 
 /** 当前工作区的合并写作偏好（未经过闸门）；本地模型或风格学习关闭时返回 undefined */
 export function getStyleProfileForRequest(settings: AiSettings): MergedStyleProfile | undefined {
@@ -47,6 +73,7 @@ export function needsStyleCloudConsent(
 export async function ensureStyleCloudConsent(
   appSettings: AppSettings,
   profile: MergedStyleProfile | undefined,
+  canSave?: (next: AppSettings) => boolean,
 ): Promise<AppSettings> {
   if (!needsStyleCloudConsent(appSettings.ai, profile)) return appSettings;
   const scope = styleCloudScope(appSettings.ai);
@@ -69,5 +96,5 @@ export async function ensureStyleCloudConsent(
       },
     },
   };
-  return saveAppSettings(next);
+  return !canSave || canSave(next) ? saveAppSettings(next) : appSettings;
 }

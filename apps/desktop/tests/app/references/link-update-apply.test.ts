@@ -23,11 +23,11 @@ import {
   type LinkUpdateJournal,
 } from "../../../src/app/references/link-update-journal";
 import {
-  linkUpdateEditKey,
   mergeLinkUpdatePlans,
   type LinkUpdateEdit,
   type LinkUpdatePlan,
 } from "../../../src/app/references/link-update-plan";
+import { linkUpdateEditKey } from "../../../src/app/references/link-update-edit-key";
 import { extractReferenceSource } from "../../../src/app/references/reference-extraction";
 
 const ROOT = "/ws";

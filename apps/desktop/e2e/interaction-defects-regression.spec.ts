@@ -15,6 +15,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 const NORMAL_ROW = '[data-file-tree-node="/fixtures/m1-frontmatter.md"]';
 const ACTIVE_ROW = '[data-file-tree-node="/fixtures/s1-scroll.md"]';
 const TRANSPARENT = "rgba(0, 0, 0, 0)";
+// Match the file-tree keyboard contract, which softens the token for text contrast.
+const ACTIVE_TREE_FILL = "color-mix(in srgb, var(--theme-primary-soft) 85%, transparent)";
 /** 颜色过渡 120ms：读取计算值前先等过渡落定，避免读到中间帧。 */
 const TRANSITION_SETTLE_MS = 220;
 
@@ -36,15 +38,15 @@ async function openFixturesWorkspace(page: Page): Promise<void> {
  * 直接比较 `rgba(155, 44, 62, 0.09)` 这类字面量会把测试焊死在某一版配色上；
  * 探针元素让断言与 `--theme-*` 定义保持同一事实来源（light/dark 都能跑同一份断言）。
  */
-async function resolveTokenColor(page: Page, token: string): Promise<string> {
-  return page.evaluate((name) => {
+async function resolveBackgroundColor(page: Page, color: string): Promise<string> {
+  return page.evaluate((value) => {
     const probe = document.createElement("div");
-    probe.style.backgroundColor = `var(${name})`;
+    probe.style.backgroundColor = value;
     document.body.append(probe);
-    const value = getComputedStyle(probe).backgroundColor;
+    const computedColor = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    return value;
-  }, token);
+    return computedColor;
+  }, color);
 }
 
 /** 读元素视口矩形（只读 x/y/right/bottom，避免整块 DOMRect 序列化失真）。 */
@@ -61,13 +63,6 @@ async function backgroundColor(locator: Locator): Promise<string> {
   return locator.evaluate((element) => getComputedStyle(element).backgroundColor);
 }
 
-/** 悬停后等过渡落定再读（不稳定就是 120ms 颜色过渡的中间帧）。 */
-async function hoverAndReadBackground(locator: Locator): Promise<string> {
-  await locator.hover();
-  await locator.page().waitForTimeout(TRANSITION_SETTLE_MS);
-  return backgroundColor(locator);
-}
-
 for (const theme of ["light", "dark"] as const) {
   test.describe(`#1/#2 条件背景在 ${theme} 下真实生效（computed style）`, () => {
     test.beforeEach(async ({ page }) => {
@@ -81,7 +76,7 @@ for (const theme of ["light", "dark"] as const) {
       page,
     }) => {
       await openFixturesWorkspace(page);
-      const hoverColor = await resolveTokenColor(page, "--theme-control-hover");
+      const hoverColor = await resolveBackgroundColor(page, "var(--theme-control-hover)");
 
       const moreButton = page
         .locator('[data-testid="title-bar-actions"]')
@@ -109,7 +104,7 @@ for (const theme of ["light", "dark"] as const) {
 
     test("#1 顶栏「文档度量」菜单：当前指标项拿到 --theme-primary-soft", async ({ page }) => {
       await openFixturesWorkspace(page);
-      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+      const primarySoft = await resolveBackgroundColor(page, "var(--theme-primary-soft)");
 
       // 触发器显示的是「{{count}} 词」这种数值标签（不是「词数」），按词尾定位最稳。
       const metricButton = page
@@ -132,23 +127,29 @@ for (const theme of ["light", "dark"] as const) {
       page,
     }) => {
       await openFixturesWorkspace(page);
-      const hoverColor = await resolveTokenColor(page, "--theme-control-hover");
-      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+      const hoverColor = await resolveBackgroundColor(page, "var(--theme-control-hover)");
+      const activeFill = await resolveBackgroundColor(page, ACTIVE_TREE_FILL);
       const normalRow = page.locator(NORMAL_ROW);
       const activeRow = page.locator(ACTIVE_ROW);
 
-      expect(await backgroundColor(normalRow), "普通行默认态必须透明").toBe(TRANSPARENT);
-      expect(await backgroundColor(activeRow), "当前行必须有柔底胶囊（#2 回归）").toBe(primarySoft);
-      expect(await hoverAndReadBackground(normalRow), "普通行悬停底色").toBe(hoverColor);
+      await expect(normalRow, "普通行默认态必须透明").toHaveCSS("background-color", TRANSPARENT);
+      await expect(activeRow, "当前行必须有柔底胶囊（#2 回归）").toHaveCSS(
+        "background-color",
+        activeFill,
+      );
+      await normalRow.hover();
+      await expect(normalRow, "普通行悬停底色").toHaveCSS("background-color", hoverColor);
       // 悬停必须能被移走，否则后续断言读到的是悬停色。
       await page.mouse.move(640, 700);
-      await page.waitForTimeout(TRANSITION_SETTLE_MS);
-      expect(await backgroundColor(normalRow), "移开指针后普通行回到透明").toBe(TRANSPARENT);
+      await expect(normalRow, "移开指针后普通行回到透明").toHaveCSS(
+        "background-color",
+        TRANSPARENT,
+      );
     });
 
     test("#2 大纲面板：当前项（aria-current）拿到 --theme-primary-soft", async ({ page }) => {
       await openFixturesWorkspace(page);
-      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+      const primarySoft = await resolveBackgroundColor(page, "var(--theme-primary-soft)");
 
       // 大纲的「当前项」是光标所在标题：把光标放进第一行标题（夹具首行是 `## Section 1`）。
       await page.evaluate(() => window.__MD_EDITOR_E2E__!.setSelection(3, 3));
@@ -164,7 +165,7 @@ for (const theme of ["light", "dark"] as const) {
 
     test("#2 搜索结果：当前命中行拿到 --theme-primary-soft", async ({ page }) => {
       await openFixturesWorkspace(page);
-      const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
+      const primarySoft = await resolveBackgroundColor(page, "var(--theme-primary-soft)");
 
       await page
         .locator('[data-testid="sidebar-top-tools"]')
@@ -188,8 +189,8 @@ for (const theme of ["light", "dark"] as const) {
 test.describe("#3 当前打开文件行键盘聚焦有可见指示（WCAG 2.4.7）", () => {
   test("Tab 进入树聚焦当前文件行：保留当前柔底并叠加 2px 内环", async ({ page }) => {
     await openFixturesWorkspace(page);
-    const primarySoft = await resolveTokenColor(page, "--theme-primary-soft");
-    const primary = await resolveTokenColor(page, "--theme-primary");
+    const activeFill = await resolveBackgroundColor(page, ACTIVE_TREE_FILL);
+    const primary = await resolveBackgroundColor(page, "var(--theme-primary)");
     const activeTreeItem = page.locator('[data-file-tree-item="/fixtures/s1-scroll.md"]');
     const activeRow = page.locator(ACTIVE_ROW);
 
@@ -201,9 +202,9 @@ test.describe("#3 当前打开文件行键盘聚焦有可见指示（WCAG 2.4.7�
     await expect(activeTreeItem, "首次入树应聚焦当前可见文件").toBeFocused();
     expect(await page.locator('[role="treeitem"][tabindex="0"]').count()).toBe(1);
 
-    await page.waitForTimeout(TRANSITION_SETTLE_MS);
-    expect(await backgroundColor(activeRow), "当前文件柔底必须保留（与键盘焦点并存）").toBe(
-      primarySoft,
+    await expect(activeRow, "当前文件柔底必须保留（与键盘焦点并存）").toHaveCSS(
+      "background-color",
+      activeFill,
     );
     const outline = await activeRow.evaluate((element) => {
       const style = getComputedStyle(element);

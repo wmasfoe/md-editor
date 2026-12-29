@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
 import { normalizeLineEndings } from "@md-editor/shared";
 import type {
@@ -981,5 +981,8 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
     }
   }, []);
 
-  return { origin, clear, navigate, openFile, returnToOrigin, bindRevealTreeMember };
+  return useMemo(
+    () => ({ origin, clear, navigate, openFile, returnToOrigin, bindRevealTreeMember }),
+    [origin, clear, navigate, openFile, returnToOrigin, bindRevealTreeMember],
+  );
 }

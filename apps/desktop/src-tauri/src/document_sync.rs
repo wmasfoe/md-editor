@@ -80,8 +80,15 @@ pub(crate) async fn read_markdown_document_version(
 
 /// 同步实现：供命令、保存守卫与测试共用同一套重试与解码语义。
 pub(crate) fn read_disk_document(path: &str) -> Result<Option<DiskDocumentSnapshot>, String> {
+    read_disk_document_with_retry(path, || sleep(MISSING_READ_DELAY))
+}
+
+fn read_disk_document_with_retry(
+    path: &str,
+    wait: impl FnMut(),
+) -> Result<Option<DiskDocumentSnapshot>, String> {
     let path_buf = PathBuf::from(path);
-    match read_file_settling_missing(&path_buf) {
+    match read_file_settling_missing(&path_buf, wait) {
         FileReadOutcome::Missing => Ok(None),
         FileReadOutcome::Unreadable(error) => Err(format!("Failed to read {path}: {error}")),
         FileReadOutcome::Bytes(bytes) => {
@@ -103,7 +110,7 @@ pub(crate) fn read_disk_document(path: &str) -> Result<Option<DiskDocumentSnapsh
 /// 就不能覆盖它。
 #[cfg(test)]
 pub(crate) fn verify_expected_version(path: &Path, expected: &str) -> DiskGuardVerdict {
-    match read_file_settling_missing(path) {
+    match read_file_settling_missing(path, || sleep(MISSING_READ_DELAY)) {
         FileReadOutcome::Missing => DiskGuardVerdict::Missing,
         FileReadOutcome::Unreadable(_) => DiskGuardVerdict::Changed,
         FileReadOutcome::Bytes(bytes) => {
@@ -117,7 +124,7 @@ pub(crate) fn verify_expected_version(path: &Path, expected: &str) -> DiskGuardV
 }
 
 /// 读取文件；`NotFound` 在重试窗口内会重复尝试，用于吸收原子替换的瞬时缺失。
-fn read_file_settling_missing(path: &Path) -> FileReadOutcome {
+fn read_file_settling_missing(path: &Path, mut wait: impl FnMut()) -> FileReadOutcome {
     let mut last_error = String::new();
     for attempt in 0..MISSING_READ_ATTEMPTS {
         match fs::read(path) {
@@ -125,7 +132,7 @@ fn read_file_settling_missing(path: &Path) -> FileReadOutcome {
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 last_error = error.to_string();
                 if attempt + 1 < MISSING_READ_ATTEMPTS {
-                    sleep(MISSING_READ_DELAY);
+                    wait();
                 }
             }
             Err(error) => return FileReadOutcome::Unreadable(error.to_string()),
@@ -210,24 +217,35 @@ mod tests {
         let path = dir.join("post.md");
         fs::write(&path, b"old\n").unwrap();
 
-        // 模拟外部编辑器的「写临时文件 + rename」：目标先消失，短暂窗口后写回新内容。
+        let replacement = dir.join("replacement.tmp");
+        fs::write(&replacement, b"replaced\n").unwrap();
         fs::remove_file(&path).unwrap();
-        let reader_path = path.clone();
-        // 时序约定：读线程先报到、再进入 ~45ms 的重试窗口；写入方从「它已经就位」开始算 5ms。
-        // 旧实现是让一个刚 spawn 的线程 sleep(20ms) 后写入，成功率取决于它能否在这个窗口内
-        // 被调度到；CI 机器满载时会偶然失败（macOS runner 上出现过）。
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            ready_tx.send(()).unwrap();
-            read_disk_document(&reader_path.to_string_lossy())
-        });
-        ready_rx.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-        fs::write(&path, b"replaced\n").unwrap();
-
-        let snapshot = reader.join().unwrap().unwrap();
+        let mut retries = 0;
+        let snapshot = read_disk_document_with_retry(&path.to_string_lossy(), || {
+            // Publish the complete, closed file only once the reader has observed NotFound.
+            assert_eq!(fs::metadata(&path).unwrap_err().kind(), ErrorKind::NotFound);
+            fs::rename(&replacement, &path).unwrap();
+            retries += 1;
+        })
+        .unwrap();
+        assert_eq!(retries, 1);
         let snapshot = snapshot.expect("a transient unlink must not be reported as a missing file");
         assert_eq!(snapshot.markdown, "replaced\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_an_empty_file_without_retrying() {
+        let dir = fixture_dir("empty");
+        let path = dir.join("post.md");
+        fs::write(&path, b"").unwrap();
+        let snapshot = read_disk_document_with_retry(&path.to_string_lossy(), || {
+            panic!("an existing empty file must not enter the missing-file retry");
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(snapshot.markdown, "");
+        assert_eq!(snapshot.version, content_version(b""));
         fs::remove_dir_all(&dir).unwrap();
     }
 

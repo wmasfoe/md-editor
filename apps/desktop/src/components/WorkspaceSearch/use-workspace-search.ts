@@ -5,7 +5,6 @@ import type {
   WorkspaceSearchGroup,
   WorkspaceSearchProgress,
   WorkspaceSearchResult,
-  WorkspaceTextSearch,
 } from "../../app/search/workspace-search-types";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";
 import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
@@ -19,15 +18,20 @@ interface SearchView {
 
 const emptyView: SearchView = { generation: null, groups: [], progress: null, status: "idle" };
 
+interface ControlledWorkspaceSearchInput {
+  readonly query: string;
+  readonly caseSensitive: boolean;
+  readonly onClearQuery: () => void;
+}
+
 /** The window owns the service; invalidate immediately before scheduling the next query. */
-export function useWorkspaceSearch(active: boolean) {
+export function useWorkspaceSearch(
+  active: boolean,
+  { query, caseSensitive, onClearQuery }: ControlledWorkspaceSearchInput,
+) {
   const { getRendererPorts } = useEditorUiActions();
   const { workspaceSearch } = useDesktopEditorActions();
-  const service = useRef<WorkspaceTextSearch | null>(null);
-  service.current = workspaceSearch ?? null;
   const requestVersion = useRef(0);
-  const [query, setQueryState] = useState("");
-  const [caseSensitive, setCaseSensitiveState] = useState(false);
   const [view, setView] = useState<SearchView>(emptyView);
   const [scopeRevision, setScopeRevision] = useState(0);
   const lastSession = useRef(useFileTreeStore.getState().workspaceSession);
@@ -45,17 +49,22 @@ export function useWorkspaceSearch(active: boolean) {
       if (session !== lastSession.current) {
         lastSession.current = session;
         useWorkspaceSearchUiStore.getState().invalidateInput();
-        setQueryState("");
+        onClearQuery();
       }
       setScopeRevision((revision) => revision + 1);
     });
-  }, [workspaceSearch, invalidateRequest]);
+  }, [workspaceSearch, invalidateRequest, onClearQuery]);
 
   useEffect(() => {
-    const instance = service.current;
+    const instance = workspaceSearch;
     if (!instance) return;
     instance.cancel();
     const version = ++requestVersion.current;
+    const inputVersion = useWorkspaceSearchUiStore.getState().inputVersion;
+    const isCurrent = (generation: number) =>
+      requestVersion.current === version &&
+      useWorkspaceSearchUiStore.getState().inputVersion === inputVersion &&
+      instance.isCurrent(generation);
     if (!active || !useFileTreeStore.getState().folder || !query) {
       setView(emptyView);
       return;
@@ -68,9 +77,9 @@ export function useWorkspaceSearch(active: boolean) {
     if (requestVersion.current !== version) return;
     setView({ ...emptyView, status: "loading" });
     const run = instance.start({ query, caseSensitive }, (batch) => {
-      if (!instance.isCurrent(batch.generation)) return;
+      if (!isCurrent(batch.generation)) return;
       setView((previous) => {
-        if (!instance.isCurrent(batch.generation)) return previous;
+        if (!isCurrent(batch.generation)) return previous;
         return {
           generation: batch.generation,
           groups: [...previous.groups, ...batch.groups],
@@ -81,9 +90,9 @@ export function useWorkspaceSearch(active: boolean) {
     });
     setView((previous) => ({ ...previous, generation: run.generation }));
     void run.done.then((result) => {
-      if (requestVersion.current !== version || !instance.isCurrent(result.generation)) return;
+      if (!isCurrent(result.generation)) return;
       setView((previous) =>
-        requestVersion.current === version && instance.isCurrent(result.generation)
+        isCurrent(result.generation)
           ? {
               ...previous,
               generation: result.generation,
@@ -107,28 +116,5 @@ export function useWorkspaceSearch(active: boolean) {
     scopeRevision,
   ]);
 
-  const setQuery = useCallback(
-    (value: string) => {
-      if (value === query) return;
-      useWorkspaceSearchUiStore.getState().invalidateInput();
-      requestVersion.current++;
-      service.current?.cancel();
-      setView(emptyView);
-      setQueryState(value);
-    },
-    [query],
-  );
-  const setCaseSensitive = useCallback(
-    (value: boolean) => {
-      if (value === caseSensitive) return;
-      useWorkspaceSearchUiStore.getState().invalidateInput();
-      requestVersion.current++;
-      service.current?.cancel();
-      setView(emptyView);
-      setCaseSensitiveState(value);
-    },
-    [caseSensitive],
-  );
-
-  return { query, setQuery, caseSensitive, setCaseSensitive, view, service };
+  return view;
 }

@@ -20,10 +20,10 @@ import { t } from "@md-editor/i18n";
 import type { FileService } from "@md-editor/file-system";
 import {
   buildLinkUpdatePlan,
-  linkUpdateEditKey,
   mergeLinkUpdatePlans,
   type LinkUpdatePlan,
 } from "../../src/app/references/link-update-plan";
+import { linkUpdateEditKey } from "../../src/app/references/link-update-edit-key";
 import { attachMainWindowWorkspaceSession } from "../../src/app/main-window-workspace";
 import { extractReferenceSource } from "../../src/app/references/reference-extraction";
 import type { ReferenceIndexDocument } from "../../src/app/references/reference-index";
@@ -32,6 +32,7 @@ import { useFileTreeStore } from "../../src/app/stores/file-tree-store";
 import {
   connectLinkUpdate,
   disconnectLinkUpdate,
+  loadLinkUpdateRuntime,
   useLinkUpdateStore,
   type LinkUpdateIndexPort,
 } from "../../src/app/stores/link-update-store";
@@ -157,7 +158,10 @@ function connect(workspace: MemoryWorkspace): void {
 let root: Root;
 let workspace: MemoryWorkspace;
 
-beforeAll(attachMainWindowWorkspaceSession);
+beforeAll(async () => {
+  attachMainWindowWorkspaceSession();
+  await loadLinkUpdateRuntime();
+});
 
 beforeEach(() => {
   workspace = createWorkspace();

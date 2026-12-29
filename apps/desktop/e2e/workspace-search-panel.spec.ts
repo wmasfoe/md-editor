@@ -1,24 +1,15 @@
 import { expect, test } from "@playwright/test";
 import { MOD_KEY } from "./editor-e2e-helpers";
-import type { Page } from "@playwright/test";
+import { openSyntheticApp } from "./workspace-search-e2e-helpers";
 
 test.setTimeout(120_000);
-
-async function openSyntheticApp(page: Page) {
-  page.on("pageerror", (error) => console.error("Synthetic fixture page error:", error));
-  await page.goto("/");
-  expect(new URL(page.url()).port).toBe(process.env.INK_SEARCH_E2E_PORT);
-  await expect(page.getByRole("heading", { name: "Inkpoint" })).toBeVisible({ timeout: 60_000 });
-  await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/s1-scroll.md"));
-  await expect(page.locator(".cm-editor")).toHaveCount(1);
-}
 
 test("search without a workspace does not open a dialog and Escape restores the search button", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/");
-  expect(new URL(page.url()).port).toBe(process.env.INK_SEARCH_E2E_PORT);
+  expect(new URL(page.url()).origin).toBe(new URL("/", test.info().project.use.baseURL).origin);
   await expect(page.getByRole("heading", { name: "Inkpoint" })).toBeVisible({ timeout: 60_000 });
   const searchButton = page.getByRole("button", { name: "搜索文件", exact: true });
   await searchButton.click();
@@ -156,51 +147,105 @@ test("keyboard search keeps valid selections and preserves an existing query for
   await expect(input).toHaveValue(" x ");
 });
 
-test("superseded delayed reads do not change the active query, counts, focus or scroll", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await openSyntheticApp(page);
-  await page.evaluate(async () => {
-    window.__MD_EDITOR_E2E__!.setWorkspaceFiles({
-      "/fixtures/aaa.md": "unrelated",
-      "/fixtures/zeta.md": "old new new",
+type SearchReadRace = Window & {
+  searchReadRace: { releaseOld: () => void; releaseNext: () => void; oldReadFinished: boolean };
+};
+
+for (const change of ["query", "case sensitivity"] as const) {
+  test(`changing ${change} discards clickable search results before delayed reads settle`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSyntheticApp(page);
+    await page.evaluate(async () => {
+      window.__MD_EDITOR_E2E__!.setWorkspaceFiles({
+        "/fixtures/Old.md": "OLD old new new new",
+        "/fixtures/active.md": "unrelated",
+        "/fixtures/zeta.md": "old",
+      });
+      await window.__MD_EDITOR_E2E__!.openFolder();
+      await window.__MD_EDITOR_E2E__!.openFixture("/fixtures/active.md");
     });
-    await window.__MD_EDITOR_E2E__!.openFolder();
-  });
-  await page.evaluate(async (modulePath) => {
-    const adapter = await import(modulePath);
-    const probe = window as unknown as { searchTestReads: number };
-    probe.searchTestReads = 0;
-    adapter.setWorkspaceSearchReaderOverride(
-      async (_root: string, path: string, metadataOnly: boolean) => {
-        if (metadataOnly) return { kind: "eligible", filePath: path };
-        probe.searchTestReads++;
-        const readNumber = probe.searchTestReads;
-        await new Promise((resolve) => setTimeout(resolve, readNumber === 1 ? 800 : 30));
-        return {
-          kind: "read",
-          document: { filePath: path, markdown: "old new new", version: "synthetic-version" },
-        };
-      },
+    await page.evaluate(async (modulePath) => {
+      const adapter = await import(modulePath);
+      const old = Promise.withResolvers<void>();
+      const next = Promise.withResolvers<void>();
+      const race = { releaseOld: old.resolve, releaseNext: next.resolve, oldReadFinished: false };
+      (window as SearchReadRace).searchReadRace = race;
+      let prefixReads = 0;
+      let tailReads = 0;
+      adapter.setWorkspaceSearchReaderOverride(
+        async (_root: string, path: string, metadataOnly: boolean) => {
+          if (metadataOnly) return { kind: "eligible", filePath: path };
+          const prefix = path.endsWith("/Old.md");
+          const delayedOldRead = path.endsWith("/zeta.md") && ++tailReads === 1;
+          if (delayedOldRead) {
+            await old.promise;
+            race.oldReadFinished = true;
+          }
+          if (prefix && ++prefixReads === 2) await next.promise;
+          const markdown = prefix ? "OLD old new new new" : delayedOldRead ? "old" : "unrelated";
+          return {
+            kind: "read",
+            document: { filePath: path, markdown, version: "synthetic-version" },
+          };
+        },
+      );
+    }, "/src/desktop/file-adapter.ts");
+
+    await page.keyboard.press(`${MOD_KEY}+Shift+F`);
+    const input = page.getByRole("searchbox", { name: "搜索工作区" });
+    const matchCase = page.getByRole("button", { name: "区分大小写" });
+    await expect(input).toBeFocused();
+    await input.fill("old");
+    const oldCount = page.getByRole("button", { name: /正文.*1 个文件.*2 处/ });
+    const oldRows = page.locator("button[data-search-row]");
+    await expect(oldCount).toBeVisible();
+    await expect(
+      page.locator('[aria-live="polite"]').filter({ hasText: /正在搜索…$/u }),
+    ).toBeVisible();
+    const visibleRows = await oldRows.elementHandles();
+    const beforePath = await page.evaluate(
+      () => window.__MD_EDITOR_E2E__!.getDiagnostics().snapshot.filePath,
     );
-  }, "/src/desktop/file-adapter.ts");
-  await page.keyboard.press(`${MOD_KEY}+Shift+F`);
-  const input = page.getByRole("searchbox", { name: "搜索工作区" });
-  await expect(input).toBeFocused();
-  await input.fill("old");
-  await expect
-    .poll(() =>
-      page.evaluate(() => (window as unknown as { searchTestReads: number }).searchTestReads),
-    )
-    .toBeGreaterThan(0);
-  await input.fill("new");
-  await expect(page.getByRole("button", { name: /正文.*1 个文件.*2 处/ })).toBeVisible();
-  const scroller = page.locator(".file-tree-scrollbar");
-  const before = await scroller.evaluate((element) => element.scrollTop);
-  await page.waitForTimeout(900);
-  await expect(input).toHaveValue("new");
-  await expect(input).toBeFocused();
-  await expect(page.getByRole("button", { name: /正文.*1 个文件.*2 处/ })).toBeVisible();
-  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(before);
-});
+    expect(beforePath).toBe("/fixtures/active.md");
+
+    if (change === "query") {
+      await input.fill("new");
+    } else {
+      // WebKit may keep focus on the search input after a mouse click on the button.
+      await matchCase.focus();
+      await page.keyboard.press("Space");
+    }
+    await expect(oldRows).toHaveCount(0);
+    for (const row of visibleRows) {
+      expect(
+        await row.evaluate((element) => {
+          element.click();
+          return element.isConnected;
+        }),
+      ).toBe(false);
+    }
+    const expectedCount = change === "query" ? /正文.*1 个文件.*3 处/ : /正文.*1 个文件.*1 处/;
+    const count = page.getByRole("button", { name: expectedCount });
+    await page.evaluate(() => (window as SearchReadRace).searchReadRace.releaseNext());
+    await expect(count).toBeVisible();
+    const scroller = page.locator(".file-tree-scrollbar");
+    const beforeScroll = await scroller.evaluate((element) => element.scrollTop);
+
+    await page.evaluate(async () => {
+      const race = (window as SearchReadRace).searchReadRace;
+      race.releaseOld();
+      await new Promise(requestAnimationFrame);
+      if (!race.oldReadFinished) throw new Error("The old read did not settle");
+    });
+    await expect(input).toHaveValue(change === "query" ? "new" : "old");
+    await expect(change === "query" ? input : matchCase).toBeFocused();
+    await expect(count).toBeVisible();
+    await expect(oldCount).toHaveCount(0);
+    expect(await scroller.evaluate((element) => element.scrollTop)).toBe(beforeScroll);
+    expect(
+      await page.evaluate(() => window.__MD_EDITOR_E2E__!.getDiagnostics().snapshot.filePath),
+    ).toBe(beforePath);
+  });
+}

@@ -1,0 +1,63 @@
+/**
+ * `sidebar` 域文案（en）。
+ *
+ * 四语言 locale 文件受体量硬阈值约束（单文件 >1200 行即 `lint:structure` 失败），
+ * 因此侧栏与工作区搜索这一整域文案拆到独立模块，由 `locales/en.ts` 以 spread 合回
+ * `sidebar`。键集合、字面量类型与 `TranslationSchema` 推断完全不变，
+ * 新增文案请直接改本文件。
+ */
+export const sidebarEn = {
+  files: "Files",
+  outline: "Outline",
+  fileTreeAria: "File tree",
+  outlineAria: "Outline directory",
+  closeSidebar: "Close sidebar",
+  showSidebar: "Show sidebar",
+  withShortcut: "{{label}} ({{shortcut}})",
+  collapsedAnnouncement: "Sidebar collapsed. Expand it from the left edge of the window.",
+  switchToOutline: "Switch to outline",
+  switchToFiles: "Switch to files",
+  searchFiles: "Search files",
+  closeFileSearch: "Close file search",
+  searchFilesPlaceholder: "Search files",
+  searchFilesAria: "Search files in current folder",
+  workspaceSearch: "Search workspace",
+  workspaceMatchCase: "Match case",
+  workspaceFileNames: "File names",
+  workspaceContents: "Contents",
+  workspaceCounts: "{{files}} files · {{matches}} matches",
+  workspaceShowMore: "Show {{count}} more",
+  workspaceSearching: "Searching…",
+  workspaceNoResults: "No results",
+  workspaceQueryTooLong: "Search query is too long",
+  workspaceFailed: "Search failed",
+  workspaceMatchLabel: "{{name}}, line {{line}}, {{snippet}}",
+  workspaceReadFailures: "Could not read {{count}} files",
+  workspaceSkipped: "Skipped {{count}} files",
+  workspaceLimit: "Result limit reached",
+  workspaceUntitled: "Untitled document",
+  workspaceReturnLine: "Return to {{name}}, line {{line}}",
+  workspaceReturnFile: "Return to {{name}}",
+  workspaceOriginUnavailable: "Cannot return to the original document",
+  workspaceRevealInTree: "Reveal in File Tree",
+  workspaceRenameBusy: "File operation busy; try again",
+  workspaceTargetStale: "Search result is no longer available; select it again",
+  workspaceTargetTooLarge: "File exceeds the search limit; open it from the file tree",
+  workspaceNoFolder: "No folder open",
+  workspaceOpenFolder: "Open Folder…",
+  workspaceFindDocument: "Find in current document",
+  matchCount: "Match count",
+  resizeSidebarAria: "Resize sidebar",
+  editorAria: "Markdown editor",
+  newFile: "New File",
+  newFolder: "New Folder",
+  refresh: "Rescan and Refresh",
+  openFolder: "Open Local Folder",
+  openFile: "Open Single File",
+  newDraft: "New Blank Draft",
+  noFolderOpened: "No local folder opened",
+  noFolderOpenedDesc:
+    "Manage local Markdown documents directly through the native File System API. Completely private, no cloud uploads required.",
+  newFileNamePlaceholder: "New file name (.md)",
+  newFolderNamePlaceholder: "New folder name",
+} as const;

@@ -4,7 +4,8 @@ import {
 } from "@md-editor/file-system";
 import type { MarkdownReference } from "@md-editor/editor";
 import { writePathKey } from "../runtime/window-operation-coordinator";
-import { linkUpdateEditKey, type LinkUpdateEdit, type LinkUpdatePlan } from "./link-update-plan";
+import { type LinkUpdateEdit, type LinkUpdatePlan } from "./link-update-plan";
+import { linkUpdateEditKey } from "./link-update-edit-key";
 import {
   extractReferenceSource,
   referenceRetryDigest,

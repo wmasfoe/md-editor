@@ -28,7 +28,6 @@ import {
   settingsRowDividerClassName,
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
-import { desktopAiService } from "../../app/ai/desktop-ai-service";
 import type { AiEngineToggleSource } from "../../app/ai/ai-settings-beam-types";
 import {
   providerEndpointPlaceholder,
@@ -98,6 +97,7 @@ export function CloudAiEngineCard({
   const handleTestConnection = async () => {
     setTestState({ status: "testing", message: t("settings.ai.testingConnection") });
     try {
+      const { desktopAiService } = await import("../../app/ai/desktop-ai-service");
       const result = await desktopAiService.testConnection(aiSettingsDraft, {
         targetOverride: "cloud",
       });

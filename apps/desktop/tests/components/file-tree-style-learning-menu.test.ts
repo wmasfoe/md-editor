@@ -2,6 +2,19 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_AI_SETTINGS } from "@md-editor/ai";
+import { STYLE_DOCUMENT_VERSION } from "@md-editor/ai/style-contract";
+
+vi.mock("../../src/app/settings-context", () => ({
+  useAppSettings: () => ({
+    settings: {
+      ai: {
+        ...DEFAULT_AI_SETTINGS,
+        styleLearning: { ...DEFAULT_AI_SETTINGS.styleLearning, enabled: true },
+      },
+    },
+  }),
+}));
 
 const invoke = vi.hoisted(() =>
   vi.fn(async (command: string) =>
@@ -23,6 +36,9 @@ import {
   restoreStylePath,
 } from "../../src/app/ai/style-learning/style-exclusions";
 import { useStyleLearningStore } from "../../src/app/ai/style-learning/style-learning-store";
+import { useFileTreeStyleLearning } from "../../src/app/ai/style-learning/use-file-tree-style-learning";
+import { useFileTreeStore } from "../../src/app/stores/file-tree-store";
+import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -105,5 +121,42 @@ describe("file tree style learning menu", () => {
     invoke.mockImplementationOnce(async () => excluded);
     const restored = await restoreStylePath("/notes", "diary");
     expect(restored.workspaces["/notes"]).toEqual([]);
+  });
+
+  it("uses the document version and applies the engine's path matching in the menu", () => {
+    expect(useStyleLearningStore.getInitialState().exclusions.version).toBe(STYLE_DOCUMENT_VERSION);
+    const rootPath = "C:\\notes";
+    const folder: MarkdownFileTreeNode = {
+      kind: "directory",
+      name: "notes",
+      path: rootPath,
+      children: [],
+    };
+    useFileTreeStore.setState({ folder: { rootPath, rootName: "notes", tree: folder } });
+    const exclusions = {
+      version: STYLE_DOCUMENT_VERSION,
+      workspaces: { [rootPath]: ["diary//", "exact.md"] },
+    } as const;
+    useStyleLearningStore.getState().setExclusions(exclusions);
+
+    const paths = [
+      ["C:\\notes\\diary", "diary", "restore"],
+      ["C:\\notes\\diary\\a.md", "diary/a.md", "restore"],
+      ["C:\\notes\\diary-public.md", "diary-public.md", "exclude"],
+      ["C:\\notes\\exact.md", "exact.md", "restore"],
+      ["C:\\notes-old\\diary\\a.md", null, null],
+    ] as const;
+    const record = vi.fn();
+    function Probe() {
+      const { itemFor } = useFileTreeStyleLearning();
+      record(paths.map(([path]) => itemFor({ ...folder, path })));
+      return null;
+    }
+    act(() => root.render(createElement(Probe)));
+    expect(record).toHaveBeenCalledWith(paths.map(([, , expected]) => expected));
+    const engineMatches = paths.flatMap(([, relative]) =>
+      relative ? [isStylePathExcluded(exclusions, rootPath, relative)] : [],
+    );
+    expect(engineMatches).toEqual([true, true, false, true]);
   });
 });

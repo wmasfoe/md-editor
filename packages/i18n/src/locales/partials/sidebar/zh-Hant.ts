@@ -1,0 +1,63 @@
+/**
+ * `sidebar` 域文案（zh-Hant）。
+ *
+ * 四语言 locale 文件受体量硬阈值约束（单文件 >1200 行即 `lint:structure` 失败），
+ * 因此侧栏与工作区搜索这一整域文案拆到独立模块，由 `locales/zh-Hant.ts` 以 spread 合回
+ * `sidebar`。键集合、字面量类型与 `TranslationSchema` 推断完全不变，
+ * 新增文案请直接改本文件。
+ */
+export const sidebarZhHant = {
+  files: "檔案",
+  outline: "大綱",
+  fileTreeAria: "檔案樹",
+  outlineAria: "大綱目錄",
+  closeSidebar: "關閉側邊欄",
+  showSidebar: "顯示側邊欄",
+  withShortcut: "{{label}}（{{shortcut}}）",
+  collapsedAnnouncement: "側邊欄已收起，可從視窗左緣展開",
+  switchToOutline: "切換至大綱",
+  switchToFiles: "切換至檔案",
+  searchFiles: "搜尋檔案",
+  closeFileSearch: "關閉檔案搜尋",
+  searchFilesPlaceholder: "搜尋檔案",
+  searchFilesAria: "搜尋目前開啟資料夾下的檔案",
+  workspaceSearch: "搜尋工作區",
+  workspaceMatchCase: "區分大小寫",
+  workspaceFileNames: "檔案名稱",
+  workspaceContents: "內文",
+  workspaceCounts: "{{files}} 個檔案 · {{matches}} 處",
+  workspaceShowMore: "顯示其餘 {{count}} 項",
+  workspaceSearching: "搜尋中…",
+  workspaceNoResults: "沒有結果",
+  workspaceQueryTooLong: "查詢過長",
+  workspaceFailed: "搜尋失敗",
+  workspaceMatchLabel: "{{name}}，第 {{line}} 行，{{snippet}}",
+  workspaceReadFailures: "{{count}} 個檔案讀取失敗",
+  workspaceSkipped: "略過 {{count}} 個檔案",
+  workspaceLimit: "結果已達上限",
+  workspaceUntitled: "未命名文件",
+  workspaceReturnLine: "返回原文，{{name}}，第 {{line}} 行",
+  workspaceReturnFile: "返回原文，{{name}}",
+  workspaceOriginUnavailable: "無法返回原文",
+  workspaceRevealInTree: "在檔案樹中定位",
+  workspaceRenameBusy: "檔案操作忙碌，請重試",
+  workspaceTargetStale: "搜尋結果已失效，請重新選擇",
+  workspaceTargetTooLarge: "檔案超過搜尋讀取上限，請在檔案樹中開啟",
+  workspaceNoFolder: "尚未開啟資料夾",
+  workspaceOpenFolder: "開啟資料夾…",
+  workspaceFindDocument: "在目前文件中尋找",
+  matchCount: "相符數量",
+  resizeSidebarAria: "調整側邊欄寬度",
+  editorAria: "Markdown 編輯器",
+  newFile: "新增檔案",
+  newFolder: "新增資料夾",
+  refresh: "重新掃描整理",
+  openFolder: "開啟本機資料夾",
+  openFile: "開啟單一檔案",
+  newDraft: "新增空白草稿",
+  noFolderOpened: "尚未開啟本機資料夾",
+  noFolderOpenedDesc:
+    "透過瀏覽器原生檔案系統，直接管理本機 Markdown 文件庫。無需上傳雲端，完全本機安全保密。",
+  newFileNamePlaceholder: "新檔案名稱 (.md)",
+  newFolderNamePlaceholder: "新資料夾名稱",
+} as const;

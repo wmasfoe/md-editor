@@ -18,9 +18,9 @@ import {
 import type { ReferenceIndexDocument } from "../../../src/app/references/reference-index";
 import {
   buildLinkUpdatePlan,
-  linkUpdateEditKey,
   type PathMoveMapping,
 } from "../../../src/app/references/link-update-plan";
+import { linkUpdateEditKey } from "../../../src/app/references/link-update-edit-key";
 import type { ReferenceScannerPorts } from "../../../src/app/references/reference-scanner";
 import { documentEditLock, runtime } from "../../../src/app/runtime/editor-runtime";
 import * as workspaceOperations from "../../../src/app/runtime/workspace-operations";
@@ -28,10 +28,11 @@ import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 import {
   captureRetryRemoval,
   captureScanGeneration,
-  connectLinkUpdate,
-  disconnectLinkUpdate,
   publishLinkWorkspaceSession,
   scheduleLinkUpdateAfterPathChange,
+  connectLinkUpdate,
+  disconnectLinkUpdate,
+  loadLinkUpdateRuntime,
   useLinkUpdateStore,
   type LinkUpdateIndexPort,
   type LinkUpdateIndexSnapshot,
@@ -226,7 +227,10 @@ function pendingPlans() {
 /** 静默路径的诊断日志钩子（S9）：每次都拦下，既断言存在也不污染测试输出。 */
 let debugSpy: ReturnType<typeof vi.spyOn>;
 
-beforeAll(attachMainWindowWorkspaceSession);
+beforeAll(async () => {
+  attachMainWindowWorkspaceSession();
+  await loadLinkUpdateRuntime();
+});
 
 beforeEach(() => {
   disconnectLinkUpdate();

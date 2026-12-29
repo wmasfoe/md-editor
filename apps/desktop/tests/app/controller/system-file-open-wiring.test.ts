@@ -3,6 +3,9 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeFileService } from "@md-editor/file-system";
+import { createDefaultSettings } from "../../../src/app/settings/app-settings";
+
+const settings = createDefaultSettings();
 
 const mocks = vi.hoisted(() => ({
   openFile: vi.fn(async (_path: string) => undefined),
@@ -33,7 +36,7 @@ vi.mock("../../../src/app/runtime/editor-runtime", () => ({
   runtime: { document: { getSnapshot: () => mocks.snapshot } },
 }));
 vi.mock("../../../src/app/settings-context", () => ({
-  useAppSettings: () => ({ settings: {}, updateStatus: { state: "idle" } }),
+  useAppSettings: () => ({ settings, updateStatus: { state: "idle" } }),
 }));
 vi.mock("@md-editor/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock(import("@md-editor/app-ui"), async (importOriginal) => ({
