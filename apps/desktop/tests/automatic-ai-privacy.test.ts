@@ -6,15 +6,18 @@ import type * as AiModule from "@md-editor/ai";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Set<(event: unknown) => void>();
+  const initialSnapshot = {
+    markdown: "This document is long enough to be eligible for background document distillation.",
+    filePath: "/notes/current.md",
+    mode: "wysiwyg",
+    documentGeneration: 1,
+  };
   return {
     listeners,
     settings: null as unknown,
     exposePorts: null as null | ((ports: unknown) => void),
-    snapshot: {
-      markdown: "This document is long enough to be eligible for background document distillation.",
-      filePath: "/notes/current.md",
-      mode: "wysiwyg",
-    },
+    initialSnapshot,
+    snapshot: { ...initialSnapshot },
     predict: vi.fn(),
     distill: vi.fn(),
     abort: vi.fn(),
@@ -177,12 +180,16 @@ async function renderSettings(settings: unknown) {
   await act(async () => vi.dynamicImportSettled());
 }
 
-function typeInEditor() {
+function publishTransition(transition: unknown) {
   act(() => {
     for (const listener of mocks.listeners) {
-      listener({ transition: { kind: "content", origin: { kind: "renderer" } } });
+      listener({ transition });
     }
   });
+}
+
+function typeInEditor() {
+  publishTransition({ kind: "content", origin: { kind: "renderer" } });
 }
 
 function continuationDecision(text: string) {
@@ -194,9 +201,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   mocks.listeners.clear();
   mocks.exposePorts = null;
+  Object.assign(mocks.snapshot, mocks.initialSnapshot);
   vi.clearAllMocks();
   mocks.distill.mockReturnValue(new Promise(() => {}));
-  mocks.predict.mockReturnValue(new Promise(() => {}));
+  mocks.predict.mockReset().mockReturnValue(new Promise(() => {}));
   root = createRoot(document.createElement("div"));
 });
 
@@ -331,22 +339,117 @@ describe("desktop automatic AI privacy switch", () => {
     expect(ports.showSuggestion.mock.calls[0]?.[0].items[0].text).toBe("new model");
   });
 
-  it.each(["mode", "document-replace"])("aborts and discards a prediction on %s", async (kind) => {
-    const pending = Promise.withResolvers<unknown>();
-    mocks.predict.mockReturnValueOnce(pending.promise);
+  it("I-5: renderer input immediately aborts prediction and restarts the debounce", async () => {
+    const stale = Promise.withResolvers<unknown>();
+    mocks.predict
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(continuationDecision("latest input"));
     await render({ backgroundProcessing: true });
     act(() => mocks.exposePorts?.(ports));
     typeInEditor();
     await act(async () => vi.advanceTimersByTimeAsync(600));
     const signal = mocks.predict.mock.calls[0]?.[2].signal as AbortSignal;
     expect(signal.aborted).toBe(false);
-    act(() => {
-      for (const listener of mocks.listeners) listener({ transition: { kind } });
-    });
+
+    publishTransition({ kind: "content", origin: { kind: "command" } });
+    expect(signal.aborted).toBe(false);
+    typeInEditor();
     expect(signal.aborted).toBe(true);
-    await act(async () => pending.resolve(continuationDecision("stale editor state")));
-    expect(ports.showSuggestion).not.toHaveBeenCalled();
+    expect(mocks.abort).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    mocks.snapshot.markdown = `New input. ${mocks.initialSnapshot.markdown}`;
+    typeInEditor();
+
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(mocks.predict).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTimeAsync(199));
+    expect(mocks.predict).toHaveBeenCalledOnce();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(mocks.predict).toHaveBeenCalledTimes(2);
+    expect(mocks.predict.mock.calls[1]?.[1].before).toBe(mocks.snapshot.markdown.slice(0, 40));
+    expect(ports.showSuggestion).toHaveBeenCalledOnce();
+    expect(ports.showSuggestion.mock.calls[0]?.[0].items[0].text).toBe("latest input");
+
+    await act(async () => stale.resolve(continuationDecision("superseded input")));
+    expect(ports.showSuggestion).toHaveBeenCalledOnce();
+
+    await act(async () => vi.advanceTimersByTimeAsync(7_399));
+    expect(mocks.distill).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(mocks.distill).toHaveBeenCalledOnce();
+    expect(mocks.distill).toHaveBeenCalledWith(
+      mocks.snapshot.filePath,
+      mocks.snapshot.markdown,
+      expect.any(Object),
+    );
   });
+
+  const editorTransitions = [
+    { kind: "mode", snapshot: { mode: "source" } },
+    {
+      kind: "document-replace",
+      snapshot: { filePath: "/notes/next.md", documentGeneration: 2 },
+    },
+  ];
+
+  it.each(editorTransitions)(
+    "I-6: $kind immediately aborts prediction and discards its late response",
+    async ({ kind, snapshot }) => {
+      const stale = Promise.withResolvers<unknown>();
+      mocks.predict
+        .mockReturnValueOnce(stale.promise)
+        .mockResolvedValueOnce(continuationDecision("current editor"));
+      await render({ backgroundProcessing: true });
+      act(() => mocks.exposePorts?.(ports));
+      typeInEditor();
+      await act(async () => vi.advanceTimersByTimeAsync(600));
+      const signal = mocks.predict.mock.calls[0]?.[2].signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
+
+      // Keep the same text to exercise cancellation independently of the text comparison.
+      Object.assign(mocks.snapshot, snapshot);
+      publishTransition({ kind });
+      expect(signal.aborted).toBe(true);
+      expect(mocks.abort.mock.calls).toEqual([[undefined, "distill"]]);
+      await act(async () => stale.resolve(continuationDecision("stale editor")));
+      expect(ports.showSuggestion).not.toHaveBeenCalled();
+      expect(mocks.predict).toHaveBeenCalledOnce();
+
+      typeInEditor();
+      await act(async () => vi.advanceTimersByTimeAsync(600));
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      expect(mocks.predict.mock.calls[1]?.[1]).toMatchObject({
+        mode: mocks.snapshot.mode,
+        document: { filePath: mocks.snapshot.filePath },
+      });
+      expect(ports.showSuggestion).toHaveBeenCalledOnce();
+      expect(ports.showSuggestion.mock.calls[0]?.[0].items[0].text).toBe("current editor");
+    },
+  );
+
+  it.each(editorTransitions)(
+    "I-6: $kind clears queued suggestion and distillation timers",
+    async ({ kind, snapshot }) => {
+      await render({ backgroundProcessing: true });
+      act(() => mocks.exposePorts?.(ports));
+      typeInEditor();
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+      Object.assign(mocks.snapshot, snapshot);
+      publishTransition({ kind });
+
+      await act(async () => vi.advanceTimersByTimeAsync(8_000));
+      expect(mocks.predict).not.toHaveBeenCalled();
+      expect(ports.showSuggestion).not.toHaveBeenCalled();
+      const warmDistillation = [
+        mocks.snapshot.filePath,
+        mocks.snapshot.markdown,
+        expect.any(Object),
+      ];
+      expect(mocks.distill.mock.calls).toEqual(
+        kind === "document-replace" ? [warmDistillation] : [],
+      );
+    },
+  );
 
   it("does not register or start background work while disabled", async () => {
     await render({ backgroundProcessing: false, cloud: false, local: false });
