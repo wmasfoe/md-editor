@@ -180,7 +180,7 @@ describe("desktop document controller boundaries", () => {
 
     // Active AI continuation abort on mode transition
     expect(desktopEditorSource).toMatch(
-      /if \(event\.transition\.kind === "mode"\) \{[\s\S]{0,300}abortControllerRef\.current\.abort\(\);/u,
+      /if \(kind === "document-replace" \|\| kind === "mode"\) \{[\s\S]{0,300}pendingPrediction\?\.abort\(\);/u,
     );
   });
 });

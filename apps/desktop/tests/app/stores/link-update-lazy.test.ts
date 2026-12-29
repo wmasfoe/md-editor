@@ -1,4 +1,5 @@
 import type { FileService } from "@md-editor/file-system";
+import { t } from "@md-editor/i18n";
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import type { LinkUpdatePlan } from "../../../src/app/references/link-update-plan";
 import type * as LinkUpdateStore from "../../../src/app/stores/link-update-store";
@@ -197,12 +198,12 @@ it("keeps the checklist and original move receipts available after a load failur
   const apply = store.useLinkUpdateStore.getState().applyPlan();
   move();
   await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
-  release.reject(new Error("runtime load failed"));
+  release.reject(new Error("Failed to load file:///private/notes/runtime.js"));
   await expect(apply).resolves.toBeNull();
   expect(store.useLinkUpdateStore.getState().mergedPlan).toBe(plan);
   const failure = toast.useToastStore.getState().toast;
-  expect(failure?.message).toBeTruthy();
-  expect(failure?.action).toBeDefined();
+  expect(failure?.message).toBe(t("common.loadFailed"));
+  expect(failure?.action?.label).toBe(t("linksRepair.retry"));
   expect(bridge.connectLinkUpdate).not.toHaveBeenCalled();
 
   release = Promise.withResolvers<void>();

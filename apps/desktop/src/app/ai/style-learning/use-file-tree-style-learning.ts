@@ -22,7 +22,7 @@ export interface FileTreeStyleLearning {
 
 export function useFileTreeStyleLearning(): FileTreeStyleLearning {
   const { settings } = useAppSettings();
-  const enabled = settings.ai.styleLearning.enabled;
+  const enabled = settings.ai?.styleLearning.enabled;
   const rootPath = useFileTreeStore((state) => state.folder?.rootPath ?? null);
   const exclusions = useStyleLearningStore((state) => state.exclusions);
 

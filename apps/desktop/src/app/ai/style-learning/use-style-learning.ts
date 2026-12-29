@@ -5,6 +5,7 @@
  */
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { DEFAULT_AI_SETTINGS } from "@md-editor/ai";
 import { useTranslation } from "@md-editor/i18n";
 import { listenToFolderChanged } from "../../../desktop/folder-watcher-events";
 import { runtime } from "../../runtime/editor-runtime";
@@ -16,6 +17,7 @@ import {
 } from "../../stores/file-tree-store";
 import { folderWatchLifecycle } from "../../stores/folder-watch-lifecycle";
 import type { DesktopEditorActions } from "../../context/DesktopEditorActionsContext";
+import { aiConsentKey } from "../desktop-ai-requests";
 import { listenToStyleEvent, listenToStyleLearningData } from "./style-learning-data-sync";
 import { STYLE_OPEN_SOURCE_EVENT } from "./style-learning-events";
 import { subscribeToStyleExclusions } from "./style-learning-store";
@@ -36,11 +38,9 @@ export function useStyleLearning(
   const { settings } = useAppSettings();
   const workspaceSession = useFileTreeStore((state) => state.workspaceSession);
   const runtimeRef = useRef<StyleRuntime.StyleLearningRuntimeController | null>(null);
-  const { ai } = settings;
-  const { enabled, autoRelink, cloudConsent } = ai.styleLearning;
-  const consentAt = cloudConsent?.grantedAt;
-  const consentOrigin = cloudConsent?.origin;
-  const consentProvider = cloudConsent?.provider;
+  const ai = settings.ai ?? DEFAULT_AI_SETTINGS;
+  const { enabled, autoRelink } = ai.styleLearning;
+  const consent = aiConsentKey(ai);
   const localEnabled = ai.localModel.enabled;
   const { cloudEnabled } = ai;
   const bindings = { t, actions, ai };
@@ -140,16 +140,7 @@ export function useStyleLearning(
       unlistenData();
       unsubscribeExclusions();
     };
-  }, [
-    enabled,
-    autoRelink,
-    consentAt,
-    consentOrigin,
-    consentProvider,
-    cloudEnabled,
-    localEnabled,
-    workspaceSession,
-  ]);
+  }, [enabled, autoRelink, consent, cloudEnabled, localEnabled, workspaceSession]);
 
   useEffect(() => {
     runtimeRef.current?.updatePrerequisites(ai);

@@ -257,6 +257,26 @@ afterEach(async () => {
 });
 
 describe("desktop AI suggestion request freshness", () => {
+  it("does not check readiness or seek consent until AI settings exist", async () => {
+    const configured = mocks.settings;
+    mocks.settings = { ...configured, ai: undefined } as unknown as AppSettings;
+    await mount();
+    await (
+      await startManual()
+    ).run;
+    expect(mocks.checkReadiness).not.toHaveBeenCalled();
+    expect(mocks.consent).not.toHaveBeenCalled();
+    expect(mocks.continueWriting).not.toHaveBeenCalled();
+
+    mocks.settings = configured;
+    await mount();
+    mocks.continueWriting.mockResolvedValueOnce({ continuation: "new configuration" });
+    await (
+      await startManual()
+    ).run;
+    expect(mocks.continueWriting).toHaveBeenCalledOnce();
+  });
+
   it("runs a ready grammar command with the current line when the selection is empty", async () => {
     mocks.fixGrammar.mockResolvedValueOnce({ edit: null });
     const command = await startManual("ai.fixGrammar");

@@ -51,7 +51,7 @@ import {
   SIDEBAR_SURFACE_SELECTOR,
 } from "./AppSidebar/sidebar-focus";
 import type { MarkdownSyntaxPlugin } from "@md-editor/plugin-sdk/syntax";
-import type { AppSettings } from "../app/settings/app-settings";
+import { listenToAppSettingsChanged, type AppSettings } from "../app/settings/app-settings";
 
 export interface DesktopCodeMirrorEditorProps {
   readonly hidden?: boolean;
@@ -135,7 +135,7 @@ export function DesktopCodeMirrorEditor({
     ports.setKeymaps(effective);
   }, [ports, settings.shortcuts]);
 
-  useAutomaticAiEditing({ ports, settings });
+  useAutomaticAiEditing({ ports, ai: settings.ai });
 
   useEffect(() => {
     const editorRoot = editorRootRef.current;
@@ -313,23 +313,22 @@ export function DesktopCodeMirrorEditor({
 
 function useAutomaticAiEditing({
   ports,
-  settings,
+  ai,
 }: {
   readonly ports: CodeMirrorEditorPorts | null;
-  readonly settings: AppSettings;
+  readonly ai: AppSettings["ai"] | undefined;
 }) {
-  const abortControllerRef = useRef<AbortController | null>(null);
   const portsRef = useRef<CodeMirrorEditorPorts | null>(ports);
   const lastAnalyzedTextRef = useRef<string>("");
   const recentlyAcceptedRef = useRef<Map<string, number>>(new Map());
   portsRef.current = ports;
 
-  const config = useMemo(() => aiRequestConfigKey(settings.ai), [settings.ai]);
-  const consent = aiConsentKey(settings.ai);
+  const config = useMemo(() => aiRequestConfigKey(ai), [ai]);
+  const consent = aiConsentKey(ai);
   const previousConfig = useRef({ config, consent });
   const [autoModules, setAutoModules] =
     useState<Awaited<ReturnType<typeof loadAutomaticAiModules>>>();
-  const anyEngineEnabled = settings.ai.cloudEnabled || settings.ai.localModel.enabled;
+  const anyEngineEnabled = ai && (ai.cloudEnabled || ai.localModel.enabled);
 
   useLayoutEffect(() => {
     const previous = previousConfig.current;
@@ -339,11 +338,11 @@ function useAutomaticAiEditing({
     }
     const changed = previous.config !== config || previous.consent !== consent;
     if (changed) lastAnalyzedTextRef.current = "";
-    if (changed || !anyEngineEnabled || !settings.ai.features.continuation) {
+    if (changed || !anyEngineEnabled || !ai?.features.continuation) {
       portsRef.current?.dismissSuggestion();
       pruneSuggestionOrigins(portsRef.current);
     }
-  }, [anyEngineEnabled, autoModules, config, consent, settings.ai.features.continuation]);
+  }, [anyEngineEnabled, autoModules, config, consent, ai?.features.continuation]);
 
   useLayoutEffect(() => {
     if (!anyEngineEnabled || autoModules) return;
@@ -354,9 +353,9 @@ function useAutomaticAiEditing({
         (modules) => {
           if (!cancelled) setAutoModules(modules);
         },
-        (error: unknown) => {
+        () => {
           if (cancelled) return;
-          console.error("[AI Auto] 无法加载自动建议", error);
+          if (import.meta.env.DEV) console.error("[AI Auto] 无法加载自动建议");
           // 瞬时加载故障只自动重试一次，重新启用引擎时可再次尝试。
           if (retry === undefined) retry = setTimeout(load, 1000);
         },
@@ -370,7 +369,7 @@ function useAutomaticAiEditing({
   }, [anyEngineEnabled, autoModules]);
 
   useLayoutEffect(() => {
-    if (!anyEngineEnabled || !autoModules) return;
+    if (!ai || !anyEngineEnabled || !autoModules) return;
     const [
       { desktopAiService },
       { resolveTaskRoute, shouldSkipAutoGec },
@@ -378,14 +377,15 @@ function useAutomaticAiEditing({
     ] = autoModules;
     // 防止已排入事件队列的回调在关闭开关后继续调度后台工作。
     let active = true;
+    let pendingPrediction: AbortController | null = null;
     let suggestTimer: ReturnType<typeof setTimeout> | undefined;
     let distillTimer: ReturnType<typeof setTimeout> | undefined;
-    const autoSuggestRoute = resolveTaskRoute(settings.ai, {
+    const autoSuggestRoute = resolveTaskRoute(ai, {
       task: "unified-edit",
       trigger: "automatic",
       allowLocal: true,
     });
-    const distillRoute = resolveTaskRoute(settings.ai, {
+    const distillRoute = resolveTaskRoute(ai, {
       task: "distill",
       trigger: "automatic",
       allowLocal: true,
@@ -415,7 +415,7 @@ function useAutomaticAiEditing({
       const docKey = filePath || "untitled";
       void desktopAiService
         .scheduleDistillation(docKey, markdown, {
-          settings: settings.ai,
+          settings: ai,
           onUpdate: import.meta.env.DEV
             ? (ctx) => {
                 if (active) console.debug("[AI DocContext] 后台大模型文档提炼已完成:", ctx);
@@ -444,44 +444,28 @@ function useAutomaticAiEditing({
 
     const unsubscribe = runtime.document.subscribeTransitions((event) => {
       if (!active) return;
-      // 换文档或重置文档时清除缓存、中断正在进行的推理，并在空闲后调度大模型提炼
-      if (event.transition.kind === "document-replace") {
+      // Both transitions invalidate the pending work from the previous editor state.
+      const { kind } = event.transition;
+      if (kind === "document-replace" || kind === "mode") {
         lastAnalyzedTextRef.current = "";
         clearTimeout(suggestTimer);
         clearTimeout(distillTimer);
-        if (abortControllerRef.current) {
-          abortControllerRef.current.abort();
-          abortControllerRef.current = null;
-        }
+        pendingPrediction?.abort();
+        pendingPrediction = null;
         desktopAiService.abort(undefined);
-        warmDistill();
-        return;
-      }
-
-      // 模式切换时：立即取消未触发的自动续写定时器并中断在途的网络/本地模型推理请求
-      if (event.transition.kind === "mode") {
-        if (abortControllerRef.current) {
-          abortControllerRef.current.abort();
-          abortControllerRef.current = null;
-        }
-        desktopAiService.abort(undefined);
-        clearTimeout(suggestTimer);
-        clearTimeout(distillTimer);
-        lastAnalyzedTextRef.current = "";
+        if (kind === "document-replace") warmDistill();
         return;
       }
 
       // 仅响应编辑器直接输入变更
-      if (event.transition.kind !== "content" || event.transition.origin.kind !== "renderer") {
+      if (kind !== "content" || event.transition.origin.kind !== "renderer") {
         return;
       }
 
       // 清除上一次未触发的定时器与未完成的请求
       clearTimeout(suggestTimer);
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-        abortControllerRef.current = null;
-      }
+      pendingPrediction?.abort();
+      pendingPrediction = null;
       const snap = runtime.document.getSnapshot();
       desktopAiService.abort(snap.filePath || "untitled", "completion");
       desktopAiService.abort(snap.filePath || "untitled", "gec");
@@ -558,7 +542,7 @@ function useAutomaticAiEditing({
 
         const docKey = snapshot.filePath || "untitled";
         const abortController = new AbortController();
-        abortControllerRef.current = abortController;
+        pendingPrediction = abortController;
 
         // CAS 护栏：锁定发起推理时的文档版本快照
         const initialMarkdown = markdown;
@@ -567,14 +551,14 @@ function useAutomaticAiEditing({
           const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
           if (import.meta.env.DEV) {
             console.debug(
-              `[AI Cursor Tab] ▶ 统一单次前向推理 (Single-Pass)... (provider: ${settings.ai.provider})`,
+              `[AI Cursor Tab] ▶ 统一单次前向推理 (Single-Pass)... (provider: ${ai.provider})`,
               { cursorPos, markdownLength: markdown.length },
             );
           }
 
           // 单次前向推理：模型直接决断是进行 Diff 错词修复还是 Ghost Text 行内续写
           const decision = await desktopAiService.predictUnifiedEdit(
-            settings.ai,
+            ai,
             {
               before,
               after,
@@ -590,14 +574,14 @@ function useAutomaticAiEditing({
               trigger: "automatic",
               signal: abortController.signal,
               // 自动建议从不弹出授权；未授权时服务内闸门不会附带写作偏好。
-              profile: getStyleProfileForRequest(settings.ai),
+              profile: getStyleProfileForRequest(ai),
             },
           );
 
           if (
             !active ||
             !canEdit() ||
-            abortControllerRef.current !== abortController ||
+            pendingPrediction !== abortController ||
             abortController.signal.aborted
           ) {
             return;
@@ -657,7 +641,7 @@ function useAutomaticAiEditing({
 
           for (const item of decision.items) {
             if (item.action === "continuation") {
-              if (!settings.ai.features.continuation) {
+              if (!ai.features.continuation) {
                 continue;
               }
               // Continuation: 幽灵续写锚定在当前光标处
@@ -668,7 +652,7 @@ function useAutomaticAiEditing({
                 text: item.text,
               });
             } else if (item.action === "edit") {
-              if (!settings.ai.features.editing) {
+              if (!ai.features.editing) {
                 continue;
               }
               // Edit: 将相对切片坐标转为全篇绝对坐标
@@ -741,24 +725,29 @@ function useAutomaticAiEditing({
             console.warn("[AI Cursor Tab] 统一单次推理发生异常:", error);
           }
         } finally {
-          if (abortControllerRef.current === abortController) {
-            abortControllerRef.current = null;
+          if (pendingPrediction === abortController) {
+            pendingPrediction = null;
           }
         }
       }, autoSuggestDelayMs);
     });
 
+    // Revoke the prediction before React commits the new consent. Its signal is separate from manual commands.
+    const stopSettings = listenToAppSettingsChanged(({ ai: next }) => {
+      if (aiConsentKey(next) === consent) return;
+      active = false;
+      pendingPrediction?.abort();
+    });
     return () => {
       active = false;
+      stopSettings?.();
       unsubscribe();
       clearTimeout(suggestTimer);
       clearTimeout(distillTimer);
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-        abortControllerRef.current = null;
-      }
+      pendingPrediction?.abort();
+      pendingPrediction = null;
       // 提炼任务可能已进入队列或网络请求；仅取消该类任务，避免影响手动 AI 操作。
       desktopAiService.abort(undefined, "distill");
     };
-  }, [anyEngineEnabled, autoModules, settings.ai]);
+  }, [ai, anyEngineEnabled, autoModules, consent]);
 }

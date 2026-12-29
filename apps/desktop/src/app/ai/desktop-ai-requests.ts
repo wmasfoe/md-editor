@@ -13,7 +13,8 @@ export function loadAutomaticAiModules() {
   ]);
 }
 
-export function aiRequestConfigKey(ai: AppSettings["ai"]) {
+export function aiRequestConfigKey(ai: AppSettings["ai"] | undefined) {
+  if (!ai) return "";
   const { enabled, modelId, status, version } = ai.localModel;
   return JSON.stringify([
     ai.cloudEnabled,
@@ -29,7 +30,7 @@ export function aiRequestConfigKey(ai: AppSettings["ai"]) {
   ]);
 }
 
-export function aiConsentKey(ai: AppSettings["ai"]) {
-  const consent = ai.styleLearning.cloudConsent;
+export function aiConsentKey(ai: AppSettings["ai"] | undefined) {
+  const consent = ai?.styleLearning.cloudConsent ?? null;
   return consent && JSON.stringify([consent.provider, consent.origin, consent.grantedAt]);
 }

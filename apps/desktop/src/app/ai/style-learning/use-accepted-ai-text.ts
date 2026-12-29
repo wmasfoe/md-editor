@@ -13,7 +13,7 @@ import { findLinkedWorkspaceProfile, useStyleLearningStore } from "./style-learn
 
 export function useAcceptedAiTextRecorder(): (event: SuggestionAcceptedEvent) => void {
   const { settings } = useAppSettings();
-  const enabled = settings.ai.styleLearning.enabled;
+  const enabled = settings.ai?.styleLearning.enabled;
 
   return useCallback(
     (event: SuggestionAcceptedEvent) => {

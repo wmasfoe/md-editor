@@ -34,7 +34,10 @@ vi.mock(import("@md-editor/app-ui"), async (importOriginal) => ({
 
   useMarkdownLintEngine: () => ({ lint: () => ({}) }),
 }));
-vi.mock("@md-editor/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock(import("@md-editor/i18n"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock("@md-editor/syntax-plugins", () => ({
   containerDirectivePlugin: { id: "container" },
   highlightPlugin: { id: "highlight" },
@@ -87,6 +90,7 @@ vi.mock("../src/app/stores/confirmation-store", () => ({
 
 import { DesktopCodeMirrorEditor } from "../src/components/DesktopCodeMirrorEditor";
 import * as aiRequests from "../src/app/ai/desktop-ai-requests";
+import { APP_SETTINGS_CHANGED_EVENT } from "../src/app/settings/app-settings";
 
 interface MakeSettingsOptions {
   readonly backgroundProcessing: boolean;
@@ -94,6 +98,7 @@ interface MakeSettingsOptions {
   readonly local?: boolean;
   readonly localStatus?: "available" | "not-downloaded";
   readonly cloudModel?: string;
+  readonly cloudConsent?: AiModule.AiStyleCloudConsent | null;
 }
 
 function makeSettings({
@@ -102,6 +107,7 @@ function makeSettings({
   local = false,
   localStatus = local ? "available" : "not-downloaded",
   cloudModel = "gpt-4.1-mini",
+  cloudConsent = null,
 }: MakeSettingsOptions) {
   return {
     ai: {
@@ -127,7 +133,7 @@ function makeSettings({
           apiKey: "AIza",
         },
       },
-      styleLearning: { enabled: false, autoRelink: false, cloudConsent: null },
+      styleLearning: { enabled: false, autoRelink: false, cloudConsent },
       localModel: {
         enabled: local,
         modelId: "md-editor-writer-standard",
@@ -162,7 +168,11 @@ const ports = {
 let root: Root;
 
 async function render(options: MakeSettingsOptions) {
-  mocks.settings = makeSettings(options);
+  await renderSettings(makeSettings(options));
+}
+
+async function renderSettings(settings: unknown) {
+  mocks.settings = settings;
   act(() => root.render(createElement(DesktopCodeMirrorEditor, { showToast: () => {} })));
   await act(async () => vi.dynamicImportSettled());
 }
@@ -198,6 +208,55 @@ afterEach(() => {
 });
 
 describe("desktop automatic AI privacy switch", () => {
+  it("does not load automation without AI settings and resumes with explicit opt-in", async () => {
+    const load = vi.spyOn(aiRequests, "loadAutomaticAiModules");
+    const configured = makeSettings({ backgroundProcessing: true });
+    await renderSettings({ ...configured, ai: undefined });
+    act(() => mocks.exposePorts?.(ports));
+    typeInEditor();
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(load).not.toHaveBeenCalled();
+    expect(mocks.predict).not.toHaveBeenCalled();
+    expect(mocks.distill).not.toHaveBeenCalled();
+    await renderSettings(configured);
+    typeInEditor();
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    expect(mocks.predict).toHaveBeenCalledOnce();
+  });
+
+  const grant: AiModule.AiStyleCloudConsent = {
+    provider: "openai",
+    origin: "https://api.openai.com",
+    grantedAt: "2026-12-29T07:00:00.000Z",
+  };
+
+  it.each([
+    { change: "revocation", before: grant, after: null },
+    { change: "first grant", before: null, after: grant },
+  ])(
+    "aborts only automatic work on a consent $change before React updates",
+    async ({ before, after }) => {
+      const pending = Promise.withResolvers<unknown>();
+      mocks.predict.mockReturnValueOnce(pending.promise);
+      const settings = makeSettings({ backgroundProcessing: true, cloudConsent: before });
+      await renderSettings(settings);
+      act(() => mocks.exposePorts?.(ports));
+      typeInEditor();
+      await act(async () => vi.advanceTimersByTimeAsync(600));
+      const signal = mocks.predict.mock.calls[0]?.[2].signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
+      mocks.abort.mockClear();
+      const updated = makeSettings({ backgroundProcessing: true, cloudConsent: after });
+      act(() =>
+        window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT, { detail: updated })),
+      );
+      expect(signal.aborted).toBe(true);
+      expect(mocks.abort).not.toHaveBeenCalled();
+      await act(async () => pending.resolve(continuationDecision("stale authorization")));
+      expect(ports.showSuggestion).not.toHaveBeenCalled();
+    },
+  );
+
   it("retries a rejected load once and starts automatic work after recovery", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const load = vi
@@ -270,6 +329,23 @@ describe("desktop automatic AI privacy switch", () => {
     await act(async () => vi.advanceTimersByTimeAsync(600));
     expect(ports.showSuggestion).toHaveBeenCalledOnce();
     expect(ports.showSuggestion.mock.calls[0]?.[0].items[0].text).toBe("new model");
+  });
+
+  it.each(["mode", "document-replace"])("aborts and discards a prediction on %s", async (kind) => {
+    const pending = Promise.withResolvers<unknown>();
+    mocks.predict.mockReturnValueOnce(pending.promise);
+    await render({ backgroundProcessing: true });
+    act(() => mocks.exposePorts?.(ports));
+    typeInEditor();
+    await act(async () => vi.advanceTimersByTimeAsync(600));
+    const signal = mocks.predict.mock.calls[0]?.[2].signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    act(() => {
+      for (const listener of mocks.listeners) listener({ transition: { kind } });
+    });
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve(continuationDecision("stale editor state")));
+    expect(ports.showSuggestion).not.toHaveBeenCalled();
   });
 
   it("does not register or start background work while disabled", async () => {
