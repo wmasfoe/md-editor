@@ -116,6 +116,16 @@ describe("home drawing lifecycle", () => {
     expect(layer.childElementCount).toBe(0);
   });
 
+  it("settles a running scene if the media query changes before its next frame", () => {
+    const { hero, media, layer, preview, frame } = fixture();
+    frame(10);
+    media.matches = false;
+    frame(20);
+    expect(hero.dataset.drawState).toBe("complete");
+    expect(layer.childElementCount).toBe(0);
+    expect(preview.hasAttribute("data-drawing")).toBe(false);
+  });
+
   it("leaves the static page and a hidden replay control for unsupported motion settings", () => {
     const { hero, preview, layer, button, frame } = fixture({ enabled: false });
     frame(100);

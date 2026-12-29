@@ -80,26 +80,28 @@
   }
 }
 
-/* Only explicitly marked targets are styled. Their layout and accessibility tree stay intact. */
-:global([data-drawing]) {
-  opacity: var(--draw-opacity, 1);
-}
+@media (min-width: 768px) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  /* Only explicitly marked targets are styled. Their layout and accessibility tree stay intact. */
+  :global([data-drawing]) {
+    opacity: var(--draw-opacity, 1);
+  }
 
-:global([data-drawing="resize"]) {
-  scale: var(--draw-scale, 1);
-  transform-origin: center;
-}
+  :global([data-drawing="resize"]) {
+    scale: var(--draw-scale, 1);
+    transform-origin: center;
+  }
 
-:global([data-drawing="type"]) {
-  clip-path: var(--draw-clip, none);
-}
+  :global([data-drawing="type"]) {
+    clip-path: var(--draw-clip, none);
+  }
 
-:global([data-drawing="stroke"][data-hero-quote]) {
-  scale: 1 var(--draw-scale, 1);
-}
+  :global([data-drawing="stroke"][data-hero-quote]) {
+    scale: 1 var(--draw-scale, 1);
+  }
 
-:global([data-drawing="stroke"][data-hero-mark]) {
-  scale: var(--draw-scale, 1) 1;
+  :global([data-drawing="stroke"][data-hero-mark]) {
+    scale: var(--draw-scale, 1) 1;
+  }
 }
 
 .typeCover {

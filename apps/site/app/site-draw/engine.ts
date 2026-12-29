@@ -294,7 +294,10 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
 
   function tick(now: number) {
     frame = 0;
-    if (!motion.matches || document.visibilityState !== "visible") return;
+    if (!motion.matches || document.visibilityState !== "visible") {
+      still();
+      return;
+    }
     const view = viewport();
     if (active) {
       // CodeMirror can replace a projected node without changing the surrounding layout.
@@ -388,7 +391,7 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
       showStatus(motion.matches);
       if (motion.matches) refresh();
     },
-    options,
+    { signal: events.signal },
   );
   window.addEventListener(
     "scroll",
@@ -410,7 +413,7 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     options,
   );
   window.addEventListener("resize", refresh, options);
-  document.fonts?.addEventListener("loadingdone", refresh, options);
+  document.fonts?.addEventListener("loadingdone", refresh, { signal: events.signal });
 
   function stopForInteraction(event: Event) {
     if (
