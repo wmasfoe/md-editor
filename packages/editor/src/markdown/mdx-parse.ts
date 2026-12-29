@@ -29,6 +29,14 @@ export interface MdxParserBundle {
 
 export const MDX_PARSER_KEY = "mdx-parser";
 
+/** Revalidate an isolated expression against the same grammar used by document extraction. */
+export function hasCompleteMdxExpression(source: string): boolean {
+  const parser = getOptionalModule<MdxParserBundle>(MDX_PARSER_KEY);
+  return (
+    parser !== undefined && findMdxExpressionEnd(parser.jsxParser, source, 0) === source.length
+  );
+}
+
 /**
  * MDX JSX 元素(源码范围 + 属性 + children 边界)。
  * micromark 只解析 JSX 标签文法，不执行 JavaScript。表达式和无法确认

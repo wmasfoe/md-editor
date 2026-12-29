@@ -15,15 +15,16 @@
  * 候选归属或组件结构的边界编辑，以及真正组件区域的事务才进入全量路径。
  */
 
-import type { Transaction } from "@codemirror/state";
+import type { Text, Transaction } from "@codemirror/state";
 import type {
   MarkdownParseCoverage,
   MarkdownRangeRecord,
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
 import type { MdxScanState, MdxScanUpdate, MdxTagRange } from "./extractors/mdx.ts";
-import { mapRange, touchesAny } from "./extractors/common.ts";
-import type { MdxJsxElement } from "./mdx-parse.ts";
+import { mapRange, rangesTouch, touchesAny } from "./extractors/common.ts";
+import { hasCompleteMdxExpression, type MdxJsxElement } from "./mdx-parse.ts";
+import { hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import { fingerprintSource } from "./range-types.ts";
 import {
   filtersMdxContextKind,
@@ -32,6 +33,52 @@ import {
   resolveEffectiveMdxCandidates,
   type MdxContextRange,
 } from "./mdx-context.ts";
+
+/** A bounded, standalone expression can be rechecked without reparsing later blocks. */
+export function mdxCodeBoundariesChanged(
+  transaction: Transaction,
+  edits: readonly { readonly oldRange: SourceRange; readonly newRange: SourceRange }[],
+  codeRanges: readonly SourceRange[],
+  mayHaveCode: boolean,
+): boolean {
+  const oldDoc = transaction.startState.doc;
+  const newDoc = transaction.newDoc;
+  return edits.some(({ oldRange, newRange }) => {
+    const code = codeRanges.find((range) => rangesTouch(range, oldRange));
+    if (!code) {
+      return (
+        mayHaveCode &&
+        (touchesMdxCodeBoundary(oldDoc, oldRange) || touchesMdxCodeBoundary(newDoc, newRange))
+      );
+    }
+    const line = oldDoc.lineAt(code.from);
+    // A range that reaches EOF may represent an unclosed expression. Avoid the
+    // fast path for containers, ESM, or Markdown/JSX syntax that can hide tags.
+    if (
+      code.to === oldDoc.length ||
+      code.from !== line.from ||
+      code.to !== line.to ||
+      !line.text.startsWith("{") ||
+      /[<`]/u.test(line.text) ||
+      oldRange.from <= code.from ||
+      oldRange.to >= code.to ||
+      !/^[\p{L}\p{N}_ ]*$/u.test(
+        oldDoc.sliceString(oldRange.from, oldRange.to) +
+          newDoc.sliceString(newRange.from, newRange.to),
+      )
+    )
+      return true;
+    const mapped = mapRange(code, transaction.changes);
+    return !mapped || !hasCompleteMdxExpression(newDoc.sliceString(mapped.from, mapped.to));
+  });
+}
+
+function touchesMdxCodeBoundary(doc: Text, { from, to }: SourceRange): boolean {
+  return (
+    /[{}<>"'$`\\/*()[\];\r\n\u2028\u2029]/u.test(doc.sliceString(from, to)) ||
+    hasMdxModuleStart(doc.sliceString(doc.lineAt(from).from, doc.lineAt(to).to), true)
+  );
+}
 
 /** 决策所需的最小上一轮索引视图（避免与 range-index 形成运行期依赖环）。 */
 export interface PreviousMdxIndex {

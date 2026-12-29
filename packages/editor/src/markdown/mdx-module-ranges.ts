@@ -45,14 +45,19 @@ function inspectModulePrefix(
     }
     if (errors > 0) {
       const missing = node.lastChild;
-      const clause = missing?.prevSibling?.name;
+      const previous = missing?.prevSibling;
+      const clause = previous?.name;
+      const importBindings =
+        node.name === "ImportDeclaration" &&
+        (clause === "ImportGroup" ||
+          (clause === "," && previous?.prevSibling?.name === "ImportGroup"));
       const next = node.nextSibling?.firstChild;
       // Only a single missing module clause may recover, where both parsers
       // agree the following flow JSX starts outside this declaration.
       if (
         errors === 1 &&
         nextFlowStart !== undefined &&
-        (clause === "from" || clause === "Star") &&
+        (importBindings || clause === "from" || clause === "Star") &&
         missing?.type.isError &&
         missing.from === nextFlowStart &&
         missing.to === nextFlowStart &&

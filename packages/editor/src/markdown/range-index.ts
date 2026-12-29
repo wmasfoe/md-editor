@@ -15,7 +15,6 @@ import {
   StateEffect,
   StateField,
   type EditorState,
-  type Text,
   type Transaction,
 } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
@@ -30,13 +29,7 @@ import type {
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
 import { freezeSourceRange, sourceRangeContains, sourceRangesOverlap } from "./range-types.ts";
-import {
-  insertRecord,
-  mapRange,
-  mergeRanges,
-  rangesTouch,
-  touchesAny,
-} from "./extractors/common.ts";
+import { insertRecord, mapRange, mergeRanges, touchesAny } from "./extractors/common.ts";
 import { coverageOfTree, projectCoverage } from "./coverage.ts";
 import { mergeSortedRecords } from "./record-merge.ts";
 import { createFrontmatterRecord } from "./extractors/frontmatter.ts";
@@ -58,6 +51,7 @@ import {
 } from "./mdx-context.ts";
 import { hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import {
+  mdxCodeBoundariesChanged,
   mdxRecordsAlignWithElements,
   mdxRecordsIntersectChangedRanges,
   mdxRecordsTouched,
@@ -485,10 +479,8 @@ function updateMarkdownRangeIndex(
   transaction: Transaction,
 ): MarkdownRangeIndex {
   const diagnostics = getWysiwygDiagnostics(transaction.state);
-  const oldDoc = transaction.startState.doc;
-  const newDoc = transaction.newDoc;
-  const oldSource = oldDoc.toString();
-  const newSource = newDoc.toString();
+  const oldSource = transaction.startState.doc.toString();
+  const newSource = transaction.newDoc.toString();
   const changedRanges = collectChangedRanges(transaction);
   const oldChangedRanges = changedRanges.map(({ oldRange }) => oldRange);
   const newChangedRanges = changedRanges.map(({ newRange }) => newRange);
@@ -617,21 +609,16 @@ function updateMarkdownRangeIndex(
       newSource.includes("{") ||
       hasMdxModuleStart(oldSource, true) ||
       hasMdxModuleStart(newSource, true));
-  const codeBoundariesChanged =
-    mdxPlan.active &&
-    (mayHaveCode || previous.mdxCodeRanges.length > 0) &&
-    changedRanges.some(
-      ({ oldRange, newRange }) =>
-        !preservesSpacing(oldDoc, newDoc, oldRange, newRange) &&
-        (previous.mdxCodeRanges.some((range) => rangesTouch(range, oldRange)) ||
-          (mayHaveCode &&
-            (touchesMdxCodeBoundary(oldDoc, oldRange) ||
-              touchesMdxCodeBoundary(newDoc, newRange)))),
-    );
   let mdxExtractionNeeded =
     mdxPlan.extractElements ||
-    (mdxPlan.active && frontmatterBoundaryChanged) ||
-    codeBoundariesChanged ||
+    (mdxPlan.active &&
+      (frontmatterBoundaryChanged ||
+        mdxCodeBoundariesChanged(
+          transaction,
+          changedRanges,
+          previous.mdxCodeRanges,
+          mayHaveCode,
+        ))) ||
     previous.mdxSourceOnlyCallouts.some((range) => touchesAny(range, oldChangedRanges));
   if (
     !mdxExtractionNeeded &&
@@ -771,28 +758,4 @@ function updateMarkdownRangeIndex(
   });
   diagnostics?.recordMappedRanges(mapped.length);
   return rebuilt;
-}
-
-/** A retained intra-line space preserves JS token separation and Markdown indentation. */
-function preservesSpacing(
-  oldDoc: Text,
-  newDoc: Text,
-  oldRange: SourceRange,
-  newRange: SourceRange,
-): boolean {
-  const { from, to } = oldRange;
-  if (!/^ *$/u.test(oldDoc.sliceString(from, to) + newDoc.sliceString(newRange.from, newRange.to)))
-    return false;
-  const line = oldDoc.lineAt(from);
-  const left = line.text.slice(0, from - line.from);
-  const right = line.text.slice(to - line.from);
-  return (left.endsWith(" ") || right.startsWith(" ")) && left.trim() !== "" && right.trim() !== "";
-}
-
-/** Existing JavaScript ranges track edits within code. These checks catch newly exposed openers. */
-function touchesMdxCodeBoundary(doc: Text, { from, to }: SourceRange): boolean {
-  return (
-    /[{}<>"'$`\\/*()[\];\r\n\u2028\u2029]/u.test(doc.sliceString(from, to)) ||
-    hasMdxModuleStart(doc.sliceString(doc.lineAt(from).from, doc.lineAt(to).to), true)
-  );
 }
