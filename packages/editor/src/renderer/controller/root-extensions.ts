@@ -45,6 +45,7 @@ import { codeBlockSelectionExtension } from "../../wysiwyg/editing/code-block-se
 import { initialCodeBlockLineNumbersFacet } from "../../wysiwyg/projections/code-block-projection.ts";
 import { initialInlineStyleMarkersFacet } from "../../wysiwyg/projections/inline-heading.ts";
 import { createWysiwygProjectionExtensions } from "../../wysiwyg/index.ts";
+import { footnotePreviewExtension } from "../../footnote-preview/view.ts";
 import { mdxComponentRegistryFacet } from "../../wysiwyg/projections/mdx-projection.ts";
 
 import { focusDimOpacityFacet, focusModeInitialFacet } from "../../wysiwyg/view/focus-mode.ts";
@@ -121,6 +122,7 @@ export function createRootExtensions(context: RootExtensionContext): readonly Ex
       : [focusDimOpacityFacet.of(context.options.focusDimOpacity)]),
     mdxComponentRegistryFacet.of(context.options.mdxComponents ?? null),
     openLinkTargetFacet.of(context.options.openLinkTarget ?? null),
+    footnotePreviewExtension(context.options.footnoteNavigationShortcut !== false),
     linkInteractionExtension,
     blockToolbarExtension,
     codeBlockSelectionExtension,

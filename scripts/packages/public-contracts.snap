@@ -719,6 +719,7 @@ export interface CodeMirrorEditorBridgeOptions {
     readonly document: DocumentState;
     readonly enableMarkdownLint?: boolean;
     readonly focusDimOpacity?: number;
+    readonly footnoteNavigationShortcut?: boolean;
     readonly injectStyles?: boolean;
     readonly language?: string;
     readonly markdownlint?: MarkdownLintEngine;
@@ -1127,6 +1128,7 @@ export interface CodeMirrorEditorProps {
     readonly document: DocumentState;
     readonly enableMarkdownLint?: boolean;
     readonly focusDimOpacity?: number;
+    readonly footnoteNavigationShortcut?: boolean;
     readonly hidden?: boolean;
     readonly injectStyles?: boolean;
     readonly language?: string;

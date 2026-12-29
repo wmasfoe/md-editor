@@ -777,6 +777,16 @@ export const en: TranslationSchema = {
       unsafeSource: "This change introduces unsupported Mermaid syntax.",
       unsupportedChange: "This change requires source editing.",
     },
+    footnote: {
+      preview: "Footnote preview",
+      navigation: "Footnote navigation",
+      jump: "Go to definition",
+      back: "Back to reference",
+      missing: "Footnote definition not found.",
+      conflict: "More than one definition matches this footnote.",
+      empty: "This footnote is empty.",
+      stale: "The footnote changed. Select its reference again.",
+    },
     suggestion: {
       originalTextAria: "Original text suggested for replacement",
       accept: "Accept",

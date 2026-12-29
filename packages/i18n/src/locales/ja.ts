@@ -784,6 +784,16 @@ export const ja: TranslationSchema = {
       unsafeSource: "この変更にはソース編集が必要な Mermaid 構文が含まれます。",
       unsupportedChange: "この変更はソースで行ってください。",
     },
+    footnote: {
+      preview: "脚注のプレビュー",
+      navigation: "脚注の移動",
+      jump: "定義へ移動",
+      back: "参照へ戻る",
+      missing: "脚注の定義が見つかりません。",
+      conflict: "この脚注に一致する定義が複数あります。",
+      empty: "この脚注に本文はありません。",
+      stale: "脚注が変更されました。参照を選び直してください。",
+    },
     suggestion: {
       originalTextAria: "置き換えが提案された原文",
       accept: "承認",
