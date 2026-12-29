@@ -452,7 +452,8 @@ function useAutomaticAiEditing({
         clearTimeout(distillTimer);
         pendingPrediction?.abort();
         pendingPrediction = null;
-        desktopAiService.abort(undefined);
+        // Prediction owns its signal. Only distillation needs cancellation through the scheduler.
+        desktopAiService.abort(undefined, "distill");
         if (kind === "document-replace") warmDistill();
         return;
       }
@@ -466,9 +467,6 @@ function useAutomaticAiEditing({
       clearTimeout(suggestTimer);
       pendingPrediction?.abort();
       pendingPrediction = null;
-      const snap = runtime.document.getSnapshot();
-      desktopAiService.abort(snap.filePath || "untitled", "completion");
-      desktopAiService.abort(snap.filePath || "untitled", "gec");
 
       // 用户打字时，清除旧提炼定时器；当用户完全停止打字 8 秒后（处于思考停顿状态），低优先级在后台触发大模型提炼
       clearTimeout(distillTimer);
