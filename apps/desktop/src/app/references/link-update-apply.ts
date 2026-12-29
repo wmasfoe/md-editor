@@ -57,7 +57,8 @@ import {
   rollbackRestoredKeys,
   type LinkWriteIdentityChange,
 } from "./link-write-receipts";
-import { linkUpdateEditKey, type LinkUpdateEdit, type LinkUpdatePlan } from "./link-update-plan";
+import { type LinkUpdateEdit, type LinkUpdatePlan } from "./link-update-plan";
+import { linkUpdateEditKey } from "./link-update-edit-key";
 import type {
   LinkUpdateBufferApplyStatus,
   LinkUpdateDocumentPorts,

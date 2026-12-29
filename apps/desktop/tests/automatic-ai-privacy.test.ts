@@ -158,9 +158,10 @@ const ports = {
 
 let root: Root;
 
-function render(options: MakeSettingsOptions) {
+async function render(options: MakeSettingsOptions) {
   mocks.settings = makeSettings(options);
   act(() => root.render(createElement(DesktopCodeMirrorEditor, { showToast: () => {} })));
+  await act(async () => vi.dynamicImportSettled());
 }
 
 function typeInEditor() {
@@ -190,7 +191,7 @@ afterEach(() => {
 
 describe("desktop automatic AI privacy switch", () => {
   it("does not register or start background work while disabled", async () => {
-    render({ backgroundProcessing: false, cloud: false, local: false });
+    await render({ backgroundProcessing: false, cloud: false, local: false });
     expect(mocks.listeners.size).toBe(0);
     typeInEditor();
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
@@ -200,9 +201,9 @@ describe("desktop automatic AI privacy switch", () => {
   });
 
   it("only schedules distillation and suggestions after explicit opt-in", async () => {
-    render({ backgroundProcessing: false });
+    await render({ backgroundProcessing: false });
     act(() => mocks.exposePorts?.(ports));
-    render({ backgroundProcessing: true });
+    await render({ backgroundProcessing: true });
     typeInEditor();
     await act(async () => vi.advanceTimersByTimeAsync(600));
     expect(mocks.predict).toHaveBeenCalledTimes(1);
@@ -212,7 +213,7 @@ describe("desktop automatic AI privacy switch", () => {
   });
 
   it("runs local distillation without background-processing opt-in, but keeps automatic suggestions gated", async () => {
-    render({
+    await render({
       backgroundProcessing: false,
       cloud: false,
       local: true,
@@ -228,11 +229,11 @@ describe("desktop automatic AI privacy switch", () => {
   });
 
   it("cancels timers and aborts requests when opted out", async () => {
-    render({ backgroundProcessing: true });
+    await render({ backgroundProcessing: true });
     act(() => mocks.exposePorts?.(ports));
     typeInEditor();
     mocks.abort.mockClear();
-    render({ backgroundProcessing: false });
+    await render({ backgroundProcessing: false });
     expect(mocks.abort).toHaveBeenCalledWith(undefined, "distill");
     expect(mocks.abort).toHaveBeenCalledWith();
     expect(mocks.listeners.size).toBe(0);
@@ -248,7 +249,7 @@ describe("desktop automatic AI privacy switch", () => {
         resolvePrediction = resolve;
       }),
     );
-    render({ backgroundProcessing: true });
+    await render({ backgroundProcessing: true });
     act(() => mocks.exposePorts?.(ports));
     await act(async () => vi.advanceTimersByTimeAsync(3_000));
     expect(mocks.distill).toHaveBeenCalledTimes(1);
@@ -257,7 +258,7 @@ describe("desktop automatic AI privacy switch", () => {
     expect(mocks.predict).toHaveBeenCalledTimes(1);
     const signal = mocks.predict.mock.calls[0]?.[2]?.signal as AbortSignal;
     mocks.abort.mockClear();
-    render({ backgroundProcessing: false });
+    await render({ backgroundProcessing: false });
     expect(signal.aborted).toBe(true);
     expect(mocks.abort).toHaveBeenCalledWith(undefined, "distill");
     expect(mocks.abort).toHaveBeenCalledWith();

@@ -41,7 +41,6 @@ import { useFileActionStore } from "./file-action-store";
 import { useSidebarStore } from "./sidebar-store";
 import { clearDocumentDiskBaseline, followDocumentPath } from "../controller/document-disk-sync";
 import { setSidebarVisible } from "../controller/sidebar-visibility";
-import { syncStyleLearningRename } from "../ai/style-learning/style-exclusions";
 import { workspaceRelativePath } from "../ai/style-learning/paths";
 import { useStyleLearningStore } from "../ai/style-learning/style-learning-store";
 import {
@@ -59,7 +58,9 @@ function syncStyleLearningRenameForTree(
   const from = workspaceRelativePath(rootPath, fromPath);
   const to = workspaceRelativePath(rootPath, toPath);
   if (!from || !to) return Promise.resolve();
-  return syncStyleLearningRename(rootPath, from, to).catch(() => undefined);
+  return import("../ai/style-learning/style-learning-runtime")
+    .then(({ syncStyleLearningRename }) => syncStyleLearningRename(rootPath, from, to))
+    .catch(() => undefined);
 }
 
 export interface FileTreeStore {

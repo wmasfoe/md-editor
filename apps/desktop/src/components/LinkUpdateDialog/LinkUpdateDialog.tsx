@@ -37,11 +37,8 @@ import {
 import { useTranslation } from "@md-editor/i18n";
 import { basename, isSameOrChildPath, relativePathFromRoot } from "@md-editor/file-system";
 import { dialogButtonClassName, primaryDialogButtonClassName } from "@md-editor/app-ui";
-import {
-  linkUpdateEditKey,
-  type LinkUpdateEdit,
-  type LinkUpdatePlan,
-} from "../../app/references/link-update-plan";
+import type { LinkUpdateEdit, LinkUpdatePlan } from "../../app/references/link-update-plan";
+import { linkUpdateEditKey } from "../../app/references/link-update-edit-key";
 import { documentEditLock } from "../../app/runtime/editor-runtime";
 import { writePathKey } from "../../app/runtime/window-operation-coordinator";
 import { useFileTreeStore } from "../../app/stores/file-tree-store";

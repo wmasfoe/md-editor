@@ -6,7 +6,7 @@
  *
  * 开关属于 AI 设置草稿，随“保存”一起持久化；画像与排除列表是本地学习数据，修改立即生效。
  */
-import { Suspense, lazy, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { STANDARD_LOCAL_MODEL_ID, isLiteLocalModel, type AiSettings } from "@md-editor/ai";
 import {
@@ -55,12 +55,7 @@ import {
 import { useStyleLearningRoot } from "../../../app/ai/style-learning/use-style-learning-root";
 import { useOptionalDesktopEditorActions } from "../../../app/context/DesktopEditorActionsContext";
 import { useToastStore } from "../../../app/stores/toast-store";
-
-const LocalAiRuntimeStyleLearningNotice = lazy(() =>
-  import("../LocalAiRuntimeNotices").then((module) => ({
-    default: module.LocalAiRuntimeStyleLearningNotice,
-  })),
-);
+import { LocalAiRuntimeStyleLearningNotice } from "../LocalAiRuntimeNotices";
 
 export interface StyleLearningSettingsProps {
   readonly aiSettingsDraft: AiSettings;
@@ -187,9 +182,7 @@ export function StyleLearningSettings({
               </label>
 
               {standardModelReady && runtimeReady === false ? (
-                <Suspense fallback={null}>
-                  <LocalAiRuntimeStyleLearningNotice />
-                </Suspense>
+                <LocalAiRuntimeStyleLearningNotice />
               ) : null}
 
               {!standardModelReady ? (

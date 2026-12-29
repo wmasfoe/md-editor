@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
-import { createDesktopWorkspaceSearch } from "../search/desktop-workspace-search";
 import type { WorkspaceTextSearch } from "../search/workspace-search-types";
 import { eligibleSearchSelection } from "../search/search-selection";
 import { useFileTreeStore } from "../stores/file-tree-store";
@@ -16,14 +15,25 @@ interface OpenedSearchSource {
   readonly canonicalPath: string;
 }
 
-/** Own the search service for the window, including time spent outside the sidebar. */
+/** Own the search service for the window, loading the search engine only after first activation. */
 export function useWorkspaceSearchWindow() {
+  const activated = useWorkspaceSearchUiStore((state) => state.activated);
   const [workspaceSearch, setWorkspaceSearch] = useState<WorkspaceTextSearch | null>(null);
   useEffect(() => {
-    const service = createDesktopWorkspaceSearch();
-    setWorkspaceSearch(service);
-    return () => service.dispose();
-  }, []);
+    if (!activated) return;
+    let disposed = false;
+    let service: WorkspaceTextSearch | null = null;
+    void import("../search/workspace-search-bundle").then(({ createDesktopWorkspaceSearch }) => {
+      if (disposed) return;
+      service = createDesktopWorkspaceSearch();
+      setWorkspaceSearch(service);
+    });
+    return () => {
+      disposed = true;
+      service?.dispose();
+      setWorkspaceSearch(null);
+    };
+  }, [activated]);
   const openedSource = useRef<OpenedSearchSource | null>(null);
   const recordOpenedSource = useCallback(
     (sourcePath: string, canonicalPath: string, generation: number) => {

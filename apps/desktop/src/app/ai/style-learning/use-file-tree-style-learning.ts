@@ -7,7 +7,6 @@ import { useCallback } from "react";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { useAppSettings } from "../../settings-context";
 import { useFileTreeStore } from "../../stores/file-tree-store";
-import { excludeStylePath, isStylePathExcluded, restoreStylePath } from "./style-exclusions";
 import { useStyleLearningStore } from "./style-learning-store";
 import { workspaceRelativePath } from "./paths";
 
@@ -18,6 +17,13 @@ export interface FileTreeStyleLearning {
   readonly itemFor: (node: MarkdownFileTreeNode | null) => FileTreeStyleLearningItem;
   readonly exclude: (node: MarkdownFileTreeNode) => Promise<void>;
   readonly restore: (node: MarkdownFileTreeNode) => Promise<void>;
+}
+
+function matchesExcludedEntry(relPath: string, excluded: readonly string[]): boolean {
+  return excluded.some((entry) => {
+    const normalized = entry.replace(/\/+$/u, "");
+    return relPath === normalized || relPath.startsWith(`${normalized}/`);
+  });
 }
 
 export function useFileTreeStyleLearning(): FileTreeStyleLearning {
@@ -36,7 +42,9 @@ export function useFileTreeStyleLearning(): FileTreeStyleLearning {
     (node: MarkdownFileTreeNode | null): FileTreeStyleLearningItem => {
       const relPath = relPathOf(node);
       if (!enabled || !rootPath || !relPath) return null;
-      return isStylePathExcluded(exclusions, rootPath, relPath) ? "restore" : "exclude";
+      return matchesExcludedEntry(relPath, exclusions.workspaces[rootPath] ?? [])
+        ? "restore"
+        : "exclude";
     },
     [enabled, exclusions, relPathOf, rootPath],
   );
@@ -44,7 +52,9 @@ export function useFileTreeStyleLearning(): FileTreeStyleLearning {
   const exclude = useCallback(
     async (node: MarkdownFileTreeNode) => {
       const relPath = relPathOf(node);
-      if (rootPath && relPath) await excludeStylePath(rootPath, relPath);
+      if (!rootPath || !relPath) return;
+      const { excludeStylePath } = await import("./style-learning-runtime");
+      await excludeStylePath(rootPath, relPath);
     },
     [relPathOf, rootPath],
   );
@@ -52,7 +62,9 @@ export function useFileTreeStyleLearning(): FileTreeStyleLearning {
   const restore = useCallback(
     async (node: MarkdownFileTreeNode) => {
       const relPath = relPathOf(node);
-      if (rootPath && relPath) await restoreStylePath(rootPath, relPath);
+      if (!rootPath || !relPath) return;
+      const { restoreStylePath } = await import("./style-learning-runtime");
+      await restoreStylePath(rootPath, relPath);
     },
     [relPathOf, rootPath],
   );

@@ -54,18 +54,9 @@ import { openAboutWindowWithToast } from "../desktop/about-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { safeUnlisten } from "../desktop/safe-unlisten";
 import { isDictationPlatformSupported } from "../dictation/platform";
+import { McpBridgeSettings } from "./settings/McpBridgeSettings";
+import { AiSettingsPanel } from "./settings/AiSettingsPanel";
 
-// 「本地 MCP 连接」是 AI 设置页内的一个独立小节：它不依赖 AI 提供商 / API key / 内置 AI 开关 /
-// 联网状态，因此始终渲染；懒加载只为把它留在按需分包里（首屏预算不变）。
-const McpBridgeSettings = lazy(() =>
-  import("./settings/McpBridgeSettings").then((m) => ({ default: m.McpBridgeSettings })),
-);
-
-// AI 设置页内容只在用户切换到 AI 标签时按需加载：其中的运行时卡片/迁移提示、
-// 本地模型设置与写作偏好面板都留在独立 chunk，不占首屏启动包。
-const AiSettingsPanel = lazy(() =>
-  import("./settings/AiSettingsPanel").then((m) => ({ default: m.AiSettingsPanel })),
-);
 // 「语音输入」卡片只在 macOS 桌面端（或 e2e 桥启用）出现，因此整块按需加载：
 // 其他平台既不渲染也不下载听写相关代码。
 const DictationSettingsSection = lazy(() =>
@@ -348,43 +339,39 @@ export function SettingsPage({
         icon: <SparklesIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
           <>
-            <Suspense fallback={null}>
-              <AiSettingsPanel
-                aiSettingsDraft={ctrl.aiSettingsDraft}
-                isLocalModelActionPending={ctrl.isLocalModelActionPending}
-                allModelStatuses={ctrl.allModelStatuses}
-                systemSpecs={ctrl.systemSpecs}
-                isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
-                onChangeAiSettings={ctrl.setAiSettingsDraft}
-                onDownloadLocalModel={ctrl.downloadLocalModel}
-                onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
-                onDeleteLocalModel={ctrl.deleteLocalModel}
-                onCheckModelUpdates={ctrl.checkLocalModelUpdates}
-                localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
-                isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
-                isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
-                isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
-                onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
-                onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
-                onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
-                onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
-                onToggleCloudAi={handleToggleCloudAi}
-                onToggleLocalAi={handleToggleLocalAi}
-                cloudBeamTrigger={aiBeam.cloudTrigger}
-                localBeamTrigger={aiBeam.localTrigger}
-                beamCancelToken={aiBeam.cancelToken}
-                onCloudBeamComplete={aiBeam.handleCloudComplete}
-                onLocalBeamComplete={aiBeam.handleLocalComplete}
-                beamTheme={beamTheme}
-                localDataSummary={ctrl.localDataSummary}
-                isClearingLocalData={ctrl.isClearingLocalData}
-                onClearLocalData={ctrl.clearLocalData}
-              />
-            </Suspense>
+            <AiSettingsPanel
+              aiSettingsDraft={ctrl.aiSettingsDraft}
+              isLocalModelActionPending={ctrl.isLocalModelActionPending}
+              allModelStatuses={ctrl.allModelStatuses}
+              systemSpecs={ctrl.systemSpecs}
+              isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
+              onChangeAiSettings={ctrl.setAiSettingsDraft}
+              onDownloadLocalModel={ctrl.downloadLocalModel}
+              onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
+              onDeleteLocalModel={ctrl.deleteLocalModel}
+              onCheckModelUpdates={ctrl.checkLocalModelUpdates}
+              localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
+              isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
+              isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
+              isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
+              onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
+              onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
+              onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
+              onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
+              onToggleCloudAi={handleToggleCloudAi}
+              onToggleLocalAi={handleToggleLocalAi}
+              cloudBeamTrigger={aiBeam.cloudTrigger}
+              localBeamTrigger={aiBeam.localTrigger}
+              beamCancelToken={aiBeam.cancelToken}
+              onCloudBeamComplete={aiBeam.handleCloudComplete}
+              onLocalBeamComplete={aiBeam.handleLocalComplete}
+              beamTheme={beamTheme}
+              localDataSummary={ctrl.localDataSummary}
+              isClearingLocalData={ctrl.isClearingLocalData}
+              onClearLocalData={ctrl.clearLocalData}
+            />
             {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
-            <Suspense fallback={null}>
-              <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
-            </Suspense>
+            <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
           </>
         ),
       },

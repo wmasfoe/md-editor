@@ -22,9 +22,24 @@ import {
   mathPlugin,
   mermaidPlugin,
 } from "@md-editor/syntax-plugins";
-import { resolveTaskRoute, shouldSkipAutoGec } from "@md-editor/ai";
-import { desktopAiService } from "../app/ai/desktop-ai-service";
 import { useAcceptedAiTextRecorder } from "../app/ai/style-learning/use-accepted-ai-text";
+import type { desktopAiService } from "../app/ai/desktop-ai-service";
+
+let cachedDesktopAiService: typeof desktopAiService | null = null;
+async function loadDesktopAiService(): Promise<typeof desktopAiService> {
+  if (cachedDesktopAiService) return cachedDesktopAiService;
+  const { desktopAiService } = await import("../app/ai/desktop-ai-service");
+  cachedDesktopAiService = desktopAiService;
+  return desktopAiService;
+}
+function loadAutomaticAiModules() {
+  return Promise.all([
+    loadDesktopAiService(),
+    import("@md-editor/ai"),
+    import("../app/ai/style-learning/style-profile-request"),
+  ]);
+}
+
 import {
   clearSuggestionOrigins,
   consumeAcceptedAiSuggestion,
@@ -32,7 +47,6 @@ import {
   pruneSuggestionOrigins,
   showHostSuggestion,
 } from "../app/ai/suggestion-origins";
-import { getStyleProfileForRequest } from "../app/ai/style-learning/style-profile-request";
 import { mdxComponents, runtime } from "../app/runtime/editor-runtime";
 import { useAppSettings } from "../app/settings-context";
 import { useDocumentSnapshot } from "../app/document-store";
@@ -361,12 +375,39 @@ function useAutomaticAiEditing({
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
-    desktopAiService.abort();
+    cachedDesktopAiService?.abort();
     portsRef.current?.dismissSuggestion();
     pruneSuggestionOrigins(portsRef.current);
   }, [criticalAiConfigKey]);
 
+  const [autoModules, setAutoModules] =
+    useState<Awaited<ReturnType<typeof loadAutomaticAiModules>>>();
+  const anyEngineEnabled = settings.ai.cloudEnabled || settings.ai.localModel.enabled;
   useEffect(() => {
+    if (!anyEngineEnabled || autoModules) return;
+    let cancelled = false;
+    void loadAutomaticAiModules().then(
+      (modules) => {
+        if (!cancelled) setAutoModules(modules);
+      },
+      (error: unknown) => {
+        if (!cancelled) console.error("[AI Auto] 无法加载自动建议", error);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [anyEngineEnabled, autoModules]);
+
+  useEffect(() => {
+    if (!anyEngineEnabled || !autoModules) return;
+    const [
+      desktopAiService,
+      { resolveTaskRoute, shouldSkipAutoGec },
+      { getStyleProfileForRequest },
+    ] = autoModules;
+    // 防止已排入事件队列的回调在关闭开关后继续调度后台工作。
+    let active = true;
     const autoSuggestRoute = resolveTaskRoute(settings.ai, {
       task: "unified-edit",
       trigger: "automatic",
@@ -386,8 +427,6 @@ function useAutomaticAiEditing({
       return;
     }
 
-    // 防止已排入事件队列的回调在关闭开关后继续调度后台工作。
-    let active = true;
     const autoSuggestDelayMs =
       autoSuggestRoute.ok && autoSuggestRoute.target === "local" ? 400 : 600;
 
@@ -408,7 +447,7 @@ function useAutomaticAiEditing({
       });
       if (!route.ok) return;
       const docKey = filePath || "untitled";
-      desktopAiService
+      void desktopAiService
         .scheduleDistillation(docKey, markdown, {
           settings: settings.ai,
           onUpdate: (ctx) => {
@@ -452,7 +491,7 @@ function useAutomaticAiEditing({
           abortControllerRef.current.abort();
           abortControllerRef.current = null;
         }
-        desktopAiService.abort(undefined);
+        cachedDesktopAiService?.abort(undefined);
         const snap = runtime.document.getSnapshot();
         const docKey = snap.filePath || "untitled";
         if (distillEnabled && snap.markdown.trim()) {
@@ -473,7 +512,7 @@ function useAutomaticAiEditing({
           abortControllerRef.current.abort();
           abortControllerRef.current = null;
         }
-        desktopAiService.abort(undefined);
+        cachedDesktopAiService?.abort(undefined);
         if (timerRef.current) {
           clearTimeout(timerRef.current);
           timerRef.current = null;
@@ -500,8 +539,8 @@ function useAutomaticAiEditing({
         abortControllerRef.current = null;
       }
       const snap = runtime.document.getSnapshot();
-      desktopAiService.abort(snap.filePath || "untitled", "completion");
-      desktopAiService.abort(snap.filePath || "untitled", "gec");
+      cachedDesktopAiService?.abort(snap.filePath || "untitled", "completion");
+      cachedDesktopAiService?.abort(snap.filePath || "untitled", "gec");
 
       // 用户打字时，清除旧提炼定时器；当用户完全停止打字 8 秒后（处于思考停顿状态），低优先级在后台触发大模型提炼
       if (distillTimerRef.current) {
@@ -582,8 +621,6 @@ function useAutomaticAiEditing({
         }
 
         const docKey = snapshot.filePath || "untitled";
-        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
-
         const abortController = new AbortController();
         abortControllerRef.current = abortController;
 
@@ -591,6 +628,7 @@ function useAutomaticAiEditing({
         const initialMarkdown = markdown;
 
         try {
+          const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
           if (import.meta.env.DEV) {
             console.debug(
               `[AI Cursor Tab] ▶ 统一单次前向推理 (Single-Pass)... (provider: ${settings.ai.provider})`,
@@ -790,5 +828,5 @@ function useAutomaticAiEditing({
       // 提炼任务可能已进入队列或网络请求；仅取消该类任务，避免影响手动 AI 操作。
       desktopAiService.abort(undefined, "distill");
     };
-  }, [settings.ai]);
+  }, [anyEngineEnabled, autoModules, settings.ai]);
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -43,9 +43,12 @@ vi.mock("@md-editor/app-ui", () => ({ useEditorUiActions: () => ({ getRendererPo
 const getRendererPorts = () => ({ status: "unavailable" });
 import { useWorkspaceSearch } from "../../src/components/WorkspaceSearch/use-workspace-search";
 
-let result: ReturnType<typeof useWorkspaceSearch>;
+let result: { query: string; setQuery: (query: string) => void };
 function Probe() {
-  result = useWorkspaceSearch(true);
+  const [query, setQuery] = useState("");
+  const onClearQuery = useCallback(() => setQuery(""), []);
+  useWorkspaceSearch(true, { query, caseSensitive: false, onClearQuery });
+  result = { query, setQuery };
   return null;
 }
 const container = document.createElement("div");

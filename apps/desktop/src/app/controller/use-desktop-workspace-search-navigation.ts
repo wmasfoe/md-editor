@@ -12,7 +12,7 @@ import type { ToastAction } from "../stores/toast-store";
 /** Adapt the window's shared synchronous guard and localized feedback to search. */
 export function useDesktopWorkspaceSearchNavigation(options: {
   readonly search: WorkspaceTextSearch | null;
-  readonly actions: DocumentActionsController;
+  readonly actions: Pick<DocumentActionsController, "decideDiscard" | "replaceDocument">;
   readonly getOpenedSource: () => string | null;
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
   readonly showToast: (message: string | null, action?: ToastAction) => void;

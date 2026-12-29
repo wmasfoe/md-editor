@@ -3,7 +3,7 @@
  * @description 本地 AI 引擎卡片：独立开关 + 运行时段 / 模型单选格 / 写作偏好三段 + 关闭态数据清理条。
  */
 
-import { lazy, Suspense, useMemo, useRef } from "react";
+import { useMemo, useRef } from "react";
 import { useTranslation } from "@md-editor/i18n";
 import { STANDARD_LOCAL_MODEL_ID, updateLocalAiEnabled, type AiSettings } from "@md-editor/ai";
 import { AiActivationBeamOverlay, type AiActivationBeamTrigger } from "@md-editor/app-ui/ai-beam";
@@ -24,12 +24,7 @@ import { CollapsibleReveal } from "./CollapsibleReveal";
 import { LocalDataCleanupBar } from "./LocalDataCleanupBar";
 import { LocalModelGrid } from "./LocalModelGrid";
 import { LocalRuntimeCompactBar } from "./LocalRuntimeCompactBar";
-
-const StyleLearningSettings = lazy(() =>
-  import("./style-learning/StyleLearningSettings").then((module) => ({
-    default: module.StyleLearningSettings,
-  })),
-);
+import { StyleLearningSettings } from "./style-learning/StyleLearningSettings";
 
 export interface LocalAiEngineCardProps {
   readonly aiSettingsDraft: AiSettings;
@@ -181,15 +176,13 @@ export function LocalAiEngineCard({
 
           <div className={settingsRowDividerClassName}>
             {localEnabled ? (
-              <Suspense fallback={null}>
-                <StyleLearningSettings
-                  aiSettingsDraft={aiSettingsDraft}
-                  onChangeAiSettings={onChangeAiSettings}
-                  standardModelReady={standardModelReady}
-                  runtimeReady={runtimeReady}
-                  onDownloadStandardModel={(modelId) => onDownloadLocalModel(modelId)}
-                />
-              </Suspense>
+              <StyleLearningSettings
+                aiSettingsDraft={aiSettingsDraft}
+                onChangeAiSettings={onChangeAiSettings}
+                standardModelReady={standardModelReady}
+                runtimeReady={runtimeReady}
+                onDownloadStandardModel={(modelId) => onDownloadLocalModel(modelId)}
+              />
             ) : null}
           </div>
         </div>

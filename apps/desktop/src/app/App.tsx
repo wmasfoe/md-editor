@@ -73,6 +73,15 @@ const AiActivationBeamOverlay = lazy(async () => {
   const module = await import("@md-editor/app-ui/ai-beam");
   return { default: module.AiActivationBeamOverlay };
 });
+
+/**
+ * 工作区全文搜索导航宿主按需加载：启动时只保留快捷键注册与首次触发入口，
+ * 避免把跨文件导航与视口恢复逻辑静态塞进启动 chunk。
+ */
+const WorkspaceSearchNavigationHost = lazy(async () => {
+  const module = await import("./search/workspace-search-bundle");
+  return { default: module.WorkspaceSearchNavigationHost };
+});
 import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
@@ -106,6 +115,11 @@ import { useSidebarPanelMotion } from "./controller/use-sidebar-panel-motion";
 import { useReferenceGraphStore } from "./stores/reference-graph-store";
 import { useFileTreeStore } from "./stores/file-tree-store";
 import { connectLinkUpdate, disconnectLinkUpdate } from "./stores/link-update-store";
+import { useWorkspaceSearchUiStore } from "./stores/workspace-search-ui-store";
+import {
+  IDLE_WORKSPACE_NAVIGATION,
+  type WorkspaceSearchNavigationHandle,
+} from "./controller/workspace-navigation-idle";
 import { useWorkspaceReferenceIndex } from "./references/use-reference-index";
 import { runtime } from "./runtime/editor-runtime";
 import { requireWorkspaceSessionReader } from "./runtime/workspace-operations";
@@ -197,7 +211,15 @@ function DesktopEditorEffects({
   readonly onDesktopActionsChange?: (actions: DesktopEditorActions | null) => void;
   readonly showToast: (message: string | null) => void;
 }) {
-  const actions = useDesktopEditorController({ fileService, showToast });
+  const searchActivated = useWorkspaceSearchUiStore((state) => state.activated);
+  const [workspaceNavigation, setWorkspaceNavigation] =
+    useState<WorkspaceSearchNavigationHandle>(IDLE_WORKSPACE_NAVIGATION);
+  const { getRendererPorts } = useEditorUiActions();
+  const actions = useDesktopEditorController({
+    fileService,
+    showToast,
+    workspaceNavigation,
+  });
   // 风格学习只在主窗口运行：空闲时在本地学习当前工作区的写作习惯。
   // 显式传入 actions：本组件位于 Context Provider 之上。
   useStyleLearning(actions);
@@ -209,7 +231,26 @@ function DesktopEditorEffects({
     onDesktopActionsChange?.(actions);
     return () => onDesktopActionsChange?.(null);
   }, [actions, onDesktopActionsChange]);
-  return <DesktopEditorActionsContext value={actions}>{children}</DesktopEditorActionsContext>;
+  return (
+    <DesktopEditorActionsContext value={actions}>
+      {searchActivated ? (
+        <Suspense fallback={null}>
+          <WorkspaceSearchNavigationHost
+            search={actions.workspaceSearch}
+            actions={{
+              decideDiscard: actions.decideDiscard,
+              replaceDocument: actions.replaceDocument,
+            }}
+            getOpenedSource={actions.getOpenedSource}
+            getRendererPorts={getRendererPorts}
+            showToast={showToast}
+            onNavigationChange={setWorkspaceNavigation}
+          />
+        </Suspense>
+      ) : null}
+      {children}
+    </DesktopEditorActionsContext>
+  );
 }
 
 /**
@@ -272,7 +313,7 @@ function MainApp({
         void referenceIndexStore.getState().handleDocumentsChanged(paths);
       },
     });
-    return () => disconnectLinkUpdate();
+    return disconnectLinkUpdate;
   }, [fileService, getRendererPorts, referenceIndexStore]);
 
   const [pluginPorts, setPluginPorts] = useState<CodeMirrorEditorPorts | null>(null);

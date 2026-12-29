@@ -7,7 +7,7 @@ test.setTimeout(120_000);
 async function openSyntheticApp(page: Page) {
   page.on("pageerror", (error) => console.error("Synthetic fixture page error:", error));
   await page.goto("/");
-  expect(new URL(page.url()).port).toBe(process.env.INK_SEARCH_E2E_PORT);
+  expect(new URL(page.url()).origin).toBe(new URL("/", test.info().project.use.baseURL).origin);
   await expect(page.getByRole("heading", { name: "Inkpoint" })).toBeVisible({ timeout: 60_000 });
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.openFixture("/fixtures/s1-scroll.md"));
   await expect(page.locator(".cm-editor")).toHaveCount(1);
@@ -18,7 +18,7 @@ test("search without a workspace does not open a dialog and Escape restores the 
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto("/");
-  expect(new URL(page.url()).port).toBe(process.env.INK_SEARCH_E2E_PORT);
+  expect(new URL(page.url()).origin).toBe(new URL("/", test.info().project.use.baseURL).origin);
   await expect(page.getByRole("heading", { name: "Inkpoint" })).toBeVisible({ timeout: 60_000 });
   const searchButton = page.getByRole("button", { name: "搜索文件", exact: true });
   await searchButton.click();
@@ -27,6 +27,53 @@ test("search without a workspace does not open a dialog and Escape restores the 
   await page.keyboard.press("Escape");
   await expect(searchButton).toBeFocused();
   await expect(page.getByText("尚未打开文件夹")).toHaveCount(0);
+});
+
+test("cold search accepts input while its results module loads and can reopen", async ({
+  page,
+}) => {
+  const { promise: requested, resolve: markRequested } = Promise.withResolvers<void>();
+  const { promise: release, resolve: allowLoad } = Promise.withResolvers<void>();
+  let moduleRequests = 0;
+  await page.route("**/src/app/search/workspace-search-bundle.ts*", async (route) => {
+    moduleRequests++;
+    markRequested();
+    await release;
+    await route.continue();
+  });
+
+  try {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSyntheticApp(page);
+    await page.evaluate(async () => {
+      window.__MD_EDITOR_E2E__!.setWorkspaceFiles({ "/fixtures/match.md": "needle needle" });
+      await window.__MD_EDITOR_E2E__!.openFolder();
+    });
+    expect(moduleRequests).toBe(0);
+
+    const button = page.getByRole("button", { name: "搜索文件", exact: true });
+    const input = page.getByRole("searchbox", { name: "搜索工作区" });
+    const matches = page.getByRole("button", { name: /正文.*1 个文件.*2 处/ });
+    await button.click();
+    await expect(input).toBeFocused();
+    await requested;
+    await page.keyboard.type("needle");
+    await expect(input).toHaveValue("needle");
+    allowLoad();
+    await expect(matches).toBeVisible();
+
+    await page.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+    await expect(input).toHaveCount(0);
+    await button.click();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    await page.keyboard.type("needle");
+    await expect(matches).toBeVisible();
+    expect(moduleRequests).toBe(1);
+  } finally {
+    allowLoad();
+  }
 });
 
 for (const theme of ["light", "dark"] as const) {

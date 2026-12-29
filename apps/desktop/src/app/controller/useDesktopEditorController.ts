@@ -7,10 +7,11 @@ import type { RuntimeFileService } from "@md-editor/file-system";
 import { useDocumentSnapshot } from "../document-store";
 import { useAppSettings } from "../settings-context";
 import {
-  ensureStyleCloudConsent,
-  getStyleProfileForRequest,
-} from "../ai/style-learning/style-profile-request";
-import { toGrammarSuggestionItems } from "../ai/grammar-suggestion-items";
+  copyDocumentAsHtml,
+  exportDocumentAsHtml,
+  exportDocumentAsPdf,
+  resolveExportStyling,
+} from "./export-controller";
 import { showHostContinuationSuggestion, showHostSuggestion } from "../ai/suggestion-origins";
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
@@ -23,18 +24,14 @@ import { mdxComponents, runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { useWysiwygLinkNavigation } from "./use-wysiwyg-link-navigation";
 import { recentFilesStore } from "./recent-files-store";
-import { desktopAiService } from "../ai/desktop-ai-service.ts";
 import { isDiscardProtectionRequired } from "@md-editor/core";
 import { checkPendingDraft } from "./session-controller";
-import {
-  copyDocumentAsHtml,
-  exportDocumentAsHtml,
-  exportDocumentAsPdf,
-  resolveExportStyling,
-} from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
-import { useDesktopWorkspaceSearchNavigation } from "./use-desktop-workspace-search-navigation";
+import {
+  IDLE_WORKSPACE_NAVIGATION,
+  type WorkspaceSearchNavigationHandle,
+} from "./workspace-navigation-idle";
 import { useExternalConflictResolution } from "./use-external-conflict-resolution";
 import {
   cjkTypographyNoticeKey,
@@ -80,12 +77,14 @@ export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
   readonly workspaceOperations?: WorkspaceFolderOperations;
+  readonly workspaceNavigation?: WorkspaceSearchNavigationHandle;
 }
 
 export function useDesktopEditorController({
   fileService,
   showToast,
   workspaceOperations = applicationWorkspaceOperations,
+  workspaceNavigation = IDLE_WORKSPACE_NAVIGATION,
 }: UseDesktopEditorControllerInput): DesktopEditorActions {
   const {
     settings,
@@ -97,15 +96,15 @@ export function useDesktopEditorController({
   } = useAppSettings();
   const snapshot = useDocumentSnapshot();
   const { t, i18n } = useTranslation();
-  const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
+  const getRendererPorts = useEditorUiActions().getRendererPorts;
+  const jumpToMarkdownFragment = useEditorUiActions().jumpToMarkdownFragment;
   const setDocumentEditLocked = useDocumentEditLock(getRendererPorts, showToast);
-
   // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
   // 绝不自动下载运行时；错误提示与设置页导航按需加载，避免压入首屏启动包。
   const showAiRequestError = useCallback(
     (error: unknown, fallbackMessage = "AI 请求失败。") => {
       const translate = (key: string) => (t as unknown as (key: string) => string)(key);
-      import("../ai/local-ai-request-error")
+      import("../ai/desktop-ai-bundle")
         .then(({ presentAiRequestError }) =>
           presentAiRequestError(error, { translate, showToast, openSettings }, fallbackMessage),
         )
@@ -162,15 +161,6 @@ export function useDesktopEditorController({
     saveForImageInsertion,
     switchMode: switchDocumentMode,
   } = docActions;
-
-  const workspaceNavigation = useDesktopWorkspaceSearchNavigation({
-    search: workspaceSearch,
-    actions: docActions,
-    getOpenedSource,
-    getRendererPorts,
-    showToast,
-    commitNavigation: workspaceOperations.commitNavigation,
-  });
 
   const switchMode = useCallback(
     async (mode: EditorMode): Promise<boolean> => {
@@ -457,7 +447,7 @@ export function useDesktopEditorController({
       openInsertTableDialog: async () => openBlockInsertion("table"),
       // 中文排版规范化：先向编辑器要计划（受保护范围由语法侧判定），再由对话框展示 diff。
       // 这里不直接改文档：确认走 `applyCjkTypography`，过期预览不会落地。
-      openCjkTypography: async () => {
+      openCjkTypography: () => {
         const portsAccess = getRendererPorts();
         const request = requestCjkTypographyPreview(
           portsAccess.status === "available" ? portsAccess.ports : null,
@@ -475,11 +465,6 @@ export function useDesktopEditorController({
           showToast("当前编辑器未就绪。");
           return false;
         }
-        const readiness = desktopAiService.checkReadiness(settings.ai, "continuation");
-        if (readiness) {
-          showToast(readiness);
-          return false;
-        }
         const requestDocument = runtime.document.getSnapshot();
         const editSignal = runtime.document.getEditSignal?.();
         const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
@@ -492,17 +477,27 @@ export function useDesktopEditorController({
         const selectedText = selection.text;
 
         const docKey = requestDocument.filePath || "untitled";
-        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
-
         try {
+          const [{ desktopAiService: aiService }, profileModule] = await Promise.all([
+            import("../ai/desktop-ai-service"),
+            import("../ai/style-learning/style-profile-request"),
+          ]);
+          if (!isManualAiRequestCurrent(request, editSignal)) return false;
+          const readiness = aiService.checkReadiness(settings.ai, "continuation");
+          if (readiness) {
+            showToast(readiness);
+            return false;
+          }
+          const docContext = aiService.documentContext.getOrExtract(docKey, markdown);
           // 写作偏好：云端首次使用需手动授权；是否附带由服务内闸门决定。
+          const { getStyleProfileForRequest, ensureStyleCloudConsent } = profileModule;
           const profile = getStyleProfileForRequest(settings.ai);
           const requestSettings = await ensureStyleCloudConsent(settings, profile);
           if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           showToast("AI 续写思考中...");
-          const suggestion = await desktopAiService.continueWriting(
+          const suggestion = await aiService.continueWriting(
             requestSettings.ai,
             {
               before,
@@ -553,11 +548,6 @@ export function useDesktopEditorController({
           showToast("当前编辑器未就绪。");
           return false;
         }
-        const readiness = desktopAiService.checkReadiness(settings.ai, "editing");
-        if (readiness) {
-          showToast(readiness);
-          return false;
-        }
         const requestDocument = runtime.document.getSnapshot();
         const editSignal = runtime.document.getEditSignal?.();
         const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
@@ -583,17 +573,27 @@ export function useDesktopEditorController({
         const before = markdown.slice(0, targetFrom);
         const after = markdown.slice(targetTo);
         const docKey = requestDocument.filePath || "untitled";
-        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
-
         try {
+          const [{ desktopAiService: aiService }, profileModule] = await Promise.all([
+            import("../ai/desktop-ai-service"),
+            import("../ai/style-learning/style-profile-request"),
+          ]);
+          if (!isManualAiRequestCurrent(request, editSignal)) return false;
+          const readiness = aiService.checkReadiness(settings.ai, "editing");
+          if (readiness) {
+            showToast(readiness);
+            return false;
+          }
+          const docContext = aiService.documentContext.getOrExtract(docKey, markdown);
           // 与手动续写一致：云端首次使用写作偏好需要授权。
+          const { getStyleProfileForRequest, ensureStyleCloudConsent } = profileModule;
           const gecProfile = getStyleProfileForRequest(settings.ai);
           const gecSettings = await ensureStyleCloudConsent(settings, gecProfile);
           if (!isManualAiRequestCurrent(request, editSignal)) {
             return false;
           }
           showToast("AI 语法修复分析中...");
-          const suggestion = await desktopAiService.fixGrammar(
+          const suggestion = await aiService.fixGrammar(
             gecSettings.ai,
             {
               before,
@@ -621,6 +621,8 @@ export function useDesktopEditorController({
           }
 
           // 每处修改都成为一个建议项；写作偏好的风格建议带“风格”标记，与修正分开。
+          const { toGrammarSuggestionItems } = await import("../ai/desktop-ai-bundle");
+          if (!isManualAiRequestCurrent(request, editSignal)) return false;
           const items = toGrammarSuggestionItems(
             suggestion,
             { from: targetFrom, to: targetTo, text: selectedText, markdown },

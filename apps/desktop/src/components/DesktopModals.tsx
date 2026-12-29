@@ -1,9 +1,8 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { ConfirmActionDialog, useEditorUiActions } from "@md-editor/app-ui";
-import { CommandPalette } from "./CommandPalette";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
-import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
+import { CommandPalette } from "./CommandPalette";
 import { COMMAND_PALETTE_SHORTCUT } from "../app/settings/shortcuts/defaults";
 import { matchesRuntimeKeymap } from "../lib/keyboard";
 import { createTableMarkdown } from "../app/controller/table-markdown";
@@ -16,6 +15,8 @@ import { useExternalConflictStore } from "../app/stores/external-conflict-store"
 import { useLinkUpdateStore } from "../app/stores/link-update-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
+
+import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
 
 const HistoryDrawer = lazy(() =>
   import("./history/HistoryDrawer").then((m) => ({ default: m.HistoryDrawer })),
@@ -227,14 +228,15 @@ export function DesktopModals() {
       ) : null}
 
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
-      <UpdateNoticeDialog
-        version={updateNotice?.version ?? null}
-        entry={updateNotice?.entry ?? null}
-        onResolve={(choice) => {
-          if (!updateNotice) return;
-          void resolveUpdateNotice(choice, updateNotice.version);
-        }}
-      />
+      {updateNotice ? (
+        <UpdateNoticeDialog
+          version={updateNotice.version}
+          entry={updateNotice.entry}
+          onResolve={(choice) => {
+            void resolveUpdateNotice(choice, updateNotice.version);
+          }}
+        />
+      ) : null}
       {/* 外部变更差异审阅：只有真冲突才出现，三个动作都不静默覆盖磁盘文件 */}
       {externalConflictReview ? (
         <Suspense fallback={null}>
