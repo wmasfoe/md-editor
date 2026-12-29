@@ -657,6 +657,68 @@ for (const mode of ["unstamped", "stamped"] as const) {
   });
 }
 
+test("an unstamped first-save recheck caps the inert view at 2s and keeps valid selection and expansion", async ({
+  page,
+}) => {
+  await openSearchOnUntitled(page, false, false);
+  await page.evaluate(
+    async ({ adapterPath, fixturePath, saved }) => {
+      const { setWorkspaceSearchReaderOverride } = await import(adapterPath);
+      const { readE2eWorkspaceSearchFile } = await import(fixturePath);
+      const holder = window as unknown as { releaseFirstSaveRead?: () => void };
+      const gate = new Promise<void>((resolve) => {
+        holder.releaseFirstSaveRead = resolve;
+      });
+      setWorkspaceSearchReaderOverride(async (root, path, metadataOnly, livePath) => {
+        if (path === saved) await gate;
+        return readE2eWorkspaceSearchFile(root, path, metadataOnly, livePath);
+      });
+    },
+    {
+      adapterPath: "/src/desktop/file-adapter.ts",
+      fixturePath: "/src/testing/e2e-platform.ts",
+      saved: savedSearchDraft,
+    },
+  );
+  await page.evaluate(
+    (path) =>
+      window.__MD_EDITOR_E2E__!.enqueueSaveBehavior({ status: "success", actualPath: path }),
+    savedSearchDraft,
+  );
+  const save = await clickSavedSearchTarget(page);
+  await expect(save).toBeVisible();
+  await save.click();
+  await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(searchTarget);
+  await expect(page.locator(".cm-content")).toBeFocused();
+  const oldDraftRow = page
+    .locator("button[data-search-row]")
+    .filter({ hasText: /needle in draft/ })
+    .first();
+  await expect(oldDraftRow).toBeVisible({ timeout: 1500 });
+  // The stalled reread must not outlive the 2s retention window.
+  await expect(oldDraftRow).toHaveCount(0, { timeout: 6000 });
+  await expect(page.getByText("正在搜索…", { exact: true })).toBeVisible();
+  await expect(page.locator(".cm-content")).toBeFocused();
+  expect((await searchSnapshot(page)).filePath).toBe(searchTarget);
+  await expect(page.getByRole("searchbox", { name: "搜索工作区" })).toHaveValue("needle");
+
+  await page.evaluate(() =>
+    (window as unknown as { releaseFirstSaveRead?: () => void }).releaseFirstSaveRead?.(),
+  );
+  await expect(page.getByRole("button", { name: "saved-search-draft.md · 1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "未命名文档 · 1" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "target.md · 1" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(page.getByRole("button", { name: /needle in target/ })).toHaveAttribute(
+    "aria-current",
+    "location",
+  );
+  await expect(page.locator(".cm-content")).toBeFocused();
+  expect((await searchSnapshot(page)).filePath).toBe(searchTarget);
+});
+
 test("a late recheck error releases the retained first-save view without moving editor focus", async ({
   page,
 }) => {

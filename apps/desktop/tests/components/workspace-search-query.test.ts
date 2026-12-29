@@ -388,6 +388,72 @@ it("releases the retained view on timeout without cancelling the background rech
   }
 });
 
+it("after timeout shows only the latest pending result instead of the retained view", async () => {
+  vi.useFakeTimers();
+  try {
+    const oldGroup = makeGroup("/synthetic/old.md");
+    const newGroup = makeGroup("/synthetic/new.md");
+    await openCompletedView(oldGroup, 360);
+    let deliverSecond!: SearchBatchHandler;
+    let settleSecond!: (value: WorkspaceSearchResult) => void;
+    mocks.service.start.mockImplementationOnce((_request, onBatch) => {
+      deliverSecond = onBatch!;
+      return {
+        generation: 361,
+        done: new Promise((resolve) => {
+          settleSecond = resolve;
+        }),
+      };
+    });
+    await act(async () =>
+      mocks.onScopeChange?.({
+        kind: "first-save-reverify",
+        generation: 360,
+        rootPath: "/synthetic",
+        session: 1,
+      }),
+    );
+    await act(async () => {
+      deliverSecond({
+        generation: 361,
+        rootPath: "/synthetic",
+        revision: 1,
+        replace: true,
+        groups: [newGroup],
+        issues: [],
+        progress: makeProgress(1),
+      });
+    });
+    expect(result.view).toMatchObject({ reverifying: true, groups: [oldGroup] });
+    await act(async () => {
+      vi.advanceTimersByTime(FIRST_SAVE_REVERIFY_TIMEOUT_MS);
+    });
+    expect(result.view).toMatchObject({
+      generation: 361,
+      status: "loading",
+      reverifying: false,
+      groups: [newGroup],
+    });
+    await act(async () => {
+      settleSecond({
+        generation: 361,
+        rootPath: "/synthetic",
+        revision: 1,
+        status: "complete",
+        progress: makeProgress(1),
+      });
+    });
+    expect(result.view).toMatchObject({
+      generation: 361,
+      status: "complete",
+      reverifying: false,
+      groups: [newGroup],
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("clears a pending retention timer when a new query replaces the retained view", async () => {
   vi.useFakeTimers();
   try {
