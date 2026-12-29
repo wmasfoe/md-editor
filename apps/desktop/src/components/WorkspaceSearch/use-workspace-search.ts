@@ -65,7 +65,7 @@ export function useWorkspaceSearch(
       requestVersion.current === version &&
       useWorkspaceSearchUiStore.getState().inputVersion === inputVersion &&
       instance.isCurrent(generation);
-    if (!active || !useFileTreeStore.getState().folder || !query) {
+    if (!active || !useFileTreeStore.getState().folder || !query.trim()) {
       setView(emptyView);
       return;
     }

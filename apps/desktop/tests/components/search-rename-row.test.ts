@@ -1,21 +1,19 @@
 // @vitest-environment jsdom
+import type { FileTreeActionResult } from "../../src/app/files/file-tree-action-results";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import {
-  SearchRenameRow,
-  type SearchRenameResult,
-} from "../../src/components/WorkspaceSearch/SearchRenameRow";
+import { SearchRenameRow } from "../../src/components/WorkspaceSearch/SearchRenameRow";
 
 it("keeps a failed rename editable and submits only once while pending", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const element = document.createElement("div");
   document.body.append(element);
   const root = createRoot(element);
-  let finish!: (result: SearchRenameResult) => void;
+  let finish!: (result: FileTreeActionResult) => void;
   const rename = vi.fn(
     () =>
-      new Promise<SearchRenameResult>((resolve) => {
+      new Promise<FileTreeActionResult>((resolve) => {
         finish = resolve;
       }),
   );
@@ -77,10 +75,10 @@ it("uses the actual affected path and never restores focus after the user leaves
   const outside = document.createElement("button");
   document.body.append(element, outside);
   const root = createRoot(element);
-  let finish!: (result: SearchRenameResult) => void;
+  let finish!: (result: FileTreeActionResult) => void;
   const rename = vi.fn(
     () =>
-      new Promise<SearchRenameResult>((resolve) => {
+      new Promise<FileTreeActionResult>((resolve) => {
         finish = resolve;
       }),
   );
@@ -130,11 +128,11 @@ it.each([true, false])(
     const outside = document.createElement("button");
     document.body.append(element, outside);
     const root = createRoot(element);
-    let finish!: (result: SearchRenameResult) => void;
+    let finish!: (result: FileTreeActionResult) => void;
     const notify = vi.fn();
     const rename = vi.fn(
       () =>
-        new Promise<SearchRenameResult>((resolve) => {
+        new Promise<FileTreeActionResult>((resolve) => {
           finish = resolve;
         }),
     );
@@ -178,10 +176,10 @@ it("does not attach a late failure to a newer input value", async () => {
   const element = document.createElement("div");
   document.body.append(element);
   const root = createRoot(element);
-  let finish!: (result: SearchRenameResult) => void;
+  let finish!: (result: FileTreeActionResult) => void;
   const rename = vi.fn(
     () =>
-      new Promise<SearchRenameResult>((resolve) => {
+      new Promise<FileTreeActionResult>((resolve) => {
         finish = resolve;
       }),
   );
@@ -231,10 +229,10 @@ it.each(["failed", "busy"] as const)(
     const element = document.createElement("div");
     document.body.append(element);
     const root = createRoot(element);
-    const replies: Array<(result: SearchRenameResult) => void> = [];
+    const replies: Array<(result: FileTreeActionResult) => void> = [];
     const rename = vi.fn(
       () =>
-        new Promise<SearchRenameResult>((resolve) => {
+        new Promise<FileTreeActionResult>((resolve) => {
           replies.push(resolve);
         }),
     );
@@ -272,7 +270,7 @@ it.each(["failed", "busy"] as const)(
     );
     await edit("c.md");
     await edit("b.md");
-    const result: SearchRenameResult =
+    const result: FileTreeActionResult =
       kind === "failed"
         ? { kind, workspaceSession: 3, message: "conflict" }
         : { kind, workspaceSession: 3 };

@@ -8,10 +8,15 @@ import {
   type FileTreeMenuRenameTarget,
 } from "../../src/components/FileTreePanel/use-file-tree-context-menu";
 import { useFileTreeStore } from "../../src/app/stores/file-tree-store";
+import {
+  listenToNativeFileTreeContextMenuActions,
+  showNativeFileTreeContextMenu,
+} from "../../src/desktop/file-tree-context-menu";
+import nativeWire from "../fixtures/file-tree-native-menu.json";
 
 const native = vi.hoisted(() => ({
   enabled: false,
-  invoke: vi.fn(async () => undefined),
+  invoke: vi.fn(async (_command: string, _args: unknown) => undefined),
   listener: null as null | ((event: { payload: string }) => void),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke, isTauri: () => native.enabled }));
@@ -112,6 +117,7 @@ async function mount(nativeMenu = false) {
     },
     treeRename,
     searchRename,
+    close: () => act(() => renderedController.closeContextMenu()),
     restoreSearchFocus,
     replaceSearchTrigger: () =>
       act(() => {
@@ -250,6 +256,52 @@ describe("file tree menu command origin", () => {
       dispatch(instances[1]!);
       dispatch(instances[1]!);
       expect(host.searchRename).toHaveBeenCalledTimes(1);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("exchanges the same request and action ID as the Rust menu", async () => {
+    native.enabled = true;
+    native.invoke.mockClear();
+    const handler = vi.fn();
+    const unlisten = listenToNativeFileTreeContextMenuActions(handler);
+    try {
+      await showNativeFileTreeContextMenu({
+        ...nativeWire.arguments.request,
+        styleLearning: "restore",
+      });
+      expect(native.invoke.mock.calls).toEqual([[nativeWire.command, nativeWire.arguments]]);
+      for (const payload of [
+        "md-editor:rename",
+        "md-editor:file-tree:rename",
+        `${nativeWire.renameEvent}:extra`,
+        nativeWire.renameEvent.replace(/rename$/u, "unknown"),
+      ]) {
+        native.listener?.({ payload });
+      }
+      expect(handler).not.toHaveBeenCalled();
+      native.listener?.({ payload: nativeWire.renameEvent });
+      expect(handler.mock.calls).toEqual([[nativeWire.arguments.request.menuInstance, "rename"]]);
+    } finally {
+      unlisten?.();
+      native.enabled = false;
+    }
+  });
+
+  it("leaves focus at the native opener when dismissed and ignores its late action", async () => {
+    const host = await mount(true);
+    try {
+      host.open("tree");
+      const trigger = host.area.querySelector("#tree");
+      const args = native.invoke.mock.lastCall?.[1] as typeof nativeWire.arguments;
+      expect(document.activeElement).toBe(trigger);
+      host.close();
+      await act(async () => {
+        native.listener?.({ payload: `md-editor:file-tree:${args.request.menuInstance}:rename` });
+      });
+      expect(host.treeRename).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(trigger);
     } finally {
       host.dispose();
     }

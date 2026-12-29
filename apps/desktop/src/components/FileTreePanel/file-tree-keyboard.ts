@@ -5,7 +5,14 @@
  * 平台快捷键解析（macOS：Return / Cmd+↓；Windows/Linux：Enter / F2）以及
  * 焦点失效后的回退候选。DOM 焦点与滚动由 `useFileTreeFocus` 负责。
  */
-import { dirname, isSameOrChildPath, type MarkdownFileTreeNode } from "@md-editor/file-system";
+import type { MarkdownFileTreeNode } from "@md-editor/file-system";
+import {
+  desktopPathStyle,
+  workspacePathContains,
+  workspacePathIdentity,
+  workspacePathParent,
+  type WorkspacePathStyle,
+} from "../../app/files/workspace-path";
 import { isComposingKeyboardEvent, type OperatingSystem } from "../../lib/keyboard";
 import { canExpandFileTreeNode } from "./utils";
 
@@ -225,59 +232,63 @@ export interface FileTreeFocusFallbackInput {
   readonly lostPath: string | null;
   readonly activeFilePath: string | null;
   readonly preferredPaths?: readonly string[];
+  readonly pathStyle?: WorkspacePathStyle;
+}
+
+/** Match by workspace identity but return the actual tree path used by the DOM. */
+export function findFileTreeAncestor(
+  pathsByIdentity: ReadonlyMap<string, string>,
+  path: string | null,
+  style: WorkspacePathStyle,
+): string | null {
+  for (let candidate = path; candidate;) {
+    const identity = workspacePathIdentity(candidate, style);
+    const match = pathsByIdentity.get(identity);
+    if (match !== undefined) return match;
+    const parent = workspacePathParent(identity, style);
+    if (parent === identity) break;
+    candidate = parent;
+  }
+  return null;
 }
 
 /**
  * 当前聚焦行不可见（折叠 / 刷新 / 删除 / 根目录切换）时的回退顺序：
- * 显式候选 → 最近可见父行 → 旧顺序里的下一可行行（跳过被删子树）→ 上一行 →
+ * 显式候选 → 同一行或最近可见父行 → 旧顺序里的下一可行行（跳过被删子树）→ 上一行 →
  * 当前可见文件 → 树首行。折叠场景因此总是回到最近可见父行。
  */
 export function resolveFileTreeFocusFallback(input: FileTreeFocusFallbackInput): string | null {
-  const visible = new Set(input.rows.map((row) => row.path));
+  const style = input.pathStyle ?? desktopPathStyle();
+  const identity = (path: string) => workspacePathIdentity(path, style);
+  const visible = new Map(input.rows.map((row) => [identity(row.path), row.path]));
 
   for (const path of input.preferredPaths ?? []) {
-    if (visible.has(path)) {
-      return path;
-    }
-  }
-
-  let ancestorSource = input.lostPath;
-  while (ancestorSource) {
-    const parent = dirname(ancestorSource);
-    if (!parent || parent === ancestorSource) {
-      break;
-    }
-    if (visible.has(parent)) {
-      return parent;
-    }
-    ancestorSource = parent;
+    const match = visible.get(identity(path));
+    if (match !== undefined) return match;
   }
 
   if (input.lostPath) {
-    const previousIndex = input.previousRows.findIndex((row) => row.path === input.lostPath);
+    const lostPath = identity(input.lostPath);
+    const ancestor = findFileTreeAncestor(visible, lostPath, style);
+    if (ancestor !== null) return ancestor;
+
+    const previousIndex = input.previousRows.findIndex((row) => identity(row.path) === lostPath);
     if (previousIndex >= 0) {
       for (let index = previousIndex + 1; index < input.previousRows.length; index += 1) {
         const path = input.previousRows[index]!.path;
-        if (isSameOrChildPath(path, input.lostPath)) {
-          continue;
-        }
-        if (visible.has(path)) {
-          return path;
-        }
+        if (workspacePathContains(path, lostPath, style)) continue;
+        const match = visible.get(identity(path));
+        if (match !== undefined) return match;
       }
       for (let index = previousIndex - 1; index >= 0; index -= 1) {
-        const path = input.previousRows[index]!.path;
-        if (visible.has(path)) {
-          return path;
-        }
+        const match = visible.get(identity(input.previousRows[index]!.path));
+        if (match !== undefined) return match;
       }
     }
   }
 
-  if (input.activeFilePath && visible.has(input.activeFilePath)) {
-    return input.activeFilePath;
-  }
-  return input.rows[0]?.path ?? null;
+  const active = input.activeFilePath ? visible.get(identity(input.activeFilePath)) : undefined;
+  return active ?? input.rows[0]?.path ?? null;
 }
 
 /**
@@ -287,8 +298,10 @@ export function resolveFileTreeFocusFallback(input: FileTreeFocusFallbackInput):
 export function resolveFocusCandidatesAfterRemoval(
   previousRows: readonly VisibleFileTreeRow[],
   removedPath: string,
+  style = desktopPathStyle(),
 ): readonly string[] {
-  const index = previousRows.findIndex((row) => row.path === removedPath);
+  const removed = workspacePathIdentity(removedPath, style);
+  const index = previousRows.findIndex((row) => workspacePathIdentity(row.path, style) === removed);
   if (index < 0) {
     return [];
   }
@@ -297,13 +310,13 @@ export function resolveFocusCandidatesAfterRemoval(
   const ancestors: string[] = [];
   for (let next = index + 1; next < previousRows.length; next += 1) {
     const path = previousRows[next]!.path;
-    if (!isSameOrChildPath(path, removedPath)) {
+    if (!workspacePathContains(path, removed, style)) {
       candidates.push(path);
     }
   }
   for (let previous = index - 1; previous >= 0; previous -= 1) {
     const path = previousRows[previous]!.path;
-    if (isSameOrChildPath(removedPath, path)) ancestors.push(path);
+    if (workspacePathContains(removed, path, style)) ancestors.push(path);
     else candidates.push(path);
   }
   return [...candidates, ...ancestors];

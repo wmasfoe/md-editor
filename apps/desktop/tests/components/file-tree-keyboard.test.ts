@@ -9,6 +9,7 @@ import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { findFileTreeNode } from "../../src/app/files/file-tree-mutations";
 import {
   collectVisibleFileTreeRows,
+  findFileTreeAncestor,
   indexVisibleFileTreeRows,
   resolveFileTreeFocusFallback,
   resolveFileTreeNavigation,
@@ -59,29 +60,25 @@ function rowByPath(path: string): VisibleFileTreeRow {
 }
 
 describe("collectVisibleFileTreeRows", () => {
-  it("keeps disclosure available when a directory's children are unknown", () => {
-    const pending = { kind: "directory", name: "pending", path: `${ROOT}/pending` } as const;
-    const root = { ...tree, children: [pending] };
-    const collapsed = collectVisibleFileTreeRows(root, new Set([pending.path]));
-    const expanded = collectVisibleFileTreeRows(root, new Set());
-    expect(
-      resolveFileTreeNavigation(
-        collapsed,
-        indexVisibleFileTreeRows(collapsed),
-        pending.path,
-        "right",
-      ),
-    ).toEqual({
-      kind: "expand",
-      path: pending.path,
-    });
-    expect(
-      resolveFileTreeNavigation(expanded, indexVisibleFileTreeRows(expanded), pending.path, "left"),
-    ).toEqual({
-      kind: "collapse",
-      path: pending.path,
-    });
-  });
+  it.each([null, undefined])(
+    "treats unloaded children (%s) as a leaf for navigation",
+    (children) => {
+      const boundary = {
+        kind: "directory",
+        name: "boundary",
+        path: `${ROOT}/boundary`,
+        children,
+      } as const;
+      const rows = collectVisibleFileTreeRows({ ...tree, children: [boundary] }, new Set());
+      const index = indexVisibleFileTreeRows(rows);
+      expect(rows[1]).toMatchObject({ isExpandable: false, isExpanded: false });
+      expect(resolveFileTreeNavigation(rows, index, boundary.path, "right")).toBeNull();
+      expect(resolveFileTreeNavigation(rows, index, boundary.path, "left")).toEqual({
+        kind: "focus",
+        path: ROOT,
+      });
+    },
+  );
 
   it("flattens the expanded tree in visual depth-first order and records parent paths", () => {
     expect(ALL_ROWS.map((row) => row.path)).toEqual([
@@ -325,6 +322,42 @@ describe("resolveFileTreeRowKey", () => {
 });
 
 describe("focus restoration helpers", () => {
+  it.each([
+    [
+      "windows",
+      String.raw`C:\docs\notes`,
+      String.raw`\\?\C:\docs\notes\buried\a.md`,
+      "C:/docs/notes",
+    ],
+    [
+      "windows",
+      String.raw`\\server\share\notes`,
+      "//server/share/notes/buried/a.md",
+      "//server/share/notes",
+    ],
+    [
+      "posix",
+      String.raw`/docs/with\slash`,
+      String.raw`/docs/with\slash/buried/a.md`,
+      String.raw`/docs/with\slash`,
+    ],
+  ] as const)(
+    "matches the closest %s ancestor and returns its original DOM path",
+    (pathStyle, path, lostPath, identity) => {
+      const row = { path, parentPath: null, isExpanded: false, isExpandable: true };
+      expect(
+        resolveFileTreeFocusFallback({
+          rows: [row, ALL_ROWS[0]!],
+          previousRows: [],
+          lostPath,
+          activeFilePath: null,
+          pathStyle,
+        }),
+      ).toBe(path);
+      expect(findFileTreeAncestor(new Map([[identity, path]]), lostPath, pathStyle)).toBe(path);
+    },
+  );
+
   it("initial tab stop prefers the visible current file, otherwise root", () => {
     const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
     for (const [rows, activeFilePath, expected] of [

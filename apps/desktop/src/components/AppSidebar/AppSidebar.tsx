@@ -395,6 +395,16 @@ export function AppSidebar({
                 ref={searchButtonRef}
                 type="button"
                 onKeyDown={protectButtonEditing}
+                onMouseDown={(event) => {
+                  // Switching panels cancels the tree edit. Keep mouse focus from committing it first.
+                  if (
+                    event.button === 0 &&
+                    event.currentTarget.ownerDocument.activeElement?.hasAttribute(
+                      "data-file-tree-inline-input",
+                    )
+                  )
+                    event.preventDefault();
+                }}
                 className={cx(
                   sidebarIconButtonBaseClassName,
                   isFileSearchOpen
@@ -490,7 +500,10 @@ export function AppSidebar({
             </div>
           ) : null}
 
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            onContextMenu={showFileSearch ? (event) => event.preventDefault() : undefined}
+          >
             {showFileSearch ? (
               folder ? (
                 <Suspense fallback={null}>
@@ -561,10 +574,7 @@ export function AppSidebar({
                 focusMemory={fileTreeFocusMemory}
                 showContextMenu={openContextMenu}
                 contextMenuOpenRef={contextMenuOpenRef}
-                revealTreeMember={revealTreeMember}
                 pendingTreeReveal={isSidebarVisible && !isPanelAnimating ? pendingTreeReveal : null}
-                searchQuery=""
-                searchInputRef={searchInputRef}
               />
             ) : (
               <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />

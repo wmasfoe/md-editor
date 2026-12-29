@@ -1,6 +1,11 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { desktopPathStyle, workspacePathIdentity } from "../../app/files/workspace-path";
 import { captureSidebarFocusOwner } from "../AppSidebar/sidebar-focus-ownership";
-import { resolveFileTreeFocusFallback, type VisibleFileTreeRow } from "./file-tree-keyboard";
+import {
+  findFileTreeAncestor,
+  resolveFileTreeFocusFallback,
+  type VisibleFileTreeRow,
+} from "./file-tree-keyboard";
 
 /** Space reserved for the sidebar fade and dock. */
 export const FILE_TREE_BOTTOM_OCCLUSION_PX = 52;
@@ -32,7 +37,6 @@ interface UseFileTreeFocusOptions {
   readonly indexByPath: ReadonlyMap<string, number>;
   readonly workspaceKey: string;
   readonly activeFilePath: string | null;
-  readonly treeVisible: boolean;
   readonly editingActive: boolean;
   readonly editingPath?: string;
   readonly memory: RefObject<FileTreeFocusMemory | null>;
@@ -58,7 +62,6 @@ export function useFileTreeFocus({
   indexByPath,
   workspaceKey,
   activeFilePath,
-  treeVisible,
   editingActive,
   editingPath,
   memory,
@@ -163,16 +166,21 @@ export function useFileTreeFocus({
     setFocusNonce((nonce) => nonce + 1);
   }, []);
 
-  const focusFirstAvailableRow = useCallback(
-    (candidates: readonly string[]) => {
-      for (const path of [...candidates, tabStop.current]) {
-        const element = path ? rowElements.current.get(path) : undefined;
-        if (path && element?.isConnected && !element.closest("[inert]")) {
-          // A focus handler may synchronously take over. The selected row gets one attempt.
-          moveFocusTo(path);
-          return;
-        }
+  const restoreMenuRowFocus = useCallback(
+    (sourcePath: string | null) => {
+      const style = desktopPathStyle();
+      const paths = new Map<string, string>();
+      for (const [path, element] of rowElements.current) {
+        if (element.isConnected && !element.closest("[inert]"))
+          paths.set(workspacePathIdentity(path, style), path);
       }
+      const remembered = tabStop.current;
+      const target =
+        findFileTreeAncestor(paths, sourcePath, style) ??
+        (remembered ? paths.get(workspacePathIdentity(remembered, style)) : undefined) ??
+        paths.values().next().value;
+      // A focus handler may synchronously take over. The selected row gets one attempt.
+      if (target) moveFocusTo(target);
     },
     [moveFocusTo],
   );
@@ -185,7 +193,7 @@ export function useFileTreeFocus({
     const sameWorkspace = previousWorkspace.current === workspaceKey;
     previousWorkspace.current = workspaceKey;
     const revealed = revealedFocus.current;
-    if (revealed && (!sameWorkspace || !treeVisible || !indexByPath.has(revealed.path))) {
+    if (revealed && (!sameWorkspace || !indexByPath.has(revealed.path))) {
       revealed.clear();
     }
     const remembered = memory.current?.workspaceKey === workspaceKey ? memory.current.path : null;
@@ -194,12 +202,6 @@ export function useFileTreeFocus({
       rowOwner.current?.ownsFocus() === true || focusedRow === document.activeElement;
     const currentRequest = request.current;
     request.current = null;
-    if (!treeVisible) {
-      rowOwner.current?.release();
-      currentRequest?.lease.release();
-      currentRequest?.onSettled?.(null);
-      return;
-    }
 
     let completedPath: string | null = null;
     if (sameWorkspace && currentRequest?.lease.ownsFocus()) {
@@ -271,7 +273,6 @@ export function useFileTreeFocus({
     moveFocusTo,
     removalFocus,
     showRevealFocus,
-    treeVisible,
     updateTabStop,
     visibleRows,
     workspaceKey,
@@ -294,7 +295,7 @@ export function useFileTreeFocus({
     registerRow,
     registerFocus,
     moveFocusTo,
-    focusFirstAvailableRow,
+    restoreMenuRowFocus,
     requestFocus,
   };
 }

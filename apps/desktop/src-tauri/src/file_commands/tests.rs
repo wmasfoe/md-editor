@@ -237,6 +237,7 @@ fn folder_tree_stops_at_the_depth_limit() {
     }
     assert_eq!(boundary.name, "d31");
     assert!(boundary.children.is_none());
+    assert!(serde_json::to_value(boundary).unwrap()["children"].is_null());
 
     fs::remove_dir_all(root).unwrap();
 }
