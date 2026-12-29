@@ -1495,7 +1495,7 @@ test("刷新移除菜单来源时只交接给仍有效的树或文件名视图",
 
   await page.getByTestId("sidebar-top-tools").getByRole("button", { name: "搜索文件" }).click();
   const input = page.getByRole("searchbox");
-  const result = (name: string) => page.getByRole("button", { name: new RegExp(name) });
+  const result = (name: string) => page.locator(`button[data-search-path="${ROOT}/${name}.md"]`);
   await input.fill("find-");
   await result("a-find-first").click({ button: "right" });
   await expect(menu.getByRole("menuitem", { name: "复制相对路径" })).toBeFocused();
