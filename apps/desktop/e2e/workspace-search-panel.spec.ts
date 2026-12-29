@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { MOD_KEY } from "./editor-e2e-helpers";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 test.setTimeout(120_000);
 
@@ -353,11 +353,13 @@ const searchTarget = "/fixtures/target.md";
 const draftWithHit = "original draft before\n\nneedle in draft";
 const targetWithHit = "target before\n\nneedle in target";
 
-async function openSearchOnUntitled(page: Page, includeUnrelatedFiles = false) {
+async function openSearchOnUntitled(page: Page, includeUnrelatedFiles = false, stamps = true) {
   await page.setViewportSize({ width: 1280, height: 720 });
   await openSyntheticApp(page);
   await page.evaluate(
-    async ({ target, draft, markdown, withUnrelated }) => {
+    async ({ target, draft, markdown, withUnrelated, stamps: searchStamps, platformPath }) => {
+      const platform = await import(platformPath);
+      platform.setE2eWorkspaceSearchStamps(searchStamps);
       const app = window.__MD_EDITOR_E2E__!;
       app.setWorkspaceFiles({
         [target]: markdown,
@@ -376,6 +378,8 @@ async function openSearchOnUntitled(page: Page, includeUnrelatedFiles = false) {
       draft: draftWithHit,
       markdown: targetWithHit,
       withUnrelated: includeUnrelatedFiles,
+      stamps,
+      platformPath: "/src/testing/e2e-platform.ts",
     },
   );
   const input = page.getByRole("searchbox", { name: "搜索工作区" });
@@ -463,6 +467,295 @@ test("first save continues the requested hit and binds the untitled return viewp
   await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(savedSearchDraft);
   await expect.poll(() => searchSelection(page)).toEqual([2, 5]);
   await expect(page.locator(".cm-content")).toBeFocused();
+});
+
+const scrollableDraft = `${Array.from(
+  { length: 26 },
+  (_, index) => `draft needle ${String(index + 1).padStart(2, "0")}`,
+).join("\n")}\n\norigin tail`;
+
+const readSearchScrollAnchor = (row: Locator) =>
+  row.evaluate((anchorRow) => {
+    const list = anchorRow.closest(".file-tree-scrollbar")!;
+    const bounds = list.getBoundingClientRect();
+    const firstVisible = Array.from(
+      list.querySelectorAll<HTMLElement>("[data-search-anchor]"),
+    ).find((element) => element.getBoundingClientRect().bottom > bounds.top);
+    return {
+      firstVisible: firstVisible?.dataset.searchAnchor ?? null,
+      offset: anchorRow.getBoundingClientRect().top - bounds.top,
+      scrollTop: list.scrollTop,
+    };
+  });
+
+async function openScrollableFirstSaveSearch(page: Page, stamps: boolean) {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openSyntheticApp(page);
+  await page.evaluate(
+    async ({ target, draft, markdown, stamps: searchStamps, platformPath }) => {
+      const platform = await import(platformPath);
+      platform.setE2eWorkspaceSearchStamps(searchStamps);
+      const app = window.__MD_EDITOR_E2E__!;
+      app.setWorkspaceFiles({ [target]: markdown });
+      await app.openFolder();
+      await app.createNewDocument();
+      await app.setMode("source");
+      app.applyExternalEdit(draft);
+      app.setSelection(2, 5);
+    },
+    {
+      target: searchTarget,
+      draft: scrollableDraft,
+      markdown: targetWithHit,
+      stamps,
+      platformPath: "/src/testing/e2e-platform.ts",
+    },
+  );
+  await page.getByRole("button", { name: "搜索文件", exact: true }).click();
+  await page.getByRole("searchbox", { name: "搜索工作区" }).fill("needle");
+  await expect(page.getByRole("button", { name: /正文.*2 个文件.*27 处/ })).toBeVisible();
+}
+
+for (const mode of ["unstamped", "stamped"] as const) {
+  test(`first save ${mode} path keeps scroll and selection through a controlled recheck`, async ({
+    page,
+  }) => {
+    const stamped = mode === "stamped";
+    await openScrollableFirstSaveSearch(page, stamped);
+    await expect.poll(() => searchSelection(page)).toEqual([2, 5]);
+    await page.getByRole("button", { name: "target.md · 1" }).click();
+    const targetRow = page.getByRole("button", { name: /needle in target/ });
+    await expect(targetRow).toBeVisible();
+    await targetRow.evaluate((row) => {
+      const list = row.closest(".file-tree-scrollbar")!;
+      list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - 44;
+    });
+    await expect
+      .poll(async () => (await readSearchScrollAnchor(targetRow)).scrollTop)
+      .toBeGreaterThan(0);
+    const initialAnchor = await readSearchScrollAnchor(targetRow);
+    expect(initialAnchor.offset).toBeGreaterThan(20);
+
+    await page.evaluate(
+      async ({ adapterPath, fixturePath, saved }) => {
+        const { setWorkspaceSearchReaderOverride } = await import(adapterPath);
+        const { readE2eWorkspaceSearchFile } = await import(fixturePath);
+        const probe = { reads: [] as string[], flash: [] as string[] };
+        const holder = window as unknown as {
+          releaseFirstSaveRead?: () => void;
+          firstSaveDelayProbe?: typeof probe;
+        };
+        const gate = new Promise<void>((resolve) => {
+          holder.releaseFirstSaveRead = resolve;
+        });
+        holder.firstSaveDelayProbe = probe;
+        setWorkspaceSearchReaderOverride(async (root, path, metadataOnly, livePath) => {
+          probe.reads.push(path);
+          if (path === saved) await gate;
+          return readE2eWorkspaceSearchFile(root, path, metadataOnly, livePath);
+        });
+        const list = document.querySelector(".file-tree-scrollbar")!;
+        new MutationObserver(() => {
+          const contents = list.textContent ?? "";
+          if (!list.isConnected || !contents.includes("正文")) probe.flash.push("empty");
+          if (contents.includes("正在搜索…")) probe.flash.push("loading");
+        }).observe(document.querySelector("[data-sidebar-surface]")!, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      },
+      {
+        adapterPath: "/src/desktop/file-adapter.ts",
+        fixturePath: "/src/testing/e2e-platform.ts",
+        saved: savedSearchDraft,
+      },
+    );
+    await page.evaluate(
+      (path) =>
+        window.__MD_EDITOR_E2E__!.enqueueSaveBehavior({ status: "success", actualPath: path }),
+      savedSearchDraft,
+    );
+    await targetRow.click();
+    const save = page.getByRole("button", { name: "保存并继续", exact: true });
+    await expect(save).toBeVisible();
+    await save.click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                firstSaveDelayProbe?: { reads: string[] };
+              }
+            ).firstSaveDelayProbe?.reads.includes("/fixtures/saved-search-draft.md") ?? false,
+        ),
+      )
+      .toBe(true);
+
+    if (stamped) {
+      await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(savedSearchDraft);
+      await expect(page.locator("button[data-search-row]:disabled")).toHaveCount(0);
+    } else {
+      await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(searchTarget);
+      await expect
+        .poll(() => searchSelection(page))
+        .toEqual([targetWithHit.indexOf("needle"), targetWithHit.indexOf("needle") + 6]);
+      await expect(page.locator(".cm-content")).toBeFocused();
+      const oldDraftRow = page
+        .locator("button[data-search-anchor]")
+        .filter({ hasText: "draft needle 01" })
+        .first();
+      await expect(oldDraftRow).toBeDisabled();
+      const retainedSelection = await searchSelection(page);
+      await oldDraftRow.dispatchEvent("click");
+      expect(await searchSelection(page)).toEqual(retainedSelection);
+      expect((await searchSnapshot(page)).filePath).toBe(searchTarget);
+      expect(
+        await page.locator(".cm-content").evaluate((element) => element === document.activeElement),
+      ).toBe(true);
+    }
+
+    expect(await readSearchScrollAnchor(targetRow)).toEqual(initialAnchor);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { firstSaveDelayProbe: { flash: string[] } }).firstSaveDelayProbe
+            .flash,
+      ),
+    ).toEqual([]);
+
+    await page.evaluate(() =>
+      (window as unknown as { releaseFirstSaveRead?: () => void }).releaseFirstSaveRead?.(),
+    );
+    if (stamped) {
+      await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(searchTarget);
+      await expect
+        .poll(() => searchSelection(page))
+        .toEqual([targetWithHit.indexOf("needle"), targetWithHit.indexOf("needle") + 6]);
+      await expect(page.locator(".cm-content")).toBeFocused();
+    }
+    await expect(page.getByRole("button", { name: "saved-search-draft.md · 26" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "未命名文档 · 26" })).toHaveCount(0);
+    await expect(page.locator("button[data-search-row]:disabled")).toHaveCount(0);
+    const finalAnchor = await readSearchScrollAnchor(targetRow);
+    expect(finalAnchor.scrollTop).toBeGreaterThan(0);
+    if (stamped) expect(finalAnchor.firstVisible).toBe(initialAnchor.firstVisible);
+    expect(finalAnchor.offset).toBeCloseTo(initialAnchor.offset, 0);
+    expect(Math.abs(finalAnchor.scrollTop - initialAnchor.scrollTop)).toBeLessThanOrEqual(2);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { firstSaveDelayProbe: { flash: string[] } }).firstSaveDelayProbe
+            .flash,
+      ),
+    ).toEqual([]);
+    await expect(page.locator(".cm-content")).toBeFocused();
+    await page.getByRole("button", { name: /返回原文，saved-search-draft\.md/ }).click();
+    await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(savedSearchDraft);
+    await expect.poll(() => searchSelection(page)).toEqual([2, 5]);
+    await expect(page.locator(".cm-content")).toBeFocused();
+  });
+}
+
+test("a late recheck error releases the retained first-save view without moving editor focus", async ({
+  page,
+}) => {
+  const input = await openSearchOnUntitled(page, false, false);
+  await page.evaluate(
+    async ({ adapterPath, fixturePath, saved }) => {
+      const { setWorkspaceSearchReaderOverride } = await import(adapterPath);
+      const { readE2eWorkspaceSearchFile } = await import(fixturePath);
+      const holder = window as unknown as {
+        lateRecheckError?: {
+          reads: string[];
+          held: boolean;
+          pending: boolean;
+          release?: () => void;
+        };
+      };
+      const probe = {
+        reads: [] as string[],
+        held: false,
+        pending: true,
+        release: undefined as (() => void) | undefined,
+      };
+      holder.lateRecheckError = probe;
+      const gate = new Promise<void>((resolve) => {
+        probe.release = resolve;
+      });
+      setWorkspaceSearchReaderOverride(async (root, path, metadataOnly, livePath) => {
+        probe.reads.push(path);
+        if (path === saved && probe.pending && !metadataOnly) {
+          probe.held = true;
+          await gate;
+          probe.pending = false;
+          return {
+            kind: "read" as const,
+            document: {
+              filePath: path,
+              markdown: null as unknown as string,
+              version: "late-error",
+            },
+          };
+        }
+        return readE2eWorkspaceSearchFile(root, path, metadataOnly, livePath);
+      });
+    },
+    {
+      adapterPath: "/src/desktop/file-adapter.ts",
+      fixturePath: "/src/testing/e2e-platform.ts",
+      saved: savedSearchDraft,
+    },
+  );
+  await page.evaluate(
+    (path) =>
+      window.__MD_EDITOR_E2E__!.enqueueSaveBehavior({ status: "success", actualPath: path }),
+    savedSearchDraft,
+  );
+  const save = await clickSavedSearchTarget(page);
+  await expect(save).toBeVisible();
+  await save.click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { lateRecheckError?: { held: boolean } }).lateRecheckError?.held ??
+          false,
+      ),
+    )
+    .toBe(true);
+  await expect.poll(async () => (await searchSnapshot(page)).filePath).toBe(searchTarget);
+  await expect
+    .poll(() => searchSelection(page))
+    .toEqual([targetWithHit.indexOf("needle"), targetWithHit.indexOf("needle") + 6]);
+  await expect(page.locator(".cm-content")).toBeFocused();
+  const oldDraftRow = page
+    .locator("button[data-search-anchor]")
+    .filter({ hasText: "needle in draft" })
+    .first();
+  await expect(oldDraftRow).toBeDisabled();
+  const retainedSelection = await searchSelection(page);
+  await oldDraftRow.dispatchEvent("click");
+  expect(await searchSelection(page)).toEqual(retainedSelection);
+
+  await page.evaluate(() =>
+    (
+      window as unknown as { lateRecheckError?: { release?: () => void } }
+    ).lateRecheckError?.release?.(),
+  );
+  await expect(page.locator(".file-tree-scrollbar")).toContainText("搜索失败");
+  await expect(page.getByRole("button", { name: /needle in draft/ })).toHaveCount(0);
+  await expect(page.locator("button[data-search-row]:disabled")).toHaveCount(0);
+  await expect(page.locator(".cm-content")).toBeFocused();
+  expect((await searchSnapshot(page)).filePath).toBe(searchTarget);
+
+  await input.fill("other-files");
+  await input.fill("needle");
+  await expect(page.getByRole("button", { name: /正文.*2 个文件.*2 处/ })).toBeVisible();
+  await page.waitForTimeout(2200);
+  await expect(page.getByRole("button", { name: /正文.*2 个文件.*2 处/ })).toBeVisible();
+  await expect(page.locator(".file-tree-scrollbar")).not.toContainText("搜索失败");
 });
 
 for (const status of ["cancel", "failure"] as const) {

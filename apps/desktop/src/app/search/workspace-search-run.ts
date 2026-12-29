@@ -462,19 +462,32 @@ export function createWorkspaceSearchRun(options: {
     before: WorkspaceSearchScope,
     after: WorkspaceSearchScope,
     addition?: WorkspaceSearchCandidate,
+    requireStamps = true,
   ): boolean {
     const previous = before.members[Symbol.iterator]();
     for (const candidate of after.members) {
       if (candidate.id === addition?.id) continue;
       const old = previous.next();
       const entry = named.get(candidate.id);
-      if (
-        old.done ||
-        old.value.path !== candidate.path ||
-        !candidate.searchStamp ||
+      if (old.done || old.value.path !== candidate.path) return false;
+      if (requireStamps) {
+        if (
+          !candidate.searchStamp ||
+          candidate.searchStamp !== old.value.searchStamp ||
+          candidate.searchStamp === addition?.searchStamp ||
+          entry?.searchStamp !== candidate.searchStamp
+        )
+          return false;
+      } else if (
         candidate.searchStamp !== old.value.searchStamp ||
-        candidate.searchStamp === addition?.searchStamp ||
         entry?.searchStamp !== candidate.searchStamp ||
+        (addition?.searchStamp !== undefined && candidate.searchStamp === addition.searchStamp)
+      ) {
+        // Compatibility hosts omit stamps consistently; conflicting evidence is ambiguous.
+        return false;
+      }
+      if (
+        !entry ||
         entry.value !== entry.disk ||
         !("group" in entry.value) ||
         entry.value.group.source.filePath !== candidate.path
@@ -675,7 +688,16 @@ export function createWorkspaceSearchRun(options: {
     begin,
     refresh,
     holdFirstSave,
-    retainsMembers,
+    retainsMembers: (
+      before: WorkspaceSearchScope,
+      after: WorkspaceSearchScope,
+      addition?: WorkspaceSearchCandidate,
+    ) => retainsMembers(before, after, addition, true),
+    retainsMembersForReverify: (
+      before: WorkspaceSearchScope,
+      after: WorkspaceSearchScope,
+      addition?: WorkspaceSearchCandidate,
+    ) => retainsMembers(before, after, addition, false),
     migrateFirstSave,
     canSkipSaveEcho: (before: WorkspaceSearchScope, after: WorkspaceSearchScope) =>
       migratedDraft && retainsMembers(before, after),

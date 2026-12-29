@@ -106,13 +106,19 @@ const files = new Map<string, string>([
 ]);
 
 let fixtureFileRevision = 0n;
+let fixtureSearchStampsEnabled = true;
 const fixtureSearchStamps = new Map(
   Array.from(files.keys(), (path) => [path, `e2e-file:${++fixtureFileRevision}`] as const),
 );
 
+/** Simulate hosts without a reliable change stamp (e.g. Windows) in the browser fixture. */
+export function setE2eWorkspaceSearchStamps(enabled: boolean): void {
+  fixtureSearchStampsEnabled = enabled;
+}
+
 /** The browser probe can attach the same stamp when overriding the synthetic reader. */
 export function readE2eWorkspaceSearchStamp(path: string): string | undefined {
-  return fixtureSearchStamps.get(path);
+  return fixtureSearchStampsEnabled ? fixtureSearchStamps.get(path) : undefined;
 }
 
 function writeFixtureFile(path: string, markdown: string): void {

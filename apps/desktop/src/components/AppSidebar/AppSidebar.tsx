@@ -463,7 +463,7 @@ export function AppSidebar({
                   if (event.key === "ArrowDown") {
                     const first = event.currentTarget
                       .closest("[data-sidebar-panel-content]")
-                      ?.querySelector<HTMLButtonElement>("button[data-search-row]");
+                      ?.querySelector<HTMLButtonElement>("button[data-search-row]:not(:disabled)");
                     if (first) {
                       event.preventDefault();
                       first.focus();

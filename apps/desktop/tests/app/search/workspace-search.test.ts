@@ -1486,7 +1486,7 @@ describe("first-save search handoff", () => {
     fx.disk.set(targetPath, {
       markdown: "needle target",
       version: "target",
-      searchStamp: "file1:c1",
+      ...(options.unstamped ? {} : { searchStamp: "file1:c1" }),
     });
     fx.disk.set(otherPath, {
       markdown: "needle other",
@@ -1536,7 +1536,7 @@ describe("first-save search handoff", () => {
         fx.disk.set(savedPath, {
           markdown: "needle draft needle",
           version: "saved-version",
-          searchStamp: "file3:c1",
+          ...(fx.disk.get(targetPath)?.searchStamp ? { searchStamp: "file3:c1" } : {}),
         });
         fx.setBaseline(savedPath, "saved-version");
         fx.setLive({
@@ -1617,11 +1617,48 @@ describe("first-save search handoff", () => {
       if (condition === "external-refresh") fx.startExternalRefresh();
       if (condition === "external-signal") fx.noteExternalChange();
       prepared.landSave(condition !== "unattributed");
+      expect(changes).toHaveBeenCalledWith(
+        condition === "unstamped"
+          ? {
+              kind: "first-save-reverify",
+              generation: run.generation,
+              rootPath: "/notes",
+              session: 1,
+            }
+          : { kind: "invalidate" },
+      );
       await finish(true);
       expect(changes).toHaveBeenCalledOnce();
       expect(search.isCurrent(run.generation)).toBe(false);
       expect(await search.resolve(run.generation, prepared.draft)).toMatchObject({ kind: "stale" });
       expect(fx.reads()).toEqual([]);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it("keeps invalidation and rereads every member on a compatibility first-save recheck", async () => {
+    const prepared = await prepare({ unstamped: true });
+    try {
+      const { fx, run, search, changes, batches } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave();
+      await finish(true);
+      expect(changes).toHaveBeenCalledWith({
+        kind: "first-save-reverify",
+        generation: run.generation,
+        rootPath: "/notes",
+        session: 1,
+      });
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(batches.some(({ replace }) => replace)).toBe(false);
+      expect(fx.reads()).toEqual([]);
+
+      const next = await collect(search, "needle");
+      expect(next.result.status).toBe("complete");
+      expect(next.groups.map(({ path }) => path)).toEqual([targetPath, savedPath]);
+      expect(next.groups.every(({ presentationId }) => presentationId === undefined)).toBe(true);
+      expect(fx.reads().map(({ path }) => path)).toEqual([targetPath, savedPath, otherPath]);
     } finally {
       prepared.search.dispose();
     }

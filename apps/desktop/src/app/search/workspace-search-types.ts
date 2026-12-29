@@ -74,6 +74,16 @@ export interface WorkspaceSearchScope {
   readonly getMemberByPath: (path: string) => WorkspaceSearchCandidate | undefined;
 }
 
+/** Why a query scope was invalidated. Only the exact first-save path may retain its view. */
+export type WorkspaceSearchScopeChange =
+  | { readonly kind: "invalidate" }
+  | {
+      readonly kind: "first-save-reverify";
+      readonly generation: number;
+      readonly rootPath: string;
+      readonly session: number;
+    };
+
 export interface WorkspaceSearchPorts {
   readonly getScope: () => WorkspaceSearchScope | null;
   readonly getRefreshRequest?: (() => number) | undefined;
@@ -231,6 +241,6 @@ export interface WorkspaceTextSearch {
   }): Promise<WorkspaceSearchOriginResolution>;
   releaseOrigin(origin: WorkspaceSearchOrigin): void;
   /** Subscribe to changes in workspace session or ordered Markdown membership. */
-  subscribeToScopeChange(callback: () => void): () => void;
+  subscribeToScopeChange(callback: (change: WorkspaceSearchScopeChange) => void): () => void;
   dispose(): void;
 }

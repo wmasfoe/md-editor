@@ -65,6 +65,8 @@ interface Props {
   readonly groups: readonly WorkspaceSearchGroup[];
   readonly progress: WorkspaceSearchProgress | null;
   readonly status: string;
+  /** A prior completed view is retained for a first-save recheck; all rows stay inert. */
+  readonly reverifying?: boolean;
   readonly onOpenFile: (node: SearchResultNode) => void;
   readonly onOpenMatch: (group: WorkspaceSearchGroup, match: WorkspaceTextMatch) => void;
   readonly onFileContextMenu?: (
@@ -87,6 +89,7 @@ export function WorkspaceSearchResults(props: Props) {
     groups,
     progress,
     status,
+    reverifying = false,
     onOpenFile,
     onOpenMatch,
     onFileContextMenu,
@@ -112,6 +115,11 @@ export function WorkspaceSearchResults(props: Props) {
   };
   const [editing, setEditing] = useState<RenameState | null>(null);
   const pendingFocus = useRef<{ state: RenameState; affectedPath: string | null } | null>(null);
+  useEffect(() => {
+    if (!reverifying) return;
+    pendingFocus.current = null;
+    setEditing(null);
+  }, [reverifying]);
   const latestSearch = useRef({ query, caseSensitive, rootPath });
   latestSearch.current = { query, caseSensitive, rootPath };
   const [height, setHeight] = useState(520);
@@ -130,7 +138,13 @@ export function WorkspaceSearchResults(props: Props) {
     visibleAnchors.current = [];
   }, [query, caseSensitive, rootPath]);
   useLayoutEffect(() => {
-    if (!defaultOpenId.current && groups[0]) defaultOpenId.current = searchGroupKey(groups[0]);
+    const first = groups[0];
+    if (
+      first &&
+      (!defaultOpenId.current ||
+        !groups.some((group) => searchGroupKey(group) === defaultOpenId.current))
+    )
+      defaultOpenId.current = searchGroupKey(first);
     const root = rootRef.current;
     if (!root) return;
     if (visibleAnchors.current.length && root.scrollTop > 0) {
@@ -191,12 +205,19 @@ export function WorkspaceSearchResults(props: Props) {
     const relative = searchRelativePath(rootPath, path);
     return displayPaths.get(relative) ?? relative;
   };
+  const defaultOpenKey =
+    defaultOpenId.current && groups.some((group) => searchGroupKey(group) === defaultOpenId.current)
+      ? defaultOpenId.current
+      : groups[0]
+        ? searchGroupKey(groups[0])
+        : undefined;
   const initialNames = height < 260 ? 1 : height < 380 ? 2 : 3;
   const visibleNames = groups.length && !expandedNames ? names.slice(0, initialNames) : names;
   useImperativeHandle(
     renameRef,
     () => ({
       requestRename(workspaceSession, sourcePath) {
+        if (reverifying) return false;
         const index = visibleNames.findIndex((node) => node.path === sourcePath);
         const node = visibleNames[index];
         if (
@@ -218,15 +239,16 @@ export function WorkspaceSearchResults(props: Props) {
         return true;
       },
     }),
-    [visibleNames, namesOpen, renamePort, query, caseSensitive, rootPath],
+    [visibleNames, namesOpen, renamePort, query, caseSensitive, rootPath, reverifying],
   );
   const editingIsCurrent = (state: RenameState) =>
+    !reverifying &&
     Boolean(renamePort?.sessionIsCurrent(state.workspaceSession)) &&
     useWorkspaceSearchUiStore.getState().inputVersion === state.inputVersion &&
     latestSearch.current.query === state.query &&
     latestSearch.current.caseSensitive === state.caseSensitive &&
     latestSearch.current.rootPath === state.rootPath;
-  const activeEditing = editing && editingIsCurrent(editing) ? editing : null;
+  const activeEditing = !reverifying && editing && editingIsCurrent(editing) ? editing : null;
   const displayedNames =
     activeEditing && !visibleNames.some((node) => node.path === activeEditing.node.path)
       ? [
@@ -260,6 +282,7 @@ export function WorkspaceSearchResults(props: Props) {
     : 0;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (reverifying) return;
     protectButtonEditing(event);
     if (isComposingKeyboardEvent(event.nativeEvent)) return;
     if (event.key === "Escape") {
@@ -295,7 +318,9 @@ export function WorkspaceSearchResults(props: Props) {
         className={cx(row, "font-medium text-[var(--theme-title)]")}
         aria-expanded={open}
         aria-current={current ? "page" : undefined}
-        onClick={toggle}
+        disabled={reverifying}
+        aria-disabled={reverifying || undefined}
+        onClick={reverifying ? undefined : toggle}
       >
         <ChevronRightIcon
           className={cx("size-3 shrink-0", open && "rotate-90")}
@@ -358,8 +383,14 @@ export function WorkspaceSearchResults(props: Props) {
                     )}
                     title={node.path}
                     aria-current={node.path === activePath ? "page" : undefined}
-                    onClick={() => onOpenFile(node)}
-                    onContextMenu={(event) => onFileContextMenu?.(event, node)}
+                    disabled={reverifying}
+                    aria-disabled={reverifying || undefined}
+                    onClick={reverifying ? undefined : () => onOpenFile(node)}
+                    onContextMenu={
+                      reverifying
+                        ? (event) => event.preventDefault()
+                        : (event) => onFileContextMenu?.(event, node)
+                    }
                   >
                     <span className="min-w-0 truncate">{displayPath(node.path)}</span>
                   </button>
@@ -370,7 +401,9 @@ export function WorkspaceSearchResults(props: Props) {
                   type="button"
                   data-search-row
                   className={row}
-                  onClick={() => setExpandedNames(true)}
+                  disabled={reverifying}
+                  aria-disabled={reverifying || undefined}
+                  onClick={reverifying ? undefined : () => setExpandedNames(true)}
                 >
                   {t("sidebar.workspaceShowMore", { count: names.length - visibleNames.length })}
                 </button>
@@ -391,7 +424,7 @@ export function WorkspaceSearchResults(props: Props) {
               const groupKey = searchGroupKey(group);
               const open =
                 folded.get(groupKey) ??
-                (defaultOpenId.current ? groupKey === defaultOpenId.current : index === 0);
+                (defaultOpenKey ? groupKey === defaultOpenKey : index === 0);
               const name = group.path ? displayPath(group.path) : t("sidebar.workspaceUntitled");
               return (
                 <div key={groupKey}>
@@ -405,7 +438,7 @@ export function WorkspaceSearchResults(props: Props) {
                   {open &&
                     group.matches.map((match) => {
                       const key = searchMatchKey(group, match);
-                      const pending = pendingMatch?.key === key;
+                      const pending = !reverifying && pendingMatch?.key === key;
                       const selected = selectedMatch === key;
                       const current = selected || (!selectedMatch && group.path === activePath);
                       const slow = pending && pendingMatch.slow;
@@ -427,13 +460,15 @@ export function WorkspaceSearchResults(props: Props) {
                             snippet: match.context.text,
                           })}
                           aria-current={current ? "location" : undefined}
+                          disabled={reverifying}
+                          aria-disabled={reverifying || undefined}
                           className={cx(
                             row,
                             "pl-6 active:bg-[var(--theme-control-active)]",
                             (current || pending) &&
                               "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]",
                           )}
-                          onClick={() => onOpenMatch(group, match)}
+                          onClick={reverifying ? undefined : () => onOpenMatch(group, match)}
                         >
                           <span className="shrink-0 tabular-nums">{match.line}</span>
                           <span className="min-w-0 truncate">

@@ -16,6 +16,7 @@ import {
   type WorkspaceSearchPorts,
   type WorkspaceSearchRead,
   type WorkspaceSearchResolution,
+  type WorkspaceSearchScopeChange,
   type WorkspaceTextSearch,
 } from "./workspace-search-types";
 
@@ -130,12 +131,19 @@ export function createWorkspaceTextSearch(
     saved?: WorkspaceSearchLiveDocument;
     destination?: { scope: WorkspaceSearchScope; member: WorkspaceSearchCandidate };
   };
+  type FirstSaveInspection =
+    | { readonly kind: "retained" }
+    | {
+        readonly kind: "reverify";
+        readonly change: Extract<WorkspaceSearchScopeChange, { kind: "first-save-reverify" }>;
+      }
+    | { readonly kind: "rejected" };
   let current: Query | null = null;
   let firstSave: Handoff | null = null;
   const lifetime = new AbortController();
   let origins = new WeakMap<WorkspaceSearchOrigin, OriginRecord>();
   let liveMember: { session: number; memberId: string; canonicalPath: string } | null = null;
-  const scopeListeners = new Set<() => void>();
+  const scopeListeners = new Set<(change: WorkspaceSearchScopeChange) => void>();
   const pendingChecks = new Set<() => void>();
   let observedScope = ports.getScope();
   let observedDocument = ports.getDocument();
@@ -156,13 +164,15 @@ export function createWorkspaceTextSearch(
     observedScope = latest;
     observedDocument = ports.getDocument();
     const handoff = firstSave;
-    if (handoff && retainFirstSave(handoff, latest)) {
+    const inspection = handoff ? inspectFirstSave(handoff, latest) : { kind: "rejected" as const };
+    if (inspection.kind === "retained") {
       for (const check of pendingChecks) check();
       return;
     }
     if (handoff && (handoff.saved || scopeChanged || !handoff.isIntentCurrent())) firstSave = null;
-    if (scopeChanged || handoff?.destination) invalidateScope();
-    else {
+    if (scopeChanged || handoff?.destination || inspection.kind === "reverify") {
+      invalidateScope(inspection.kind === "reverify" ? inspection.change : { kind: "invalidate" });
+    } else {
       const sameVerifiedFiles =
         treeChanged && previousScope && latest && current?.canSkipSaveEcho(previousScope, latest);
       current?.refresh(
@@ -180,12 +190,15 @@ export function createWorkspaceTextSearch(
     old?.controller.abort();
   }
 
-  function invalidateScope(): void {
+  function invalidateScope(change: WorkspaceSearchScopeChange = { kind: "invalidate" }): void {
     cancel();
-    for (const callback of scopeListeners) callback();
+    for (const callback of scopeListeners) callback(change);
   }
 
-  function retainFirstSave(handoff: Handoff, latest: WorkspaceSearchScope | null): boolean {
+  function inspectFirstSave(
+    handoff: Handoff,
+    latest: WorkspaceSearchScope | null,
+  ): FirstSaveInspection {
     const { scope, draft } = handoff;
     const saved = observedDocument;
     const path = saved.filePath;
@@ -203,13 +216,14 @@ export function createWorkspaceTextSearch(
       saved.contentRevision !== draft.contentRevision ||
       saved.markdown !== draft.markdown
     )
-      return false;
+      return { kind: "rejected" };
 
     const refreshRequest = ports.getRefreshRequest?.();
     if (latest.tree === scope.tree) {
-      if (refreshRequest !== handoff.refreshRequest || !handoff.query.holdFirstSave()) return false;
+      if (refreshRequest !== handoff.refreshRequest || !handoff.query.holdFirstSave())
+        return { kind: "rejected" };
       handoff.saved = saved;
-      return true;
+      return { kind: "retained" };
     }
     const publication = latest.savePublication;
     const member = latest.getMemberByPath(path);
@@ -223,14 +237,29 @@ export function createWorkspaceTextSearch(
       publication.path !== path ||
       publication.refreshRequest !== handoff.refreshRequest + 1 ||
       refreshRequest !== publication.refreshRequest ||
-      member?.path !== path ||
-      !member.searchStamp ||
-      scope.getMemberByPath(path) ||
-      !handoff.query.retainsMembers(scope, latest, member)
+      !member ||
+      member.path !== path ||
+      scope.getMemberByPath(path)
     )
-      return false;
-    handoff.destination = { member, scope: latest };
-    return true;
+      return { kind: "rejected" };
+
+    if (member.searchStamp && handoff.query.retainsMembers(scope, latest, member)) {
+      handoff.destination = { member, scope: latest };
+      return { kind: "retained" };
+    }
+    if (!handoff.query.retainsMembersForReverify(scope, latest, member))
+      return { kind: "rejected" };
+    // Compatibility hosts still invalidate and reread every member; only the view may hold
+    // its previous completed projection until that replacement is complete.
+    return {
+      kind: "reverify",
+      change: {
+        kind: "first-save-reverify",
+        generation: handoff.query.generation,
+        rootPath: scope.rootPath,
+        session: scope.session,
+      },
+    };
   }
 
   function beginFirstSaveHandoff(
