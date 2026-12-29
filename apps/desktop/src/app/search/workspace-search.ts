@@ -243,14 +243,16 @@ export function createWorkspaceTextSearch(
     )
       return { kind: "rejected" };
 
-    if (member.searchStamp && handoff.query.retainsMembers(scope, latest, member)) {
+    // Reusing old hits requires complete stamped disk proof. Skipped/issue, alias or other
+    // unverified contributions never reuse hits; the exact same-session save may still retain
+    // the previous view as an inert placeholder while a full recheck rebuilds every member.
+    if (member.searchStamp && handoff.query.canReuseFirstSaveHits(scope, latest, member)) {
       handoff.destination = { member, scope: latest };
       return { kind: "retained" };
     }
-    if (!handoff.query.retainsMembersForReverify(scope, latest, member))
-      return { kind: "rejected" };
-    // Compatibility hosts still invalidate and reread every member; only the view may hold
-    // its previous completed projection until that replacement is complete.
+    if (!handoff.query.canRetainFirstSaveView(scope, latest, member)) return { kind: "rejected" };
+    // Compatibility hosts and unverified members still invalidate and reread every member;
+    // only the view may hold its previous completed projection until replacement completes.
     return {
       kind: "reverify",
       change: {

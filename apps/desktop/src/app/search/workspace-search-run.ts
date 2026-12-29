@@ -82,6 +82,43 @@ function exceedsByteLimit(markdown: string): boolean {
   return new TextEncoder().encode(markdown).byteLength > WORKSPACE_SEARCH_MAX_BYTES;
 }
 
+type Entry = {
+  value: SearchContribution;
+  disk?: SearchContribution | undefined;
+  diskEpoch?: number | undefined;
+  checkedEpoch?: number;
+  searchStamp?: string | undefined;
+  draft?: Pick<WorkspaceSearchLiveDocument, "filePath" | "documentGeneration" | "contentRevision">;
+};
+
+/** Reuse old hits only for a stamped, fully verified disk group at the exact tree path. */
+function hasReusableContribution(candidate: WorkspaceSearchCandidate, entry: Entry): boolean {
+  return (
+    Boolean(candidate.searchStamp) &&
+    entry.searchStamp === candidate.searchStamp &&
+    entry.value === entry.disk &&
+    "group" in entry.value &&
+    entry.value.group.path === candidate.path &&
+    entry.value.group.source.filePath === candidate.path
+  );
+}
+
+/**
+ * The old projection may stay visible but inert while a full recheck rebuilds it.
+ * Skipped/issue, alias and other contributions without reusable evidence are allowed here
+ * because their hits are never reused; only stable membership/identity is required.
+ */
+function hasRetainableViewContribution(candidate: WorkspaceSearchCandidate, entry: Entry): boolean {
+  if (entry.searchStamp !== undefined && entry.searchStamp !== candidate.searchStamp) return false;
+  if ("group" in entry.value) {
+    return entry.value.group.path === candidate.path;
+  }
+  if ("issue" in entry.value) {
+    return entry.value.issue.id === candidate.id && entry.value.issue.path === candidate.path;
+  }
+  return false;
+}
+
 export function createWorkspaceSearchRun(options: {
   generation: number;
   scope: WorkspaceSearchScope | null;
@@ -120,17 +157,6 @@ export function createWorkspaceSearchRun(options: {
       ? literalSearchPattern(query, request.caseSensitive ?? false)
       : null;
   const yieldWhenBusy = createYieldBudget();
-  type Entry = {
-    value: SearchContribution;
-    disk?: SearchContribution | undefined;
-    diskEpoch?: number | undefined;
-    checkedEpoch?: number;
-    searchStamp?: string | undefined;
-    draft?: Pick<
-      WorkspaceSearchLiveDocument,
-      "filePath" | "documentGeneration" | "contentRevision"
-    >;
-  };
   const named = new Map<string, Entry>();
   let untitled: Entry | undefined;
   let complete = false;
@@ -458,41 +484,28 @@ export function createWorkspaceSearchRun(options: {
     return true;
   }
 
-  function retainsMembers(
+  /**
+   * Ordered membership and identity evidence shared by body reuse and inert view retention.
+   * Stamps must either agree on every existing member or be omitted consistently by the host;
+   * an addition may not share a stamp with an existing member. Conflicting evidence is rejected.
+   */
+  function sameOrderedMembers(
     before: WorkspaceSearchScope,
     after: WorkspaceSearchScope,
-    addition?: WorkspaceSearchCandidate,
-    requireStamps = true,
+    addition: WorkspaceSearchCandidate | undefined,
+    contribution: (candidate: WorkspaceSearchCandidate, entry: Entry) => boolean,
   ): boolean {
     const previous = before.members[Symbol.iterator]();
     for (const candidate of after.members) {
       if (candidate.id === addition?.id) continue;
       const old = previous.next();
+      if (old.done || old.value.id !== candidate.id || old.value.path !== candidate.path)
+        return false;
+      if (old.value.searchStamp !== candidate.searchStamp) return false;
+      if (addition?.searchStamp !== undefined && candidate.searchStamp === addition.searchStamp)
+        return false;
       const entry = named.get(candidate.id);
-      if (old.done || old.value.path !== candidate.path) return false;
-      if (requireStamps) {
-        if (
-          !candidate.searchStamp ||
-          candidate.searchStamp !== old.value.searchStamp ||
-          candidate.searchStamp === addition?.searchStamp ||
-          entry?.searchStamp !== candidate.searchStamp
-        )
-          return false;
-      } else if (
-        candidate.searchStamp !== old.value.searchStamp ||
-        entry?.searchStamp !== candidate.searchStamp ||
-        (addition?.searchStamp !== undefined && candidate.searchStamp === addition.searchStamp)
-      ) {
-        // Compatibility hosts omit stamps consistently; conflicting evidence is ambiguous.
-        return false;
-      }
-      if (
-        !entry ||
-        entry.value !== entry.disk ||
-        !("group" in entry.value) ||
-        entry.value.group.source.filePath !== candidate.path
-      )
-        return false;
+      if (!entry || !contribution(candidate, entry)) return false;
     }
     return Boolean(previous.next().done);
   }
@@ -688,19 +701,19 @@ export function createWorkspaceSearchRun(options: {
     begin,
     refresh,
     holdFirstSave,
-    retainsMembers: (
+    canReuseFirstSaveHits: (
       before: WorkspaceSearchScope,
       after: WorkspaceSearchScope,
       addition?: WorkspaceSearchCandidate,
-    ) => retainsMembers(before, after, addition, true),
-    retainsMembersForReverify: (
+    ) => sameOrderedMembers(before, after, addition, hasReusableContribution),
+    canRetainFirstSaveView: (
       before: WorkspaceSearchScope,
       after: WorkspaceSearchScope,
       addition?: WorkspaceSearchCandidate,
-    ) => retainsMembers(before, after, addition, false),
+    ) => sameOrderedMembers(before, after, addition, hasRetainableViewContribution),
     migrateFirstSave,
     canSkipSaveEcho: (before: WorkspaceSearchScope, after: WorkspaceSearchScope) =>
-      migratedDraft && retainsMembers(before, after),
+      migratedDraft && sameOrderedMembers(before, after, undefined, hasReusableContribution),
     canUseOpenDocument: (group: WorkspaceSearchGroup) =>
       (group.path === null ? untitled : named.get(group.id))?.checkedEpoch === treeEpoch,
   };

@@ -119,7 +119,11 @@ function makeGroup(path: string): WorkspaceSearchGroup {
   };
 }
 
-async function openCompletedView(group: WorkspaceSearchGroup, generation: number) {
+async function openCompletedView(
+  group: WorkspaceSearchGroup,
+  generation: number,
+  progress = makeProgress(1),
+) {
   let deliver!: SearchBatchHandler;
   let settle!: (value: WorkspaceSearchResult) => void;
   mocks.service.start.mockImplementationOnce((_request, onBatch) => {
@@ -141,14 +145,14 @@ async function openCompletedView(group: WorkspaceSearchGroup, generation: number
       replace: true,
       groups: [group],
       issues: [],
-      progress: makeProgress(1),
+      progress,
     });
     settle({
       generation,
       rootPath: "/synthetic",
       revision: 1,
       status: "complete",
-      progress: makeProgress(1),
+      progress,
     });
   });
 }
@@ -285,6 +289,36 @@ it("holds the completed view through a first-save recheck and swaps once when it
     status: "complete",
     reverifying: false,
     groups: newGroups,
+  });
+});
+
+it("keeps skipped counts and error progress on the inert first-save view", async () => {
+  const oldGroup = makeGroup("/synthetic/old.md");
+  const base = makeProgress(1);
+  const progress = {
+    ...base,
+    scannedFiles: 3,
+    issueCounts: { ...base.issueCounts, "too-large": 1, missing: 1, "read-failed": 1 },
+  };
+  await openCompletedView(oldGroup, 350, progress);
+  mocks.service.start.mockImplementationOnce(() => ({
+    generation: 351,
+    done: new Promise<WorkspaceSearchResult>(() => {}),
+  }));
+  await act(async () =>
+    mocks.onScopeChange?.({
+      kind: "first-save-reverify",
+      generation: 350,
+      rootPath: "/synthetic",
+      session: 1,
+    }),
+  );
+  expect(result.view).toMatchObject({
+    generation: 350,
+    status: "complete",
+    reverifying: true,
+    groups: [oldGroup],
+    progress: { issueCounts: { "too-large": 1, missing: 1, "read-failed": 1 } },
   });
 });
 
