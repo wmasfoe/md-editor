@@ -251,12 +251,15 @@ export function collectMdxProjection(
   candidates: readonly SourceRange[] | null,
   effectiveCandidates: readonly SourceRange[] | null,
   tagRanges: readonly MdxTagRange[] | null,
+  explicitMode: boolean,
 ): MdxDocumentProjection {
   if (!candidates?.length) return { elements: [], sourceOnlyCallouts: [], codeRanges: [] };
   const parsed = parseMdxDocument(source);
   if (parsed) {
     return {
-      ...parsed,
+      elements: explicitMode
+        ? parsed.elements
+        : filterMdxElementsByCandidates(parsed.elements, effectiveCandidates ?? []),
       codeRanges: mergeRanges(parsed.codeRanges),
       sourceOnlyCallouts: mergeRanges(parsed.sourceOnlyCallouts),
     };
@@ -280,7 +283,7 @@ export function collectMdxProjection(
 }
 
 /** 只保留起点属于指定候选集合的 MDX 元素（自动模式排除代码内的解析产物）。 */
-export function filterMdxElementsByCandidates(
+function filterMdxElementsByCandidates(
   elements: readonly MdxJsxElement[],
   candidates: readonly SourceRange[],
 ): readonly MdxJsxElement[] {

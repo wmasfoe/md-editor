@@ -10,7 +10,7 @@
 
 import type { ChangeDesc } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
-import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
+import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { mapRange, mergeRanges, touchesAny } from "./extractors/common.ts";
 
 /** 上下文种类：代码块/行内代码（排除候选）与原始 HTML 边界（触发上下文重解析）。 */
@@ -29,9 +29,6 @@ const TREE_NODE_KINDS: ReadonlyMap<string, MdxContextKind> = new Map([
   ["HTMLTag", "html"],
   ["CommentBlock", "html"],
 ]);
-
-const CODE_RECORD_KINDS: ReadonlySet<string> = new Set(["deferred-code", "inline-code"]);
-const HTML_RECORD_KINDS: ReadonlySet<string> = new Set(["html", "deferred-html"]);
 
 function contextRangeKey(range: MdxContextRange): string {
   return `${range.kind}:${rangeKey(range)}`;
@@ -81,21 +78,6 @@ export function collectMdxContextRangesFromTree(
     collectRange(tree, 0, tree.length, output);
   }
   return dedupeSortedContextRanges(output);
-}
-
-/** 从范围索引记录推导当前上下文范围（索引构造时使用）。 */
-export function contextRangesFromRecords(
-  records: readonly MarkdownRangeRecord[],
-): MdxContextRange[] {
-  const ranges: MdxContextRange[] = [];
-  for (const record of records) {
-    if (CODE_RECORD_KINDS.has(record.kind)) {
-      ranges.push({ ...record.fullRange, kind: "code" });
-    } else if (HTML_RECORD_KINDS.has(record.kind)) {
-      ranges.push({ ...record.fullRange, kind: "html" });
-    }
-  }
-  return dedupeSortedContextRanges(ranges);
 }
 
 /**

@@ -47,14 +47,12 @@ import {
   collectMdxProjection,
   collectMdxScanState,
   createMdxRecord,
-  filterMdxElementsByCandidates,
   filterMdxElementsByRanges,
   updateMdxScanState,
-  type MdxTagRange,
+  type MdxScanState,
 } from "./extractors/mdx.ts";
 import {
   collectMdxContextRangesFromTree,
-  contextRangesFromRecords,
   filterMdxCandidatesByContext,
   filtersMdxContextKind,
   mdxRangesChanged,
@@ -67,7 +65,6 @@ import {
   mdxRecordsIntersectChangedRanges,
   mdxRecordsTouched,
   planMdxUpdate,
-  previousMdxScanState,
   requiresCompleteTreeParse,
   type MdxUpdatePlan,
 } from "./mdx-update.ts";
@@ -98,12 +95,10 @@ export interface MarkdownRangeIndexBuildOptions {
   readonly mdxAutoMode?: boolean;
   /** 外部语法扩展插件注册中心 */
   readonly pluginRegistry?: SyntaxPluginRegistry;
-  /** 增量构建复用/更新后的 MDX 大写标签候选起点；非 MDX 为 null。 */
-  readonly mdxCandidateRanges?: readonly SourceRange[] | null;
+  /** 候选起点与标签范围来自同一次扫描，增量构建时一起复用。 */
+  readonly mdxScan?: MdxScanState | null;
   /** 增量构建复用/更新后的有效 MDX 候选（排除代码范围与未覆盖位置）。 */
   readonly mdxEffectiveCandidateRanges?: readonly SourceRange[] | null;
-  /** 增量构建复用/更新后的 MDX 大写标签范围（含合法 br）。 */
-  readonly mdxTagRanges?: readonly MdxTagRange[] | null;
   /** 已知的 MDX 元素和源码保留范围，供增量构建复用。 */
   readonly mdxProjection?: MdxDocumentProjection;
   /** 增量为保留的既有 mdx-jsx 记录范围：重建脏区时跳过覆盖它们的 HTML 节点。 */
@@ -112,6 +107,8 @@ export interface MarkdownRangeIndexBuildOptions {
   readonly mdxContextRanges?: readonly MdxContextRange[];
   /** 增量构建时复用/预计算的引用定义上下文（缺省时从当前语法树全量采集）。 */
   readonly referenceContext?: reference.ReferenceBuildContext;
+  /** Unchanged records already mapped to the new document, sorted by the index order. */
+  readonly mappedRecords?: readonly MarkdownRangeRecord[];
 }
 
 /**
@@ -131,14 +128,12 @@ export class MarkdownRangeIndex {
   readonly #prefixMaximumEnds: readonly number[];
   /** ID 到记录的快速映射表 */
   readonly #recordsById: ReadonlyMap<string, MarkdownRangeRecord>;
-  /** 原始 MDX 大写标签候选起点缓存（仅词法扫描）；非 MDX 模式为 null。 */
-  readonly mdxCandidateRanges: readonly SourceRange[] | null;
+  /** 原始 MDX 候选与标签缓存；未追踪时为 null。 */
+  readonly mdxScan: MdxScanState | null;
   /** 有效 MDX 候选（排除代码块/行内代码与语法树未覆盖位置）；非 MDX 模式为 null。 */
   readonly mdxEffectiveCandidateRanges: readonly SourceRange[] | null;
   /** 解析后的代码/HTML 上下文范围（供增量更新映射与边界比较）。 */
   readonly mdxContextRanges: readonly MdxContextRange[];
-  /** MDX 大写标签范围缓存（候选标签 + 合法 br 标签）；非 MDX 模式为 null。 */
-  readonly mdxTagRanges: readonly MdxTagRange[] | null;
   /** 当前文档的有效 MDX 模式（显式模式或自动模式存在候选）。 */
   readonly mdxModeActive: boolean;
   /** 已排序记录中的 MDX 组件记录子集（增量更新避免每键全表扫描 kind）。 */
@@ -153,23 +148,24 @@ export class MarkdownRangeIndex {
     coverage: MarkdownParseCoverage,
     documentLength: number,
     version: number,
-    mdxCandidateRanges: readonly SourceRange[] | null = null,
-    mdxTagRanges: readonly MdxTagRange[] | null = null,
+    mdxScan: MdxScanState | null = null,
     mdxModeActive = false,
     mdxEffectiveCandidateRanges: readonly SourceRange[] | null = null,
-    mdxContextRanges: readonly MdxContextRange[] | null = null,
+    mdxContextRanges: readonly MdxContextRange[] = [],
     mdxProjection?: MdxDocumentProjection,
   ) {
     this.records = Object.freeze([...records]);
     this.coverage = Object.freeze({ ...coverage });
     this.documentLength = documentLength;
     this.version = version;
-    this.mdxCandidateRanges = mdxCandidateRanges ? Object.freeze([...mdxCandidateRanges]) : null;
+    this.mdxScan =
+      mdxScan &&
+      Object.freeze({
+        candidates: Object.freeze(mdxScan.candidates.map(freezeSourceRange)),
+        tags: Object.freeze(mdxScan.tags.map((tag) => Object.freeze({ ...tag }))),
+      });
     this.mdxEffectiveCandidateRanges = mdxEffectiveCandidateRanges
       ? Object.freeze([...mdxEffectiveCandidateRanges])
-      : null;
-    this.mdxTagRanges = mdxTagRanges
-      ? Object.freeze(mdxTagRanges.map((tag) => Object.freeze({ ...tag })))
       : null;
     this.mdxModeActive = mdxModeActive;
     this.mdxRecords = Object.freeze(this.records.filter((record) => record.kind === "mdx-jsx"));
@@ -177,8 +173,7 @@ export class MarkdownRangeIndex {
       mdxProjection?.sourceOnlyCallouts.map(freezeSourceRange) ?? [],
     );
     this.mdxCodeRanges = Object.freeze(mdxProjection?.codeRanges.map(freezeSourceRange) ?? []);
-    const contextRanges = mdxContextRanges ?? contextRangesFromRecords(this.records);
-    this.mdxContextRanges = Object.freeze(contextRanges.map((range) => Object.freeze(range)));
+    this.mdxContextRanges = Object.freeze(mdxContextRanges.map((range) => Object.freeze(range)));
     const prefixMaximumEnds: number[] = [];
     const recordsById = new Map<string, MarkdownRangeRecord>();
     const footnoteDefinitions: MarkdownRangeRecord[] = [];
@@ -195,6 +190,14 @@ export class MarkdownRangeIndex {
     this.#recordsById = recordsById;
     this.footnoteDefinitions = Object.freeze(footnoteDefinitions);
     Object.freeze(this);
+  }
+
+  get mdxCandidateRanges(): readonly SourceRange[] | null {
+    return this.mdxScan?.candidates ?? null;
+  }
+
+  get mdxTagRanges(): MdxScanState["tags"] | null {
+    return this.mdxScan?.tags ?? null;
   }
 
   /**
@@ -404,25 +407,16 @@ export function buildMarkdownRangeIndex(
   // `<Callout>` 会被 lang-markdown 当成 HTML 节点,由 mdx-jsx record 接管。
   // 仅 MDX 模式（显式或 `.md` 自动模式存在候选）启用;纯 Markdown 下大写标签是合法 HTML。
   const trackMdxCandidates = options.mdxMode === true || options.mdxAutoMode === true;
-  let mdxCandidateRanges: readonly SourceRange[] | null = null;
+  const mdxScan = trackMdxCandidates ? (options.mdxScan ?? collectMdxScanState(source)) : null;
   let mdxEffectiveCandidateRanges: readonly SourceRange[] | null = null;
-  let mdxTagRanges: readonly MdxTagRange[] | null = null;
   let mdxContextRanges: readonly MdxContextRange[] = [];
   if (trackMdxCandidates) {
     mdxContextRanges = options.mdxContextRanges ?? collectMdxContextRangesFromTree(tree);
-    if (options.mdxCandidateRanges !== undefined || options.mdxTagRanges !== undefined) {
-      mdxCandidateRanges = options.mdxCandidateRanges ?? [];
-      mdxTagRanges = options.mdxTagRanges ?? [];
-    } else {
-      const scan = collectMdxScanState(source);
-      mdxCandidateRanges = scan.candidates;
-      mdxTagRanges = scan.tags;
-    }
     if (options.mdxEffectiveCandidateRanges !== undefined) {
       mdxEffectiveCandidateRanges = options.mdxEffectiveCandidateRanges ?? [];
     } else {
       mdxEffectiveCandidateRanges = filterMdxCandidatesByContext(
-        mdxCandidateRanges ?? [],
+        mdxScan?.candidates ?? [],
         filtersMdxContextKind(mdxContextRanges, "code"),
         Math.min(tree.length, source.length),
       );
@@ -434,17 +428,19 @@ export function buildMarkdownRangeIndex(
   const includeRanges = options.includeRanges ?? null;
   // 显式 .mdx 保留整文解析器语义；自动 .md 只用有效候选（排除代码内标签）触发/过滤。
   const parseCandidates =
-    options.mdxMode === true ? mdxCandidateRanges : mdxEffectiveCandidateRanges;
+    options.mdxMode === true ? (mdxScan?.candidates ?? null) : mdxEffectiveCandidateRanges;
   const mdxProjection =
     options.mdxProjection ??
     (mdxModeActive
-      ? collectMdxProjection(source, parseCandidates, mdxEffectiveCandidateRanges, mdxTagRanges)
+      ? collectMdxProjection(
+          source,
+          parseCandidates,
+          mdxEffectiveCandidateRanges,
+          mdxScan?.tags ?? null,
+          options.mdxMode === true,
+        )
       : { elements: [], sourceOnlyCallouts: [], codeRanges: [] });
-  const parsedElements = filterMdxElementsByRanges(mdxProjection.elements, includeRanges);
-  const mdxElements =
-    options.mdxMode === true
-      ? parsedElements
-      : filterMdxElementsByCandidates(parsedElements, mdxEffectiveCandidateRanges ?? []);
+  const mdxElements = filterMdxElementsByRanges(mdxProjection.elements, includeRanges);
   const mdxSkipRanges: readonly SourceRange[] = [
     ...mdxElements.map((element) => ({ from: element.from, to: element.to })),
     ...(options.mdxProtectedRanges ?? []),
@@ -468,15 +464,14 @@ export function buildMarkdownRangeIndex(
     insertRecord(records, createMdxRecord(element, source, coverage));
   }
   const index = new MarkdownRangeIndex(
-    records,
+    options.mappedRecords ? mergeSortedRecords(options.mappedRecords, records) : records,
     coverage,
     source.length,
     options.version ?? 1,
-    mdxCandidateRanges,
-    mdxTagRanges,
+    mdxScan,
     mdxModeActive,
     mdxEffectiveCandidateRanges,
-    trackMdxCandidates ? mdxContextRanges : null,
+    mdxContextRanges,
     mdxProjection,
   );
   return reference.attach(index, pass.finish());
@@ -535,7 +530,7 @@ function updateMarkdownRangeIndex(
   });
   const scanUpdate = tracksMdxCandidates
     ? updateMdxScanState(
-        previousMdxScanState(previous),
+        previous.mdxScan,
         transaction.changes,
         oldChangedRanges,
         newSource,
@@ -554,7 +549,7 @@ function updateMarkdownRangeIndex(
     fullContext: boolean,
   ): { readonly plan: MdxUpdatePlan; readonly contextRanges: readonly MdxContextRange[] } => {
     const contextRanges = tracksMdxCandidates
-      ? fullContext
+      ? fullContext || previous.mdxScan === null
         ? collectMdxContextRangesFromTree(treeForMdx)
         : updateMdxContextRanges(
             previous.mdxContextRanges,
@@ -652,21 +647,25 @@ function updateMarkdownRangeIndex(
     // 覆盖度恢复/表格补全迫使全树重建且脏区覆盖了既有 MDX 组件时，补一次组件提取。
     mdxExtractionNeeded = true;
   }
-  const parseCandidates = mdxMode ? mdxPlan.candidates : mdxPlan.effectiveCandidates;
+  const parseCandidates = mdxMode
+    ? (mdxPlan.scan?.candidates ?? null)
+    : mdxPlan.effectiveCandidates;
   const mapProjectionRanges = (ranges: readonly SourceRange[]) =>
     mdxPlan.active ? ranges.flatMap((range) => mapRange(range, transaction.changes) ?? []) : [];
   const previousSourceOnly = mapProjectionRanges(previous.mdxSourceOnlyCallouts);
   const parsedMdx =
     mdxExtractionNeeded && mdxPlan.active
-      ? collectMdxProjection(newSource, parseCandidates, mdxPlan.effectiveCandidates, mdxPlan.tags)
+      ? collectMdxProjection(
+          newSource,
+          parseCandidates,
+          mdxPlan.effectiveCandidates,
+          mdxPlan.scan?.tags ?? null,
+          mdxMode,
+        )
       : null;
-  const allMdxElements =
-    parsedMdx && !mdxMode
-      ? filterMdxElementsByCandidates(parsedMdx.elements, mdxPlan.effectiveCandidates ?? [])
-      : (parsedMdx?.elements ?? null);
   const sourceOnlyCallouts = parsedMdx?.sourceOnlyCallouts ?? previousSourceOnly;
   const codeRanges = parsedMdx?.codeRanges ?? mapProjectionRanges(previous.mdxCodeRanges);
-  const mdxProjection = { elements: allMdxElements ?? [], sourceOnlyCallouts, codeRanges };
+  const mdxProjection = { elements: parsedMdx?.elements ?? [], sourceOnlyCallouts, codeRanges };
   const rejectedRangesChanged =
     parsedMdx !== null &&
     (sourceOnlyCallouts.length !== previousSourceOnly.length ||
@@ -677,13 +676,13 @@ function updateMarkdownRangeIndex(
   const fullMdxRebuild =
     (!mdxPlan.active && previous.mdxSourceOnlyCallouts.length > 0) ||
     rejectedRangesChanged ||
-    (allMdxElements !== null &&
+    (parsedMdx !== null &&
       !mdxRecordsAlignWithElements({
         mdxRecords: previous.mdxRecords,
         changes: transaction.changes,
         oldDirty,
         newDirty,
-        elements: allMdxElements,
+        elements: parsedMdx.elements,
         source: newSource,
       }));
   if (mdxExtractionNeeded) {
@@ -697,9 +696,8 @@ function updateMarkdownRangeIndex(
     version,
     mdxMode,
     mdxAutoMode,
-    mdxCandidateRanges: mdxPlan.candidates,
+    mdxScan: mdxPlan.scan,
     mdxEffectiveCandidateRanges: mdxPlan.effectiveCandidates,
-    mdxTagRanges: mdxPlan.tags,
     mdxContextRanges,
     mdxProjection,
     pluginRegistry: transaction.state.facet(syntaxPluginRegistryFacet),
@@ -772,23 +770,11 @@ function updateMarkdownRangeIndex(
     includeRanges: newDirty,
     mdxProtectedRanges: protectedMdxRanges,
     referenceContext: referenceUpdate,
+    // Both lists are already sorted, so the builder can merge before indexing.
+    mappedRecords: mapped,
   });
-  // 两段都已按 `compareRecords` 有序，做一次线性归并而不是逐条插入排序。
-  const records = mergeSortedRecords(mapped, rebuilt.records);
   diagnostics?.recordMappedRanges(mapped.length);
-  const index = new MarkdownRangeIndex(
-    records,
-    coverage,
-    newSource.length,
-    version,
-    rebuilt.mdxCandidateRanges,
-    rebuilt.mdxTagRanges,
-    rebuilt.mdxModeActive,
-    rebuilt.mdxEffectiveCandidateRanges,
-    tracksMdxCandidates ? mdxContextRanges : null,
-    mdxProjection,
-  );
-  return reference.attach(index, reference.of(rebuilt));
+  return rebuilt;
 }
 
 /** A retained intra-line space preserves JS token separation and Markdown indentation. */

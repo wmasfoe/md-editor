@@ -36,7 +36,6 @@ import {
 /** 决策所需的最小上一轮索引视图（避免与 range-index 形成运行期依赖环）。 */
 export interface PreviousMdxIndex {
   readonly mdxModeActive: boolean;
-  readonly mdxCandidateRanges: readonly SourceRange[] | null;
   readonly mdxEffectiveCandidateRanges: readonly SourceRange[] | null;
   readonly mdxTagRanges: readonly MdxTagRange[] | null;
   readonly mdxContextRanges: readonly MdxContextRange[];
@@ -65,28 +64,15 @@ export interface MdxUpdateInput {
 
 /** 一次文档事务的 MDX 更新决策结果。 */
 export interface MdxUpdatePlan {
-  /** 原始候选（仅词法扫描，含代码内标签）。 */
-  readonly candidates: readonly SourceRange[] | null;
+  readonly scan: MdxScanState | null;
   /** 有效候选（排除代码范围与未覆盖位置，用于自动 MDX 判定与解析触发）。 */
   readonly effectiveCandidates: readonly SourceRange[] | null;
-  readonly tags: readonly MdxTagRange[] | null;
   /** 当前状态的有效 MDX 模式（显式或自动模式存在有效候选）。 */
   readonly active: boolean;
   /** 是否需要完整 Lezer 语法树（覆盖度投影与 MDX 记录重建需要）。 */
   readonly requiresCompleteParse: boolean;
   /** 是否需要调用全量 micromark MDX 解析（仅受影响事务）。 */
   readonly extractElements: boolean;
-}
-
-/** 供 range-index 构造增量候选扫描所需的上一轮原始状态。 */
-export function previousMdxScanState(previous: PreviousMdxIndex): MdxScanState | null {
-  if (previous.mdxCandidateRanges === null || previous.mdxTagRanges === null) {
-    return null;
-  }
-  return {
-    candidates: previous.mdxCandidateRanges,
-    tags: previous.mdxTagRanges,
-  };
 }
 
 /** Find edits hitting candidate tags verified by the Markdown tree. */
@@ -173,14 +159,13 @@ export function mdxRecordsIntersectChangedRanges(
  * 的受影响事务发生。
  */
 export function planMdxUpdate(input: MdxUpdateInput): MdxUpdatePlan {
-  const candidates = input.scan?.state.candidates ?? null;
-  const tags = input.scan?.state.tags ?? null;
+  const scan = input.scan?.state ?? null;
   const codeRanges = filtersMdxContextKind(input.contextRanges, "code");
   const effectiveCandidates =
-    candidates === null
+    scan === null
       ? null
       : resolveEffectiveMdxCandidates({
-          candidates,
+          candidates: scan.candidates,
           codeRanges,
           parsedBoundary: input.parsedBoundary,
           previousEffectiveCandidates: input.previous.mdxEffectiveCandidateRanges,
@@ -199,7 +184,7 @@ export function planMdxUpdate(input: MdxUpdateInput): MdxUpdatePlan {
         previous.mdxEffectiveCandidateRanges,
         oldChangedRanges,
       ) ||
-      touchesEffectiveTag(tags, effectiveCandidates, newChangedRanges) ||
+      touchesEffectiveTag(scan?.tags ?? null, effectiveCandidates, newChangedRanges) ||
       mdxRangesChanged(
         previous.mdxEffectiveCandidateRanges ?? [],
         input.transaction.changes,
@@ -213,9 +198,8 @@ export function planMdxUpdate(input: MdxUpdateInput): MdxUpdatePlan {
     ((input.codeBoundaryChanged || input.htmlBoundaryChanged) &&
       (active || input.previous.mdxModeActive));
   return {
-    candidates,
+    scan,
     effectiveCandidates,
-    tags,
     active,
     requiresCompleteParse,
     extractElements: mdxAffected,
