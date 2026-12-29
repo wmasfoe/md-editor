@@ -1,182 +1,153 @@
-import { useEffect, type RefObject } from "react";
+// @vitest-environment jsdom
+
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { usePreviewMotion } from "../app/site-hero/use-preview-motion";
+import { mountDrawing } from "../app/site-draw/engine";
 
-vi.mock("react", () => ({
-  useEffect: vi.fn(),
-  useRef: (current: unknown) => ({ current }),
-  useState: <T>(value: T) => [value, vi.fn()],
-}));
+const disposers: (() => void)[] = [];
 
-function motionNode(left: number, top: number, width: number, height: number) {
-  return {
-    rect: { left, top, width, height, right: left + width, bottom: top + height },
-    offsetTop: top - 300,
-    offsetHeight: height,
-    getBoundingClientRect() {
-      return this.rect;
-    },
-    style: {
-      transform: "",
-      opacity: "",
-      removeProperty(property: "transform" | "opacity") {
-        this[property] = "";
-      },
-    },
-  };
-}
-
-function MotionFixture({ paper }: { paper: RefObject<HTMLElement> }) {
-  usePreviewMotion(paper, "preview");
-  return null;
-}
-
-async function mountMotion() {
-  const theme = { theme: "light" };
-  const title = motionNode(220, 350, 220, 30);
-  const quote = motionNode(220, 450, 2, 60);
-  const mark = motionNode(310, 550, 100, 20);
-  type MotionNode = ReturnType<typeof motionNode>;
-  const targets: Record<string, MotionNode & { parentElement?: MotionNode }> = {
-    "[data-hero-title]": title,
-    "[data-hero-quote]": { ...quote, parentElement: quote },
-    "[data-hero-mark]": { ...mark, parentElement: mark },
-  };
-  const cursors = [motionNode(0, 0, 0, 0), motionNode(0, 0, 0, 0), motionNode(0, 0, 0, 0)];
-  const paper = Object.assign(new EventTarget(), motionNode(180, 300, 600, 420), {
-    dataset: { heroMotion: "" },
-    querySelector: (selector: string) => targets[selector],
-    querySelectorAll: () => cursors,
-    contains: (node: unknown) => node === title,
-  });
-  const window = Object.assign(new EventTarget(), {
-    innerHeight: 720,
-    matchMedia: () => Object.assign(new EventTarget(), { matches: true }),
-  });
-  const hitTest = vi.fn((_x: number, _y: number) => title as unknown);
-  const document = Object.assign(new EventTarget(), {
-    documentElement: { dataset: theme },
-    fonts: { ready: Promise.resolve() },
-    hasFocus: () => true,
-    visibilityState: "visible",
-    elementFromPoint: hitTest,
-  });
-
-  let notifyTheme: (() => void) | undefined;
-  vi.stubGlobal(
-    "MutationObserver",
-    class {
-      constructor(callback: () => void) {
-        notifyTheme = callback;
-      }
-      observe() {}
-      disconnect() {}
-    },
+function fixture({ hidden = false, enabled = true } = {}) {
+  document.body.innerHTML = `
+    <main>
+      <section data-draw-scene="hero">
+        <span data-hero-draw="wordmark" data-draw-wordmark>Inkpoint</span>
+        <a href="#download" data-hero-draw="button">Download</a>
+        <figure data-hero-draw="window"></figure>
+        <button data-draw-replay hidden>Replay</button>
+      </section>
+    </main>
+    <svg aria-hidden="true"></svg>`;
+  let visibility = hidden ? "hidden" : "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(
+    () => visibility as DocumentVisibilityState,
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-
-  let nextFrameId = 0;
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(1280);
+  vi.stubGlobal("innerHeight", 720);
+  const media = Object.assign(new EventTarget(), { matches: enabled });
+  vi.stubGlobal("matchMedia", () => media);
   const frames = new Map<number, FrameRequestCallback>();
+  let count = 0;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    frames.set(++nextFrameId, callback);
-    return nextFrameId;
+    frames.set(++count, callback);
+    return count;
   });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
-  vi.stubGlobal("document", document);
-  vi.stubGlobal("window", window);
-
-  MotionFixture({ paper: { current: paper } as unknown as RefObject<HTMLElement> });
-  vi.mocked(useEffect).mock.lastCall?.[0]();
-  await document.fonts.ready;
-
+  const main = document.querySelector("main")!;
+  const hero = document.querySelector("section")!;
+  const layer = document.querySelector("svg")!;
+  const preview = document.querySelector("figure")!;
+  const button = document.querySelector("button")!;
+  let logoTop = 90;
+  vi.spyOn(hero, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, logoTop - 45, 1280, 800),
+  );
+  vi.spyOn(preview, "getBoundingClientRect").mockReturnValue(new DOMRect(80, 530, 1120, 460));
+  vi.spyOn(hero.querySelector("span")!, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(500, logoTop, 240, 80),
+  );
+  vi.spyOn(hero.querySelector("a")!, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(490, 330, 135, 44),
+  );
+  disposers.push(mountDrawing(main, layer));
   return {
-    paper,
-    cursors,
-    hitTest,
-    window,
-    writeTheme(value: string) {
-      theme.theme = value;
-      notifyTheme?.();
-    },
+    hero,
+    layer,
+    preview,
+    button,
+    main,
+    media,
+    frames,
     frame(time: number) {
-      // Callbacks queued while running a frame belong to the next frame.
       const queued = [...frames];
-      for (const [id, callback] of queued) {
-        if (frames.delete(id)) callback(time);
-      }
+      for (const [id, callback] of queued) if (frames.delete(id)) callback(time);
+    },
+    show() {
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
+    moveHero(value: number) {
+      logoTop = value;
+      window.dispatchEvent(new Event("resize"));
     },
   };
 }
 
 afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+  document.body.replaceChildren();
   vi.unstubAllGlobals();
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
-describe("site hero preview motion", () => {
-  it("keeps the original playback through same-theme writes during initialization and motion", async () => {
-    const { paper, cursors, writeTheme, frame } = await mountMotion();
-
-    frame(0);
-    writeTheme("light");
-    expect(paper.dataset.heroMotion).toBe("pending");
-    frame(400);
-    frame(550);
-    expect(paper.dataset.heroMotion).toBe("running");
-    expect(Number(cursors[0].style.opacity)).toBeGreaterThan(0);
-
-    writeTheme("light");
-    frame(650);
-    expect(paper.dataset.heroMotion).toBe("running");
-    expect(Number(cursors[0].style.opacity)).toBeGreaterThan(0);
-
-    writeTheme("dark");
-    expect(paper.dataset.heroMotion).toBe("complete");
-    expect(cursors[0].style.opacity).toBe("");
+describe("home drawing lifecycle", () => {
+  it("starts while visible without focus or a fully exposed editor, and restores the DOM on interaction", () => {
+    const { hero, layer, preview, frames, frame } = fixture();
+    frame(10);
+    expect(hero.dataset.drawState).toBe("running");
+    expect(layer.querySelectorAll("[data-draw-cursor]").length).toBeGreaterThanOrEqual(6);
+    expect(preview.style.getPropertyValue("--draw-opacity")).toBe("0.31");
+    preview.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(hero.dataset.drawState).toBe("complete");
+    expect(layer.childElementCount).toBe(0);
+    expect(preview.style.getPropertyValue("--draw-opacity")).toBe("");
+    frame(20);
+    expect(frames.size).toBe(0);
   });
 
-  it("waits until the real landing points stay in view and clear of the sticky header", async () => {
-    const { paper, cursors, hitTest, window, frame } = await mountMotion();
+  it("keeps a background-first visit pending and supports explicit replay after leaving view", () => {
+    const { hero, layer, button, frame, show, moveHero } = fixture({ hidden: true });
+    frame(100);
+    expect(layer.childElementCount).toBe(0);
+    show();
+    frame(110);
+    expect(hero.dataset.drawState).toBe("running");
+    moveHero(-900);
+    frame(150);
+    expect(hero.dataset.drawState).toBe("complete");
+    expect(layer.childElementCount).toBe(0);
+    moveHero(90);
+    button.focus();
+    button.click();
+    frame(200);
+    expect(hero.dataset.drawState).toBe("running");
+    expect(document.activeElement).toBe(button);
+    frame(2630);
+    expect(hero.dataset.drawState).toBe("complete");
+    expect(layer.childElementCount).toBe(0);
+  });
 
-    window.innerHeight = 550;
-    frame(0);
-    frame(600);
-    expect(paper.dataset.heroMotion).toBe("pending");
-    expect(hitTest).not.toHaveBeenCalled();
+  it("leaves the static page and a hidden replay control for unsupported motion settings", () => {
+    const { hero, preview, layer, button, frame } = fixture({ enabled: false });
+    frame(100);
+    expect(button.hidden).toBe(true);
+    expect(hero.dataset.drawState).toBeUndefined();
+    expect(preview.hasAttribute("data-drawing")).toBe(false);
+    expect(layer.childElementCount).toBe(0);
+  });
 
-    window.innerHeight = 720;
-    hitTest.mockImplementation((x, y) =>
-      x === 330 && y === 351 ? null : paper.querySelector("[data-hero-title]"),
-    );
-    window.dispatchEvent(new Event("scroll"));
-    frame(700);
-    frame(1200);
-    expect(hitTest).toHaveBeenCalledWith(330, 351);
-    expect(paper.dataset.heroMotion).toBe("pending");
-
-    hitTest.mockReturnValue(paper.querySelector("[data-hero-title]"));
-    window.dispatchEvent(new Event("scroll"));
-    frame(1300);
-    frame(1500);
-    hitTest.mockReturnValue(null);
-    frame(1600);
-    hitTest.mockReturnValue(paper.querySelector("[data-hero-title]"));
-    window.dispatchEvent(new Event("scroll"));
-    frame(1800);
-    frame(2199);
-    expect(paper.dataset.heroMotion).toBe("pending");
-    expect(cursors[0].style.transform).toBe("");
-
-    frame(2200);
-    frame(2300);
-    expect(paper.dataset.heroMotion).toBe("running");
-    expect(hitTest).toHaveBeenCalledWith(360, 569);
-    expect(Number(cursors[0].style.opacity)).toBeGreaterThan(0);
+  it("waits for a lazy later scene to settle, accepts repeated markers and skips CM-owned markers", async () => {
+    const { main, layer, hero, moveHero, frame } = fixture();
+    moveHero(-900);
+    frame(10);
+    const scene = document.createElement("section");
+    scene.dataset.drawScene = "details";
+    scene.innerHTML =
+      '<div data-draw="frame"></div><div data-draw="frame"></div><div class="cm-editor"><div data-draw="frame"></div></div>';
+    for (const node of [scene, ...scene.querySelectorAll("[data-draw]")]) {
+      vi.spyOn(node, "getBoundingClientRect").mockReturnValue(new DOMRect(50, 160, 400, 240));
+    }
+    main.append(scene);
+    await Promise.resolve();
+    frame(100);
+    frame(304);
+    expect(scene.dataset.drawState).toBeUndefined();
+    frame(305);
+    expect(scene.dataset.drawState).toBe("running");
+    expect(layer.querySelectorAll("[data-draw-selection]")).toHaveLength(2);
+    expect(scene.querySelector(".cm-editor [data-draw]")!.hasAttribute("data-drawing")).toBe(false);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(layer.childElementCount).toBe(0);
+    expect(scene.dataset.drawState).toBe("complete");
+    expect(hero.dataset.drawState).toBeUndefined();
   });
 });

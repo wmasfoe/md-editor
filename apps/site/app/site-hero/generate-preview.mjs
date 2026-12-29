@@ -14,25 +14,33 @@ export function generatePreview(renderStaticHtml) {
         `### ${copy.section}`,
         copy.ending,
       ].join("\n\n");
-      // Keep the compiler's markup and add only the three animation anchors.
+      // Keep the compiler's markup and add only the animation anchors.
       const document = renderStaticHtml(markdown, {
         includeMarkers: false,
         customRenderer: {
           heading: (token, next) =>
             token.level === 2
-              ? next().replace(/(<h2\b[^>]*>)(.*)(<\/h2>)/, "$1<span data-hero-title>$2</span>$3")
+              ? next().replace(
+                  /(<h2\b[^>]*>)(.*)(<\/h2>)/,
+                  '$1<span data-hero-draw="document-title">$2</span>$3',
+                )
               : next(),
           blockquote: (_, next) =>
             next().replace(
               "<blockquote>",
-              '<blockquote><span data-hero-quote aria-hidden="true"></span>',
+              '<blockquote><span data-hero-quote data-hero-draw="quote" aria-hidden="true"></span>',
             ),
           highlight: (_, next) =>
-            next().replace("<mark>", '<mark><span data-hero-mark aria-hidden="true"></span>'),
+            next().replace(
+              "<mark>",
+              '<mark><span data-hero-mark data-hero-draw="highlight" aria-hidden="true"></span>',
+            ),
         },
-      }).html;
-      for (const anchor of ["title", "quote", "mark"]) {
-        if (!document.includes(`data-hero-${anchor}`)) {
+      })
+        .html.replace(/\n<p>/, '\n<p data-hero-draw="opening">')
+        .replace(/<h3\b/, '<h3 data-hero-draw="ending"');
+      for (const anchor of ["document-title", "quote", "highlight", "opening", "ending"]) {
+        if (!document.includes(`data-hero-draw="${anchor}"`)) {
           throw new Error(`Missing ${anchor} anchor for the ${locale} preview`);
         }
       }

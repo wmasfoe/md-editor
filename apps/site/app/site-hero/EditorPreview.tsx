@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ArrowPathIcon,
   Bars3BottomLeftIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -12,14 +11,13 @@ import {
   MagnifyingGlassIcon,
   ViewColumnsIcon,
 } from "@heroicons/react/24/outline";
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import type { HeroCopy } from "./copy";
 import styles from "./site-hero.module.css";
-import { usePreviewMotion } from "./use-preview-motion";
 
 function FileTree({ copy }: { copy: HeroCopy }) {
   return (
-    <aside className={styles.sidebar} aria-hidden="true">
+    <aside className={styles.sidebar} aria-hidden="true" data-hero-draw="sidebar">
       <div className={styles.sidebarToolbar}>
         <div className={styles.windowLights}>
           <i />
@@ -54,6 +52,15 @@ function FileTree({ copy }: { copy: HeroCopy }) {
               ))}
             </ul>
           </li>
+        </ul>
+        <div className={styles.outline} data-hero-draw="outline">
+          <p className={styles.workspace}>{copy.outline}</p>
+          <ol>
+            <li>{copy.title}</li>
+            <li>{copy.section}</li>
+          </ol>
+        </div>
+        <ul>
           <li>
             <div className={styles.treeRow}>
               <ChevronDownIcon />
@@ -79,13 +86,17 @@ function FileTree({ copy }: { copy: HeroCopy }) {
 }
 
 export function EditorPreview({ copy, html }: { copy: HeroCopy; html: string }) {
-  const paper = useRef<HTMLElement>(null);
-  // Keep the compiled nodes in place when the replay control hydrates.
+  // Keep the compiled nodes in place across unrelated section renders.
   const compiled = useMemo(() => ({ __html: html }), [html]);
-  const replay = usePreviewMotion(paper, html);
 
   return (
-    <figure id="preview-stage" className={styles.preview} aria-label={copy.preview}>
+    <figure
+      id="preview-stage"
+      className={styles.preview}
+      aria-label={copy.preview}
+      data-hero-draw="window"
+      data-hero-content=""
+    >
       <FileTree copy={copy} />
       <div className={styles.editor}>
         <div className={styles.toolbar} aria-hidden="true">
@@ -95,27 +106,12 @@ export function EditorPreview({ copy, html }: { copy: HeroCopy; html: string }) 
             <EllipsisHorizontalIcon />
           </div>
         </div>
-        <article className={styles.paper} ref={paper} data-hero-preview="">
+        <article className={styles.paper}>
           {/* This fragment is generated from the sample by @md-editor/compiler. */}
           <div className={styles.document} dangerouslySetInnerHTML={compiled} />
-          {/* SVG units match the paper’s CSS pixels so each tip can land on the actual text. */}
-          <svg className={styles.cursors} aria-hidden="true" focusable="false">
-            {[styles.inkCursor, styles.accentCursor, styles.brownCursor].map((color) => (
-              <g className={color} data-hero-cursor="" key={color}>
-                <path
-                  d="M0 0 1.9 17.3 5.8 13.2 9.1 19.2 12 17.6 8.6 11.6 14.6 10.5Z"
-                  transform="scale(1.14)"
-                />
-              </g>
-            ))}
-          </svg>
         </article>
         <div className={styles.status}>
           <span>{copy.formatted}</span>
-          <button type="button" className={styles.replay} onClick={replay} hidden={!replay}>
-            <ArrowPathIcon aria-hidden="true" />
-            {copy.replay}
-          </button>
         </div>
       </div>
     </figure>
