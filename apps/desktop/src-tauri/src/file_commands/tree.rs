@@ -140,6 +140,7 @@ pub(crate) fn build_markdown_folder(path: &Path) -> Result<MarkdownFolder, Strin
         children: Some(Vec::new()),
         mtime_ms: None,
         size: None,
+        search_stamp: None,
     });
 
     Ok(MarkdownFolder {
@@ -151,7 +152,7 @@ pub(crate) fn build_markdown_folder(path: &Path) -> Result<MarkdownFolder, Strin
 
 /// 递归构建指定路径的文件树节点，自动跳过隐藏文件和构建输出目录。
 pub(crate) fn build_markdown_tree(path: &Path) -> Result<Option<MarkdownFileTreeNode>, String> {
-    build_markdown_tree_at(path, 0)
+    build_markdown_tree_at(path, 0, false)
 }
 
 /// 文件修改时间（毫秒，Unix 纪元）；读不到时返回 None。
@@ -167,11 +168,19 @@ fn modified_ms(metadata: &fs::Metadata) -> Option<u64> {
 fn build_markdown_tree_at(
     path: &Path,
     depth: usize,
+    regular_entry: bool,
 ) -> Result<Option<MarkdownFileTreeNode>, String> {
     if path.is_file() {
         return Ok(if is_markdown_path(path) || is_image_asset_path(path) {
             // 元数据读取失败只损失变更令牌（前端回退按 version 比对），不影响目录树本身。
-            let metadata = fs::metadata(path).ok();
+            let metadata = if regular_entry {
+                // Do not stamp a path that became an alias after read_dir reported a file.
+                fs::symlink_metadata(path)
+                    .ok()
+                    .filter(|entry| entry.is_file())
+            } else {
+                fs::metadata(path).ok()
+            };
             Some(MarkdownFileTreeNode {
                 name: folder_name(path),
                 path: path_to_string(path),
@@ -183,6 +192,13 @@ fn build_markdown_tree_at(
                 children: None,
                 mtime_ms: metadata.as_ref().and_then(modified_ms),
                 size: metadata.as_ref().map(|metadata| metadata.len()),
+                search_stamp: if regular_entry && is_markdown_path(path) {
+                    metadata
+                        .as_ref()
+                        .and_then(super::search::search_reuse_stamp)
+                } else {
+                    None
+                },
             })
         } else {
             None
@@ -215,7 +231,8 @@ fn build_markdown_tree_at(
                 continue;
             }
 
-            if let Some(node) = build_markdown_tree_at(&entry_path, depth + 1)? {
+            if let Some(node) = build_markdown_tree_at(&entry_path, depth + 1, file_type.is_file())?
+            {
                 children.push(node);
             }
         }
@@ -241,5 +258,6 @@ fn build_markdown_tree_at(
         children: (depth < MAX_TREE_DEPTH).then_some(children),
         mtime_ms: None,
         size: None,
+        search_stamp: None,
     }))
 }

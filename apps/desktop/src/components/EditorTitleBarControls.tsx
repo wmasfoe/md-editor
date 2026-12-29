@@ -28,7 +28,7 @@ import {
   PopoverButton,
   PopoverPanel,
 } from "@headlessui/react";
-import { useAiActivityStore } from "../app/ai/ai-activity";
+import { useAiActivityStore } from "../app/ai/ai-activity-store";
 import { useDynamicTitleBarOrder } from "./useDynamicTitleBarOrder";
 import {
   ArrowDownTrayIcon,
