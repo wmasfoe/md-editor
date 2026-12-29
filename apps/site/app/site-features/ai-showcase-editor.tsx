@@ -330,6 +330,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
           className="sf-ai-editor sf-editor-theme"
           role="group"
           aria-label={copy.editorAria}
+          data-draw="frame"
           onFocus={(event) => {
             const editor = event.currentTarget;
             // A pointer focus precedes CodeMirror's selection update for the same click.

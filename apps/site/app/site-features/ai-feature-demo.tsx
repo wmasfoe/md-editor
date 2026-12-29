@@ -27,7 +27,7 @@ export function AiFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
           : showcase.statusContinuationReady;
 
   return (
-    <div className="sf-ai-card" role="region" aria-label={section.ariaLabel}>
+    <div className="sf-ai-card" role="region" aria-label={section.ariaLabel} data-draw-scene="ai">
       <div className="sf-ai-card__bar">
         <div className="sf-ai-card__stages">
           <button
@@ -47,7 +47,8 @@ export function AiFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
             {showcase.stageContinuation}
           </button>
         </div>
-        <span className="sf-ai-card__status-label" role="status">
+        {/* 只标记静态状态文字，不触碰编辑器 ghost 文本与真实操作按钮。 */}
+        <span className="sf-ai-card__status-label" role="status" data-draw="reveal">
           {status}
         </span>
       </div>
@@ -90,7 +91,9 @@ export function AiFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
               onClick={() => editorRef.current?.accept()}
             >
               {showcase.acceptButton}
-              <kbd className="sf-keycap">Tab</kbd>
+              <kbd className="sf-keycap" data-draw="reveal">
+                Tab
+              </kbd>
             </button>
             <button
               type="button"
@@ -98,7 +101,9 @@ export function AiFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
               onClick={() => editorRef.current?.dismiss()}
             >
               {showcase.dismissButton}
-              <kbd className="sf-keycap">Esc</kbd>
+              <kbd className="sf-keycap" data-draw="reveal">
+                Esc
+              </kbd>
             </button>
           </>
         )}

@@ -43,7 +43,7 @@ export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
   const [scheme, setScheme] = useSiteThemePreview();
 
   return (
-    <div className="sf-theme-preview">
+    <div className="sf-theme-preview" data-draw-scene="theme">
       <style>{PREVIEW_THEME_CSS}</style>
       <div className="sf-theme-preview__head">
         <SegmentedControl
@@ -57,7 +57,11 @@ export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
           ]}
         />
       </div>
-      <div className="sf-preview" data-preview-theme={scheme === "dark" ? "charcoal" : "paper"}>
+      <div
+        className="sf-preview"
+        data-preview-theme={scheme === "dark" ? "charcoal" : "paper"}
+        data-draw="frame"
+      >
         <SiteLiveEditor
           locale={copy.locale}
           layout="document"

@@ -21,7 +21,7 @@ export function EditorFeatureDemo({
   const { mode, selectManual } = useLocalScrollMode({ rootRef });
 
   return (
-    <div className="sf-editor-demo" ref={rootRef}>
+    <div className="sf-editor-demo" ref={rootRef} data-draw-scene={mdx ? "mdx" : "writing"}>
       <div className="sf-demo__bar">
         <span className="sf-demo__file">
           {mdx
@@ -30,6 +30,7 @@ export function EditorFeatureDemo({
         </span>
         <SegmentedControl
           ariaLabel={section.toggleAria}
+          drawTarget={mdx ? undefined : "stroke"}
           value={mode}
           onChange={selectManual}
           keepFocusOnMouseDown
@@ -39,7 +40,13 @@ export function EditorFeatureDemo({
           ]}
         />
       </div>
-      <div className="sf-editor-demo__stage" data-mdx={mdx || undefined}>
+      {/* MDX 仍复用单画布：stage 暴露真实容器位置，由引擎只读解析段落与组件矩形。 */}
+      <div
+        className="sf-editor-demo__stage"
+        data-mdx={mdx || undefined}
+        data-draw="frame"
+        data-draw-mdx-stage={mdx ? "true" : undefined}
+      >
         <SiteLiveEditor
           locale={copy.locale}
           layout={mdx ? "document" : "workspace"}

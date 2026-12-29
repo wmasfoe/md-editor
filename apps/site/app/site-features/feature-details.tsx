@@ -63,7 +63,7 @@ export function FeatureDetails({ copy }: FeatureDetailsProps) {
   const section = copy.sections.details;
 
   return (
-    <div className="sf-details">
+    <div className="sf-details" data-draw-scene="details">
       {section.items.map((item, index) => (
         <article
           key={item.id}
@@ -71,11 +71,11 @@ export function FeatureDetails({ copy }: FeatureDetailsProps) {
           data-id={item.id}
           data-align={index % 2 === 0 ? "copy-left" : "copy-right"}
         >
-          <div className="sf-detail__copy">
+          <div className="sf-detail__copy" data-draw="reveal">
             <h3 className="sf-detail__title">{item.title}</h3>
             <p className="sf-detail__description">{item.description}</p>
           </div>
-          <div className="sf-detail__visual">
+          <div className="sf-detail__visual" data-draw="frame">
             <DetailVisual item={item} copy={copy} />
           </div>
         </article>

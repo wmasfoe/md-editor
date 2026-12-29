@@ -9,6 +9,8 @@ export interface SegmentedOption<T extends string> {
 
 export interface SegmentedControlProps<T extends string> {
   readonly ariaLabel: string;
+  /** 供现场绘制引擎消费的目标标记；主题预览不需要划线。 */
+  readonly drawTarget?: "stroke";
   readonly value: T;
   readonly options: readonly SegmentedOption<T>[];
   readonly onChange: (next: T) => void;
@@ -25,6 +27,7 @@ export interface SegmentedControlProps<T extends string> {
  */
 export function SegmentedControl<T extends string>({
   ariaLabel,
+  drawTarget,
   value,
   options,
   onChange,
@@ -70,7 +73,13 @@ export function SegmentedControl<T extends string>({
     : undefined;
 
   return (
-    <div ref={groupRef} className="sf-segmented" role="radiogroup" aria-label={ariaLabel}>
+    <div
+      ref={groupRef}
+      className="sf-segmented"
+      role="radiogroup"
+      aria-label={ariaLabel}
+      data-draw={drawTarget}
+    >
       {options.map((option, index) => {
         const checked = option.value === value;
         return (

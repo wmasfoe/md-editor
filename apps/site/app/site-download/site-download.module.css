@@ -35,6 +35,16 @@
   color-scheme: dark;
 }
 
+/* 深色下主下载按钮统一为暖白底、炭黑字，与站点纸墨反转保持一致。 */
+:global(html[data-theme="dark"]) .primary {
+  background: var(--sd-ink);
+  color: var(--sd-bg);
+}
+
+:global(html[data-theme="dark"]) .primary:focus-visible {
+  outline-color: var(--sd-ink);
+}
+
 .section *,
 .section *::before,
 .section *::after {
@@ -540,6 +550,10 @@
 
   .primary:hover {
     background: color-mix(in srgb, var(--sd-accent) 88%, var(--sd-ink));
+  }
+
+  :global(html[data-theme="dark"]) .primary:hover {
+    background: color-mix(in srgb, var(--sd-ink) 88%, var(--sd-bg));
   }
 
   .confirmButton:hover {

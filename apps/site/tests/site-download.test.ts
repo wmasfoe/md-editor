@@ -351,6 +351,19 @@ describe("site-download module guards", () => {
     expect(cssSource).not.toContain(".tabIcon");
   });
 
+  it("keeps the dark primary download button warm-white with charcoal text", () => {
+    expect(cssSource).toMatch(
+      /:global\(html\[data-theme="dark"\]\) \.primary \{\n  background: var\(--sd-ink\);\n  color: var\(--sd-bg\);\n\}/,
+    );
+    expect(cssSource).toMatch(
+      /:global\(html\[data-theme="dark"\]\) \.primary:hover \{\n    background: color-mix\(in srgb, var\(--sd-ink\) 88%, var\(--sd-bg\)\);\n  \}/,
+    );
+    expect(cssSource).toContain(':global(html[data-theme="dark"]) .primary:focus-visible');
+    // 下载区保持静态，不参与现场绘制场景标记。
+    expect(panelSource).not.toContain("data-draw");
+    expect(cssSource).not.toContain("data-draw");
+  });
+
   it("keeps copy and version sources real instead of hardcoding builds", () => {
     for (const [, source] of productionSources) {
       expect(source).not.toMatch(/0\.32\.3|0\.2\.1/u);

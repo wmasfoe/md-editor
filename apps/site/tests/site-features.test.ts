@@ -103,19 +103,32 @@ describe("site-features locale contract", () => {
 });
 
 describe("restored editor samples", () => {
-  it("keeps the original focus and craft sample content for both locales", () => {
+  it("keeps the focus and craft samples on the morning theme without raw highlight markers", () => {
     const focus = SHOWCASE_SAMPLES.find((sample) => sample.id === "focus");
     const craft = SHOWCASE_SAMPLES.find((sample) => sample.id === "craft");
     expect(focus).toBeDefined();
     expect(craft).toBeDefined();
-    expect(focus?.markdownZh).toContain(
-      "==试着点击此处，直接敲入你的文字，感受落笔生辉的质感...==",
-    );
+    expect(focus?.markdownZh).toContain("# 桌上的清晨");
+    expect(focus?.markdownZh).toContain("试着点击此处，直接敲入你的文字，感受落笔生辉的质感...");
+    expect(focus?.markdownZh).not.toContain("==");
+    expect(focus?.markdownZh).not.toContain("静水流深");
+    expect(focus?.markdownEn).toContain("# Morning on the Desk");
     expect(focus?.markdownEn).toContain(
-      "==Click anywhere here to type, edit, or craft your next thought...==",
+      "Click anywhere here to type, edit, or craft your next thought...",
     );
+    expect(focus?.markdownEn).not.toContain("==");
+    expect(focus?.markdownEn).not.toContain("The Art of Quiet Writing");
+    // 保留多段结构与默认搜索词，专注模式与搜索示例仍可工作。
+    expect(focus?.markdownZh.split("\n\n").length).toBeGreaterThanOrEqual(4);
+    expect(focus?.markdownEn.split("\n\n").length).toBeGreaterThanOrEqual(4);
+    expect(focus?.markdownZh).toContain("文字");
+    expect(focus?.markdownEn).toContain("words");
     expect(craft?.markdownZh).toContain("```ts");
     expect(craft?.markdownEn).toContain("```ts");
+    for (const sample of SHOWCASE_SAMPLES) {
+      expect(sample.markdownZh).not.toContain("==");
+      expect(sample.markdownEn).not.toContain("==");
+    }
   });
 
   it("contains the MDX Callout sample without local or cloud wording", () => {
@@ -448,5 +461,59 @@ describe("site-features module guardrails", () => {
     expect(theme).toContain("<SiteLiveEditor");
     expect(theme).not.toContain("html[data-theme]");
     expect(theme.match(/<SegmentedControl/g)?.length).toBe(1);
+  });
+});
+
+describe("site-features draw scene contract", () => {
+  const sourceOf = (name: string) =>
+    moduleSources.find((source) => source.name === name)?.source ?? "";
+
+  it("marks writing and mdx on the real editor module without touching CodeMirror", () => {
+    const editor = sourceOf("editor-feature-demo.tsx");
+    expect(editor).toContain('data-draw-scene={mdx ? "mdx" : "writing"}');
+    expect(editor).toContain('data-draw="frame"');
+    expect(editor).toContain('data-draw-mdx-stage={mdx ? "true" : undefined}');
+    expect(editor).toContain('drawTarget={mdx ? undefined : "stroke"}');
+    expect(sourceOf("segmented-control.tsx")).toContain("data-draw={drawTarget}");
+    expect(sourceOf("site-live-editor.tsx")).not.toContain("data-draw");
+  });
+
+  it("marks all four detail cards, the theme frame, and the AI frame and static hint", () => {
+    const details = sourceOf("feature-details.tsx");
+    expect(details).toContain('className="sf-details" data-draw-scene="details"');
+    expect(details).toContain('className="sf-detail__copy" data-draw="reveal"');
+    expect(details).toContain('className="sf-detail__visual" data-draw="frame"');
+
+    const theme = sourceOf("theme-preview.tsx");
+    expect(theme).toContain('className="sf-theme-preview" data-draw-scene="theme"');
+    expect(theme).toContain('data-draw="frame"');
+    expect(theme).not.toContain("drawTarget");
+
+    const aiDemo = sourceOf("ai-feature-demo.tsx");
+    expect(aiDemo).toContain('data-draw-scene="ai"');
+    expect(aiDemo.match(/data-draw="reveal"/g)).toHaveLength(3);
+    const aiEditor = sourceOf("ai-showcase-editor.tsx");
+    expect(aiEditor.match(/data-draw=/g)).toHaveLength(1);
+    expect(aiEditor).toContain('data-draw="frame"');
+    expect(aiEditor).not.toContain('data-draw="reveal"');
+  });
+
+  it("keeps the engine contract free of resize, overlays, and extra measurements", () => {
+    for (const name of [
+      "editor-feature-demo.tsx",
+      "feature-details.tsx",
+      "theme-preview.tsx",
+      "ai-feature-demo.tsx",
+      "ai-showcase-editor.tsx",
+      "search-detail-demo.tsx",
+      "focus-detail-editor.tsx",
+      "site-live-editor.tsx",
+    ]) {
+      const source = sourceOf(name);
+      expect(source, `${name} must not own resize targets`).not.toContain('data-draw="resize"');
+      expect(source, `${name} must not measure DOM`).not.toMatch(
+        /ResizeObserver|MutationObserver|data-draw-layer/,
+      );
+    }
   });
 });
