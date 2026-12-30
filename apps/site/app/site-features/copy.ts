@@ -143,8 +143,8 @@ const ZH_COPY: SiteFeaturesCopy = {
   },
   sections: {
     features: {
-      title: "从清晨，到深夜。",
-      lead: "直接在排版视图里写，随时切换回 Markdown 源码。",
+      title: "写下 Markdown，看见排版。",
+      lead: "保留 Markdown 的自由，也享受所见即所得的直观。",
       workspaceLabel: "示例文稿",
       previewTab: "即时排版",
       sourceTab: "Markdown 源码",
@@ -283,8 +283,8 @@ const EN_COPY: SiteFeaturesCopy = {
   },
   sections: {
     features: {
-      title: "From morning light to late night.",
-      lead: "One page, from the first sentence to the last. Switch between source and typeset view whenever you like.",
+      title: "Write Markdown. See it typeset.",
+      lead: "Keep the freedom of Markdown and the clarity of seeing exactly what you write.",
       workspaceLabel: "Sample draft",
       previewTab: "Typeset",
       sourceTab: "Markdown source",

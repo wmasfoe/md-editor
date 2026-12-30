@@ -1,29 +1,70 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useRef } from "react";
+import { useRef, type RefObject } from "react";
 import type { SiteFeaturesCopy } from "./copy";
 import { NearViewport } from "./near-viewport";
 import { SegmentedControl } from "./segmented-control";
 import { getSampleFilename, MDX_SHOWCASE_SAMPLE } from "./showcase-samples";
-import { useLocalScrollMode, type MdxScrollTrack } from "./use-local-scroll";
+import type { SiteLiveEditorModeController } from "./site-live-editor";
+import { useLocalScrollMode, type LocalScrollMode, type MdxScrollTrack } from "./use-local-scroll";
+import { useWritingScroll } from "./use-writing-scroll";
+import "./writing-scroll.css";
 
 const MDX_SAMPLES = [MDX_SHOWCASE_SAMPLE] as const;
 const SiteLiveEditor = dynamic(() => import("./site-live-editor").then((m) => m.SiteLiveEditor), {
   ssr: false,
 });
 
-export function EditorFeatureDemo({
+export function WritingFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
+  const track = useRef<HTMLDivElement>(null);
+  const pin = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { mode, selectManual, registerModeController } = useWritingScroll(track, pin, rootRef);
+
+  return (
+    <div className="sf-writing__track" ref={track}>
+      <div className="sf-writing__pin" ref={pin}>
+        <EditorDemo
+          copy={copy}
+          rootRef={rootRef}
+          mode={mode}
+          selectManual={selectManual}
+          onModeControllerChange={registerModeController}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function MdxFeatureDemo({
   copy,
   mdxScroll,
 }: {
   readonly copy: SiteFeaturesCopy;
-  readonly mdxScroll?: MdxScrollTrack;
+  readonly mdxScroll: MdxScrollTrack;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const mdx = !!mdxScroll;
-  const section = mdx ? copy.sections.mdx : copy.sections.features;
   const { mode, selectManual } = useLocalScrollMode({ rootRef, mdxScroll });
+  return <EditorDemo copy={copy} rootRef={rootRef} mode={mode} selectManual={selectManual} mdx />;
+}
+
+function EditorDemo({
+  copy,
+  rootRef,
+  mode,
+  selectManual,
+  onModeControllerChange,
+  mdx = false,
+}: {
+  readonly copy: SiteFeaturesCopy;
+  readonly rootRef: RefObject<HTMLDivElement | null>;
+  readonly mode: LocalScrollMode;
+  readonly selectManual: (mode: LocalScrollMode) => void;
+  readonly onModeControllerChange?: (controller: SiteLiveEditorModeController | null) => void;
+  readonly mdx?: boolean;
+}) {
+  const section = mdx ? copy.sections.mdx : copy.sections.features;
 
   return (
     <div className="sf-editor-demo" ref={rootRef} data-draw-scene={mdx ? "mdx" : "writing"}>
@@ -35,7 +76,6 @@ export function EditorFeatureDemo({
         </span>
         <SegmentedControl
           ariaLabel={section.toggleAria}
-          drawTarget={mdx ? undefined : "stroke"}
           value={mode}
           onChange={selectManual}
           keepFocusOnMouseDown
@@ -49,7 +89,7 @@ export function EditorFeatureDemo({
       <div
         className="sf-editor-demo__stage"
         data-mdx={mdx || undefined}
-        data-draw="frame"
+        data-draw={mdx ? "frame" : undefined}
         data-draw-mdx-stage={mdx ? "true" : undefined}
       >
         <NearViewport className="sf-editor-demo__body">
@@ -58,7 +98,8 @@ export function EditorFeatureDemo({
             layout={mdx ? "document" : "workspace"}
             mdxMode={mdx}
             samples={mdx ? MDX_SAMPLES : undefined}
-            requestedMode={mode === "source" ? "source" : "wysiwyg"}
+            requestedMode={mdx && mode === "preview" ? "wysiwyg" : "source"}
+            onModeControllerChange={onModeControllerChange}
             ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
           />
         </NearViewport>

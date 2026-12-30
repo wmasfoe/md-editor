@@ -27,8 +27,9 @@ import {
 import {
   isElementOutOfView,
   localScrollProgress,
-  mdxPinProgress,
+  stickyScrollProgress,
 } from "../app/site-features/use-local-scroll";
+import { nextWritingMode, writingHintProgress } from "../app/site-features/use-writing-scroll";
 import {
   findLineMatches,
   getDocLines,
@@ -39,6 +40,7 @@ import {
 const moduleDir = new URL("../app/site-features/", import.meta.url);
 const indexSource = readFileSync(new URL("index.tsx", moduleDir), "utf8");
 const cssSource = readFileSync(new URL("site-features.css", moduleDir), "utf8");
+const writingCss = readFileSync(new URL("writing-scroll.css", moduleDir), "utf8");
 const moduleFiles = readdirSync(moduleDir).filter((name) => /\.(ts|tsx)$/.test(name));
 const moduleSources = moduleFiles.map((name) => ({
   name,
@@ -76,7 +78,9 @@ describe("site-features locale contract", () => {
 
     expect(zh.locale).toBe("zh");
     expect(en.locale).toBe("en");
-    expect(zh.sections.features.title).toBe("从清晨，到深夜。");
+    expect(zh.sections.features.title).toBe("写下 Markdown，看见排版。");
+    expect(zh.sections.features.lead).toBe("保留 Markdown 的自由，也享受所见即所得的直观。");
+    expect(en.sections.features.title).toBe("Write Markdown. See it typeset.");
     expect(zh.sections.details.items.map((item) => item.id)).toEqual([
       "search",
       "outline",
@@ -408,12 +412,24 @@ describe("local scroll math", () => {
   it("maps only the MDX canvas's pinned travel, in either scroll direction", () => {
     const height = 1200;
     const pin = { top: 72, height: 800 };
-    expect(mdxPinProgress({ top: 90, height }, { ...pin, top: 90 })).toBe(0);
-    expect(mdxPinProgress({ top: -128, height }, pin)).toBe(0.5);
-    expect(mdxPinProgress({ top: -328, height }, pin)).toBe(1);
-    expect(mdxPinProgress({ top: -428, height }, { ...pin, top: -28 })).toBe(1);
-    expect(mdxPinProgress({ top: -128, height }, pin)).toBe(0.5);
-    expect(mdxPinProgress({ top: -128, height: 800 }, pin)).toBe(0);
+    expect(stickyScrollProgress({ top: 90, height }, { ...pin, top: 90 })).toBe(0);
+    expect(stickyScrollProgress({ top: -128, height }, pin)).toBe(0.5);
+    expect(stickyScrollProgress({ top: -328, height }, pin)).toBe(1);
+    expect(stickyScrollProgress({ top: -428, height }, { ...pin, top: -28 })).toBe(1);
+    expect(stickyScrollProgress({ top: -128, height }, pin)).toBe(0.5);
+    expect(stickyScrollProgress({ top: -128, height: 800 }, pin)).toBe(0);
+  });
+
+  it("hands off writing from source to typeset even when a wheel pass skips the hint", () => {
+    expect(nextWritingMode("source", 0.35)).toBe("source");
+    expect(nextWritingMode("source", 0.49)).toBe("source");
+    expect(nextWritingMode("source", 0.5)).toBe("preview");
+    expect(nextWritingMode("source", 0.9)).toBe("preview");
+    expect(nextWritingMode("preview", 0.47)).toBe("preview");
+    expect(nextWritingMode("preview", 0.44)).toBe("source");
+    expect(writingHintProgress(0.35)).toBeUndefined();
+    expect(writingHintProgress(0.475)).toBeCloseTo(0.5);
+    expect(writingHintProgress(0.6)).toBeUndefined();
   });
 });
 
@@ -450,7 +466,7 @@ describe("site-features module guardrails", () => {
     expect(editorDemo?.source.match(/<SiteLiveEditor/g)).toHaveLength(1);
   });
 
-  it("limits pinning to the MDX scroll track and keeps natural page scrolling", () => {
+  it("keeps the writing pin local, short and independent of the MDX pin", () => {
     for (const token of [
       "--site-bg",
       "--site-surface",
@@ -464,6 +480,11 @@ describe("site-features module guardrails", () => {
     expect(cssSource).not.toMatch(/--site-(bg|surface|ink|accent|muted|line)\s*:/);
     expect(cssSource.match(/position:\s*sticky/g)).toHaveLength(1);
     expect(cssSource).toMatch(/\.sf-mdx__pin\s*\{[^}]+position:\s*sticky/);
+    expect(cssSource).not.toContain(".sf-writing__");
+    expect(writingCss).toMatch(/\.sf-writing__pin\s*\{[^}]+position:\s*sticky/);
+    expect(writingCss).toMatch(/\.sf-writing__track::after\s*\{[^}]+height:\s*50svh/);
+    expect(writingCss).toMatch(/pointer: fine.*prefers-reduced-motion: no-preference/);
+    expect(writingCss).not.toMatch(/\.sf-mdx|scroll-snap|position:\s*fixed/);
     expect(cssSource).not.toMatch(/position:\s*fixed/);
     expect(cssSource).not.toMatch(/scroll-snap/);
     expect(cssSource).not.toMatch(/transition:\s*all/);
@@ -493,10 +514,8 @@ describe("site-features draw scene contract", () => {
   it("marks writing and mdx on the real editor module without touching CodeMirror", () => {
     const editor = sourceOf("editor-feature-demo.tsx");
     expect(editor).toContain('data-draw-scene={mdx ? "mdx" : "writing"}');
-    expect(editor).toContain('data-draw="frame"');
+    expect(editor).toContain('data-draw={mdx ? "frame" : undefined}');
     expect(editor).toContain('data-draw-mdx-stage={mdx ? "true" : undefined}');
-    expect(editor).toContain('drawTarget={mdx ? undefined : "stroke"}');
-    expect(sourceOf("segmented-control.tsx")).toContain("data-draw={drawTarget}");
     expect(sourceOf("site-live-editor.tsx")).not.toContain("data-draw");
   });
 

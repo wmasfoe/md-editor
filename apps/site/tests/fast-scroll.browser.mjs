@@ -235,17 +235,19 @@ for (const browserType of [chromium, firefox, webkit]) {
       await expect(editor).toContainText("Still editable.");
 
       await page.goto(new URL("#features", home).href);
-      const writingDemo = page.locator('#features [data-draw-scene="writing"]');
-      const writingMode = writingDemo.locator(".cm-editor");
+      const writingTrack = page.locator("#features .sf-writing__track");
+      const writingMode = writingTrack.locator(".cm-editor");
       const placeWritingDemo = (progress) =>
-        writingDemo.evaluate((node, fraction) => {
-          const box = node.getBoundingClientRect();
-          const target = innerHeight - fraction * (innerHeight + box.height);
-          window.scrollBy({ top: box.top - target, behavior: "instant" });
+        writingTrack.evaluate((node, fraction) => {
+          const track = node.getBoundingClientRect();
+          const pin = node.firstElementChild;
+          const distance = track.height - pin.getBoundingClientRect().height;
+          const inset = parseFloat(getComputedStyle(pin).top);
+          window.scrollBy({ top: track.top - inset + distance * fraction, behavior: "instant" });
         }, progress);
-      await placeWritingDemo(0.72);
-      await expect(writingMode).toHaveAttribute("data-editor-mode", "source");
       await placeWritingDemo(0.32);
+      await expect(writingMode).toHaveAttribute("data-editor-mode", "source");
+      await placeWritingDemo(0.72);
       await expect(writingMode).toHaveAttribute("data-editor-mode", "wysiwyg");
       const modes = page.locator("#features [role=radio]");
       await modes.first().focus();

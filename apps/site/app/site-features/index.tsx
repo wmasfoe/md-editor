@@ -4,7 +4,7 @@ import { useRef } from "react";
 import "./site-features.css";
 import { AiFeatureDemo } from "./ai-feature-demo";
 import { getSiteFeaturesCopy, resolveSiteFeaturesLocale } from "./copy";
-import { EditorFeatureDemo } from "./editor-feature-demo";
+import { MdxFeatureDemo, WritingFeatureDemo } from "./editor-feature-demo";
 import { FeatureDetails } from "./feature-details";
 import { SectionHeading } from "./section-heading";
 import { ThemePreview } from "./theme-preview";
@@ -30,7 +30,7 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
       <section id="features" className="sf-section" aria-labelledby="sf-features-title">
         <div className="sf-container">
           <SectionHeading id="sf-features-title" title={features.title} lead={features.lead} />
-          <EditorFeatureDemo key={`editor-${uiLocale}`} copy={copy} />
+          <WritingFeatureDemo key={`editor-${uiLocale}`} copy={copy} />
         </div>
       </section>
 
@@ -53,7 +53,7 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
           <SectionHeading id="sf-mdx-title" title={mdx.title} lead={mdx.lead} />
           <div className="sf-mdx__track" ref={mdxTrack}>
             <div className="sf-mdx__pin" ref={mdxPin}>
-              <EditorFeatureDemo
+              <MdxFeatureDemo
                 key={`mdx-${uiLocale}`}
                 copy={copy}
                 mdxScroll={{ track: mdxTrack, pin: mdxPin }}

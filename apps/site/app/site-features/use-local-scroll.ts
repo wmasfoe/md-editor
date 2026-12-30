@@ -27,7 +27,7 @@ export function isElementOutOfView(
 }
 
 /** Progress depends on the CSS pin's actual travel, including viewport and header sizing. */
-export function mdxPinProgress(
+export function stickyScrollProgress(
   track: { readonly top: number; readonly height: number },
   pin: { readonly top: number; readonly height: number },
 ): number {
@@ -148,7 +148,7 @@ export function useLocalScrollMode({
       }
 
       const progress = pin
-        ? mdxPinProgress(rect, pin.getBoundingClientRect())
+        ? stickyScrollProgress(rect, pin.getBoundingClientRect())
         : localScrollProgress(rect, viewportHeight);
       if (pin) setMdxHandoffOpacity(root, progress);
       const sourceAt = pin ? MDX_HANDOFF + MDX_DEADBAND : sourceThreshold;

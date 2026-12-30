@@ -33,6 +33,11 @@ interface SiteLiveEditorProps {
   readonly ariaLabel: string;
   readonly palette?: "site" | "inherited";
   readonly onPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
+  readonly onModeControllerChange?: (controller: SiteLiveEditorModeController | null) => void;
+}
+
+export interface SiteLiveEditorModeController {
+  switchMode(mode: EditorMode): boolean;
 }
 
 /** 官网真实编辑器挂载的官方语法扩展插件。 */
@@ -79,6 +84,7 @@ export function SiteLiveEditor({
   ariaLabel,
   palette = "site",
   onPortsChange,
+  onModeControllerChange,
 }: SiteLiveEditorProps) {
   const copy = getSiteFeaturesCopy(locale).liveEditor;
   const [activeId, setActiveId] = useState(samples[0]?.id);
@@ -91,22 +97,31 @@ export function SiteLiveEditor({
   const [liveMode, setLiveMode] = useState(requestedMode);
   const portsRef = useRef<CodeMirrorEditorPorts | null>(null);
 
+  const switchMode = useCallback(
+    (nextMode: EditorMode) => {
+      const ports = portsRef.current;
+      if (!ports || (onModeControllerChange && ports.isComposing())) return false;
+      if (nextMode === documentState.getSnapshot().mode) return true;
+      // The renderer carries the selection, history and viewport through its mode transaction.
+      const result = switchEditorModeSafely(documentState, nextMode, { renderer: ports.mode });
+      if (result.ok) setLiveMode(result.snapshot.mode);
+      return result.ok;
+    },
+    [documentState, onModeControllerChange],
+  );
+
   const handlePortsChange = useCallback(
     (ports: CodeMirrorEditorPorts | null) => {
       portsRef.current = ports;
       onPortsChange?.(ports);
+      onModeControllerChange?.(ports ? { switchMode } : null);
     },
-    [onPortsChange],
+    [onModeControllerChange, onPortsChange, switchMode],
   );
 
   useEffect(() => {
-    const ports = portsRef.current;
-    if (!ports || requestedMode === documentState.getSnapshot().mode) return;
-
-    // The renderer owns mode changes and carries its selection and viewport through reconfiguration.
-    const result = switchEditorModeSafely(documentState, requestedMode, { renderer: ports.mode });
-    if (result.ok) setLiveMode(result.snapshot.mode);
-  }, [documentState, requestedMode]);
+    if (!onModeControllerChange) switchMode(requestedMode);
+  }, [onModeControllerChange, requestedMode, switchMode]);
 
   function selectSample(sample: ShowcaseSample) {
     if (activeId === sample.id) return;

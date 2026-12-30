@@ -158,18 +158,18 @@ describe("home drawing lifecycle", () => {
     frame(10);
     main.insertAdjacentHTML(
       "beforeend",
-      `<section data-draw-scene="writing">
+      `<section data-draw-scene="theme">
         <button data-draw="frame">Control</button><div data-draw="frame"></div>
       </section>
       <section data-draw-scene="details"><div data-draw="frame"></div></section>`,
     );
-    const [writing, details] = main.querySelectorAll<HTMLElement>(
+    const [theme, details] = main.querySelectorAll<HTMLElement>(
       "section:not([data-draw-scene=hero])",
     );
     const [first, second, third] = main.querySelectorAll<HTMLElement>("[data-draw]");
     let scroll = 0;
     for (const [node, top, height] of [
-      [writing, 400, 320],
+      [theme, 400, 320],
       [details, 720, 350],
       [first, 404, 56],
       [second, 480, 140],
@@ -190,9 +190,9 @@ describe("home drawing lifecycle", () => {
     wheel(30, 100);
     wheel(40, 145);
     wheel(20, 199);
-    expect(writing.dataset.drawState).toBeUndefined();
+    expect(theme.dataset.drawState).toBeUndefined();
     wheel(20, 200);
-    expect(writing.dataset.drawState).toBe("running");
+    expect(theme.dataset.drawState).toBe("running");
     wheel(30, 245);
     expect(details.dataset.drawState).toBeUndefined();
     wheel(30, 300);
@@ -217,7 +217,7 @@ describe("home drawing lifecycle", () => {
     expect(Number(y)).toBeLessThan(250);
 
     wheel(250, 457);
-    expect(writing.dataset.drawState).toBe("running");
+    expect(theme.dataset.drawState).toBe("running");
     expect(first.hasAttribute("data-drawing")).toBe(false);
     expect(selection.isConnected).toBe(false);
     expect(cursor.isConnected).toBe(false);
