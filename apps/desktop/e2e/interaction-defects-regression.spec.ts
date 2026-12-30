@@ -15,8 +15,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 const NORMAL_ROW = '[data-file-tree-node="/fixtures/m1-frontmatter.md"]';
 const ACTIVE_ROW = '[data-file-tree-node="/fixtures/s1-scroll.md"]';
 const TRANSPARENT = "rgba(0, 0, 0, 0)";
-// Match the file-tree keyboard contract, which softens the token for text contrast.
-const ACTIVE_TREE_FILL = "color-mix(in srgb, var(--theme-primary-soft) 85%, transparent)";
+// Match the selected row fill checked by the file-tree keyboard regression.
+const ACTIVE_TREE_FILL = "color-mix(in srgb, var(--theme-primary) 10%, transparent)";
 /** 颜色过渡 120ms：读取计算值前先等过渡落定，避免读到中间帧。 */
 const TRANSITION_SETTLE_MS = 220;
 
@@ -123,7 +123,7 @@ for (const theme of ["light", "dark"] as const) {
       );
     });
 
-    test("#2 文件树：普通行透明 / 悬停行 --theme-control-hover / 当前行 --theme-primary-soft", async ({
+    test("#2 文件树：普通行透明 / 悬停行 --theme-control-hover / 当前行主色柔底", async ({
       page,
     }) => {
       await openFixturesWorkspace(page);
@@ -202,20 +202,28 @@ test.describe("#3 当前打开文件行键盘聚焦有可见指示（WCAG 2.4.7�
     await expect(activeTreeItem, "首次入树应聚焦当前可见文件").toBeFocused();
     expect(await page.locator('[role="treeitem"][tabindex="0"]').count()).toBe(1);
 
-    await expect(activeRow, "当前文件柔底必须保留（与键盘焦点并存）").toHaveCSS(
-      "background-color",
-      activeFill,
-    );
-    const outline = await activeRow.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return {
-        style: style.outlineStyle,
-        width: style.outlineWidth,
-        color: style.outlineColor,
-        offset: style.outlineOffset,
-      };
-    });
-    expect(outline).toEqual({ style: "solid", width: "2px", color: primary, offset: "-2px" });
+    await expect
+      .poll(
+        () =>
+          activeRow.evaluate((element) => {
+            const style = getComputedStyle(element);
+            return {
+              backgroundColor: style.backgroundColor,
+              style: style.outlineStyle,
+              width: style.outlineWidth,
+              color: style.outlineColor,
+              offset: style.outlineOffset,
+            };
+          }),
+        { message: "当前文件柔底必须与 2px 焦点环并存" },
+      )
+      .toEqual({
+        backgroundColor: activeFill,
+        style: "solid",
+        width: "2px",
+        color: primary,
+        offset: "-2px",
+      });
 
     // 再按 Tab 必须离开树（不会逐行走过所有文件）。
     await page.keyboard.press("Tab");

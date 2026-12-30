@@ -584,7 +584,16 @@ export function FileTreePanel({
         );
         if (!navigation) return;
         if (navigation.kind === "focus") {
-          moveFocusTo(navigation.path);
+          const focused = moveFocusTo(navigation.path);
+          if (
+            focused &&
+            resolution.direction === "first" &&
+            navigation.path === folder.rootPath &&
+            containerRef.current
+          ) {
+            // Home restores the root's full top padding, even if the row is already visible.
+            containerRef.current.scrollTop = 0;
+          }
         } else {
           setFolderCollapsed(navigation.path, navigation.kind === "collapse");
           requestFocus({ kind: "rows", candidates: [navigation.path] });
@@ -603,6 +612,7 @@ export function FileTreePanel({
     },
     [
       activateTreeNode,
+      containerRef,
       folder,
       indexByPath,
       isNarrowDrawer,
@@ -777,7 +787,7 @@ export function FileTreePanel({
       data-file-tree-root={folder.rootPath}
       data-drop-target={isRootDropTarget ? "active" : undefined}
       className={cx(
-        "file-tree-scrollbar relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-1",
+        "file-tree-scrollbar relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-[9px]",
         dragRejection ? "cursor-not-allowed" : undefined,
       )}
       onContextMenu={(event) => openContextMenu(event, null)}
@@ -796,7 +806,7 @@ export function FileTreePanel({
           data-file-tree-new-file=""
           aria-label={newFileLabel}
           title={newFileLabel}
-          className="absolute right-1.5 top-[2px] z-[2] grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-subtle)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
+          className="absolute end-2.5 top-0.5 z-[2] grid size-7 shrink-0 place-items-center rounded-lg border-0 bg-transparent text-[var(--theme-control-subtle)] transition-[background-color,color,transform] duration-120 ease-out hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none"
           onClick={(event) => {
             event.stopPropagation();
             startCreate(folder.rootPath, "markdown", undefined, "root-new-file");
@@ -820,7 +830,7 @@ export function FileTreePanel({
             collapsedPaths={collapsedPaths}
             editing={editing}
             dragState={dragState}
-            reserveRootActionSpace
+            isWorkspaceRoot
             onToggleCollapsed={toggleCollapsed}
             onOpenFile={guardedOpenFile}
             onOpenAsset={guardedOpenAsset}

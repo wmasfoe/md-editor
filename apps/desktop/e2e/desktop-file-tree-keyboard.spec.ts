@@ -266,9 +266,13 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
     await expect(activeItem).toHaveAttribute("tabindex", "0");
 
-    const primarySoft = await resolveBackgroundColor(
+    const selectedFill = await resolveBackgroundColor(
       page,
-      "color-mix(in srgb, var(--theme-primary-soft) 85%, transparent)",
+      "color-mix(in srgb, var(--theme-primary) 10%, transparent)",
+    );
+    const selectedInk = await resolveBackgroundColor(
+      page,
+      `color-mix(in srgb, var(--theme-primary) ${theme === "light" ? 84 : 58}%, var(--theme-title))`,
     );
     const primary = await resolveBackgroundColor(page, "var(--theme-primary)");
     await page.locator('[data-testid="sidebar-top-tools"] button').last().focus();
@@ -295,8 +299,8 @@ for (const theme of ["light", "dark"] as const) {
     await expect
       .poll(() => rowComputedStyle(page, ACTIVE))
       .toEqual({
-        backgroundColor: primarySoft,
-        color: primary,
+        backgroundColor: selectedFill,
+        color: selectedInk,
         outlineStyle: "solid",
         outlineWidth: "2px",
         outlineColor: primary,
@@ -1056,6 +1060,13 @@ test("展开长目录时只按直属行计算焦点和可见区", async ({ page,
   await tools.getByRole("button", { name: "文件", exact: true }).click();
   await newFileButton(page).focus();
   await page.keyboard.press(tab);
+  // The focus hook reveals the direct row on the frame after native Tab scrolls the treeitem.
+  await page.evaluate(
+    () =>
+      new Promise<number>((frameReady) => {
+        window.requestAnimationFrame(frameReady);
+      }),
+  );
   await expect(treeItem(page, directory)).toBeFocused();
   await expectRowFullyVisibleAboveFade(page, directory);
 });
