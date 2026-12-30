@@ -10,7 +10,7 @@
 
 import type { ChangeDesc } from "@codemirror/state";
 import type { Tree } from "@lezer/common";
-import type { MarkdownRangeRecord, SourceRange } from "@md-editor/plugin-sdk/syntax";
+import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import { mapRange, mergeRanges, touchesAny } from "./extractors/common.ts";
 
 /** 上下文种类：代码块/行内代码（排除候选）与原始 HTML 边界（触发上下文重解析）。 */
@@ -30,11 +30,8 @@ const TREE_NODE_KINDS: ReadonlyMap<string, MdxContextKind> = new Map([
   ["CommentBlock", "html"],
 ]);
 
-const CODE_RECORD_KINDS: ReadonlySet<string> = new Set(["deferred-code", "inline-code"]);
-const HTML_RECORD_KINDS: ReadonlySet<string> = new Set(["html", "deferred-html"]);
-
 function contextRangeKey(range: MdxContextRange): string {
-  return `${range.kind}:${range.from}:${range.to}`;
+  return `${range.kind}:${rangeKey(range)}`;
 }
 
 function dedupeSortedContextRanges(ranges: readonly MdxContextRange[]): MdxContextRange[] {
@@ -83,21 +80,6 @@ export function collectMdxContextRangesFromTree(
   return dedupeSortedContextRanges(output);
 }
 
-/** 从范围索引记录推导当前上下文范围（索引构造时使用）。 */
-export function contextRangesFromRecords(
-  records: readonly MarkdownRangeRecord[],
-): MdxContextRange[] {
-  const ranges: MdxContextRange[] = [];
-  for (const record of records) {
-    if (CODE_RECORD_KINDS.has(record.kind)) {
-      ranges.push({ ...record.fullRange, kind: "code" });
-    } else if (HTML_RECORD_KINDS.has(record.kind)) {
-      ranges.push({ ...record.fullRange, kind: "html" });
-    }
-  }
-  return dedupeSortedContextRanges(ranges);
-}
-
 /**
  * 增量更新上下文范围：脏区外旧范围映射复用，脏区内从新语法树重收集。
  * 范围相同（含内容编辑导致长度同步变化）时结构不变，仅边界/节点增删才会变化。
@@ -120,26 +102,25 @@ export function updateMdxContextRanges(
   return dedupeSortedContextRanges([...carried, ...fresh]);
 }
 
-/** 新旧上下文结构（含种类/边界）是否发生实质变化。 */
-export function mdxContextRangesChanged(
-  previous: readonly MdxContextRange[],
+function rangeKey(range: SourceRange): string {
+  return `${range.from}:${range.to}`;
+}
+
+/** Compare mapped boundaries of candidates, or of context ranges of a single kind. */
+export function mdxRangesChanged(
+  previous: readonly SourceRange[],
   changes: ChangeDesc,
-  next: readonly MdxContextRange[],
+  next: readonly SourceRange[],
 ): boolean {
   const previousKeys = new Set<string>();
   for (const range of previous) {
     const mapped = mapRange(range, changes);
-    if (!mapped) {
-      previousKeys.add(`removed:${contextRangeKey(range)}`);
-      continue;
-    }
-    previousKeys.add(contextRangeKey({ ...mapped, kind: range.kind }));
+    if (!mapped) return true;
+    previousKeys.add(rangeKey(mapped));
   }
-  if (previousKeys.size !== next.length) return true;
-  for (const range of next) {
-    if (!previousKeys.has(contextRangeKey(range))) return true;
-  }
-  return false;
+  return (
+    previousKeys.size !== next.length || next.some((range) => !previousKeys.has(rangeKey(range)))
+  );
 }
 
 /** 过滤指定种类的上下文范围。 */
@@ -173,9 +154,11 @@ export function filterMdxCandidatesByContext(
   candidates: readonly SourceRange[],
   codeRanges: readonly SourceRange[],
   parsedBoundary: number,
+  previousStarts?: ReadonlySet<number>,
 ): SourceRange[] {
   return candidates.filter(
-    (candidate) => candidate.from < parsedBoundary && !positionInRanges(codeRanges, candidate.from),
+    ({ from }) =>
+      (from < parsedBoundary || previousStarts?.has(from)) && !positionInRanges(codeRanges, from),
   );
 }
 
@@ -197,11 +180,12 @@ export function resolveEffectiveMdxCandidates(input: {
     const mapped = mapRange(previous, input.changes);
     if (mapped) previousStarts.add(mapped.from);
   }
-  return input.candidates.filter((candidate) => {
-    if (positionInRanges(input.codeRanges, candidate.from)) return false;
-    if (candidate.from < input.parsedBoundary) return true;
-    return previousStarts.has(candidate.from);
-  });
+  return filterMdxCandidatesByContext(
+    input.candidates,
+    input.codeRanges,
+    input.parsedBoundary,
+    previousStarts,
+  );
 }
 
 /**

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import * as legacyStyle from "@md-editor/ai/style";
+import * as styleContract from "@md-editor/ai/style-contract";
 
+import { isUserStyleExcluded } from "../../src/style/contract.ts";
 import {
   findStyleRelinkCandidate,
   isStyleProfileExpired,
   isStyleProfileLinked,
-  isUserStyleExcluded,
   recomputeStyleRound,
   mergeStyleProfile,
   createEmptyStyleProfileDocument,
@@ -14,6 +16,11 @@ import {
 } from "../../src/style/index.ts";
 import { FIVE_FILES, sample, workspace } from "./fixtures.ts";
 import type { StyleProfileDocument } from "../../src/style/index.ts";
+
+it("shares the same style contract through both public entry points", () => {
+  expect(legacyStyle.STYLE_DOCUMENT_VERSION).toBe(styleContract.STYLE_DOCUMENT_VERSION);
+  expect(legacyStyle.isUserStyleExcluded).toBe(styleContract.isUserStyleExcluded);
+});
 
 /** 每个样本 4 个段落 hash 的画像 */
 function profileWith(prefix: string, files = 10) {

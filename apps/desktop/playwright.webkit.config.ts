@@ -24,6 +24,8 @@ export default defineConfig({
     /mermaid-export-readability\.spec\.ts$/u,
     "**/workspace-search-input.spec.ts",
     /workspace-text-search\.spec\.ts$/u,
+    "**/workspace-search-cold-load.spec.ts",
+    "**/workspace-search-reverify-focus.spec.ts",
   ],
   outputDir: "./test-results/playwright-webkit",
   fullyParallel: false,

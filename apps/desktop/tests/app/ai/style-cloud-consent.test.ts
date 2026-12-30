@@ -88,6 +88,15 @@ describe("style cloud consent", () => {
     expect(description).not.toMatch(/termScript|\.md|sha/u);
   });
 
+  it("does not save a confirmed grant after the originating command became stale", async () => {
+    answer("confirm");
+    const settings = appSettings({});
+    const canSave = vi.fn(() => false);
+    await expect(ensureStyleCloudConsent(settings, profile, canSave)).resolves.toBe(settings);
+    expect(canSave).toHaveBeenCalledOnce();
+    expect(saveAppSettings).not.toHaveBeenCalled();
+  });
+
   it("I-5: never asks for local-only, cloud-only, disabled learning, empty profiles or an existing grant", async () => {
     const localOnly = appSettings({ cloudEnabled: false });
     const cloudOnly = appSettings({

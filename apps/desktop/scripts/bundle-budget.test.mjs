@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BUDGETED_METRICS,
+  assertSentryLazyChunks,
   buildBaseline,
   collectBootChunkFiles,
   evaluateBundleBudget,
@@ -105,5 +106,66 @@ test("boot graph regression fails when App.tsx is missing", () => {
     () =>
       collectBootChunkFiles([{ fileName: "entry.js", isEntry: true, imports: [], moduleIds: [] }]),
     /包含 src\/app\/App\.tsx/u,
+  );
+});
+
+test("Sentry SDK stays lazy and disabled integrations stay tree-shaken", () => {
+  const chunks = [
+    {
+      fileName: "entry.js",
+      isEntry: true,
+      imports: [],
+      moduleIds: ["/repo/apps/desktop/src/main.tsx", "/repo/apps/desktop/src/app/App.tsx"],
+    },
+    {
+      fileName: "sentry-sdk.js",
+      isEntry: false,
+      imports: [],
+      moduleIds: [
+        "/repo/apps/desktop/src/app/error-reporting/sentry-sdk.ts",
+        "/repo/node_modules/.pnpm/@sentry+react@10.75.0/node_modules/@sentry/react/build/esm/index.js",
+      ],
+    },
+  ];
+  const bootFiles = collectBootChunkFiles(chunks);
+  assert.doesNotThrow(() => assertSentryLazyChunks(chunks, bootFiles));
+
+  const bootWithSentry = [
+    {
+      ...chunks[0],
+      moduleIds: [
+        ...chunks[0].moduleIds,
+        "/repo/node_modules/.pnpm/@sentry+react@10.75.0/node_modules/@sentry/react/build/esm/index.js",
+      ],
+    },
+    chunks[1],
+  ];
+  assert.throws(
+    () => assertSentryLazyChunks(bootWithSentry, collectBootChunkFiles(bootWithSentry)),
+    /Sentry SDK 不应进入首屏 chunk/u,
+  );
+
+  const withReplay = [
+    chunks[0],
+    {
+      ...chunks[1],
+      moduleIds: [
+        ...chunks[1].moduleIds,
+        "/repo/node_modules/.pnpm/@sentry+replay@10.75.0/node_modules/@sentry/replay/build/esm/index.js",
+      ],
+    },
+  ];
+  assert.throws(
+    () => assertSentryLazyChunks(withReplay, collectBootChunkFiles(withReplay)),
+    /未启用的 Sentry 集成/u,
+  );
+
+  assert.throws(
+    () =>
+      assertSentryLazyChunks(
+        [{ ...chunks[1], moduleIds: chunks[1].moduleIds.slice(1) }],
+        new Set(),
+      ),
+    /懒加载边界 chunk 缺失/u,
   );
 });

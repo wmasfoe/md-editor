@@ -20,7 +20,7 @@ import { selectAllInWebview } from "../desktop/menu-events";
 import { runtime } from "../app/runtime/editor-runtime";
 import { getWorkspaceSession } from "../app/runtime/workspace-operations";
 import { pasteImageInput, type PasteImageRuntime } from "../lib/paste-image";
-import { useAiActivityStore } from "../app/ai/ai-activity";
+import { useAiActivityStore } from "../app/ai/ai-activity-store";
 import { getModeMenuChecks } from "../app/stores/mode-menu-store";
 import { useDocumentUiStore } from "../app/stores/document-ui-store";
 import { useFileTreeStore } from "../app/stores/file-tree-store";

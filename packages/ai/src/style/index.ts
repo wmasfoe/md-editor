@@ -9,6 +9,7 @@
  */
 
 export * from "./types.ts";
+export { STYLE_DOCUMENT_VERSION, isUserStyleExcluded } from "./contract.ts";
 export * from "./dimensions.ts";
 export * from "./hash.ts";
 export * from "./lifecycle.ts";

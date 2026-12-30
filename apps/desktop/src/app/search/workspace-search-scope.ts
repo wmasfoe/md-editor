@@ -9,10 +9,16 @@ import type {
   WorkspaceSearchLiveDocument,
   WorkspaceSearchPorts,
   WorkspaceSearchScope,
+  WorkspaceSearchSavePublication,
 } from "./workspace-search-types";
 
 interface WorkspaceSearchHost {
   readonly getFolder: () => MarkdownFolder | null;
+  readonly getSavePublication?: (
+    folder: MarkdownFolder,
+  ) => WorkspaceSearchSavePublication | undefined;
+  readonly getRefreshRequest?: () => number;
+  readonly getExternalChangeRevision?: () => number;
   readonly getWorkspaceSession: () => number;
   readonly getDocument: () => WorkspaceSearchLiveDocument;
   readonly expectedVersionFor: WorkspaceSearchPorts["expectedVersionFor"];
@@ -52,7 +58,10 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
         workspacePathContains(node.path, folder.rootPath, host.pathStyle)
       ) {
         const id = memberId(node.path);
-        if (!members.has(id)) members.set(id, { id, path: node.path });
+        const stamp =
+          "searchStamp" in node && typeof node.searchStamp === "string" && node.searchStamp;
+        if (!members.has(id))
+          members.set(id, { id, path: node.path, ...(stamp ? { searchStamp: stamp } : {}) });
       }
     };
     visit(folder.tree);
@@ -88,11 +97,10 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
       rootPath: folder.rootPath,
       session,
       tree: folder,
-      candidates: {
-        *[Symbol.iterator]() {
-          if (untitled) yield untitled;
-          yield* membersForTree().values();
-        },
+      savePublication: host.getSavePublication?.(folder),
+      untitled,
+      members: {
+        [Symbol.iterator]: () => membersForTree().values(),
       },
       getCandidate: (id) => (untitled?.id === id ? untitled : membersForTree().get(id)),
       getMemberByPath: (path) => membersForTree().get(memberId(path)),
@@ -102,12 +110,13 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
   }
 
   function liveIdentity() {
-    const { filePath, documentGeneration, contentRevision } = host.getDocument();
-    return { filePath, documentGeneration, contentRevision };
+    return host.getDocument();
   }
 
   return {
     getScope,
+    getRefreshRequest: host.getRefreshRequest,
+    getExternalChangeRevision: host.getExternalChangeRevision,
     getDocument: host.getDocument,
     expectedVersionFor: host.expectedVersionFor,
     pathIdentity,
@@ -126,7 +135,7 @@ export function createWorkspaceSearchPorts(host: WorkspaceSearchHost): Workspace
       });
       const unsubscribeDocument = host.subscribeToDocument(() => {
         const next = liveIdentity();
-        if (sameLiveRevision(next, live)) return;
+        if (sameLiveRevision(next, live) && next.isDirty === live.isDirty) return;
         live = next;
         callback();
       });

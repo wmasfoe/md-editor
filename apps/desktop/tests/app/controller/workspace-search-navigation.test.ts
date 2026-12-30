@@ -143,6 +143,7 @@ it("keeps the first origin through A→B→C and returns after the query generat
   mocks.service.resolve.mockImplementation(
     async (_generation: number, target: WorkspaceSearchGroup) => ({
       kind: "disk",
+      isCurrent: () => !mocks.invalidQuery,
       document: {
         filePath: target.path,
         markdown: "hit",

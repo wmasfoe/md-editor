@@ -18,6 +18,47 @@ export const DEFAULT_HEADROOM_RATIO = 0.03;
 /** 参与预算判定的指标（chunkCount 仅作信息展示：代码分割策略变化会合法地改变它）。 */
 export const BUDGETED_METRICS = ["bootJavaScriptGzipBytes", "totalJavaScriptGzipBytes"];
 
+/**
+ * Guard the lazy Sentry boundary: the SDK must stay out of boot chunks, the disabled
+ * replay/feedback integrations must stay tree-shaken, and the local boundary chunk must exist.
+ */
+function normalizeChunkModuleId(id) {
+  return id.replaceAll("\\", "/");
+}
+
+export function assertSentryLazyChunks(chunks, bootFiles) {
+  const isSentryModule = (id) => {
+    const path = normalizeChunkModuleId(id);
+    return path.includes("/node_modules/@sentry/") || path.includes("/.pnpm/@sentry+");
+  };
+  const bootSentry = chunks.filter(
+    (chunk) => bootFiles.has(chunk.fileName) && chunk.moduleIds.some(isSentryModule),
+  );
+  if (bootSentry.length > 0) {
+    throw new Error(
+      `Sentry SDK 不应进入首屏 chunk：${bootSentry.map((chunk) => chunk.fileName).join(", ")}`,
+    );
+  }
+  const forbidden = ["replay", "feedback"].filter((name) =>
+    chunks.some((chunk) =>
+      chunk.moduleIds.some((id) => normalizeChunkModuleId(id).includes(`/@sentry/${name}/`)),
+    ),
+  );
+  if (forbidden.length > 0) {
+    throw new Error(`未启用的 Sentry 集成不应保留在产物中：${forbidden.join(", ")}`);
+  }
+  const boundary = chunks.some(
+    (chunk) =>
+      !bootFiles.has(chunk.fileName) &&
+      chunk.moduleIds.some((id) =>
+        normalizeChunkModuleId(id).endsWith("/src/app/error-reporting/sentry-sdk.ts"),
+      ),
+  );
+  if (!boundary) {
+    throw new Error("Sentry SDK 懒加载边界 chunk 缺失");
+  }
+}
+
 /** Locate App.tsx by Rollup's module graph, independent of facade/entry naming. */
 export function collectBootChunkFiles(chunks) {
   const appChunks = chunks.filter((chunk) =>

@@ -30,6 +30,7 @@ import { t } from "@md-editor/i18n";
 import { collectReferenceTargetCandidatesSync, normalizePath } from "@md-editor/file-system";
 import { checkWorkspacePathsExist as nativeCheckWorkspacePathsExist } from "../../desktop/file-adapter";
 import {
+  resetLinkWorkspaceState,
   useLinkUpdateStore,
   type LinkUpdateConnectInput,
   type LinkUpdateIndexPort,
@@ -142,19 +143,12 @@ function resetWorkspaceHistory(keepLockedPlan = false): void {
   workspaceLifetime = new AbortController();
   journal = createLinkUpdateJournal();
   frozenSources.clear();
-  useLinkUpdateStore.setState({
-    canUndo: false,
-    lockedPlan: keepLockedPlan ? useLinkUpdateStore.getState().lockedPlan : null,
-    retryStatuses: new Map(),
-    frozenSourcePaths: new Set(),
-    reviewingLocked: false,
-    dialogOpen: false,
-  });
+  resetLinkWorkspaceState(keepLockedPlan);
 }
 
 /** Explicit publication is separate from same-session tree scans. */
 export function publishLinkWorkspaceSession(sameRoot: boolean): void {
-  resetQueue("工作区会话已更新");
+  resetQueue();
   resetWorkspaceHistory(sameRoot);
 }
 
@@ -224,7 +218,7 @@ export function captureRetryRemoval() {
  * 因此文件树 store 可以直接导入调度函数，未连接时自动 no-op。
  */
 export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
-  disconnectLinkUpdate();
+  // The store owns disconnection. First activation preserves any already-published checklist.
   const hostPorts: DesktopLinkUpdatePorts = createDesktopLinkUpdatePorts({
     fileService: input.fileService,
     getWorkspaceRoot: input.getWorkspaceRoot,
@@ -268,16 +262,15 @@ export function connectLinkUpdate(input: LinkUpdateConnectInput): void {
       if (useLinkUpdateStore.getState().dialogOpen) return;
       // 应用进行中时 toast 可能被结果提示替换：失败要保留队列，不能被当成「用户放弃」。
       if (applying) return;
-      resetQueue("提示被替换或关闭");
+      resetQueue();
     }),
   );
 }
 
 /** 断开连接：清空队列、退订，之后的调度都是 no-op。 */
 export function disconnectLinkUpdate(): void {
-  resetQueue("断开连接");
   // 撤销栈只在同一工作区的会话内有效：断开连接后路径与索引事实都不再可信。
-  resetWorkspaceHistory();
+  publishLinkWorkspaceSession(false);
   for (const dispose of connectionDisposers) dispose();
   connectionDisposers = [];
   connection = null;
@@ -294,18 +287,39 @@ function clearFrozenSources(): void {
   useLinkUpdateStore.setState({ frozenSourcePaths: new Set() });
 }
 
-function operationPorts(
-  active: LinkUpdateConnection,
-  root: string | null,
-  session: number,
-  signal: AbortSignal,
-) {
+function beginLinkOperation() {
+  const active = connection;
+  const session = getWorkspaceSession();
+  if (!active || applying || session === undefined) return null;
+  const releaseSettlement = windowOperations.tryAcquireSettlement();
+  if (!releaseSettlement) {
+    useToastStore.getState().showToast(t("documentEditLock.operationBusy"));
+    return null;
+  }
+  applying = true;
+  const signal = workspaceLifetime.signal;
+  const root = normalizePathOrNull(active.getWorkspaceRoot());
   const isWorkspaceCurrent = () =>
     !signal.aborted &&
     connection === active &&
     session === getWorkspaceSession() &&
     root === normalizePathOrNull(active.getWorkspaceRoot());
-  return { isWorkspaceCurrent, ...createScopedLinkUpdatePorts(active.ports, isWorkspaceCurrent) };
+  const { ports, releaseWriteAdmission } = createScopedLinkUpdatePorts(
+    active.ports,
+    isWorkspaceCurrent,
+  );
+  return {
+    active,
+    root,
+    signal,
+    isWorkspaceCurrent,
+    ports,
+    release() {
+      releaseWriteAdmission();
+      releaseSettlement();
+      applying = false;
+    },
+  };
 }
 
 /**
@@ -372,14 +386,12 @@ function mergePlans(plans: readonly LinkUpdatePlan[]): LinkUpdatePlan | null {
   return mergeLinkUpdatePlans(plans as [LinkUpdatePlan, ...LinkUpdatePlan[]]);
 }
 
-/** 清空队列（含提示与重试记录）。可重复调用：队列已空时不产生任何状态变化。 */
-function resetQueue(reason: string): void {
-  const dropped = queue.length + retryable.length;
+/** 清空队列（含提示与重试记录）。 */
+function resetQueue(): void {
   queue = [];
   retryable = [];
   clearFrozenSources();
   publishQueue();
-  if (dropped > 0) console.debug(`[link-update] ${reason}，丢弃 ${dropped} 条待处理计划`);
 }
 
 /** 我们自己发出的修复提示还在屏幕上时一并关掉，避免留下指向空队列的入口。 */
@@ -634,7 +646,7 @@ function showRepairToast(merged: LinkUpdatePlan | null): void {
     toastTimer = null;
     if (useLinkUpdateStore.getState().dialogOpen) return;
     if (useToastStore.getState().toast?.id !== shownToastId) return;
-    resetQueue("提示超时");
+    resetQueue();
   }, 12_500);
 }
 
@@ -647,29 +659,13 @@ function showRepairToast(merged: LinkUpdatePlan | null): void {
 async function applyPendingPlan(
   selectedEditIds?: readonly string[],
 ): Promise<LinkUpdateApplyStats | null> {
-  const active = connection;
   const { reviewingLocked, mergedPlan, lockedPlan } = useLinkUpdateStore.getState();
   const merged = reviewingLocked ? lockedPlan : mergedPlan;
-  if (!active || !merged || applying) return null;
   // 一项都没勾选就是「什么都不做」：保留队列，让用户重新选择。
-  if (selectedEditIds && selectedEditIds.length === 0) return null;
-  const session = getWorkspaceSession();
-  if (session === undefined) return null;
-
-  const releaseSettlement = windowOperations.tryAcquireSettlement();
-  if (!releaseSettlement) {
-    useToastStore.getState().showToast(t("documentEditLock.operationBusy"));
-    return null;
-  }
-  applying = true;
-  const signal = workspaceLifetime.signal;
-  const root = normalizePathOrNull(active.getWorkspaceRoot());
-  const { isWorkspaceCurrent, ports, releaseWriteAdmission } = operationPorts(
-    active,
-    root,
-    session,
-    signal,
-  );
+  if (!merged || selectedEditIds?.length === 0) return null;
+  const operation = beginLinkOperation();
+  if (!operation) return null;
+  const { active, root, signal, isWorkspaceCurrent, ports } = operation;
   const included = new Set(queue.filter((entry) => entry.plan !== null));
   const requestJournal = journal;
   const selected = selectedEditIds ? new Set(selectedEditIds) : null;
@@ -881,9 +877,7 @@ async function applyPendingPlan(
   } finally {
     if (unsubscribe) unsubscribe();
     admission.release();
-    releaseWriteAdmission();
-    releaseSettlement();
-    applying = false;
+    operation.release();
     // 应用期间被吞掉的失败提示在这里补弹（清单还开着时继续等 `dismissDialog`）。
     notifyPendingRetryable();
   }
@@ -959,24 +953,10 @@ function showAppliedToast(
 
 /** 撤销最近一笔修复：冲突单独提示，其余情况只关掉提示。 */
 async function undoLastRepair(expected = journal.peek()): Promise<LinkUpdateUndoResult | null> {
-  const active = connection;
-  if (!active || !expected || expected !== journal.peek() || applying) return null;
-  const session = getWorkspaceSession();
-  if (session === undefined) return null;
-  const releaseSettlement = windowOperations.tryAcquireSettlement();
-  if (!releaseSettlement) {
-    useToastStore.getState().showToast(t("documentEditLock.operationBusy"));
-    return null;
-  }
-  applying = true;
-  const signal = workspaceLifetime.signal;
-  const root = normalizePathOrNull(active.getWorkspaceRoot());
-  const { isWorkspaceCurrent, ports, releaseWriteAdmission } = operationPorts(
-    active,
-    root,
-    session,
-    signal,
-  );
+  if (!expected || expected !== journal.peek()) return null;
+  const operation = beginLinkOperation();
+  if (!operation) return null;
+  const { isWorkspaceCurrent, ports, signal } = operation;
   try {
     const result = await journal.undoLast(ports, signal);
     if (!result || !isWorkspaceCurrent()) return null;
@@ -1011,9 +991,7 @@ async function undoLastRepair(expected = journal.peek()): Promise<LinkUpdateUndo
     }
     return result;
   } finally {
-    releaseWriteAdmission();
-    releaseSettlement();
-    applying = false;
+    operation.release();
   }
 }
 

@@ -212,6 +212,37 @@ test.describe("CodeMirror M4 MDX projection", () => {
     await expect(trigger).toBeFocused();
   });
 
+  test("edits just the static Callout after JavaScript expressions and compact ESM", async ({
+    page,
+  }) => {
+    await openHarness(page);
+    const source = [
+      `export{a}from"<Callout title='module decoy' />"`,
+      "",
+      "- opening explanation",
+      "",
+      "{a / b < 3 && /}/.test(`value ${b} <Callout title='expression decoy' />`)}",
+      "",
+      CALLOUT_MARKDOWN,
+    ].join("\n");
+    await replaceDocument(page, source);
+    const widgets = page.locator(".cm-md-mdx-widget");
+    await expect(widgets).toHaveCount(1);
+    const property = widgets.locator('[data-property-key="title"]');
+    const trigger = property.locator(".cm-md-property__value");
+    await expect(trigger).toHaveText("提示");
+    await trigger.click();
+    const input = property.getByRole("textbox");
+    await input.fill('Follow-up "note"');
+    await input.press("Enter");
+    await expect
+      .poll(async () => (await diagnostics(page)).renderer?.markdown)
+      .toBe(source.replace("提示", "Follow-up &quot;note&quot;"));
+    await expect(trigger).toHaveText('Follow-up "note"');
+    await page.keyboard.press(UNDO_KEY);
+    await expect.poll(async () => (await diagnostics(page)).renderer?.markdown).toBe(source);
+  });
+
   test("keeps the original source during composition, a competing lock, and a document switch", async ({
     page,
   }) => {

@@ -7,7 +7,7 @@
  */
 
 import { createAiWritingService, type AiWritingService } from "@md-editor/ai";
-import { trackAiWork } from "./ai-activity.ts";
+import { trackAiWork } from "./ai-work-tracker.ts";
 import { desktopLocalAiBridge } from "./local-ai-model.ts";
 
 /**

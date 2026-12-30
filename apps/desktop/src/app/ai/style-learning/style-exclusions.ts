@@ -6,15 +6,17 @@
  * 排除列表保存在应用数据目录，不在工作区写入任何文件；
  * 排除后下一次扫描就不会再读取该文件，学习引擎会立刻去掉它对画像的贡献。
  */
+import { emit } from "@tauri-apps/api/event";
+import { isUserStyleExcluded } from "@md-editor/ai/style-contract";
 import {
-  isUserStyleExcluded,
   recomputeStyleRound,
   recomputeWorkspaceLayers,
   undoStyleRelink,
   type StyleExclusionsDocument,
 } from "@md-editor/ai/style";
-import { updateStyleExclusions, updateStyleProfile } from "./style-learning-host";
+import { updateStyleExclusions, updateLocalStyleProfile } from "./style-learning-host";
 import { renameExclusions, renameInStyleDocument } from "./style-learning-coordinator";
+import { STYLE_OPEN_SOURCE_EVENT } from "./style-learning-events";
 import { useStyleLearningStore } from "./style-learning-store";
 
 /**
@@ -26,39 +28,19 @@ async function applyExclusions(
   next: StyleExclusionsDocument,
 ): Promise<StyleExclusionsDocument> {
   useStyleLearningStore.getState().setExclusions(next);
-  const store = useStyleLearningStore.getState();
-  const workspace = store.profile?.workspaces.find(
-    (candidate) => candidate.rootPath === rootPath && candidate.linkState === "linked",
-  );
-  if (store.profile && workspace) {
+  const workspace = useStyleLearningStore
+    .getState()
+    .profile?.workspaces.find(
+      (candidate) => candidate.rootPath === rootPath && candidate.linkState === "linked",
+    );
+  if (workspace) {
     const excluded = next.workspaces[rootPath] ?? [];
     // 工作区规则、全局层与采纳 AI 段在同一次重算中更新，排除的证据不会从任何一层漏回 prompt。
-    const pruned = await updateStyleProfile((latest) =>
+    await updateLocalStyleProfile((latest) =>
       recomputeStyleRound(latest, workspace.id, { excluded }),
     );
-    store.setProfile(pruned);
   }
-  // 恢复参与的文件需要重新读取与统计：交给学习协调器在空闲时处理。
-  notifyStyleLearningChanged();
   return next;
-}
-
-/**
- * 排除列表变化后的唤醒通知。主窗口用它把变化转给学习协调器；
- * 设置窗口没有协调器，但它的修改会经存储层广播到主窗口（见 `use-style-learning-data`）。
- */
-const changeListeners = new Set<() => void>();
-
-export function onStyleLearningChanged(listener: () => void): () => void {
-  changeListeners.add(listener);
-  return () => {
-    changeListeners.delete(listener);
-  };
-}
-
-/** 供跨窗口事件复用：唤醒所有订阅者 */
-export function notifyStyleLearningChanged(): void {
-  for (const listener of changeListeners) listener();
 }
 
 async function updateExclusions(
@@ -123,10 +105,7 @@ export async function syncStyleLearningRename(
   from: string,
   to: string,
 ): Promise<void> {
-  const next = await updateStyleProfile((latest) =>
-    renameInStyleDocument(latest, rootPath, from, to),
-  );
-  useStyleLearningStore.getState().setProfile(next);
+  await updateLocalStyleProfile((latest) => renameInStyleDocument(latest, rootPath, from, to));
   if ((useStyleLearningStore.getState().exclusions.workspaces[rootPath] ?? []).length > 0) {
     await renameStyleExclusionPath(rootPath, from, to);
   }
@@ -158,7 +137,7 @@ export async function undoStyleRelinkTo(
   previousRoot: string,
 ): Promise<void> {
   // 撤销后该工作区失去关联：重算一次派生层，避免它的证据继续留在全局规则里。
-  const next = await updateStyleProfile((latest) => {
+  await updateLocalStyleProfile((latest) => {
     const undone = {
       ...latest,
       workspaces: undoStyleRelink(latest.workspaces, profileId, new Date().toISOString()),
@@ -166,23 +145,10 @@ export async function undoStyleRelinkTo(
     // 撤销没有“排除项”，必须用无条件重算：否则失去关联的工作区证据仍留在全局规则里。
     return recomputeWorkspaceLayers(undone, profileId);
   });
-  useStyleLearningStore.getState().setProfile(next);
   await moveStyleExclusions(currentRoot, previousRoot);
-  notifyStyleLearningChanged();
 }
 
 /** 请求打开一份来源文章（独立设置窗口没有编辑器动作时使用） */
-export const STYLE_OPEN_SOURCE_EVENT = "md-editor-style-open-source";
-
-export async function requestOpenStyleSource(absolutePath: string): Promise<void> {
-  const { emit } = await import("@tauri-apps/api/event");
-  await emit(STYLE_OPEN_SOURCE_EVENT, absolutePath);
-}
-
-/** 主窗口订阅打开请求 */
-export async function listenToStyleOpenSource(
-  handler: (absolutePath: string) => void,
-): Promise<() => void> {
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<string>(STYLE_OPEN_SOURCE_EVENT, (event) => handler(event.payload));
+export function requestOpenStyleSource(absolutePath: string): Promise<void> {
+  return emit(STYLE_OPEN_SOURCE_EVENT, absolutePath);
 }

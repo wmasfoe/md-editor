@@ -65,13 +65,19 @@ const setProfile = vi.hoisted(() =>
   }),
 );
 
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => true,
+  invoke: (command: string, payload: { kind: string }) => {
+    if (payload.kind === "profile") {
+      if (command === "load_style_learning_document") return loadStyleProfile();
+      if (command === "clear_style_learning_document") return clearStyleProfile();
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(async () => {}), listen: vi.fn() }));
 vi.mock("../../../src/app/ai/local-ai-model", () => ({
   deleteLocalAiModel: deleteModel,
-}));
-vi.mock("../../../src/app/ai/style-learning/style-learning-host", () => ({
-  loadStyleProfile,
-  clearStyleProfile,
 }));
 vi.mock("../../../src/app/ai/style-learning/edit-feedback-buffer", () => ({
   clearPendingEditFeedback,

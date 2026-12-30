@@ -15,27 +15,74 @@
  * 候选归属或组件结构的边界编辑，以及真正组件区域的事务才进入全量路径。
  */
 
-import type { Transaction } from "@codemirror/state";
+import type { Text, Transaction } from "@codemirror/state";
 import type {
   MarkdownParseCoverage,
   MarkdownRangeRecord,
   SourceRange,
 } from "@md-editor/plugin-sdk/syntax";
 import type { MdxScanState, MdxScanUpdate, MdxTagRange } from "./extractors/mdx.ts";
-import { mapRange, touchesAny } from "./extractors/common.ts";
-import type { MdxJsxElement } from "./mdx-parse.ts";
+import { mapRange, rangesTouch, touchesAny } from "./extractors/common.ts";
+import { hasCompleteMdxExpression, type MdxJsxElement } from "./mdx-parse.ts";
+import { hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import { fingerprintSource } from "./range-types.ts";
 import {
   filtersMdxContextKind,
   isRangeInsideContext,
+  mdxRangesChanged,
   resolveEffectiveMdxCandidates,
   type MdxContextRange,
 } from "./mdx-context.ts";
 
+/** A bounded, standalone expression can be rechecked without reparsing later blocks. */
+export function mdxCodeBoundariesChanged(
+  transaction: Transaction,
+  edits: readonly { readonly oldRange: SourceRange; readonly newRange: SourceRange }[],
+  codeRanges: readonly SourceRange[],
+  mayHaveCode: boolean,
+): boolean {
+  const oldDoc = transaction.startState.doc;
+  const newDoc = transaction.newDoc;
+  return edits.some(({ oldRange, newRange }) => {
+    const code = codeRanges.find((range) => rangesTouch(range, oldRange));
+    if (!code) {
+      return (
+        mayHaveCode &&
+        (touchesMdxCodeBoundary(oldDoc, oldRange) || touchesMdxCodeBoundary(newDoc, newRange))
+      );
+    }
+    const line = oldDoc.lineAt(code.from);
+    // A range that reaches EOF may represent an unclosed expression. Avoid the
+    // fast path for containers, ESM, or Markdown/JSX syntax that can hide tags.
+    if (
+      code.to === oldDoc.length ||
+      code.from !== line.from ||
+      code.to !== line.to ||
+      !line.text.startsWith("{") ||
+      /[<`]/u.test(line.text) ||
+      oldRange.from <= code.from ||
+      oldRange.to >= code.to ||
+      !/^[\p{L}\p{N}_ ]*$/u.test(
+        oldDoc.sliceString(oldRange.from, oldRange.to) +
+          newDoc.sliceString(newRange.from, newRange.to),
+      )
+    )
+      return true;
+    const mapped = mapRange(code, transaction.changes);
+    return !mapped || !hasCompleteMdxExpression(newDoc.sliceString(mapped.from, mapped.to));
+  });
+}
+
+function touchesMdxCodeBoundary(doc: Text, { from, to }: SourceRange): boolean {
+  return (
+    /[{}<>"'$`\\/*()[\];\r\n\u2028\u2029]/u.test(doc.sliceString(from, to)) ||
+    hasMdxModuleStart(doc.sliceString(doc.lineAt(from).from, doc.lineAt(to).to), true)
+  );
+}
+
 /** 决策所需的最小上一轮索引视图（避免与 range-index 形成运行期依赖环）。 */
 export interface PreviousMdxIndex {
   readonly mdxModeActive: boolean;
-  readonly mdxCandidateRanges: readonly SourceRange[] | null;
   readonly mdxEffectiveCandidateRanges: readonly SourceRange[] | null;
   readonly mdxTagRanges: readonly MdxTagRange[] | null;
   readonly mdxContextRanges: readonly MdxContextRange[];
@@ -60,112 +107,46 @@ export interface MdxUpdateInput {
   readonly htmlBoundaryChanged: boolean;
   readonly oldChangedRanges: readonly SourceRange[];
   readonly newChangedRanges: readonly SourceRange[];
-  readonly oldDirty: readonly SourceRange[];
-  /** 初步新脏区（在决定是否补全语法树之前由顶层节点范围算出）。 */
-  readonly newDirty: readonly SourceRange[];
 }
 
 /** 一次文档事务的 MDX 更新决策结果。 */
 export interface MdxUpdatePlan {
-  readonly scan: MdxScanUpdate | null;
-  /** 原始候选（仅词法扫描，含代码内标签）。 */
-  readonly candidates: readonly SourceRange[] | null;
+  readonly scan: MdxScanState | null;
   /** 有效候选（排除代码范围与未覆盖位置，用于自动 MDX 判定与解析触发）。 */
   readonly effectiveCandidates: readonly SourceRange[] | null;
-  readonly tags: readonly MdxTagRange[] | null;
   /** 当前状态的有效 MDX 模式（显式或自动模式存在有效候选）。 */
   readonly active: boolean;
-  readonly modeChanged: boolean;
-  readonly candidateAffected: boolean;
-  readonly effectiveSetChanged: boolean;
-  readonly contextAffected: boolean;
   /** 是否需要完整 Lezer 语法树（覆盖度投影与 MDX 记录重建需要）。 */
   readonly requiresCompleteParse: boolean;
   /** 是否需要调用全量 micromark MDX 解析（仅受影响事务）。 */
   readonly extractElements: boolean;
 }
 
-/** 供 range-index 构造增量候选扫描所需的上一轮原始状态。 */
-export function previousMdxScanState(previous: PreviousMdxIndex): MdxScanState | null {
-  if (previous.mdxCandidateRanges === null || previous.mdxTagRanges === null) {
-    return null;
-  }
-  return {
-    candidates: previous.mdxCandidateRanges,
-    tags: previous.mdxTagRanges,
-  };
-}
-
-function candidateTags(tags: readonly MdxTagRange[] | null): readonly MdxTagRange[] {
-  return tags?.filter((tag) => tag.kind === "candidate") ?? [];
-}
-
-function effectiveCandidateTags(
+/** Find edits hitting candidate tags verified by the Markdown tree. */
+function touchesEffectiveTag(
   tags: readonly MdxTagRange[] | null,
   effectiveCandidates: readonly SourceRange[] | null,
-): readonly MdxTagRange[] {
-  if (!effectiveCandidates || effectiveCandidates.length === 0) return [];
+  edits: readonly SourceRange[],
+): boolean {
+  if (!tags || !effectiveCandidates?.length) return false;
   const starts = new Set(effectiveCandidates.map((candidate) => candidate.from));
-  return candidateTags(tags).filter((tag) => starts.has(tag.from));
+  return tags.some(
+    (tag) => tag.kind === "candidate" && starts.has(tag.from) && touchesAny(tag, edits),
+  );
 }
 
-/**
- * 判断本次事务是否触碰有效候选标签：旧有效候选标签被旧变更命中，或新有效候选标签
- * 进入新变更区间。仅落在代码内的原始标签变化不会触发 MDX 路径。
- */
-function isCandidateAffected(
-  previousEffectiveTags: readonly MdxTagRange[],
-  nextEffectiveTags: readonly MdxTagRange[],
-  oldChangedRanges: readonly SourceRange[],
-  newChangedRanges: readonly SourceRange[],
+function contextEditAffected(
+  input: MdxUpdateInput,
+  nextCodeRanges: readonly SourceRange[],
 ): boolean {
-  for (const range of oldChangedRanges) {
-    if (previousEffectiveTags.some((tag) => touchesAny(tag, [range]))) return true;
-  }
-  for (const range of newChangedRanges) {
-    if (nextEffectiveTags.some((tag) => touchesAny(tag, [range]))) return true;
-  }
-  return false;
-}
-
-function candidateKey(range: SourceRange): string {
-  return `${range.from}:${range.to}`;
-}
-
-/** 有效候选集合（按映射后的位置）是否发生变化，捕捉围栏/反引号导致的归属切换。 */
-function effectiveCandidatesChanged(
-  previous: readonly SourceRange[] | null,
-  changes: Transaction["changes"],
-  next: readonly SourceRange[],
-): boolean {
-  const previousKeys = new Set<string>();
-  for (const candidate of previous ?? []) {
-    const mapped = mapRange(candidate, changes);
-    previousKeys.add(mapped ? candidateKey(mapped) : `removed:${candidateKey(candidate)}`);
-  }
-  if (previousKeys.size !== next.length) return true;
-  for (const candidate of next) {
-    if (!previousKeys.has(candidateKey(candidate))) return true;
-  }
-  return false;
-}
-
-function contextEditAffected(input: MdxUpdateInput, active: boolean): boolean {
   const previousCodeRanges = filtersMdxContextKind(input.previous.mdxContextRanges, "code");
-  const nextCodeRanges = filtersMdxContextKind(input.contextRanges, "code");
   const insideUnchangedCode =
     !input.codeBoundaryChanged &&
     input.oldChangedRanges.every((range) => isRangeInsideContext(range, previousCodeRanges)) &&
     input.newChangedRanges.every((range) => isRangeInsideContext(range, nextCodeRanges));
   if (insideUnchangedCode) return false;
 
-  const mdxInterest =
-    active ||
-    input.previous.mdxModeActive ||
-    (input.scan?.state.candidates.length ?? 0) > 0 ||
-    (input.previous.mdxCandidateRanges?.length ?? 0) > 0;
-  if (input.codeBoundaryChanged && mdxInterest) return true;
-  if (input.htmlBoundaryChanged && (active || input.previous.mdxModeActive)) return true;
+  if (input.codeBoundaryChanged || input.htmlBoundaryChanged) return true;
 
   const oldDoc = input.transaction.startState.doc;
   const newDoc = input.transaction.newDoc;
@@ -183,15 +164,12 @@ function contextEditAffected(input: MdxUpdateInput, active: boolean): boolean {
  * 旧脏区（旧坐标）直接查记录；新脏区（新坐标）查映射后的旧记录范围。
  */
 export function mdxRecordsTouched(
-  records: readonly MarkdownRangeRecord[],
+  mdxRecords: readonly MarkdownRangeRecord[],
   transaction: Transaction,
   oldDirty: readonly SourceRange[],
   newDirty: readonly SourceRange[],
 ): boolean {
-  for (const record of records) {
-    if (record.kind !== "mdx-jsx") {
-      continue;
-    }
+  for (const record of mdxRecords) {
     if (touchesAny(record.blockRange, oldDirty)) {
       return true;
     }
@@ -205,11 +183,10 @@ export function mdxRecordsTouched(
 
 /** 记录内容是否真的被本轮变更命中（零长度插入要求严格在记录内部）。 */
 export function mdxRecordsIntersectChangedRanges(
-  records: readonly MarkdownRangeRecord[],
+  mdxRecords: readonly MarkdownRangeRecord[],
   changedRanges: readonly SourceRange[],
 ): boolean {
-  for (const record of records) {
-    if (record.kind !== "mdx-jsx") continue;
+  for (const record of mdxRecords) {
     for (const range of changedRanges) {
       if (range.from === range.to) {
         if (range.from > record.fullRange.from && range.from < record.fullRange.to) {
@@ -229,16 +206,13 @@ export function mdxRecordsIntersectChangedRanges(
  * 的受影响事务发生。
  */
 export function planMdxUpdate(input: MdxUpdateInput): MdxUpdatePlan {
-  const tracksCandidates = input.mdxMode || input.mdxAutoMode;
-  const scan = tracksCandidates ? input.scan : null;
-  const candidates = scan?.state.candidates ?? null;
-  const tags = scan?.state.tags ?? null;
+  const scan = input.scan?.state ?? null;
   const codeRanges = filtersMdxContextKind(input.contextRanges, "code");
   const effectiveCandidates =
-    candidates === null
+    scan === null
       ? null
       : resolveEffectiveMdxCandidates({
-          candidates,
+          candidates: scan.candidates,
           codeRanges,
           parsedBoundary: input.parsedBoundary,
           previousEffectiveCandidates: input.previous.mdxEffectiveCandidateRanges,
@@ -246,57 +220,34 @@ export function planMdxUpdate(input: MdxUpdateInput): MdxUpdatePlan {
         });
   const effectiveCount = effectiveCandidates?.length ?? 0;
   const active = input.mdxMode || (input.mdxAutoMode && effectiveCount > 0);
-  const modeChanged = active !== input.previous.mdxModeActive;
-  const hasEffectiveCandidates = effectiveCount > 0;
-  const checkStructure = active && hasEffectiveCandidates;
-
-  const previousEffectiveTags = effectiveCandidateTags(
-    input.previous.mdxTagRanges,
-    input.previous.mdxEffectiveCandidateRanges,
-  );
-  const nextEffectiveTags = effectiveCandidateTags(tags, effectiveCandidates);
-  const candidateAffected = checkStructure
-    ? isCandidateAffected(
-        previousEffectiveTags,
-        nextEffectiveTags,
-        input.oldChangedRanges,
-        input.newChangedRanges,
-      )
-    : false;
-  const effectiveSetChanged =
-    tracksCandidates &&
-    effectiveCandidates !== null &&
-    effectiveCandidatesChanged(
-      input.previous.mdxEffectiveCandidateRanges,
-      input.transaction.changes,
-      effectiveCandidates,
-    );
-  const existingMdxTouched = checkStructure
-    ? mdxRecordsIntersectChangedRanges(input.previous.mdxRecords, input.oldChangedRanges) ||
-      mdxRecordsIntersectChangedRanges(input.previous.mdxRecords, input.newChangedRanges)
-    : false;
-  const contextAffected = contextEditAffected(input, active);
+  const { previous, oldChangedRanges, newChangedRanges } = input;
   const mdxAffected =
-    checkStructure &&
-    (modeChanged ||
-      candidateAffected ||
-      effectiveSetChanged ||
-      existingMdxTouched ||
-      contextAffected);
+    active &&
+    effectiveCandidates !== null &&
+    effectiveCount > 0 &&
+    (active !== previous.mdxModeActive ||
+      touchesEffectiveTag(
+        previous.mdxTagRanges,
+        previous.mdxEffectiveCandidateRanges,
+        oldChangedRanges,
+      ) ||
+      touchesEffectiveTag(scan?.tags ?? null, effectiveCandidates, newChangedRanges) ||
+      mdxRangesChanged(
+        previous.mdxEffectiveCandidateRanges ?? [],
+        input.transaction.changes,
+        effectiveCandidates,
+      ) ||
+      mdxRecordsIntersectChangedRanges(previous.mdxRecords, oldChangedRanges) ||
+      mdxRecordsIntersectChangedRanges(previous.mdxRecords, newChangedRanges) ||
+      contextEditAffected(input, codeRanges));
   const requiresCompleteParse =
     mdxAffected ||
     ((input.codeBoundaryChanged || input.htmlBoundaryChanged) &&
       (active || input.previous.mdxModeActive));
   return {
     scan,
-    candidates,
     effectiveCandidates,
-    tags,
     active,
-    modeChanged,
-    candidateAffected,
-    effectiveSetChanged,
-    contextAffected,
     requiresCompleteParse,
     extractElements: mdxAffected,
   };
@@ -340,25 +291,15 @@ function mdxElementKey(from: number, to: number, fingerprint: string): string {
  * 原先被 HTML 路径接管的块也需整体重建。返回 false 表示要做一次全量索引重建。
  */
 export function mdxRecordsAlignWithElements(input: {
-  readonly records: readonly MarkdownRangeRecord[];
+  readonly mdxRecords: readonly MarkdownRangeRecord[];
   readonly changes: Transaction["changes"];
   readonly oldDirty: readonly SourceRange[];
   readonly newDirty: readonly SourceRange[];
   readonly elements: readonly MdxJsxElement[];
   readonly source: string;
 }): boolean {
-  const previousMdx = input.records.filter((record) => record.kind === "mdx-jsx");
-  const elementKeys = new Set(
-    input.elements.map((element) =>
-      mdxElementKey(
-        element.from,
-        element.to,
-        fingerprintSource(input.source.slice(element.from, element.to)),
-      ),
-    ),
-  );
   const mappedKeys = new Set<string>();
-  for (const record of previousMdx) {
+  for (const record of input.mdxRecords) {
     if (touchesAny(record.blockRange, input.oldDirty)) {
       continue;
     }
@@ -366,25 +307,15 @@ export function mdxRecordsAlignWithElements(input: {
     if (!mapped || touchesAny(mapped, input.newDirty)) {
       continue;
     }
-    const key = mdxElementKey(mapped.from, mapped.to, record.sourceFingerprint);
-    if (!elementKeys.has(key)) {
-      return false;
-    }
-    mappedKeys.add(key);
+    mappedKeys.add(mdxElementKey(mapped.from, mapped.to, record.sourceFingerprint));
   }
+  const elementKeys = new Set<string>();
   for (const element of input.elements) {
-    const range = { from: element.from, to: element.to };
-    if (touchesAny(range, input.newDirty)) {
-      continue;
-    }
-    const key = mdxElementKey(
-      element.from,
-      element.to,
-      fingerprintSource(input.source.slice(element.from, element.to)),
-    );
-    if (!mappedKeys.has(key)) {
-      return false;
-    }
+    if (touchesAny(element, input.newDirty)) continue;
+    const { from, to } = element;
+    const key = mdxElementKey(from, to, fingerprintSource(input.source.slice(from, to)));
+    if (!mappedKeys.has(key)) return false;
+    elementKeys.add(key);
   }
-  return true;
+  return mappedKeys.size === elementKeys.size;
 }
