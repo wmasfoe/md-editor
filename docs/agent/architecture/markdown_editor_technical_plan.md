@@ -325,7 +325,7 @@ interface EditorInteractionState {
 - 基础 Markdown 输入、删除、粘贴、撤销、重做。
 - 标题、列表、引用、代码块、链接、图片的基础快捷键和命令。
 - Frontmatter 以可编辑 YAML 元数据面板显示；未知 MDX 和不支持的 HTML 以安全占位块或源码保真形式呈现。
-- 官方 MDX 组件可以插入、真实渲染、原子选择、整块删除、保存并再次打开；源码修改通过全局源码模式完成。
+- 官方 MDX 组件可以插入、真实渲染、原子选择、整块删除、保存并再次打开；静态 `Callout` 的 `title`（`string`）与 `type`（`enum`）字面量属性可在 WYSIWYG 内联编辑，children、动态表达式及其他 props 的修改通过全局源码模式完成。
 - WYSIWYG / Source Mode 在同一个 `EditorView` 中切换，并保持 history、selection 和 scroll position。
 - 编辑器 focus、selection、dirty 状态和关闭提示可靠。
 
@@ -615,7 +615,7 @@ interface OutlineItem {
 WYSIWYG：
 
 ```txt
-显示带 Frontmatter 标题的可编辑 YAML 元数据面板
+显示可编辑的 YAML 元数据块（顶部提供可折叠 Properties 面板）
 隐藏外层 --- 分隔符，YAML 内容直接编辑并高亮
 ```
 
@@ -631,7 +631,7 @@ WYSIWYG：
 - 不应被当作普通正文段落。
 - 序列化时必须保持在文档顶部。
 - 未被用户主动编辑时必须保留 raw YAML 文本，包括注释、字段顺序、引号和日期格式。
-- 不把 title、date、tags 等字段转换成表单；面板编辑只更新 Frontmatter 源码范围。
+- 顶部可折叠 `Properties` 面板支持编辑任意顶层简单标量字段（`string` / `number` / `boolean` / `null`，例如 `title`、`date`、`draft` 等键；`tags` 仅在作为单个标量时支持，序列写法仍留在 YAML 源文）；面板编辑只更新 Frontmatter 源码范围，未编辑时仍保留 raw YAML。
 - 若无法解析 YAML，应显示错误状态，但不丢失原始内容。
 
 ---
@@ -726,7 +726,7 @@ v0.1 只做：
 
 CM6 迁移中将官方 `Callout` 组件产品化：
 
-- Callout 真实渲染 + 原子选择；props 和 children 在全局源码模式编辑。
+- Callout 真实渲染 + 原子选择；静态 `title`（`string`）与 `type`（`enum`）字面量属性在 WYSIWYG 内联编辑，children、动态表达式及其他 props 在全局源码模式编辑。
 - 更完整的组件安全降级策略。
 
 完整 MDX runtime、第三方组件加载和 npm 插件不在当前产品路线内。
@@ -816,7 +816,7 @@ v0.1 / v0.2 不支持：
 - 任意动态组件运行。
 - 完整 MDX runtime。
 - 复杂嵌套 JSX 的完全可视化编辑。
-- `Callout` props 的结构化表单编辑。
+- 除静态 `title`（`string`）与 `type`（`enum`）字面量属性外，`Callout` 其余 props 的结构化表单编辑与 children 可视化编辑。
 - 用户导入或第三方 MDX 组件。
 
 这些语法在第一阶段仍应可打开、显示、保存，并尽量保持原始源码不变。
@@ -1010,7 +1010,7 @@ interface PluginContext {
 - 官方 Callout 组件 Level 2
 - Callout parser / serializer / node view / 插入命令
 - 组件 fallback 策略
-- 该卡片化路线已被“真实渲染 + 原子选择 + 全局源码模式编辑”替代
+- 该卡片化路线已被“真实渲染 + 原子选择 + 源码模式编辑”替代；后续静态 `Callout` 的 `title`（`string`）与 `type`（`enum`）字面量属性支持 WYSIWYG 内联编辑
 - 不支持任意 import/export、任意 JS expression props、完整 MDX runtime
 
 ### Milestone 7（v0.3+）：产品化增强
@@ -1073,7 +1073,7 @@ interface PluginContext {
 - 复用现有 MDX registry/plugins 接口并保证 raw 保真。
 - CM6 迁移中用官方 Callout 做最小垂直切片。
 - 只支持有限 MDX 子集。
-- Callout 真实渲染并作为原子块选择，源码修改进入全局源码模式。
+- Callout 真实渲染并作为原子块选择；静态 `title`（`string`）与 `type`（`enum`）字面量属性支持 WYSIWYG 内联编辑，children、动态表达式及其他 props 的源码修改进入全局源码模式。
 - 未知组件 raw block 保真。
 - 不执行任意 JS。
 

@@ -202,10 +202,10 @@ interface Exporter {
 需求：
 
 - 识别文档顶部 Frontmatter。
-- 在 WYSIWYG 模式下显示带标题的可编辑 YAML 元数据面板，隐藏外层 `---` 分隔符并提供 YAML 高亮。
+- 在 WYSIWYG 模式下显示无卡片、无常驻标题的可编辑 YAML 元数据块，隐藏外层 `---` 分隔符并提供 YAML 高亮。
 - 在源码模式下显示完整原始 YAML 和分隔符。
-- 面板直接编辑 YAML，不转换成 title、date、tags 等表单字段。
-- 未编辑时保持注释、字段顺序、引号和日期格式；解析错误时仍保留可编辑原文。
+- 顶部提供可折叠的 `Properties` 属性面板，把全部顶层简单标量属性（`string` / `number` / `boolean` / `null`，键名不限，例如 `title`、`date`、`draft` 等）渲染为可编辑字段并回写对应 YAML 源码范围；`tags` 仅在作为单个标量时支持，下方示例中的序列写法与其他非标量值继续在 YAML 源文中编辑。
+- 未编辑时保留原始 YAML 源文、注释、字段顺序、引号和日期格式；解析错误时仍保留可编辑原文。
 
 示例：
 
@@ -232,7 +232,7 @@ tags:
 - 第一阶段先支持官方内置组件的最小可用接入，并以 `Callout` 作为 M0 / v0.1 技术尖刺验证对象。
 - WYSIWYG 中真实渲染官方组件；点击任意位置都选中整个组件并显示描边。
 - 组件内部链接、按钮、输入框和其他交互统一拦截，不执行组件自身行为。
-- `Backspace` / `Delete` 删除整个 MDX 源码范围；修改 props 或 children 时切换到全局源码模式。
+- `Backspace` / `Delete` 删除整个 MDX 源码范围；静态字面量的 `Callout` `title`（`string`）与 `type`（`enum`）属性可在 WYSIWYG 内联编辑，children、动态表达式及其他 props 的修改切换到全局源码模式。
 - 未注册组件、语法错误和渲染错误显示安全占位块，并保留原始源码。
 
 后续推荐内置组件：
@@ -250,7 +250,7 @@ tags:
 - 复杂动态数据组件
 - 完整 MDX runtime
 - 复杂嵌套 JSX 的结构化编辑
-- `Callout` props 的结构化表单编辑
+- `Callout` 除静态 `title` / `type` 字面量属性外的 props 结构化表单编辑与 children 可视化编辑
 - 用户导入或第三方 MDX 组件
 
 ---
