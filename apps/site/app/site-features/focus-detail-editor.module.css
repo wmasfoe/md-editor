@@ -1,0 +1,79 @@
+/* Use solid ink in the demo. CodeMirror still decides which block contains the real caret. */
+.stage :global(.cm-editor .cm-md-focus-mode > :is(.cm-md-focus-active, .cm-md-focus-dim)) {
+  opacity: 1;
+  transition: none;
+}
+
+.stage :global(.cm-editor.cm-focused .cm-md-focus-mode > .cm-md-focus-dim) {
+  color: var(--theme-muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Plain, nonempty lines are the sample's prose blocks. Leave headings and quotes alone,
+     and keep the preview clear if edits or viewport rendering remove a sample paragraph. */
+  .stage
+    :global(
+      .cm-editor:not(.cm-focused)
+        .cm-md-focus-mode:where(
+          :has(
+            > :nth-child(
+              3
+                of
+                .cm-line:is(.cm-md-focus-active, .cm-md-focus-dim):not(
+                  .cm-md-heading,
+                  .cm-md-block-line
+                )
+            )
+          )
+        )
+        > .cm-line:is(.cm-md-focus-active, .cm-md-focus-dim):not(.cm-md-heading, .cm-md-block-line)
+    ) {
+    color: var(--theme-muted);
+    transition: color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Bring the next paragraph into full ink immediately. Only the outgoing ink fades,
+     so even a rapid reversal always leaves a paragraph at full contrast. */
+  .stage[data-focus-paragraph="1"]
+    :global(
+      .cm-editor:not(.cm-focused)
+        .cm-md-focus-mode
+        > :nth-child(
+          1
+            of
+            .cm-line:is(.cm-md-focus-active, .cm-md-focus-dim):not(
+              .cm-md-heading,
+              .cm-md-block-line
+            )
+        )
+    ),
+  .stage[data-focus-paragraph="2"]
+    :global(
+      .cm-editor:not(.cm-focused)
+        .cm-md-focus-mode
+        > :nth-child(
+          2
+            of
+            .cm-line:is(.cm-md-focus-active, .cm-md-focus-dim):not(
+              .cm-md-heading,
+              .cm-md-block-line
+            )
+        )
+    ),
+  .stage[data-focus-paragraph="3"]
+    :global(
+      .cm-editor:not(.cm-focused)
+        .cm-md-focus-mode
+        > :nth-child(
+          3
+            of
+            .cm-line:is(.cm-md-focus-active, .cm-md-focus-dim):not(
+              .cm-md-heading,
+              .cm-md-block-line
+            )
+        )
+    ) {
+    color: var(--theme-text);
+    transition: none;
+  }
+}

@@ -1,10 +1,10 @@
-/** 全站共用的水墨洇开滤镜。字母用，墨点 o 不用。 */
+/** A subtle ink wash for the navigation wordmark. */
 export function InkWashFilter() {
   return (
     <svg aria-hidden className="pointer-events-none absolute h-0 w-0">
       <defs>
         <filter
-          id="inkpoint-ink-wash"
+          id="inkpoint-ink-wash-nav"
           x="-12%"
           y="-18%"
           width="124%"
@@ -21,7 +21,7 @@ export function InkWashFilter() {
           <feDisplacementMap
             in="SourceGraphic"
             in2="grain"
-            scale="1.8"
+            scale="0.4"
             xChannelSelector="R"
             yChannelSelector="G"
           />

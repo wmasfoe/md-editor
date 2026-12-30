@@ -414,6 +414,9 @@ importers:
         specifier: ^5.7.0
         version: 5.7.0(react@19.2.7)
     devDependencies:
+      '@playwright/test':
+        specifier: 'catalog:'
+        version: 1.65.0
       '@tailwindcss/postcss':
         specifier: 'catalog:'
         version: 4.3.2

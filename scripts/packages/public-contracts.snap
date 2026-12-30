@@ -814,7 +814,9 @@ export interface CodeMirrorEditorPorts {
     setLanguage(language: string | undefined): MarkdownLintPortResult;
     setMarkdownLint(enabled: boolean): MarkdownLintPortResult;
     setMarkdownLintEngine(engine: MarkdownLintEngine | undefined): MarkdownLintPortResult;
-    setSelection(from: number, to: number): void;
+    setSelection(from: number, to: number, options?: {
+        readonly scrollIntoView?: boolean;
+    }): void;
     setSuggestionLabels(labels: SuggestionLabels | undefined): void;
     setSyntaxPlugins(plugins: readonly MarkdownSyntaxPlugin[]): void;
     settlePendingEdits?(): boolean;

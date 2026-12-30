@@ -1,0 +1,509 @@
+/*
+ * 官网下载专区直接沿用壳层的 --site-* 纸墨变量。
+ * 区块底色与壳层页脚共用 --site-bg，底部不留分隔线，衔接为同一张纸面。
+ */
+
+.section {
+  position: relative;
+  width: 100%;
+  overflow-x: clip;
+  background: var(--site-bg);
+  color: var(--site-ink);
+  font-family: var(--font-inter, Inter), "LXGW WenKai", "PingFang SC", system-ui, sans-serif;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* 深色下主下载按钮统一为暖白底、炭黑字，与站点纸墨反转保持一致。 */
+:global(html[data-theme="dark"]) .primary {
+  background: var(--site-ink);
+  color: var(--site-bg);
+}
+
+:global(html[data-theme="dark"]) .primary:focus-visible {
+  outline-color: var(--site-ink);
+}
+
+.section *,
+.section *::before,
+.section *::after {
+  box-sizing: border-box;
+}
+
+.container {
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+  padding: clamp(48px, 6vw, 88px) clamp(16px, 5vw, 40px) clamp(40px, 5vw, 72px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.title {
+  margin: 0;
+  color: var(--site-ink);
+  font-size: clamp(1.75rem, 3.6vw, 2.5rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+/* 轻文字平台 Tab */
+
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  width: 100%;
+  max-width: 520px;
+  margin-top: clamp(18px, 2.5vw, 24px);
+}
+
+.tab {
+  position: relative;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--site-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    color 120ms ease-out,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab[aria-selected="true"] {
+  color: var(--site-ink);
+}
+
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  width: 16px;
+  height: 2px;
+  margin-left: -8px;
+  border-radius: 999px;
+  background: var(--site-accent);
+}
+
+.tab:active {
+  transform: scale(0.97);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 2px;
+}
+
+/* 下载面板 */
+
+.panel {
+  width: 100%;
+  max-width: 680px;
+  margin-top: clamp(20px, 3vw, 28px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.packages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.packages > li:only-child {
+  width: min(100%, 20rem);
+  justify-self: center;
+}
+
+.package {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: center;
+  height: 100%;
+  min-height: 76px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--site-surface);
+  color: var(--site-ink);
+  text-align: start;
+  transition:
+    background-color 120ms ease-out,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.packageTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.downloadIcon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  stroke-width: 1.5;
+}
+
+.packageMeta {
+  margin: 0;
+  color: var(--site-muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.deviceMatch {
+  display: block;
+  color: var(--site-accent);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.package:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 2px;
+}
+
+.package:active {
+  transform: scale(0.97);
+}
+
+.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 48px;
+  padding: 0 24px;
+  border-radius: 999px;
+  background: var(--site-accent);
+  color: var(--site-bg);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  text-decoration: none;
+  touch-action: manipulation;
+  transition:
+    background-color 140ms ease-out,
+    color 140ms ease-out,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.primary:active {
+  transform: scale(0.97);
+}
+
+.primary:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 3px;
+}
+
+.gate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  min-height: 44px;
+  margin: 24px 0 0;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--site-hover);
+  color: var(--site-muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+.panel > .gate {
+  margin-top: 0;
+}
+
+.meta {
+  max-width: 100%;
+  margin: 12px 0 0;
+  color: var(--site-muted);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+/* 终端安装：纸色等宽代码条 + 静默复制；附加故障说明折叠 */
+
+.installArea {
+  width: 100%;
+  margin: clamp(24px, 3vw, 32px) auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+
+.installTitle {
+  margin: 0;
+  color: var(--site-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.commandBar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 10px;
+  min-height: 44px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 10px;
+  background: var(--site-surface);
+  color: var(--site-ink);
+}
+
+.commandText {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--site-ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  user-select: all;
+}
+
+.commandText:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 2px;
+}
+
+.copyButton {
+  appearance: none;
+  min-width: 44px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--site-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color 120ms ease-out,
+    color 120ms ease-out,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.copyButton:active {
+  transform: scale(0.97);
+}
+
+.copyButton:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 2px;
+}
+
+.extra {
+  width: 100%;
+}
+
+.extraSummary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 4px;
+  list-style: none;
+  color: var(--site-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: color 120ms ease-out;
+}
+
+.extraSummary::-webkit-details-marker {
+  display: none;
+}
+
+.extraSummary:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.chevron {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.extra[open] > .extraSummary .chevron {
+  transform: rotate(45deg);
+}
+
+.extra .commandBar {
+  margin-top: 4px;
+  background: color-mix(in srgb, var(--site-surface) 70%, var(--site-bg));
+}
+
+/* 历史版本 / 全部版本 */
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 20px;
+  margin-top: 14px;
+  color: var(--site-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.links a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  color: var(--site-muted);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  transition: color 140ms ease-out;
+  touch-action: manipulation;
+}
+
+.links a:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tab:hover {
+    color: var(--site-ink);
+  }
+
+  .package:hover {
+    background: color-mix(in srgb, var(--site-surface), var(--site-ink) 6%);
+  }
+
+  .primary:hover {
+    background: color-mix(in srgb, var(--site-accent) 88%, var(--site-ink));
+  }
+
+  :global(html[data-theme="dark"]) .primary:hover {
+    background: color-mix(in srgb, var(--site-ink) 88%, var(--site-bg));
+  }
+
+  .extraSummary:hover {
+    color: var(--site-ink);
+  }
+
+  .copyButton:hover {
+    background: var(--site-hover);
+    color: var(--site-ink);
+  }
+
+  .links a:hover {
+    color: var(--site-ink);
+    text-decoration-color: currentColor;
+  }
+}
+
+@media (max-width: 479px) {
+  .tab {
+    font-size: 12px;
+    padding: 0 2px;
+  }
+
+  .packages {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .packages > li:only-child {
+    width: 100%;
+  }
+
+  .copyButton {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 360px) {
+  .tab {
+    font-size: 11.5px;
+    padding: 0 1px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab,
+  .package,
+  .primary,
+  .extraSummary,
+  .chevron,
+  .copyButton,
+  .links a {
+    transition: none;
+  }
+
+  .tab:active,
+  .package:active,
+  .primary:active,
+  .copyButton:active {
+    transform: none;
+  }
+}

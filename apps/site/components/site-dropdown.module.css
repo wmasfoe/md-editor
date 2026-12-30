@@ -1,0 +1,107 @@
+.wrap {
+  position: relative;
+  flex: none;
+}
+
+.menu {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  z-index: 20;
+  inline-size: max-content;
+  min-inline-size: min(10rem, calc(100vw - 5rem));
+  max-inline-size: min(16rem, calc(100vw - 5rem));
+  padding: 4px;
+  border: 1px solid var(--site-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--site-surface) 92%, transparent);
+  box-shadow: 0 12px 28px -12px
+    color-mix(in srgb, light-dark(var(--site-ink), var(--site-bg)) 28%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  color: var(--site-ink);
+  transform-origin: top right;
+}
+
+.title {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--site-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-block-size: 2rem;
+  inline-size: 100%;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.item[aria-checked] {
+  padding-inline-end: 12px;
+}
+
+.item[data-separated] {
+  margin-block-start: 4px;
+  color: var(--site-muted);
+}
+
+.item:focus-visible {
+  outline: 2px solid var(--site-accent);
+  outline-offset: -2px;
+  background: var(--site-hover);
+}
+
+.detail {
+  flex: none;
+  color: var(--site-muted);
+  font-size: 0.75rem;
+}
+
+.check {
+  flex: none;
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  color: var(--site-accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .item:hover {
+    background: var(--site-hover);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .menu[data-pointer-open] {
+    animation: reveal 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .item:active {
+    transform: scale(0.97);
+  }
+
+  @keyframes reveal {
+    from {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .menu {
+    background: var(--site-surface);
+    backdrop-filter: none;
+  }
+}

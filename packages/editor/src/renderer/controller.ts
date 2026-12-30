@@ -454,9 +454,9 @@ export class CodeMirrorRendererController {
    * 设置编辑器选区(编辑器标准能力,供宿主定位/测试)。
    * from === to 时为光标;范围按文档长度钳制。
    */
-  setSelection(from: number, to: number): void {
+  setSelection(from: number, to: number, scrollIntoView?: boolean): void {
     if (!this.#destroyed) {
-      setViewSelection(this.#view, from, to);
+      setViewSelection(this.#view, from, to, scrollIntoView);
     }
   }
 

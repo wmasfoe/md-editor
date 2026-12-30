@@ -145,7 +145,8 @@ function createRendererFacade(controller: CodeMirrorRendererController): CodeMir
       return controller.isComposing;
     },
     focus: () => controller.focus(),
-    setSelection: (from: number, to: number) => controller.setSelection(from, to),
+    setSelection: (from: number, to: number, options?: { readonly scrollIntoView?: boolean }) =>
+      controller.setSelection(from, to, options?.scrollIntoView),
     scrollToLine: (
       line: number,
       options?: { readonly select?: boolean; readonly focus?: boolean },
