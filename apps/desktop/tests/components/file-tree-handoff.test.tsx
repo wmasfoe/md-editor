@@ -21,23 +21,27 @@ vi.mock("../../src/app/ai/style-learning/use-file-tree-style-learning", () => ({
 
 const directory = "/docs/group";
 const paths = ["a", "b", "c"].map((name) => `${directory}/${name}-note.md`);
-function folder(members: readonly string[]): MarkdownFolder {
+function folder(
+  members: readonly string[],
+  rootPath = "/docs",
+  group = rootPath === "/docs" ? directory : `${rootPath}\\group`,
+): MarkdownFolder {
   return {
-    rootPath: "/docs",
+    rootPath,
     rootName: "docs",
     tree: {
       kind: "directory",
-      path: "/docs",
+      path: rootPath,
       name: "docs",
       children: [
         {
           kind: "directory",
-          path: directory,
+          path: group,
           name: "group",
           children: members.map((path) => ({
             kind: "markdown",
             path,
-            name: path.split("/").at(-1)!,
+            name: path.split(/[/\\]/u).at(-1)!,
           })),
         },
       ],
@@ -45,37 +49,32 @@ function folder(members: readonly string[]): MarkdownFolder {
   };
 }
 
-async function mount(searchQuery = "", members = paths) {
+async function mount(members = paths, rootPath = "/docs") {
   const area = document.body.appendChild(document.createElement("div"));
   const root = createRoot(area);
   const originalStore = useFileTreeStore.getState();
   const deleteTreeItem = vi.fn<RuntimeFileService["deleteTreeItem"]>();
   const fileService = { deleteTreeItem } as RuntimeFileService;
   const workspaceSession = 27;
-  const writeFolder = (next: readonly string[]) =>
-    useFileTreeStore.setState({ folder: folder(next) });
-  useFileTreeStore.setState({ workspaceSession, folder: folder(members) });
-  localStorage.setItem("md-editor:file-tree:collapsed:%2Fdocs", "[]");
+  const writeFolder = (next: readonly string[], group?: string) =>
+    useFileTreeStore.setState({ folder: folder(next, rootPath, group) });
+  useFileTreeStore.setState({ workspaceSession, folder: folder(members, rootPath) });
+  localStorage.setItem(`md-editor:file-tree:collapsed:${encodeURIComponent(rootPath)}`, "[]");
 
   function Host() {
     const menu = useFileTreeContextMenu();
     const tree = useFileTreeStore((state) => state.folder?.tree);
-    const query = useRef<HTMLInputElement>(null);
     const memory = useRef(null);
     return (
       <EditorUiProvider markdown="" showToast={() => {}}>
         <div data-tree-root={tree?.path} />
-        <input id="query" ref={query} />
         <button id="elsewhere">Elsewhere</button>
         <FileTreePanel
           fileService={fileService}
-          searchQuery={searchQuery}
-          searchInputRef={query}
           focusMemory={memory}
           showContextMenu={menu.openContextMenu}
           contextMenuOpenRef={menu.contextMenuOpenRef}
           pendingTreeReveal={null}
-          revealTreeMember={async () => "missing"}
         />
         {menu.contextMenu ? (
           <FileTreeContextMenu
@@ -94,9 +93,9 @@ async function mount(searchQuery = "", members = paths) {
   return {
     select: (selector: string) => area.querySelector<HTMLElement>(selector)!,
     row: (path: string) =>
-      area.querySelector<HTMLElement>(
-        searchQuery ? `button[title="${path}"]` : `[data-file-tree-item="${path}"]`,
-      )!,
+      Array.from(area.querySelectorAll<HTMLElement>("[data-file-tree-item]")).find(
+        (row) => row.dataset.fileTreeItem === path,
+      ) ?? null,
     open: (element: HTMLElement) =>
       element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
     menuItem: (text: string) =>
@@ -142,11 +141,11 @@ it.each(["editor", "menu"] as const)(
 );
 
 it.each(["next", "previous", "empty", "left"] as const)(
-  "restores filename search focus after deletion (%s)",
+  "restores tree focus after deletion (%s)",
   async (mode) => {
     const members = mode === "empty" ? paths.slice(0, 1) : paths;
     const removed = mode === "previous" ? members.at(-1)! : members[0]!;
-    const host = await mount("note", members);
+    const host = await mount(members);
     try {
       const receipt =
         Promise.withResolvers<Awaited<ReturnType<RuntimeFileService["deleteTreeItem"]>>>();
@@ -165,13 +164,38 @@ it.each(["next", "previous", "empty", "left"] as const)(
       expect(host.row(removed)).toBeNull();
       const target =
         mode === "empty"
-          ? host.select("#query")
+          ? host.row(directory)
           : mode === "left"
             ? host.select("#elsewhere")
             : host.row(paths[1]!);
       expect(document.activeElement).toBe(target);
     } finally {
       await host.dispose();
+    }
+  },
+);
+
+it.each(["focused row", "open menu"] as const)(
+  "restores the nearest Windows parent when refresh removes the %s source",
+  async (from) => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const rootPath = String.raw`C:\docs`;
+    const group = String.raw`C:\docs\GROUP`;
+    const member = String.raw`C:\docs\group\a-note.md`;
+    const host = await mount([member], rootPath);
+    try {
+      const source = host.row(member);
+      await act(async () => {
+        if (from === "open menu") host.open(source);
+        else source.focus();
+      });
+      await act(async () => host.writeFolder([], group));
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement).toBe(host.row(group));
+      expect(host.row(group).tabIndex).toBe(0);
+    } finally {
+      await host.dispose();
+      platform.mockRestore();
     }
   },
 );

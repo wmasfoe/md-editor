@@ -1,13 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import type {
+  FileTreeActionResult,
+  RenameResultItem,
+} from "../../app/files/file-tree-action-results";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
-
-export type SearchRenameResult =
-  | { readonly kind: "applied"; readonly workspaceSession: number; readonly affectedPath: string }
-  | {
-      readonly kind: "unchanged" | "cancelled" | "busy" | "stale";
-      readonly workspaceSession: number;
-    }
-  | { readonly kind: "failed"; readonly workspaceSession: number; readonly message: string };
 
 export interface SearchRenameRowProps {
   readonly workspaceSession: number;
@@ -16,16 +12,12 @@ export interface SearchRenameRowProps {
   readonly label: string;
   readonly busyMessage: string;
   readonly staleMessage: string;
-  readonly renameResultItem: (input: {
-    workspaceSession: number;
-    sourcePath: string;
-    newName: string;
-  }) => Promise<SearchRenameResult>;
+  readonly renameResultItem: RenameResultItem;
   readonly sourceIsCurrent: (session: number, path: string) => boolean;
   readonly interactionIsCurrent: (session: number) => boolean;
   readonly sessionIsCurrent: (session: number) => boolean;
   readonly onFailureAfterExit: (message: string) => void;
-  readonly onComplete: (result: SearchRenameResult, restoreFocus: boolean) => void;
+  readonly onComplete: (result: FileTreeActionResult, restoreFocus: boolean) => void;
   readonly onCancel: (restoreFocus: boolean) => void;
 }
 
@@ -79,7 +71,7 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
   }, []);
 
   async function submit() {
-    if (pending.current || cancelled.current) return;
+    if (pending.current || cancelled.current || !interactionIsCurrent(workspaceSession)) return;
     if (!sourceIsCurrent(workspaceSession, sourcePath)) {
       setError(staleMessage);
       return;
@@ -89,7 +81,7 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
     setError(null);
     const epoch = focusEpoch.current;
     const submittedRevision = editRevision.current;
-    let result: SearchRenameResult;
+    let result: FileTreeActionResult;
     try {
       result = await renameResultItem({ workspaceSession, sourcePath, newName: value });
     } catch {
@@ -136,7 +128,7 @@ export function SearchRenameRow(props: SearchRenameRowProps) {
     } else if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      void submit();
+      if (!event.repeat) void submit();
     }
   }
   return (

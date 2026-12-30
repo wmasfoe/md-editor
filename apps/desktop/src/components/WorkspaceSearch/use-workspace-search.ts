@@ -144,11 +144,12 @@ export function useWorkspaceSearch(
       instance.isCurrent(generation);
     const retained = retainNextQuery.current;
     retainNextQuery.current = null;
+    const hasQuery = query.trim().length > 0;
     const canRetain =
       retained !== null &&
       active &&
       folder !== null &&
-      query !== "" &&
+      hasQuery &&
       retained.query === query &&
       retained.caseSensitive === caseSensitive &&
       retained.inputVersion === inputVersion &&
@@ -156,7 +157,7 @@ export function useWorkspaceSearch(
       retained.rootPath === rootPath &&
       viewRef.current.generation === retained.generation &&
       viewRef.current.status === "complete";
-    if (!active || !folder || !query) {
+    if (!active || !folder || !hasQuery) {
       releaseRetainedView.current = null;
       viewContext.current = null;
       setView(emptyView);

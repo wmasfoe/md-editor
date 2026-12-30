@@ -191,7 +191,7 @@ export function WorkspaceSearchResults(props: Props) {
     return () => observer.disconnect();
   }, []);
   const names = useMemo(() => {
-    if (!query) return [];
+    if (!query.trim()) return [];
     if (!caseSensitive) return collectSearchResults(tree, query.toLowerCase());
     return collectSearchResults(tree, query.toLowerCase()).filter((node) =>
       `${node.name}\n${node.path}`.includes(query),
@@ -255,6 +255,10 @@ export function WorkspaceSearchResults(props: Props) {
     latestSearch.current.caseSensitive === state.caseSensitive &&
     latestSearch.current.rootPath === state.rootPath;
   const activeEditing = !reverifying && editing && editingIsCurrent(editing) ? editing : null;
+  if (editing && !activeEditing) {
+    // Retire the edit when the search changes so revisiting a query cannot resurrect it.
+    setEditing(null);
+  }
   const displayedNames =
     activeEditing && !visibleNames.some((node) => node.path === activeEditing.node.path)
       ? [

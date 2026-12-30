@@ -112,11 +112,9 @@ export function ConfirmActionDialog({ confirmation, onResolve }: ConfirmActionDi
 
 function snapshotOpeningFocus(open: boolean) {
   const active = open && typeof document !== "undefined" ? document.activeElement : null;
-  const opener = active?.matches(
-    'button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"]',
-  )
-    ? active
-    : null;
+  // The restored target can be a tree row or an editor, as well as a button.
+  const opener =
+    active && active !== document.body && active !== document.documentElement ? active : null;
   return { open, opener };
 }
 

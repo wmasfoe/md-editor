@@ -144,8 +144,15 @@ export function listenToNativeFileTreeContextMenuActions(
       return;
     }
 
-    const [menuInstance, menuAction] = action.slice(FILE_TREE_MENU_ACTION_PREFIX.length).split(":");
-    if (menuInstance && menuAction && isFileTreeContextMenuAction(menuAction)) {
+    const [menuInstance, menuAction, extra] = action
+      .slice(FILE_TREE_MENU_ACTION_PREFIX.length)
+      .split(":");
+    if (
+      menuInstance &&
+      menuAction &&
+      extra === undefined &&
+      isFileTreeContextMenuAction(menuAction)
+    ) {
       handler(menuInstance, menuAction);
     }
   });

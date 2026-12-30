@@ -2,87 +2,122 @@
 import { act, createElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import type { FileTreeActionResult } from "../../src/app/files/file-tree-action-results";
 import {
   WorkspaceSearchResults,
   type WorkspaceSearchRenameHandle,
 } from "../../src/components/WorkspaceSearch/WorkspaceSearchResults";
-import type { SearchRenameResult } from "../../src/components/WorkspaceSearch/SearchRenameRow";
 import type { WorkspaceSearchGroup } from "../../src/app/search/workspace-search-types";
 
 vi.mock("@md-editor/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-it("keeps a search rename inline through refresh and focuses the next matching result", async () => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  const element = document.createElement("div");
-  document.body.append(element);
+const alpha = "/notes/alpha.md";
+const bravo = "/notes/bravo.md";
+const renamed = "/notes/xyz.md";
+const workspaceSession = 7;
+
+async function mountSearchRename() {
+  const element = document.body.appendChild(document.createElement("div"));
   const root = createRoot(element);
   const handle = createRef<WorkspaceSearchRenameHandle>();
-  let resolve!: (result: SearchRenameResult) => void;
-  const rename = vi.fn(
-    () =>
-      new Promise<SearchRenameResult>((done) => {
-        resolve = done;
-      }),
-  );
-  let paths = ["/notes/alpha.md", "/notes/bravo.md"];
+  const receipt = Promise.withResolvers<FileTreeActionResult>();
+  const rename = vi.fn(() => receipt.promise);
+  let paths = [alpha, bravo];
+  let query = "a";
   const port = {
     renameResultItem: rename,
     sourceIsCurrent: (_session: number, path: string) => paths.includes(path),
-    sessionIsCurrent: (session: number) => session === 7,
+    sessionIsCurrent: (session: number) => session === workspaceSession,
     onFailureAfterExit: vi.fn(),
     busyMessage: "busy",
     staleMessage: "stale",
   };
   const render = () =>
-    root.render(
-      createElement(WorkspaceSearchResults, {
-        rootPath: "/notes",
-        tree: {
-          kind: "directory",
-          path: "/notes",
-          name: "notes",
-          children: paths.map((path) => ({
-            kind: "markdown",
-            path,
-            name: path.split("/").at(-1)!,
-          })),
-        } as never,
-        activePath: null,
-        query: "a",
-        caseSensitive: false,
-        groups: [],
-        progress: null,
-        status: "complete",
-        onOpenFile: vi.fn(),
-        onOpenMatch: vi.fn(),
-        onEscape: vi.fn(),
-        renamePort: port,
-        renameRef: handle,
-      }),
+    act(async () =>
+      root.render(
+        createElement(WorkspaceSearchResults, {
+          rootPath: "/notes",
+          tree: {
+            kind: "directory",
+            path: "/notes",
+            name: "notes",
+            children: paths.map((path) => ({
+              kind: "markdown",
+              path,
+              name: path.split("/").at(-1)!,
+            })),
+          },
+          activePath: null,
+          query,
+          caseSensitive: false,
+          groups: [],
+          progress: null,
+          status: "complete",
+          onOpenFile: vi.fn(),
+          onOpenMatch: vi.fn(),
+          onEscape: vi.fn(),
+          renamePort: port,
+          renameRef: handle,
+        }),
+      ),
     );
-  await act(async () => render());
-  (element.querySelector('[data-search-path="/notes/alpha.md"]') as HTMLButtonElement).focus();
-  await act(async () => {
-    expect(handle.current!.requestRename(7, "/notes/alpha.md")).toBe(true);
-  });
-  const input = element.querySelector("input")!;
-  expect(input.value).toBe("alpha.md");
-  await act(async () =>
-    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
-  );
-  expect(rename).toHaveBeenCalledTimes(1);
-  paths = ["/notes/xyz.md", "/notes/bravo.md"];
-  await act(async () => render());
-  expect(element.querySelector("input")).toBe(input);
-  await act(async () =>
-    resolve({ kind: "applied", workspaceSession: 7, affectedPath: "/notes/xyz.md" }),
-  );
-  expect(element.querySelector("input")).toBeNull();
-  expect(document.activeElement).toBe(
-    element.querySelector('[data-search-path="/notes/bravo.md"]'),
-  );
-  act(() => root.unmount());
-  element.remove();
+  const row = (path: string) =>
+    element.querySelector<HTMLButtonElement>(`[data-search-path="${path}"]`);
+  const input = () => element.querySelector("input");
+  await render();
+
+  return {
+    row,
+    input,
+    rename,
+    async startRename(path: string) {
+      row(path)?.focus();
+      await act(async () => {
+        expect(handle.current!.requestRename(workspaceSession, path)).toBe(true);
+      });
+    },
+    async setQuery(next: string) {
+      query = next;
+      await render();
+    },
+    async refresh() {
+      paths = [renamed, bravo];
+      await render();
+    },
+    submit() {
+      return act(async () =>
+        input()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+      );
+    },
+    finish() {
+      return act(async () =>
+        receipt.resolve({ kind: "applied", workspaceSession, affectedPath: renamed }),
+      );
+    },
+    async dispose() {
+      await act(async () => root.unmount());
+      element.remove();
+    },
+  };
+}
+
+it("keeps a search rename inline through refresh and focuses the next matching result", async () => {
+  const search = await mountSearchRename();
+  try {
+    await search.startRename(alpha);
+    const input = search.input();
+    expect(input?.value).toBe("alpha.md");
+    await search.submit();
+    expect(search.rename).toHaveBeenCalledTimes(1);
+    await search.refresh();
+    expect(search.input()).toBe(input);
+    await search.finish();
+    expect(search.input()).toBeNull();
+    expect(document.activeElement).toBe(search.row(bravo));
+  } finally {
+    await search.dispose();
+  }
 });
 
 it("preserves focus on retained rows while blocking activation until verification restores them", async () => {
@@ -96,7 +131,7 @@ it("preserves focus on retained rows while blocking activation until verificatio
   const onEscape = vi.fn();
   const handle = createRef<WorkspaceSearchRenameHandle>();
   const port = {
-    renameResultItem: vi.fn(() => new Promise<SearchRenameResult>(() => {})),
+    renameResultItem: vi.fn(() => new Promise<FileTreeActionResult>(() => {})),
     sourceIsCurrent: () => true,
     sessionIsCurrent: () => true,
     onFailureAfterExit: vi.fn(),
@@ -307,10 +342,10 @@ it("drops a pending search rename when reverification starts instead of committi
   document.body.append(element);
   const root = createRoot(element);
   const handle = createRef<WorkspaceSearchRenameHandle>();
-  let resolve!: (result: SearchRenameResult) => void;
+  let resolve!: (result: FileTreeActionResult) => void;
   const rename = vi.fn(
     () =>
-      new Promise<SearchRenameResult>((done) => {
+      new Promise<FileTreeActionResult>((done) => {
         resolve = done;
       }),
   );
@@ -367,3 +402,24 @@ it("drops a pending search rename when reverification starts instead of committi
   act(() => root.unmount());
   element.remove();
 });
+
+it.each([false, true])(
+  "clears a rename on whitespace, including while saving (%s)",
+  async (submit) => {
+    const search = await mountSearchRename();
+    try {
+      await search.startRename(alpha);
+      if (submit) await search.submit();
+      await search.setQuery(" \t ");
+      expect(search.input()).toBeNull();
+      await search.setQuery("a");
+      expect(search.input()).toBeNull();
+      await search.startRename(bravo);
+      await search.finish();
+      expect(search.input()?.value).toBe("bravo.md");
+      expect(search.rename).toHaveBeenCalledTimes(Number(submit));
+    } finally {
+      await search.dispose();
+    }
+  },
+);

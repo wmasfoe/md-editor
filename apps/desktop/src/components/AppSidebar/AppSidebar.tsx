@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
 } from "react";
 import {
   ArrowLeftIcon,
@@ -67,6 +68,16 @@ const sidebarIconButtonActiveClassName =
 
 const sidebarSearchButtonActiveClassName =
   "bg-[var(--theme-control-active)] text-[var(--theme-title)] hover:bg-[var(--theme-control-active)] hover:text-[var(--theme-title)]";
+
+function preventTreeEditBlurOnPanelSwitch(event: MouseEvent<HTMLButtonElement>) {
+  // The click removes the input. Prevent the preceding mouse focus from submitting its draft.
+  if (
+    event.button === 0 &&
+    event.currentTarget.ownerDocument.activeElement?.hasAttribute("data-file-tree-inline-input")
+  ) {
+    event.preventDefault();
+  }
+}
 
 /**
  * 桌面端主界面通顶侧边栏组件。
@@ -359,6 +370,7 @@ export function AppSidebar({
               <button
                 ref={filesButtonRef}
                 type="button"
+                onKeyDown={protectButtonEditing}
                 className={cx(
                   sidebarIconButtonBaseClassName,
                   "data-[keyboard-handoff]:focus:outline-2 data-[keyboard-handoff]:focus:outline-offset-1 data-[keyboard-handoff]:focus:outline-[var(--theme-primary)]",
@@ -377,6 +389,7 @@ export function AppSidebar({
               </button>
               <button
                 type="button"
+                onKeyDown={protectButtonEditing}
                 className={cx(
                   sidebarIconButtonBaseClassName,
                   sidebarMode === "outline"
@@ -387,7 +400,26 @@ export function AppSidebar({
                 aria-pressed={sidebarMode === "outline"}
                 aria-label={t("sidebar.outline")}
                 title={t("sidebar.outline")}
-                onClick={() => setSidebarMode("outline")}
+                onMouseDown={preventTreeEditBlurOnPanelSwitch}
+                onClick={(event) => {
+                  const button = event.currentTarget;
+                  const { ownerDocument } = button;
+                  const editingTree = ownerDocument.activeElement?.hasAttribute(
+                    "data-file-tree-inline-input",
+                  );
+                  setSidebarMode("outline");
+                  if (editingTree) {
+                    requestAnimationFrame(() => {
+                      // Restore the pointer target after the focused input unmounts.
+                      if (
+                        button.isConnected &&
+                        button.getAttribute("aria-pressed") === "true" &&
+                        ownerDocument.activeElement === ownerDocument.body
+                      )
+                        button.focus({ preventScroll: true });
+                    });
+                  }
+                }}
               >
                 <QueueListIcon aria-hidden="true" />
               </button>
@@ -399,6 +431,7 @@ export function AppSidebar({
                 ref={searchButtonRef}
                 type="button"
                 onKeyDown={protectButtonEditing}
+                onMouseDown={preventTreeEditBlurOnPanelSwitch}
                 className={cx(
                   sidebarIconButtonBaseClassName,
                   isFileSearchOpen
@@ -496,7 +529,10 @@ export function AppSidebar({
             </div>
           ) : null}
 
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            onContextMenu={showFileSearch ? (event) => event.preventDefault() : undefined}
+          >
             {showFileSearch ? (
               folder ? (
                 WorkspaceSearchPanel ? (
@@ -588,10 +624,7 @@ export function AppSidebar({
                 focusMemory={fileTreeFocusMemory}
                 showContextMenu={openContextMenu}
                 contextMenuOpenRef={contextMenuOpenRef}
-                revealTreeMember={revealTreeMember}
                 pendingTreeReveal={isSidebarVisible && !isPanelAnimating ? pendingTreeReveal : null}
-                searchQuery=""
-                searchInputRef={searchInputRef}
               />
             ) : (
               <OutlinePanel outline={outline} activeId={activeOutlineId} onJump={jumpToTocItem} />
