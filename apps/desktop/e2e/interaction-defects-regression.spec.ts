@@ -15,8 +15,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 const NORMAL_ROW = '[data-file-tree-node="/fixtures/m1-frontmatter.md"]';
 const ACTIVE_ROW = '[data-file-tree-node="/fixtures/s1-scroll.md"]';
 const TRANSPARENT = "rgba(0, 0, 0, 0)";
-// Match the file-tree keyboard contract, which softens the token for text contrast.
-const ACTIVE_TREE_FILL = "color-mix(in srgb, var(--theme-primary-soft) 85%, transparent)";
+// Match the selected row fill checked by the file-tree keyboard regression.
+const ACTIVE_TREE_FILL = "color-mix(in srgb, var(--theme-primary) 10%, transparent)";
 /** 颜色过渡 120ms：读取计算值前先等过渡落定，避免读到中间帧。 */
 const TRANSITION_SETTLE_MS = 220;
 
@@ -123,7 +123,7 @@ for (const theme of ["light", "dark"] as const) {
       );
     });
 
-    test("#2 文件树：普通行透明 / 悬停行 --theme-control-hover / 当前行 --theme-primary-soft", async ({
+    test("#2 文件树：普通行透明 / 悬停行 --theme-control-hover / 当前行主色柔底", async ({
       page,
     }) => {
       await openFixturesWorkspace(page);
