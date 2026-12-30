@@ -1063,8 +1063,8 @@ test("展开长目录时只按直属行计算焦点和可见区", async ({ page,
   // The focus hook reveals the direct row on the frame after native Tab scrolls the treeitem.
   await page.evaluate(
     () =>
-      new Promise<number>((resolve) => {
-        window.requestAnimationFrame(resolve);
+      new Promise<number>((frameReady) => {
+        window.requestAnimationFrame(frameReady);
       }),
   );
   await expect(treeItem(page, directory)).toBeFocused();
