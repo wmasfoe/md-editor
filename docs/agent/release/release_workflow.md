@@ -76,7 +76,7 @@ SDK 写入由下载中心服务处理，详见 [SDK 切换手册](./desktop_down
 - 现象：`/inkpoint/desktop/` 只列 `0.13.1`，但 R2 里的历史安装包都还在。
 - 根因链：`release-desktop.yml` 的同步步骤未传 `GITHUB_TOKEN` → `api.github.com` 返回 **403** →
   脚本把「拉取失败」当成「历史上只有这些版本」（当时桌面端条目只来自 GitHub，且不合并历史）→
-  仍以 `--upload` 覆写 R2 清单 → 桌面端条目归零，页面仅剩 Worker 从 `version.json` 补出的当前版本。
+  仍以 `--upload` 覆写 R2 清单 → 桌面端条目归零，页面仅剩下载中心服务从 `version.json` 补出的当前版本。
   证据：该次 Release Desktop App run 日志中 `GitHub API releases page 1 returned HTTP 403` +
   `✓ Fetched 0 releases from GitHub` + `✅ Successfully uploaded inkpoint/releases.json to R2!`。
 - 已修：CI 传 token；桌面端历史合并；护栏 fail-closed；`fallback-releases.json` 重新生成（补齐 0.10.3–0.13.1）。
@@ -125,7 +125,7 @@ curl -s https://download.jiaqi.im/api/inkpoint/releases | head -c 400
 桌面安装包不再内置 llama.cpp 运行时（`llama-server` + 动态库 + `LICENSE.llama.cpp`），
 改为由独立 workflow 构建/签名/发布，App 在用户明确开启本地推理后再按需下载，
 下载源固定为 `https://download.jiaqi.im`（不向 UI 暴露任意第三方源）。
-本仓库 PR #378 只负责分发侧（worker + 构建/发布脚本）；桌面端下载/验签由配套 PR #379
+本仓库 PR #378 只负责分发侧（构建/发布脚本，分发路由现由 [downloads 服务](https://github.com/wmasfoe/downloads)提供）；桌面端下载/验签由配套 PR #379
 （`feature/on-demand-local-ai-runtime`）实现，两个 PR 必须一起合并/发布，避免桌面端本地推理断链。
 
 ### 发布物与公开契约
@@ -296,8 +296,8 @@ node scripts/release/publish-local-ai-runtime.mjs --input-dir runtime-artifacts 
 - CI 产物命名（`release-desktop.yml`）：AppImage 为 `*_amd64.AppImage` / `*_aarch64.AppImage`，DEB 为 `*_amd64.deb` / `*_arm64.deb`；`x86_64.AppImage` 历史上从未存在，官网与脚本禁止构造该文件名。
 - AppImageHub 目录项：AppImage 内必须有 `usr/share/metainfo/*.appdata.xml`（组件 id `dev.md_editor.app`，因为 AppStream 不允许 rDNS 中间段使用连字符；Tauri identifier 仍是 `dev.md-editor.app`。launchable 为 `Inkpoint.desktop`，`project_license` 为 `GPL-3.0-or-later`），不得打包 `libwayland-client.so.0`（由宿主提供），并在 linuxdeploy 打包时写入 `gh-releases-zsync|wmasfoe|md-editor|latest|Inkpoint_*_{amd64|aarch64}.AppImage.zsync`。`release-desktop.yml` 与 `release-beta.yml` 把同名 `.AppImage.zsync` 上传到该仓库的 GitHub Release（AppImageUpdate 的 `latest` 通道读的是这里，不是 R2 或 Homebrew tap）。排除库和 update information 都发生在签名之前；构建后不得再改写 AppImage 字节，否则 Tauri updater 的 minisign `.sig` 会失效。验收读取 ELF `.upd_info` 段和旁边的 `.zsync`，不执行 `--appimage-updateinformation`：CI 设置了 `APPIMAGE_EXTRACT_AND_RUN=1`，type2 runtime 会把该参数交给应用本身。Pull request 的 `Build Linux AppImage` 会跑 `pnpm build:linux`，手动矩阵仍然只在 `workflow_dispatch` 时构建。
 - `version.json` 槽位：`linux_appimage` / `linux_deb` 固定为 x64，`linux_appimage_arm64` / `linux_deb_arm64` 固定为 ARM64，由 `update-r2-version-manifest.mjs` 按架构精确匹配写入（禁止取 readdir 首个命中）。
-- latest 路由：`/desktop/linux/latest` 与 `/desktop/linux-deb/latest` 默认 x64；ARM 用户走 `/desktop/linux-arm64/latest` 与 `/desktop/linux-deb-arm64/latest`。Worker 绝不跨架构回退（同扩展名仅剩异架构包时才兜底）。
-- 架构识别必须同时处理 `aarch64` 与 `arm64`（`aarch64` 不含 `arm64` 子串）：`router.ts` 的 `isArm64AssetName` / `isX64AssetName` 为唯一口径，`sync` 脚本与 manifest 脚本各自镜像该逻辑。
+- latest 路由：`/desktop/linux/latest` 与 `/desktop/linux-deb/latest` 默认 x64；ARM 用户走 `/desktop/linux-arm64/latest` 与 `/desktop/linux-deb-arm64/latest`。downloads 服务绝不跨架构回退（同扩展名仅剩异架构包时才兜底）。
+- 架构识别必须同时处理 `aarch64` 与 `arm64`（`aarch64` 不含 `arm64` 子串）：本仓库发布脚本各自内联判定，`scripts/release/sync-r2-releases-manifest.mjs` 的 `matchPlatform` 以 `arm64`/`aarch64` 归类 Linux AppImage 与 DEB，`scripts/release/update-r2-version-manifest.mjs` 的 `isArmFileName` / `isX64FileName` 按版本清单槽位精确匹配，Windows 安装包命名与架构判定集中在 `scripts/release/windows-desktop-artifacts.mjs`（`windowsInstallerName` / `windowsInstallerArch`，workflow、官网与演练脚本仍各自内联文件名）；下载侧 `latest` 路由与判定由外部 [downloads 服务](https://github.com/wmasfoe/downloads)维护。
 - 线上数据恢复：存量 `version.json` 的 x64 槽位可能指向 ARM 包，随下一次桌面发版重建 manifest 自动修复；紧急时可手动重跑 manifest 脚本并上传 R2。
 - 宿主 coreutils 兼容：`ubuntu-latest`/`ubuntu-22.04`/`ubuntu-24.04-arm` 仍是 GNU coreutils，但 Ubuntu 25.10+ 把 `cp` 换成了 uutils coreutils。uutils 的 `cp --parents` 在处理绝对路径目录源时会丢掉 `--target-directory` 前缀，使得 linuxdeploy-plugin-gtk 的 `copy_tree` 把 `/usr/share/glib-2.0/schemas` 拷到自身并报 `are the same file`，整个 AppImage 打包中断。`scripts/release/appimage-catalog.mjs` 的 `prepareGnuCoreutilsShim()` 会检测这一点（读 `cp --version` 是否含 `uutils`），把同名 GNU 二进制（`gnucp`、`gnumkdir` …，即 Ubuntu 的 `gnu-coreutils` 包）软链到 `~/.cache/md-editor/gnu-coreutils-shim` 并前置到 `PATH`；宿主已是 GNU coreutils 时返回 `null`、完全不动 `PATH`。因此 Linux 本机构建只要求安装 `gnu-coreutils`，无需改 `cp` 系统默认项。
   - 候选 applet 必须自己报 `GNU coreutils` 版本横幅才入 shim：`/usr/bin` 里同一前缀还住着 `gnuplot`、`gnugo`、`gnuchess`，按前缀猜会把 `plot`/`go`/`chess` 顶到整条构建 PATH 最前面。

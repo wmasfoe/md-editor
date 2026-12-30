@@ -39,9 +39,9 @@
 
 插件包是 UTF-8 JSON，结构为 `manifest`、`code`、可选 `styles`、`examples` 和可选 `settings`。`manifest` 与索引的上述五个元数据字段完全相同；`code` 是默认导出插件定义的单文件 ESM。示例包含 `id/name/markdown`、可选 `selection: {anchor, head}` 和操作说明。设置支持字符串、有限数字、布尔值和字符串枚举。
 
-目录上限 1 MiB，单包上限 10 MiB，网络请求限时 30 秒。分发 Worker 分页读取所有 Release 附件，不以第一页或条目数截断；资源保护采用字节与时间限制，分页原始元数据累计上限 10 MiB。客户端还限制元数据响应大小，不承诺无限存储或网络资源。
+目录上限 1 MiB，单包上限 10 MiB，网络请求限时 30 秒。插件由 [downloads 服务](https://github.com/wmasfoe/downloads)分发：服务分页读取所有 Release 附件，不以第一页或条目数截断；资源保护采用字节与时间限制，分页原始元数据累计上限 10 MiB。客户端还限制元数据与包响应大小，不承诺无限存储或网络资源。
 
-Worker 入口为 `/plugins/github/:owner/:repo/releases/`，支持 `latest`、`id/:releaseId`、`tags/:tag` 和 `:releaseId/assets/:assetId`。上游只能是结构化 GitHub 来源，附件下载前校验其 Release 归属；没有任意 URL 代理。未认证的 GitHub API 按出口 IP 限 60 次/小时，而 Worker 出口 IP 是共享的，所以配置了 `GITHUB_TOKEN` secret 时请求会带上 `Authorization`（只发给 `api.github.com`，不随重定向转发到附件 CDN）。元数据请求使用 Cloudflare 边缘缓存：按数字 ID 定位的 Release 与其附件列表缓存 1 小时，`latest` 与标签缓存 60 秒以便尽快看到新发布；插件包二进制下载不缓存。这个路由在 `createRouterContext` 之前处理，有意不经过下载统计与通用响应缓存。客户端校验整个目录的附件映射，只下载所选插件包。GitHub 返回 SHA-256 摘要时比较摘要；固定安装来源同时记录仓库、Release ID、标签、附件 ID、插件 ID 和原始字节 SHA-256。
+公共插件分发入口由 [downloads 服务](https://github.com/wmasfoe/downloads)提供（原仓库内分发 Worker 已随 #416 移除），基址为 `https://download.jiaqi.im`，路径 `/plugins/github/:owner/:repo/releases/`，支持 `latest`、`id/:releaseId`、`tags/:tag` 和 `:releaseId/assets/:assetId`。上游只能是结构化 GitHub 来源，附件下载前校验其 Release 归属；没有任意 URL 代理。未认证的 GitHub API 按出口 IP 限 60 次/小时，分发服务出口 IP 是共享的，所以配置 GitHub token 时请求会带上 `Authorization`（只发给 `api.github.com`，不随重定向转发到附件 CDN）。元数据请求使用 Cloudflare 边缘缓存：按数字 ID 定位的 Release 与其附件列表缓存 1 小时，`latest` 与标签缓存 60 秒以便尽快看到新发布；插件包二进制下载不缓存。插件分发路由独立于桌面下载统计与通用响应缓存，不计入下载统计。客户端校验整个目录的附件映射，只下载所选插件包。GitHub 返回 SHA-256 摘要时比较摘要；固定安装来源同时记录仓库、Release ID、标签、附件 ID、插件 ID 和原始字节 SHA-256。
 
 摘要证明产物一致性，不证明作者可信或代码安全。
 
@@ -87,7 +87,7 @@ host 将真实插件 ID 显式传给贡献适配层，禁止根据贡献 ID 前�
 
 CodeMirror 和 Lezer 运行时通过 `context.dependencies` 获取；插件不可再次打包这些依赖。模板构建拒绝运行时导入 CodeMirror 和 Lezer，类型导入会被编译器擦除。SDK 的 `definePlugin` 等辅助函数可随插件打包，不引入编辑器运行时。其他依赖须打包到同一个 ESM；不支持插件之间的运行时依赖。
 
-SDK 在工作区直接导出源码，发布到 npm 的包导出构建后的 JavaScript 与声明文件。`@md-editor/plugin-sdk` 已发布到 npm，模板直接从 npm 安装。CodeMirror 与 Lezer 在 SDK 中是可选 peer 依赖：只写命令或模板类的插件不需要它们，写语法插件需要自行安装其类型包。发布必须使用 `pnpm publish --access public`，因为包内依赖使用 workspace 的 `catalog:` 协议，`npm publish` 会把它原样写进发布产物。发布不会自动触发 GitHub Release 或部署网站/Worker。
+SDK 在工作区直接导出源码，发布到 npm 的包导出构建后的 JavaScript 与声明文件。`@md-editor/plugin-sdk` 已发布到 npm，模板直接从 npm 安装。CodeMirror 与 Lezer 在 SDK 中是可选 peer 依赖：只写命令或模板类的插件不需要它们，写语法插件需要自行安装其类型包。发布必须使用 `pnpm publish --access public`，因为包内依赖使用 workspace 的 `catalog:` 协议，`npm publish` 会把它原样写进发布产物。发布不会自动触发 GitHub Release、部署网站或部署 downloads 服务。
 
 模板包含自定义提及语法和周报写作插件。构建生成独立插件附件与目录，校验字段、设置、示例选区、ID 唯一性、单模块输出和大小限制。模板的 GitHub Actions 先检查类型与构建，再创建草稿 Release，上传全部校验产物后公开。插件写法以模板仓库为准。
 
@@ -120,4 +120,4 @@ iframe 只设置 `sandbox="allow-scripts"`，不授予 `allow-same-origin`、顶
 - `pnpm --filter @md-editor/desktop test`、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml plugin_storage`：桌面接入、缓存与原生存储。
 - `pnpm --filter @md-editor/plugin-sdk build` 与打包导入测试：独立发布契约。外部作者路径在模板仓库中用 `npm install`、`npm run typecheck`、`npm run build` 验证。
 
-浏览器测试使用模拟的 GitHub Release 产物，不向真实仓库发布内容。真实线上可用需要按发布流程部署 Worker/Web、发布 SDK 与桌面版本。
+浏览器测试使用模拟的 GitHub Release 产物，不向真实仓库发布内容。真实线上可用需要按发布流程部署官网/Web，由外部 [downloads 服务](https://github.com/wmasfoe/downloads)提供插件分发路由，并发布 SDK 与桌面版本。
