@@ -1,6 +1,6 @@
 "use client";
 
-import { builtInThemeCss } from "@md-editor/app-ui";
+import { CheckIcon } from "@heroicons/react/24/outline";
 import dynamic from "next/dynamic";
 import { useId } from "react";
 import { getSiteFeaturesCopy, type SiteFeaturesArticle, type SiteFeaturesCopy } from "./copy";
@@ -8,20 +8,9 @@ import { SiteFeaturesCopyProvider, useSiteFeaturesCopy } from "./copy-context";
 import { StaticDocumentPreview } from "./document-preview";
 import { NearViewport } from "./near-viewport";
 import { getSampleMarkdown, type ShowcaseSample } from "./showcase-samples";
+import { PREVIEW_THEME_CSS, PREVIEW_THEMES } from "./theme-preview-palettes";
 import "./theme-preview.css";
 import { useSiteThemePreview } from "./use-site-theme";
-
-// The page and swatches use the same built-in palette without writing to the site shell.
-const PREVIEW_THEME_CSS = [
-  builtInThemeCss("paper-light").replaceAll(
-    ":root",
-    '.sf-theme-paper[data-preview-theme="paper"], html:not([data-theme="dark"]) .sf-theme-sheet:not([data-preview-theme])',
-  ),
-  builtInThemeCss("charcoal-dark").replaceAll(
-    ":root",
-    '.sf-theme-paper[data-preview-theme="charcoal"], html[data-theme="dark"] .sf-theme-sheet:not([data-preview-theme])',
-  ),
-].join("\n");
 
 function toMarkdown({ title, quote, paragraph }: SiteFeaturesArticle, lastLine: string) {
   // Start outside the heading so the editor's initial caret doesn't reveal its Markdown.
@@ -30,10 +19,6 @@ function toMarkdown({ title, quote, paragraph }: SiteFeaturesArticle, lastLine: 
 
 const zh = getSiteFeaturesCopy("zh").article;
 const en = getSiteFeaturesCopy("en").article;
-const THEMES = [
-  { scheme: "light", name: "paper" },
-  { scheme: "dark", name: "charcoal" },
-] as const;
 const THEME_SAMPLES: readonly ShowcaseSample[] = [
   {
     id: "theme",
@@ -74,34 +59,38 @@ const SiteLiveEditor = dynamic(() => import("./site-live-editor").then((m) => m.
 
 export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
   const section = copy.sections.preview;
-  const [scheme, setScheme] = useSiteThemePreview();
-  // Until hydration, CSS inherits the already resolved shell palette for this paper.
-  const paper = scheme && (scheme === "dark" ? "charcoal" : "paper");
+  const { selected, hovered, select, setHovered } = useSiteThemePreview();
   const groupId = useId();
 
   return (
     <div className="sf-theme-preview" data-draw-scene="theme">
       <style>{PREVIEW_THEME_CSS}</style>
       <fieldset className="sf-theme-options" aria-label={section.themeAria}>
-        {THEMES.map((theme) => (
-          <label className="sf-theme-option" key={theme.name}>
+        {PREVIEW_THEMES.map((theme) => (
+          <label
+            className="sf-theme-option"
+            key={theme}
+            data-hovered={hovered === theme || undefined}
+            onPointerEnter={(event) => {
+              if (event.pointerType === "mouse" && event.buttons === 0) setHovered(theme);
+            }}
+            onPointerLeave={() => setHovered(undefined)}
+          >
             <input
               type="radio"
               name={groupId}
-              checked={scheme === theme.scheme}
-              onChange={() => setScheme(theme.scheme)}
+              checked={selected === theme}
+              onChange={() => select(theme)}
+              // Keep the live editor focused when the palette is picked with a pointer.
               onMouseDown={(event) => event.preventDefault()}
             />
-            <span
-              className="sf-theme-swatch sf-theme-paper"
-              data-preview-theme={theme.name}
-              aria-hidden
-            />
-            <span>{section.themes[theme.name]}</span>
+            <span className="sf-theme-swatch" data-preview-theme={theme} aria-hidden />
+            <span className="sf-theme-option__name">{section.themes[theme]}</span>
+            <CheckIcon className="sf-theme-option__check" aria-hidden />
           </label>
         ))}
       </fieldset>
-      <div className="sf-theme-sheet sf-theme-paper" data-preview-theme={paper} data-draw="frame">
+      <div className="sf-theme-sheet" data-preview-theme={hovered ?? selected} data-draw="frame">
         <NearViewport
           className="sf-theme-sheet__body"
           placeholder={<ThemeDocumentPlaceholder copy={copy} />}

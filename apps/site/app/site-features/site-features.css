@@ -1258,36 +1258,6 @@
   gap: 7px;
 }
 
-/* 主题局部预览（单个柔底 + 一组轻按钮 + 一张纸） */
-
-.sf-theme-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: clamp(16px, 3vw, 28px);
-  border-radius: 20px;
-  background: var(--sf-wash);
-}
-
-.sf-theme-preview__head {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-}
-
-/* 预览容器内的真实主题令牌：只作用于 .sf-preview，绝不写到全局根节点。 */
-.sf-preview {
-  height: clamp(320px, 38vw, 400px);
-  overflow: hidden;
-  border-radius: 14px;
-  background: var(--theme-surface);
-  color: var(--theme-text);
-}
-
-.sf-preview .sf-live-editor {
-  color: inherit;
-}
-
 /* #ai 真实互动演示（单栏） */
 
 .sf-ai-card {
@@ -1467,7 +1437,6 @@
 @media (prefers-reduced-motion: reduce) {
   .sf-segmented__item,
   .sf-btn,
-  .sf-preview,
   .sf-live-editor__sample,
   .sf-search__result {
     transition: none;

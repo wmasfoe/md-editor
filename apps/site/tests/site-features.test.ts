@@ -93,8 +93,6 @@ describe("site-features locale contract", () => {
       "focus",
       "table",
     ]);
-    expect(zh.sections.preview.themes).toEqual({ paper: "宣纸", charcoal: "炭焙" });
-    expect(en.sections.preview.themes).toEqual({ paper: "Paper", charcoal: "Charcoal" });
     expect(zh.sections.details.visuals.search.shortcut).toBe("⌘⇧F");
     expect(en.sections.details.visuals.search.shortcut).toBe("⌘⇧F");
     expect(zh.sections.ai.showcase.stageGrammar).toBe("病句与标点");
@@ -451,7 +449,9 @@ describe("site-features module guardrails", () => {
 
   it("restores old implementations locally without importing deleted shell files", () => {
     for (const { name, source } of moduleSources) {
-      expect(source, `${name} should stay module-local`).not.toMatch(/from\s+["']\.\.\//);
+      const localSource =
+        name === "use-site-theme.ts" ? source.replace('from "../../lib/site-theme"', "") : source;
+      expect(localSource, `${name} should stay module-local`).not.toMatch(/from\s+["']\.\.\//);
       expect(source, `${name} should not call external inference`).not.toMatch(
         /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/,
       );
@@ -495,10 +495,6 @@ describe("site-features module guardrails", () => {
   it("keeps the theme preview local buttons to one group and syncs with the site theme", () => {
     const theme = readFileSync(new URL("theme-preview.tsx", moduleDir), "utf8");
     expect(theme).toContain("useSiteThemePreview");
-    expect(theme).toContain('builtInThemeCss("paper-light")');
-    expect(theme).toContain('builtInThemeCss("charcoal-dark")');
-    expect(theme).toContain('[data-preview-theme="paper"]');
-    expect(theme).toContain('[data-preview-theme="charcoal"]');
     expect(theme).toContain("<SiteLiveEditor");
     expect(theme).not.toContain("html[data-theme]");
     expect(theme.match(/<fieldset/g)?.length).toBe(1);

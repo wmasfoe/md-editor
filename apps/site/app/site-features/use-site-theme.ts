@@ -1,41 +1,36 @@
 "use client";
 
 import { useEffect, useState } from "react";
-
-export type SiteTheme = "light" | "dark";
-
-/** 读取站点壳层写在 html[data-theme] 上的当前主题。 */
-export function readSiteTheme(): SiteTheme {
-  if (typeof document === "undefined") return "light";
-  const attribute = document.documentElement.dataset.theme;
-  if (attribute === "dark") return "dark";
-  if (attribute === "light") return "light";
-  if (
-    typeof window !== "undefined" &&
-    window.matchMedia?.("(prefers-color-scheme: dark)").matches
-  ) {
-    return "dark";
-  }
-  return "light";
-}
+import { parseSiteThemePreference, SITE_THEME_QUERY } from "../../lib/site-theme";
+import { SITE_THEME_PRESETS, type PreviewThemeId } from "./theme-preview-palettes";
 
 /**
  * The preview can change its own theme. Every shell theme application, even
- * one that resolves to the same color scheme, replaces that temporary choice.
+ * one that resolves to the same color scheme, resets its selection and hover.
  */
 export function useSiteThemePreview() {
-  const [theme, setTheme] = useState<SiteTheme>();
+  const [selected, setSelected] = useState<PreviewThemeId>();
+  const [hovered, setHovered] = useState<PreviewThemeId>();
+
+  function select(theme: PreviewThemeId) {
+    setSelected(theme);
+    setHovered(undefined);
+  }
 
   useEffect(() => {
     const root = document.documentElement;
-    const sync = () => setTheme(readSiteTheme());
-    sync();
+    const media = window.matchMedia(SITE_THEME_QUERY);
+    const sync = () => {
+      const scheme = parseSiteThemePreference(root.dataset.theme ?? null);
+      const resolved = scheme === "system" ? (media.matches ? "dark" : "light") : scheme;
+      setSelected(SITE_THEME_PRESETS[resolved]);
+      setHovered(undefined);
+    };
 
     const observer = new MutationObserver(sync);
     observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
     sync();
 
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onMediaChange = () => {
       if (!root.dataset.theme) sync();
     };
@@ -47,5 +42,5 @@ export function useSiteThemePreview() {
     };
   }, []);
 
-  return [theme, setTheme] as const;
+  return { selected, hovered, select, setHovered };
 }

@@ -3,6 +3,8 @@
  * 中文仅在 locale 以 zh 开头时启用，其余语言统一走英文；不引入共享 i18n 文件。
  */
 
+import type { PreviewThemeId } from "./theme-preview-palettes";
+
 export type SiteFeaturesUiLocale = "zh" | "en";
 
 export interface SiteFeaturesArticle {
@@ -106,7 +108,7 @@ export interface SiteFeaturesCopy {
       readonly lead: string;
       readonly ariaLabel: string;
       readonly themeAria: string;
-      readonly themes: { readonly paper: string; readonly charcoal: string };
+      readonly themes: Readonly<Record<PreviewThemeId, string>>;
     };
     readonly mdx: {
       readonly title: string;
@@ -229,7 +231,12 @@ const ZH_COPY: SiteFeaturesCopy = {
       lead: "局部预览。默认跟随站点主题，也可以临时换一张纸。",
       ariaLabel: "同篇文章主题局部预览",
       themeAria: "选择预览主题",
-      themes: { paper: "宣纸", charcoal: "炭焙" },
+      themes: {
+        "paper-light": "宣纸",
+        "charcoal-dark": "炭焙",
+        "kami-light": "Kami (纸)",
+        "night-dark": "Night",
+      },
     },
     mdx: {
       title: "写到组件，也还是同一篇。",
@@ -372,7 +379,12 @@ const EN_COPY: SiteFeaturesCopy = {
       lead: "A local preview. Follows the site theme, or switch it here for a moment.",
       ariaLabel: "Partial article preview in the real themes",
       themeAria: "Select preview theme",
-      themes: { paper: "Paper", charcoal: "Charcoal" },
+      themes: {
+        "paper-light": "Paper",
+        "charcoal-dark": "Charcoal",
+        "kami-light": "Kami (Paper)",
+        "night-dark": "Night",
+      },
     },
     mdx: {
       title: "Components live in the same page.",

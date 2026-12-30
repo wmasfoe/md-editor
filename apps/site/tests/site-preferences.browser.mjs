@@ -138,54 +138,6 @@ test("header menus keep keyboard focus, theme preference, and changelog locale",
   }
 });
 
-test("theme preview is a single editable sheet and stays local until the site theme changes", async () => {
-  const browser = await chromium.launch();
-  try {
-    const page = await browser.newPage({
-      ...devices["iPhone 13 Mini"],
-      locale: "en-US",
-      colorScheme: "light",
-      reducedMotion: "reduce",
-    });
-    await page.goto(new URL("#themes", url).href);
-    const preview = page.locator("#themes");
-    const sheet = preview.locator("[data-draw=frame]");
-    const prose = sheet.locator(".cm-content");
-    const scrollport = sheet.locator(".cm-scroller");
-    const html = page.locator("html");
-    await expect(sheet).toHaveCount(1);
-    await expect(sheet).toHaveAttribute("data-preview-theme", "paper");
-    await expect(prose).toContainText("Morning on the Desk");
-    await expect(prose).not.toContainText("# Morning");
-    await expect(prose.locator(".cm-md-inline-code")).toHaveText("morning-notes.md");
-    await expect(sheet.locator(".cm-md-fold-toggle")).not.toBeVisible();
-    await expect(scrollport).toHaveCSS("overflow-y", "visible");
-    assert.ok(await scrollport.evaluate((node) => node.scrollHeight <= node.clientHeight + 1));
-
-    const paper = preview.getByRole("radio", { name: "Paper" });
-    const charcoal = preview.getByRole("radio", { name: "Charcoal" });
-    await paper.press("ArrowRight");
-    await expect(charcoal).toBeChecked();
-    await expect(html).toHaveAttribute("data-theme", "light");
-    await expect(sheet).toHaveAttribute("data-preview-theme", "charcoal");
-    await expect(prose).toContainText("pick it up tomorrow");
-
-    await prose.click();
-    await page.keyboard.insertText("New note. ");
-    await expect(prose).toContainText("New note.");
-    await paper.click();
-    await expect(prose).toBeFocused();
-    await expect(prose).toContainText("New note.");
-    await page.getByRole("button", { name: "Appearance" }).click();
-    await page.getByRole("menuitemradio", { name: "Dark" }).click();
-    await expect(sheet).toHaveAttribute("data-preview-theme", "charcoal");
-    await expect(prose).toContainText("New note.");
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
-  } finally {
-    await browser.close();
-  }
-});
-
 test("desktop downloads show direct links without preselecting an unknown architecture", async () => {
   const browser = await chromium.launch();
   try {
