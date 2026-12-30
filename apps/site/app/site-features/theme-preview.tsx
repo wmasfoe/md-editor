@@ -4,14 +4,12 @@ import { builtInThemeCss } from "@md-editor/app-ui";
 import dynamic from "next/dynamic";
 import { useId } from "react";
 import { getSiteFeaturesCopy, type SiteFeaturesArticle, type SiteFeaturesCopy } from "./copy";
+import { SiteFeaturesCopyProvider, useSiteFeaturesCopy } from "./copy-context";
+import { StaticDocumentPreview } from "./document-preview";
 import { NearViewport } from "./near-viewport";
-import type { ShowcaseSample } from "./showcase-samples";
+import { getSampleMarkdown, type ShowcaseSample } from "./showcase-samples";
 import "./theme-preview.css";
 import { useSiteThemePreview } from "./use-site-theme";
-
-const SiteLiveEditor = dynamic(() => import("./site-live-editor").then((m) => m.SiteLiveEditor), {
-  ssr: false,
-});
 
 // The page and swatches use the same built-in palette without writing to the site shell.
 const PREVIEW_THEME_CSS = [
@@ -49,6 +47,31 @@ const THEME_SAMPLES: readonly ShowcaseSample[] = [
   },
 ];
 
+/** Static paper content that mirrors the live editor's document typography. */
+function ThemeDocumentPlaceholder({ copy }: { readonly copy: SiteFeaturesCopy }) {
+  const markdown = getSampleMarkdown(THEME_SAMPLES[0], copy.locale);
+  return (
+    <div className="sf-live-editor" aria-hidden="true">
+      <div className="sf-live-editor__document">
+        <div className="sf-live-editor__doc-body">
+          <StaticDocumentPreview markdown={markdown} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Locale-aware fallback rendered while the lazy theme editor chunk loads. */
+function ThemeEditorFallback() {
+  const copy = useSiteFeaturesCopy();
+  return <ThemeDocumentPlaceholder copy={copy} />;
+}
+
+const SiteLiveEditor = dynamic(() => import("./site-live-editor").then((m) => m.SiteLiveEditor), {
+  ssr: false,
+  loading: ThemeEditorFallback,
+});
+
 export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
   const section = copy.sections.preview;
   const [scheme, setScheme] = useSiteThemePreview();
@@ -79,14 +102,19 @@ export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
         ))}
       </fieldset>
       <div className="sf-theme-sheet sf-theme-paper" data-preview-theme={paper} data-draw="frame">
-        <NearViewport className="sf-theme-sheet__body">
-          <SiteLiveEditor
-            locale={copy.locale}
-            layout="document"
-            ariaLabel={section.ariaLabel}
-            samples={THEME_SAMPLES}
-            palette="inherited"
-          />
+        <NearViewport
+          className="sf-theme-sheet__body"
+          placeholder={<ThemeDocumentPlaceholder copy={copy} />}
+        >
+          <SiteFeaturesCopyProvider copy={copy}>
+            <SiteLiveEditor
+              locale={copy.locale}
+              layout="document"
+              ariaLabel={section.ariaLabel}
+              samples={THEME_SAMPLES}
+              palette="inherited"
+            />
+          </SiteFeaturesCopyProvider>
         </NearViewport>
       </div>
     </div>

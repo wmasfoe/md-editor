@@ -10,7 +10,8 @@
     "release:site": "node ../../scripts/site/deploy-site.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:browser:scroll": "node --test tests/fast-scroll.browser.mjs"
+    "test:browser:scroll": "node --test tests/fast-scroll.browser.mjs",
+    "test:browser:layout": "node --test tests/preview-layout.browser.mjs"
   },
   "dependencies": {
     "@heroicons/react": "catalog:",

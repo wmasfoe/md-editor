@@ -523,7 +523,9 @@
 
 /* 从旧站恢复的紧凑编辑器排版与 AI 编辑器外观（作用域限定在本模块内） */
 
-.site-features .site-live-editor-cm .cm-content {
+/* 真实编辑器与加载占位共用同一组正文内边距，换行后高度自然一致。 */
+.site-features .site-live-editor-cm .cm-content,
+.site-features .sf-doc-reserve {
   padding-top: 0.85rem !important;
   padding-bottom: 2rem !important;
   padding-left: 0.75rem !important;
@@ -531,10 +533,193 @@
 }
 
 @media (min-width: 640px) {
-  .site-features .site-live-editor-cm .cm-content {
+  .site-features .site-live-editor-cm .cm-content,
+  .site-features .sf-doc-reserve {
     padding-left: 1.25rem !important;
     padding-right: 1.25rem !important;
   }
+}
+
+/* 加载占位的静态文稿镜像：复用主题排版令牌，让浏览器按真实宽度预先换行。 */
+.sf-doc-reserve {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  font-family: var(
+    --theme-font,
+    -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    system-ui,
+    sans-serif
+  );
+  font-size: var(--theme-editor-font-size, inherit);
+  line-height: var(--theme-editor-line-height, 1.68);
+  letter-spacing: var(--theme-letter-spacing, 0);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.sf-doc-reserve__line {
+  display: block;
+  padding-inline: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sf-doc-reserve__heading {
+  font-family: var(--theme-heading-font, var(--theme-font, inherit));
+  color: var(--theme-title, #111827);
+  font-weight: var(--theme-heading-font-weight, 600);
+  letter-spacing: -0.02em;
+}
+
+/* Mirrors the editor's inline fold affordance so the heading line box keeps
+   the same baseline/metrics as the real CodeMirror line while loading. */
+.sf-doc-reserve__fold-toggle {
+  display: inline-flex;
+  width: 0.85rem;
+  height: 0.85rem;
+  margin-inline-start: -1.75rem;
+  margin-inline-end: calc(1.75rem - 0.85rem);
+  padding: 0;
+  vertical-align: middle;
+  visibility: hidden;
+}
+
+/* Mirrors CodeMirror's zero-width 1em widget buffer: at heading font sizes it
+   participates in the line box, so keeping it preserves the real line height. */
+.sf-doc-reserve__widget-buffer {
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  vertical-align: baseline;
+}
+
+.sf-doc-reserve__heading--1 {
+  font-size: 1.65em;
+  line-height: 1.3;
+  padding-top: 0.7em;
+  padding-bottom: 0.7rem;
+  background: var(
+    --theme-heading-divider,
+    linear-gradient(
+        var(--theme-hairline, rgba(34, 29, 24, 0.06)),
+        var(--theme-hairline, rgba(34, 29, 24, 0.06))
+      )
+      bottom 0.4rem left 0 / 100% 1px no-repeat
+  );
+}
+
+.sf-doc-reserve__heading--2 {
+  font-size: 1.28em;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
+  padding-top: 0.66em;
+  padding-bottom: 0.5rem;
+}
+
+.sf-doc-reserve__heading--3 {
+  font-size: 1.15em;
+  line-height: 1.45;
+  letter-spacing: -0.008em;
+  padding-top: 0.6em;
+  padding-bottom: 0.44rem;
+}
+
+.sf-doc-reserve__heading--4 {
+  font-size: 1.06em;
+  line-height: 1.5;
+  padding-top: 0.5em;
+  padding-bottom: 0.34rem;
+}
+
+.sf-doc-reserve__heading--5 {
+  font-size: 1.02em;
+  line-height: 1.5;
+  padding-top: 0.35em;
+  padding-bottom: 0.28rem;
+}
+
+.sf-doc-reserve__heading--6 {
+  font-size: 0.95em;
+  line-height: 1.55;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--theme-muted, #656d76);
+  padding-top: 0.3em;
+  padding-bottom: 0.23rem;
+}
+
+.sf-doc-reserve__marker {
+  color: var(--theme-marker-dim, var(--theme-control-text, #57606a));
+  font-family: var(
+    --theme-mono-font,
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace
+  );
+  font-size: 0.88em;
+  font-style: normal;
+  font-weight: 550;
+  opacity: 0.75;
+  text-decoration: none;
+  vertical-align: 0.04em;
+}
+
+.sf-doc-reserve__quote {
+  border-left: var(
+    --theme-blockquote-border,
+    2.5px solid color-mix(in srgb, var(--theme-primary, #9b2c3e) 55%, transparent)
+  );
+  padding-left: 1rem;
+  border-radius: 0;
+  background: var(--theme-blockquote-bg, transparent);
+  color: var(--theme-blockquote-text, var(--theme-muted, currentColor));
+}
+
+.sf-doc-reserve__list-marker {
+  display: inline-flex;
+  box-sizing: border-box;
+  min-width: 1.25em;
+  height: 1em;
+  align-items: center;
+  justify-content: flex-start;
+  color: var(--theme-list-marker, var(--theme-muted, currentColor));
+  font-family: var(
+    --theme-mono-font,
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace
+  );
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  vertical-align: baseline;
+}
+
+.sf-doc-reserve__inline-code {
+  border-radius: 5px;
+  padding: 0.08em 0.32em;
+  background: var(--theme-inline-code-bg, var(--theme-code-bg, rgba(34, 29, 24, 0.06)));
+  color: var(--theme-code-accent, currentColor);
+  font-family: var(
+    --theme-mono-font,
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace
+  );
 }
 
 .site-features .site-live-editor-cm .cm-selectionLayer,
@@ -637,18 +822,6 @@
   border-radius: 16px;
   background: var(--sf-surface);
   overflow: hidden;
-}
-
-.sf-stage-skeleton {
-  background: color-mix(in srgb, var(--sf-ink) 2%, var(--sf-surface));
-}
-
-.sf-stage-skeleton--search {
-  min-height: 300px;
-}
-
-.sf-stage-skeleton--focus {
-  min-height: 300px;
 }
 
 /* 搜索（真实匹配与定位） */

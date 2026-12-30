@@ -21,6 +21,33 @@ function readPageScroll() {
   };
 }
 
+function readPreviewLayout() {
+  const selectors = {
+    details: "#details",
+    focusVisual: '.sf-detail[data-id="focus"] .sf-detail__visual',
+    themes: "#themes",
+    mdxTitle: "#sf-mdx-title",
+  };
+  const measured = {};
+  for (const [key, selector] of Object.entries(selectors)) {
+    const element = document.querySelector(selector);
+    if (!element) {
+      measured[key] = null;
+      continue;
+    }
+    const rect = element.getBoundingClientRect();
+    measured[key] = {
+      height: Math.round(rect.height * 10) / 10,
+      docTop: Math.round((rect.top + scrollY) * 10) / 10,
+    };
+  }
+  return {
+    ...measured,
+    docHeight: Math.round(document.documentElement.scrollHeight * 10) / 10,
+    focusPlaceholder: Boolean(document.querySelector("[data-focus-placeholder]")),
+  };
+}
+
 test("chromium draws multiple targets along a continuous pass through the page", async () => {
   const browser = await chromium.launch();
   try {
@@ -130,10 +157,13 @@ for (const browserType of [chromium, firefox, webkit]) {
       const page = await browser.newPage({ viewport, locale: "en-US" });
       const release = Promise.withResolvers();
       let focusChunkHeld = false;
+      let layoutBeforeMount;
       await page.route("**/_next/static/chunks/*.js", async (route) => {
         const response = await route.fetch();
-        // Identify this lazy module by its rendered marker so the test can use any production build.
-        if ((await response.text()).includes('"data-focus-editor"')) {
+        // Match the lazy focus module by its export + focus call; the reserved shell
+        // (with data-focus-editor) is now part of the eagerly loaded layout chunk.
+        const text = await response.text();
+        if (text.includes("FocusDetailEditor") && text.includes("toggleFocusMode")) {
           focusChunkHeld = true;
           await release.promise;
         }
@@ -153,6 +183,8 @@ for (const browserType of [chromium, firefox, webkit]) {
         await expect
           .poll(async () => (await page.evaluate(readPageScroll)).remaining)
           .toBeLessThan(5);
+        layoutBeforeMount = await page.evaluate(readPreviewLayout);
+        assert.equal(layoutBeforeMount.focusPlaceholder, true);
       } finally {
         release.resolve();
       }
@@ -162,6 +194,22 @@ for (const browserType of [chromium, firefox, webkit]) {
       // The scroll request runs at the next editor measure, after the DOM is committed.
       await page.evaluate(
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+      const layoutAfterMount = await page.evaluate(readPreviewLayout);
+      assert.equal(layoutAfterMount.focusPlaceholder, false);
+      for (const key of ["focusVisual", "themes", "mdxTitle"]) {
+        assert.ok(
+          Math.abs(layoutAfterMount[key].docTop - layoutBeforeMount[key].docTop) <= 1,
+          `${key} moved after the focus editor mounted: ${JSON.stringify({ before: layoutBeforeMount[key], after: layoutAfterMount[key] })}`,
+        );
+      }
+      assert.ok(
+        Math.abs(layoutAfterMount.details.height - layoutBeforeMount.details.height) <= 1,
+        JSON.stringify({ before: layoutBeforeMount.details, after: layoutAfterMount.details }),
+      );
+      assert.ok(
+        Math.abs(layoutAfterMount.docHeight - layoutBeforeMount.docHeight) <= 1,
+        `${layoutBeforeMount.docHeight} -> ${layoutAfterMount.docHeight}`,
       );
       const atBottom = await page.evaluate(readPageScroll);
       assert.ok(

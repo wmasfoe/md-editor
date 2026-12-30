@@ -3,7 +3,8 @@
 import { useCallback } from "react";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import type { SiteFeaturesCopy } from "./copy";
-import { FOCUS_DETAIL_SAMPLE, getSampleFilename } from "./showcase-samples";
+import { FocusDetailShell } from "./focus-detail-shell";
+import { FOCUS_DETAIL_SAMPLE } from "./showcase-samples";
 import { SiteLiveEditor } from "./site-live-editor";
 
 const FOCUS_SAMPLES = [FOCUS_DETAIL_SAMPLE] as const;
@@ -19,7 +20,6 @@ export interface FocusDetailEditorProps {
 export function FocusDetailEditor({ copy }: FocusDetailEditorProps) {
   const locale = copy.locale;
   const visual = copy.sections.details.visuals.focus;
-  const sample = FOCUS_DETAIL_SAMPLE;
 
   const handlePortsChange = useCallback((ports: CodeMirrorEditorPorts | null) => {
     // Setting a selection requests scrollIntoView, which can scroll the page
@@ -28,31 +28,14 @@ export function FocusDetailEditor({ copy }: FocusDetailEditorProps) {
   }, []);
 
   return (
-    <div
-      className="sf-stage sf-stage--focus-editor"
-      role="group"
-      aria-label={visual.ariaLabel}
-      data-focus-editor="true"
-    >
-      <div className="sf-focus-editor">
-        <div className="sf-focus-editor__bar">
-          <span className="sf-demo__file">
-            <span>{getSampleFilename(sample, locale)}</span>
-          </span>
-          <span className="sf-focus-editor__status">
-            {visual.label} · {visual.state}
-          </span>
-        </div>
-        <div className="sf-focus-editor__body">
-          <SiteLiveEditor
-            locale={locale}
-            layout="document"
-            ariaLabel={visual.ariaLabel}
-            samples={FOCUS_SAMPLES}
-            onPortsChange={handlePortsChange}
-          />
-        </div>
-      </div>
-    </div>
+    <FocusDetailShell copy={copy} mounted>
+      <SiteLiveEditor
+        locale={locale}
+        layout="document"
+        ariaLabel={visual.ariaLabel}
+        samples={FOCUS_SAMPLES}
+        onPortsChange={handlePortsChange}
+      />
+    </FocusDetailShell>
   );
 }

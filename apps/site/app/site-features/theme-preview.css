@@ -64,6 +64,8 @@
 
 .sf-theme-sheet {
   --sf-theme-paper-padding: clamp(12px, 3vw, 32px);
+  /* Matches SiteLiveEditor's typography fontSize token for the static loading mirror. */
+  --theme-editor-font-size: 15px;
   border: 1px solid var(--theme-hairline);
   border-radius: 12px;
   background: var(--theme-surface);
@@ -87,11 +89,6 @@
 .sf-theme-sheet .sf-live-editor__doc-body {
   overflow: visible;
   padding: var(--sf-theme-paper-padding);
-}
-
-.sf-theme-sheet__body {
-  /* Use a shared paper area during loading; wrapped lines and edits can grow it. */
-  min-block-size: calc(17rem + 2 * var(--sf-theme-paper-padding));
 }
 
 .sf-theme-sheet .cm-md-editor.cm-editor .cm-scroller {

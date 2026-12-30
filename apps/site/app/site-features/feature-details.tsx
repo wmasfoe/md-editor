@@ -2,30 +2,36 @@
 
 import dynamic from "next/dynamic";
 import type { SiteFeaturesCopy, SiteFeaturesDetailItem } from "./copy";
+import { SiteFeaturesCopyProvider, useSiteFeaturesCopy } from "./copy-context";
 import { OutlineVisual, TableVisual } from "./detail-visuals";
+import { FocusDetailPlaceholder } from "./focus-detail-shell";
 import { NearViewport } from "./near-viewport";
+import { SearchDetailPlaceholder } from "./search-detail-view";
 
 export interface FeatureDetailsProps {
   readonly copy: SiteFeaturesCopy;
 }
 
-function StageSkeleton({ variant }: { readonly variant: "search" | "focus" }) {
-  return (
-    <div
-      className={`sf-stage sf-stage-skeleton sf-stage-skeleton--${variant}`}
-      aria-hidden="true"
-    />
-  );
+/** Locale-aware fallback rendered while the lazy search demo chunk loads. */
+function SearchDetailFallback() {
+  const copy = useSiteFeaturesCopy();
+  return <SearchDetailPlaceholder copy={copy} />;
+}
+
+/** Locale-aware fallback rendered while the lazy focus editor chunk loads. */
+function FocusDetailFallback() {
+  const copy = useSiteFeaturesCopy();
+  return <FocusDetailPlaceholder copy={copy} />;
 }
 
 const DynamicSearchDetailDemo = dynamic(
   () => import("./search-detail-demo").then((module) => module.SearchDetailDemo),
-  { ssr: false, loading: () => <StageSkeleton variant="search" /> },
+  { ssr: false, loading: SearchDetailFallback },
 );
 
 const DynamicFocusDetailEditor = dynamic(
   () => import("./focus-detail-editor").then((module) => module.FocusDetailEditor),
-  { ssr: false, loading: () => <StageSkeleton variant="focus" /> },
+  { ssr: false, loading: FocusDetailFallback },
 );
 
 function DetailVisual({
@@ -38,16 +44,20 @@ function DetailVisual({
   switch (item.id) {
     case "search":
       return (
-        <NearViewport placeholder={<StageSkeleton variant="search" />}>
-          <DynamicSearchDetailDemo key={copy.locale} copy={copy} />
+        <NearViewport placeholder={<SearchDetailPlaceholder copy={copy} />}>
+          <SiteFeaturesCopyProvider copy={copy}>
+            <DynamicSearchDetailDemo key={copy.locale} copy={copy} />
+          </SiteFeaturesCopyProvider>
         </NearViewport>
       );
     case "outline":
       return <OutlineVisual visual={copy.sections.details.visuals.outline} />;
     case "focus":
       return (
-        <NearViewport placeholder={<StageSkeleton variant="focus" />}>
-          <DynamicFocusDetailEditor key={copy.locale} copy={copy} />
+        <NearViewport placeholder={<FocusDetailPlaceholder copy={copy} />}>
+          <SiteFeaturesCopyProvider copy={copy}>
+            <DynamicFocusDetailEditor key={copy.locale} copy={copy} />
+          </SiteFeaturesCopyProvider>
         </NearViewport>
       );
     case "table":
