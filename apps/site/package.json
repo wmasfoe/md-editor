@@ -9,7 +9,8 @@
     "build": "next build",
     "release:site": "node ../../scripts/site/deploy-site.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:browser:scroll": "node --test tests/fast-scroll.browser.mjs"
   },
   "dependencies": {
     "@heroicons/react": "catalog:",
@@ -30,6 +31,7 @@
     "@md-editor/plugin-host": "workspace:*"
   },
   "devDependencies": {
+    "@playwright/test": "catalog:",
     "@tailwindcss/postcss": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
