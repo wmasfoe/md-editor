@@ -1,5 +1,7 @@
 import { cx } from "../../lib/cx";
 
+export const fileTreeIconClassName = "file-tree-item-icon size-[15px]";
+
 export interface FileKindIconProps {
   readonly kind: "markdown" | "asset";
   readonly name?: string;
@@ -72,7 +74,7 @@ export function FileKindIcon({
     <span
       className={
         inTree
-          ? "file-tree-item-icon"
+          ? fileTreeIconClassName
           : cx(
               "file-tree-icon inline-flex h-4 w-4 flex-none items-center justify-center",
               !isMdx && "transition-colors",

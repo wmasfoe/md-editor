@@ -3,7 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent
 import { ChevronRightIcon, FolderIcon, FolderOpenIcon } from "@heroicons/react/24/outline";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { cx } from "../../lib/cx";
-import { FileKindIcon } from "./FileKindIcon";
+import { FileKindIcon, fileTreeIconClassName } from "./FileKindIcon";
 import { InlineInput, type InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
 import type { FileTreeDragState } from "./useFileTreeDrag";
@@ -194,7 +194,7 @@ export function FileTreeNodeView({
     );
   }
 
-  const isFile = node.kind === "markdown" || node.kind === "asset";
+  const isFile = node.kind !== "directory";
   const isRoot = !isFile && isWorkspaceRoot;
   const isCollapsed = !isFile && collapsedPaths.has(node.path);
   const isCreatingInside =
@@ -204,7 +204,7 @@ export function FileTreeNodeView({
   const chevron = !isFile && (
     <span
       aria-hidden="true"
-      className={cx("file-tree-item-icon", isRoot && "file-tree-root-chevron")}
+      className={cx(fileTreeIconClassName, isRoot && "file-tree-root-chevron")}
     >
       {isExpandable ? <ChevronRightIcon className="file-tree-chevron" /> : null}
     </span>
@@ -231,7 +231,7 @@ export function FileTreeNodeView({
         ) : !isRoot ? (
           <>
             {chevron}
-            <span className="file-tree-item-icon">
+            <span className={fileTreeIconClassName}>
               <FolderGlyph aria-hidden="true" />
             </span>
           </>

@@ -92,8 +92,6 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 15px;
-  height: 15px;
 }
 
 .file-tree-item-icon svg {
