@@ -42,6 +42,9 @@ pub(crate) struct MarkdownFileTreeNode {
     /// 扫描时观测到的文件字节数，与 `mtime_ms` 一起构成变更令牌。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) size: Option<u64>,
+    /// Search reuse evidence for a regular path. Aliases and unsupported hosts omit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) search_stamp: Option<String>,
 }
 
 /// 文件树节点类型。

@@ -28,33 +28,7 @@ describe("apps/desktop: Cursor Tab 流式单焦点统一 AI 编辑与 CAS 护栏
     expect(hookSlice).toMatch(/predictUnifiedEdit\([\s\S]{0,600}trigger: "automatic"/u);
   });
 
-  // Case I-5: 打字中断在途请求
-  it("Case I-5: 用户键盘键入时立即 abort 正在进行的推理并清除旧定时器", () => {
-    const hookSlice = desktopEditorSource.slice(
-      desktopEditorSource.indexOf("function useAutomaticAiEditing"),
-    );
-
-    expect(hookSlice).toMatch(
-      /if \(event\.transition\.kind !== "content" \|\| event\.transition\.origin\.kind !== "renderer"\) \{\s*return;\s*\}[\s\S]{0,250}if \(abortControllerRef\.current\) \{\s*abortControllerRef\.current\.abort\(\);/u,
-    );
-  });
-
-  // Case I-6: 文档切换与模式切换清理
-  it("Case I-6: document-replace 与 mode 切换时立即中止推理与定时器，防跨文档泄漏", () => {
-    const hookSlice = desktopEditorSource.slice(
-      desktopEditorSource.indexOf("function useAutomaticAiEditing"),
-    );
-
-    // document-replace 分支清理
-    expect(hookSlice).toMatch(
-      /if \(event\.transition\.kind === "document-replace"\) \{[\s\S]{0,350}if \(abortControllerRef\.current\) \{\s*abortControllerRef\.current\.abort\(\);/u,
-    );
-
-    // mode 模式切换分支清理
-    expect(hookSlice).toMatch(
-      /if \(event\.transition\.kind === "mode"\) \{[\s\S]{0,150}if \(abortControllerRef\.current\) \{\s*abortControllerRef\.current\.abort\(\);/u,
-    );
-  });
+  // Cases I-5 and I-6 are exercised through DesktopCodeMirrorEditor in automatic-ai-privacy.test.ts.
 
   // Case I-7: CAS 文档版本一致性校验 (防坐标漂移)
   it("Case I-7: 严格进行 CAS 文档版本一致性比对，若推理期间用户变动文档则安全丢弃", () => {

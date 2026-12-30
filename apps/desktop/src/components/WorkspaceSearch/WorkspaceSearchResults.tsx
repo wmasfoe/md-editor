@@ -12,7 +12,7 @@ import {
 import { useTranslation } from "@md-editor/i18n";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { searchRelativePath, shortestSearchPaths } from "./search-display-path";
-import { ChevronRightIcon } from "@heroicons/react/24/outline";
+import { ArrowPathIcon, ChevronRightIcon } from "@heroicons/react/24/outline";
 import type {
   WorkspaceSearchGroup,
   WorkspaceSearchProgress,
@@ -24,10 +24,18 @@ import { cx } from "../../lib/cx";
 import { isComposingKeyboardEvent } from "../../lib/keyboard";
 import { protectButtonEditing } from "../../lib/protect-button-editing";
 import { SearchRenameRow, type SearchRenameRowProps } from "./SearchRenameRow";
+import { searchGroupKey, searchMatchKey } from "../../app/stores/workspace-search-keys";
+import { useWorkspaceSearchSelectionStore } from "../../app/stores/workspace-search-selection-store";
 import { useWorkspaceSearchUiStore } from "../../app/stores/workspace-search-ui-store";
 
 const row =
   "flex w-full min-w-0 items-center gap-1 rounded-lg border-0 px-2 py-1 text-left text-[13px] text-[var(--theme-control-text)] hover:bg-[var(--theme-control-hover)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--theme-primary)]";
+
+function isActivationKey(event: KeyboardEvent<HTMLElement>): boolean {
+  return (
+    event.key === "Enter" || event.key === " " || event.key === "Spacebar" || event.code === "Space"
+  );
+}
 
 export interface WorkspaceSearchRenameHandle {
   requestRename(workspaceSession: number, sourcePath: string): boolean;
@@ -61,6 +69,8 @@ interface Props {
   readonly groups: readonly WorkspaceSearchGroup[];
   readonly progress: WorkspaceSearchProgress | null;
   readonly status: string;
+  /** A prior completed view is retained for a first-save recheck; all rows stay inert. */
+  readonly reverifying?: boolean;
   readonly onOpenFile: (node: SearchResultNode) => void;
   readonly onOpenMatch: (group: WorkspaceSearchGroup, match: WorkspaceTextMatch) => void;
   readonly onFileContextMenu?: (
@@ -83,6 +93,7 @@ export function WorkspaceSearchResults(props: Props) {
     groups,
     progress,
     status,
+    reverifying = false,
     onOpenFile,
     onOpenMatch,
     onFileContextMenu,
@@ -91,8 +102,30 @@ export function WorkspaceSearchResults(props: Props) {
     renameRef,
   } = props;
   const rootRef = useRef<HTMLDivElement>(null);
+  const reverifyingRef = useRef(reverifying);
+  reverifyingRef.current = reverifying;
+  const pendingMatch = useWorkspaceSearchSelectionStore((state) => state.pendingMatch);
+  const selectedMatch = useWorkspaceSearchSelectionStore((state) => state.selectedMatch);
+  const defaultOpenId = useRef<string | undefined>(undefined);
+  const visibleAnchors = useRef<readonly { key: string; top: number }[]>([]);
+  const captureAnchor = (root: HTMLDivElement) => {
+    const bounds = root.getBoundingClientRect();
+    const visible = [];
+    for (const element of root.querySelectorAll<HTMLElement>("[data-search-anchor]")) {
+      const { top, bottom } = element.getBoundingClientRect();
+      if (top >= bounds.bottom) break;
+      if (bottom > bounds.top && element.dataset.searchAnchor)
+        visible.push({ key: element.dataset.searchAnchor, top: top - bounds.top });
+    }
+    visibleAnchors.current = visible;
+  };
   const [editing, setEditing] = useState<RenameState | null>(null);
   const pendingFocus = useRef<{ state: RenameState; affectedPath: string | null } | null>(null);
+  useEffect(() => {
+    if (!reverifying) return;
+    pendingFocus.current = null;
+    setEditing(null);
+  }, [reverifying]);
   const latestSearch = useRef({ query, caseSensitive, rootPath });
   latestSearch.current = { query, caseSensitive, rootPath };
   const [height, setHeight] = useState(520);
@@ -106,6 +139,48 @@ export function WorkspaceSearchResults(props: Props) {
     setContentsOpen(true);
     setFolded(new Map());
   }, [query, caseSensitive, rootPath]);
+  useLayoutEffect(() => {
+    defaultOpenId.current = undefined;
+    visibleAnchors.current = [];
+  }, [query, caseSensitive, rootPath]);
+  useLayoutEffect(() => {
+    const first = groups[0];
+    if (
+      first &&
+      (!defaultOpenId.current ||
+        !groups.some((group) => searchGroupKey(group) === defaultOpenId.current))
+    )
+      defaultOpenId.current = searchGroupKey(first);
+    const root = rootRef.current;
+    if (!root) return;
+    if (visibleAnchors.current.length && root.scrollTop > 0) {
+      const byKey = new Map(
+        Array.from(
+          root.querySelectorAll<HTMLElement>("[data-search-anchor]"),
+          (element) => [element.dataset.searchAnchor, element] as const,
+        ),
+      );
+      for (const anchor of visibleAnchors.current) {
+        const element = byKey.get(anchor.key);
+        if (!element) continue;
+        root.scrollTop +=
+          element.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.top;
+        break;
+      }
+    }
+    captureAnchor(root);
+  }, [groups]);
+  useEffect(() => {
+    if (
+      status === "complete" &&
+      selectedMatch &&
+      !groups.some((group) =>
+        group.matches.some((match) => searchMatchKey(group, match) === selectedMatch),
+      )
+    ) {
+      useWorkspaceSearchSelectionStore.getState().forgetMatch(selectedMatch);
+    }
+  }, [groups, selectedMatch, status]);
   useEffect(() => {
     const element = rootRef.current;
     if (!element || typeof ResizeObserver === "undefined") return;
@@ -136,12 +211,19 @@ export function WorkspaceSearchResults(props: Props) {
     const relative = searchRelativePath(rootPath, path);
     return displayPaths.get(relative) ?? relative;
   };
+  const defaultOpenKey =
+    defaultOpenId.current && groups.some((group) => searchGroupKey(group) === defaultOpenId.current)
+      ? defaultOpenId.current
+      : groups[0]
+        ? searchGroupKey(groups[0])
+        : undefined;
   const initialNames = height < 260 ? 1 : height < 380 ? 2 : 3;
   const visibleNames = groups.length && !expandedNames ? names.slice(0, initialNames) : names;
   useImperativeHandle(
     renameRef,
     () => ({
       requestRename(workspaceSession, sourcePath) {
+        if (reverifyingRef.current) return false;
         const index = visibleNames.findIndex((node) => node.path === sourcePath);
         const node = visibleNames[index];
         if (
@@ -166,12 +248,13 @@ export function WorkspaceSearchResults(props: Props) {
     [visibleNames, namesOpen, renamePort, query, caseSensitive, rootPath],
   );
   const editingIsCurrent = (state: RenameState) =>
+    !reverifyingRef.current &&
     Boolean(renamePort?.sessionIsCurrent(state.workspaceSession)) &&
     useWorkspaceSearchUiStore.getState().inputVersion === state.inputVersion &&
     latestSearch.current.query === state.query &&
     latestSearch.current.caseSensitive === state.caseSensitive &&
     latestSearch.current.rootPath === state.rootPath;
-  const activeEditing = editing && editingIsCurrent(editing) ? editing : null;
+  const activeEditing = !reverifying && editing && editingIsCurrent(editing) ? editing : null;
   const displayedNames =
     activeEditing && !visibleNames.some((node) => node.path === activeEditing.node.path)
       ? [
@@ -204,6 +287,27 @@ export function WorkspaceSearchResults(props: Props) {
     ? Object.values(progress.issueCounts).reduce((sum, count) => sum + count, 0) - failures
     : 0;
 
+  const preventRetainedMouseDown = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!reverifyingRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const activate = (event: MouseEvent<HTMLButtonElement>, action: () => void) => {
+    if (reverifyingRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    action();
+  };
+  const contextMenu = (event: MouseEvent<HTMLButtonElement>, action?: () => void) => {
+    if (reverifyingRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    action?.();
+  };
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     protectButtonEditing(event);
     if (isComposingKeyboardEvent(event.nativeEvent)) return;
@@ -213,27 +317,48 @@ export function WorkspaceSearchResults(props: Props) {
       onEscape();
       return;
     }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const rows = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-search-row]"),
-    );
-    const index = rows.indexOf(document.activeElement as HTMLButtonElement);
-    const next =
-      event.key === "ArrowDown" ? Math.min(rows.length - 1, index + 1) : Math.max(0, index - 1);
-    if (rows[next]) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const rows = Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-search-row]"),
+      );
+      const index = rows.indexOf(document.activeElement as HTMLButtonElement);
+      const next =
+        event.key === "ArrowDown" ? Math.min(rows.length - 1, index + 1) : Math.max(0, index - 1);
+      if (rows[next]) {
+        event.preventDefault();
+        rows[next].focus();
+      }
+      return;
+    }
+    if (reverifyingRef.current && isActivationKey(event)) {
       event.preventDefault();
-      rows[next].focus();
+      event.stopPropagation();
     }
   }
-  function header(label: string, open: boolean, toggle: () => void, current = false) {
+  function onKeyUp(event: KeyboardEvent<HTMLDivElement>) {
+    if (!reverifyingRef.current || !isActivationKey(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  function header(
+    label: string,
+    open: boolean,
+    toggle: () => void,
+    current = false,
+    anchor?: string,
+  ) {
     return (
       <button
         type="button"
         data-search-row
+        data-search-anchor={anchor}
         className={cx(row, "font-medium text-[var(--theme-title)]")}
         aria-expanded={open}
         aria-current={current ? "page" : undefined}
-        onClick={toggle}
+        aria-disabled={reverifying || undefined}
+        onMouseDown={preventRetainedMouseDown}
+        onClick={(event) => activate(event, toggle)}
+        onContextMenu={(event) => contextMenu(event)}
       >
         <ChevronRightIcon
           className={cx("size-3 shrink-0", open && "rotate-90")}
@@ -247,7 +372,9 @@ export function WorkspaceSearchResults(props: Props) {
     <div
       ref={rootRef}
       onKeyDown={onKeyDown}
-      className="file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1.5 pb-14 pt-1"
+      onKeyUp={onKeyUp}
+      onScroll={(event) => captureAnchor(event.currentTarget)}
+      className="file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-1.5 pb-14 pt-1 [overflow-anchor:none]"
     >
       {(names.length > 0 || activeEditing) && (
         <section>
@@ -286,6 +413,7 @@ export function WorkspaceSearchResults(props: Props) {
                     key={node.path}
                     data-search-row
                     data-search-path={node.path}
+                    data-search-anchor={`name:${node.path}`}
                     type="button"
                     className={cx(
                       row,
@@ -294,8 +422,12 @@ export function WorkspaceSearchResults(props: Props) {
                     )}
                     title={node.path}
                     aria-current={node.path === activePath ? "page" : undefined}
-                    onClick={() => onOpenFile(node)}
-                    onContextMenu={(event) => onFileContextMenu?.(event, node)}
+                    aria-disabled={reverifying || undefined}
+                    onMouseDown={preventRetainedMouseDown}
+                    onClick={(event) => activate(event, () => onOpenFile(node))}
+                    onContextMenu={(event) =>
+                      contextMenu(event, () => onFileContextMenu?.(event, node))
+                    }
                   >
                     <span className="min-w-0 truncate">{displayPath(node.path)}</span>
                   </button>
@@ -306,7 +438,10 @@ export function WorkspaceSearchResults(props: Props) {
                   type="button"
                   data-search-row
                   className={row}
-                  onClick={() => setExpandedNames(true)}
+                  aria-disabled={reverifying || undefined}
+                  onMouseDown={preventRetainedMouseDown}
+                  onClick={(event) => activate(event, () => setExpandedNames(true))}
+                  onContextMenu={(event) => contextMenu(event)}
                 >
                   {t("sidebar.workspaceShowMore", { count: names.length - visibleNames.length })}
                 </button>
@@ -324,18 +459,27 @@ export function WorkspaceSearchResults(props: Props) {
           )}
           {contentsOpen &&
             groups.map((group, index) => {
-              const open = folded.get(group.id) ?? index === 0;
+              const groupKey = searchGroupKey(group);
+              const open =
+                folded.get(groupKey) ??
+                (defaultOpenKey ? groupKey === defaultOpenKey : index === 0);
               const name = group.path ? displayPath(group.path) : t("sidebar.workspaceUntitled");
               return (
-                <div key={group.id}>
+                <div key={groupKey}>
                   {header(
                     `${name} · ${group.totalMatches}`,
                     open,
-                    () => setFolded((previous) => new Map(previous).set(group.id, !open)),
+                    () => setFolded((previous) => new Map(previous).set(groupKey, !open)),
                     group.path === activePath,
+                    `group:${groupKey}`,
                   )}
                   {open &&
                     group.matches.map((match) => {
+                      const key = searchMatchKey(group, match);
+                      const pending = !reverifying && pendingMatch?.key === key;
+                      const selected = selectedMatch === key;
+                      const current = selected || (!selectedMatch && group.path === activePath);
+                      const slow = pending && pendingMatch.slow;
                       const start = Math.max(0, match.from - match.context.from);
                       const end = Math.min(
                         match.context.text.length,
@@ -343,22 +487,27 @@ export function WorkspaceSearchResults(props: Props) {
                       );
                       return (
                         <button
-                          key={`${match.from}:${match.to}`}
+                          key={key}
                           type="button"
                           data-search-row
+                          data-search-anchor={key}
+                          aria-busy={slow || undefined}
                           aria-label={t("sidebar.workspaceMatchLabel", {
                             name,
                             line: match.line,
                             snippet: match.context.text,
                           })}
-                          aria-current={group.path === activePath ? "location" : undefined}
+                          aria-current={current ? "location" : undefined}
+                          aria-disabled={reverifying || undefined}
+                          onMouseDown={preventRetainedMouseDown}
+                          onContextMenu={(event) => contextMenu(event)}
                           className={cx(
                             row,
-                            "pl-6",
-                            group.path === activePath &&
+                            "pl-6 active:bg-[var(--theme-control-active)]",
+                            (current || pending) &&
                               "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]",
                           )}
-                          onClick={() => onOpenMatch(group, match)}
+                          onClick={(event) => activate(event, () => onOpenMatch(group, match))}
                         >
                           <span className="shrink-0 tabular-nums">{match.line}</span>
                           <span className="min-w-0 truncate">
@@ -370,6 +519,12 @@ export function WorkspaceSearchResults(props: Props) {
                             {match.context.text.slice(end)}
                             {match.context.trailingClipped ? "…" : ""}
                           </span>
+                          {slow && (
+                            <ArrowPathIcon
+                              aria-hidden="true"
+                              className="ms-auto size-3 shrink-0 motion-safe:animate-spin"
+                            />
+                          )}
                         </button>
                       );
                     })}
@@ -378,8 +533,12 @@ export function WorkspaceSearchResults(props: Props) {
             })}
         </section>
       )}
-      <div aria-live="polite" className="px-2 py-1 text-[12px] text-[var(--theme-control-subtle)]">
-        {progress && (
+      <div
+        aria-live="polite"
+        aria-busy={reverifying || undefined}
+        className="px-2 py-1 text-[12px] text-[var(--theme-control-subtle)]"
+      >
+        {!reverifying && progress && (
           <span className="sr-only">
             {t("sidebar.workspaceFileNames")} {names.length}; {t("sidebar.workspaceContents")}{" "}
             {t("sidebar.workspaceCounts", {

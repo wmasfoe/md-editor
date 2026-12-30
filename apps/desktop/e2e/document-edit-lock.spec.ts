@@ -786,11 +786,24 @@ test("locked narrow drawer hands keyboard focus to Files and restores it on imme
 test("back-to-back drawer Escape preserves the source selection and leaves search and dialogs first", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 959, height: 520 });
+  await page.setViewportSize({ width: 1280, height: 520 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await openFixture(page);
+  await page.goto("/?e2ePlatform=mac");
+  await expect(page.locator("#welcome-title")).toBeVisible();
+  await page.evaluate(
+    async ({ path, markdown }) => {
+      const bridge = window.__MD_EDITOR_E2E__!;
+      bridge.setWorkspaceFiles({ [path]: markdown });
+      await bridge.openFolder();
+    },
+    { path: PATH, markdown: ARTICLE },
+  );
+  await expect.poll(async () => (await snapshot(page)).filePath).toBe(PATH);
   await page.evaluate(() => window.__MD_EDITOR_E2E__!.setMode("source"));
   const drawer = page.locator("[data-sidebar-surface]");
+  await page.setViewportSize({ width: 959, height: 520 });
+  await expect(drawer).toHaveAttribute("aria-hidden", "true");
+  await expect(drawer).toHaveAttribute("data-panel-motion", "idle");
   const editor = page.locator(".cm-content");
   const files = page
     .getByTestId("sidebar-top-tools")

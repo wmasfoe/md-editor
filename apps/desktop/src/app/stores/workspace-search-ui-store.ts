@@ -6,10 +6,12 @@ export interface WorkspaceNavigationRequest {
 }
 
 interface WorkspaceSearchUiStore {
+  readonly activated: boolean;
   readonly requestId: number;
   readonly seed: string | null;
   readonly inputVersion: number;
   readonly navigationSequence: number;
+  readonly activateSearch: () => void;
   readonly invalidateInput: () => void;
   readonly beginNavigation: () => WorkspaceNavigationRequest;
   readonly cancelNavigation: () => void;
@@ -20,10 +22,14 @@ interface WorkspaceSearchUiStore {
 let navigation: AbortController | null = null;
 
 export const useWorkspaceSearchUiStore = create<WorkspaceSearchUiStore>((set, get) => ({
+  activated: false,
   requestId: 0,
   seed: null,
   inputVersion: 0,
   navigationSequence: 0,
+  activateSearch: () => {
+    if (!get().activated) set({ activated: true });
+  },
   invalidateInput: () => {
     navigation?.abort();
     navigation = null;
@@ -45,5 +51,6 @@ export const useWorkspaceSearchUiStore = create<WorkspaceSearchUiStore>((set, ge
     navigation = null;
     set((state) => ({ navigationSequence: state.navigationSequence + 1 }));
   },
-  requestSearch: (seed) => set((state) => ({ requestId: state.requestId + 1, seed })),
+  requestSearch: (seed) =>
+    set((state) => ({ activated: true, requestId: state.requestId + 1, seed })),
 }));

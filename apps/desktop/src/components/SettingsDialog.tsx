@@ -4,6 +4,7 @@ import {
   lazy,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -54,18 +55,13 @@ import { openAboutWindowWithToast } from "../desktop/about-window";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { safeUnlisten } from "../desktop/safe-unlisten";
 import { isDictationPlatformSupported } from "../dictation/platform";
+import { createLazySettingsSurface } from "./settings/SettingsSurface";
 
-// 「本地 MCP 连接」是 AI 设置页内的一个独立小节：它不依赖 AI 提供商 / API key / 内置 AI 开关 /
-// 联网状态，因此始终渲染；懒加载只为把它留在按需分包里（首屏预算不变）。
-const McpBridgeSettings = lazy(() =>
-  import("./settings/McpBridgeSettings").then((m) => ({ default: m.McpBridgeSettings })),
+// AI and MCP share one chunk because they are disclosed by the same tab.
+const AiSettingsTab = createLazySettingsSurface(() =>
+  import("./settings/AiSettingsPanel").then((module) => module.AiSettingsTab),
 );
 
-// AI 设置页内容只在用户切换到 AI 标签时按需加载：其中的运行时卡片/迁移提示、
-// 本地模型设置与写作偏好面板都留在独立 chunk，不占首屏启动包。
-const AiSettingsPanel = lazy(() =>
-  import("./settings/AiSettingsPanel").then((m) => ({ default: m.AiSettingsPanel })),
-);
 // 「语音输入」卡片只在 macOS 桌面端（或 e2e 桥启用）出现，因此整块按需加载：
 // 其他平台既不渲染也不下载听写相关代码。
 const DictationSettingsSection = lazy(() =>
@@ -152,25 +148,30 @@ export function SettingsPage({
     },
     [cloudEnabled, localEnabled, notifyEngineToggle, setLocalAiEnabled],
   );
+  const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const hideSettingsRef = useRef<() => Promise<void>>(async () => {});
   hideSettingsRef.current = async () => {
     clearCardTriggers();
+    setScrollTarget(null);
     await hideSettingsWindowAfterRollback();
   };
   const [selectedTabIndex, setSelectedTabIndex] = useState(0);
   const handleSelectTab = useCallback(
     (index: number) => {
       clearCardTriggers();
+      setScrollTarget(null);
       setSelectedTabIndex(index);
     },
     [clearCardTriggers],
   );
   const handleCloseSettings = useCallback(() => {
     clearCardTriggers();
+    setScrollTarget(null);
     closeSettings();
   }, [clearCardTriggers, closeSettings]);
   const handleSaveSettings = useCallback(() => {
     clearCardTriggers();
+    setScrollTarget(null);
     void saveSettings();
   }, [clearCardTriggers, saveSettings]);
 
@@ -347,45 +348,38 @@ export function SettingsPage({
         label: t("settings.tabs.ai"),
         icon: <SparklesIcon className="size-4 stroke-[1.5]" aria-hidden="true" />,
         panel: (
-          <>
-            <Suspense fallback={null}>
-              <AiSettingsPanel
-                aiSettingsDraft={ctrl.aiSettingsDraft}
-                isLocalModelActionPending={ctrl.isLocalModelActionPending}
-                allModelStatuses={ctrl.allModelStatuses}
-                systemSpecs={ctrl.systemSpecs}
-                isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
-                onChangeAiSettings={ctrl.setAiSettingsDraft}
-                onDownloadLocalModel={ctrl.downloadLocalModel}
-                onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
-                onDeleteLocalModel={ctrl.deleteLocalModel}
-                onCheckModelUpdates={ctrl.checkLocalModelUpdates}
-                localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
-                isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
-                isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
-                isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
-                onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
-                onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
-                onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
-                onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
-                onToggleCloudAi={handleToggleCloudAi}
-                onToggleLocalAi={handleToggleLocalAi}
-                cloudBeamTrigger={aiBeam.cloudTrigger}
-                localBeamTrigger={aiBeam.localTrigger}
-                beamCancelToken={aiBeam.cancelToken}
-                onCloudBeamComplete={aiBeam.handleCloudComplete}
-                onLocalBeamComplete={aiBeam.handleLocalComplete}
-                beamTheme={beamTheme}
-                localDataSummary={ctrl.localDataSummary}
-                isClearingLocalData={ctrl.isClearingLocalData}
-                onClearLocalData={ctrl.clearLocalData}
-              />
-            </Suspense>
-            {/* 本地 MCP 连接：与 AI 提供商/密钥/内置模型开关无关，任何 AI 配置下都可用 */}
-            <Suspense fallback={null}>
-              <McpBridgeSettings settings={ctrl.mcpBridgeDraft} onChange={ctrl.setMcpBridgeDraft} />
-            </Suspense>
-          </>
+          <AiSettingsTab
+            aiSettingsDraft={ctrl.aiSettingsDraft}
+            isLocalModelActionPending={ctrl.isLocalModelActionPending}
+            allModelStatuses={ctrl.allModelStatuses}
+            systemSpecs={ctrl.systemSpecs}
+            isCheckingModelUpdates={ctrl.isCheckingModelUpdates}
+            onChangeAiSettings={ctrl.setAiSettingsDraft}
+            onDownloadLocalModel={ctrl.downloadLocalModel}
+            onCancelLocalModelDownload={ctrl.cancelLocalModelDownload}
+            onDeleteLocalModel={ctrl.deleteLocalModel}
+            onCheckModelUpdates={ctrl.checkLocalModelUpdates}
+            localAiRuntimeStatus={ctrl.localAiRuntimeStatus}
+            isLocalRuntimeActionPending={ctrl.isLocalRuntimeActionPending}
+            isCheckingRuntimeUpdate={ctrl.isCheckingRuntimeUpdate}
+            isRuntimeAutoDownloading={ctrl.isRuntimeAutoDownloading}
+            onCheckLocalRuntimeUpdate={() => void ctrl.checkLocalRuntimeUpdate()}
+            onDownloadLocalRuntime={() => void ctrl.downloadLocalRuntime()}
+            onCancelLocalRuntimeDownload={() => void ctrl.cancelLocalRuntimeDownload()}
+            onDeleteLocalRuntime={() => void ctrl.deleteLocalRuntime()}
+            onToggleCloudAi={handleToggleCloudAi}
+            onToggleLocalAi={handleToggleLocalAi}
+            cloudBeamTrigger={aiBeam.cloudTrigger}
+            localBeamTrigger={aiBeam.localTrigger}
+            beamCancelToken={aiBeam.cancelToken}
+            onCloudBeamComplete={aiBeam.handleCloudComplete}
+            onLocalBeamComplete={aiBeam.handleLocalComplete}
+            beamTheme={beamTheme}
+            localDataSummary={ctrl.localDataSummary}
+            isClearingLocalData={ctrl.isClearingLocalData}
+            onClearLocalData={ctrl.clearLocalData}
+            mcp={{ settings: ctrl.mcpBridgeDraft, onChange: ctrl.setMcpBridgeDraft }}
+          />
         ),
       },
       {
@@ -486,23 +480,23 @@ export function SettingsPage({
 
   // 跨窗口跳转到指定设置卡片（AI 运行时 / 编辑器语音输入）。导航模块按需加载。
   // 用标签 id 而不是索引定位：标签顺序变化时跳转不会默默指向错误的页。
-  const selectTabById = useCallback(
-    (tabId: string) => {
-      const index = tabs.findIndex((tab) => tab.id === tabId);
-      if (index >= 0) {
-        clearCardTriggers();
-        setSelectedTabIndex(index);
-      }
-    },
-    [clearCardTriggers, tabs],
-  );
+  const selectTarget = useEffectEvent((tabId: string, elementId: string) => {
+    const index = tabs.findIndex((tab) => tab.id === tabId);
+    if (index >= 0) {
+      handleSelectTab(index);
+      setScrollTarget(elementId);
+    }
+  });
   useEffect(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
     void import("../app/settings/settings-target-navigation")
       .then((module) => {
         if (disposed) return;
-        stop = module.subscribeToSettingsTarget({ surface, onSelectTab: selectTabById });
+        stop = module.subscribeToSettingsTarget({
+          surface,
+          onSelectTarget: (tabId, elementId) => selectTarget(tabId, elementId),
+        });
       })
       .catch((error: unknown) => {
         console.debug("[tauri] load settings target navigation failed:", error);
@@ -511,7 +505,26 @@ export function SettingsPage({
       disposed = true;
       stop?.();
     };
-  }, [selectTabById, surface]);
+  }, [surface]);
+
+  const { refractionTargetRef } = aiBeam;
+  useEffect(() => {
+    const root = refractionTargetRef.current;
+    if (!scrollTarget || !root) return;
+
+    // A cold panel (or a retry) may take longer than a fixed number of frames.
+    const scroll = () => {
+      const element = root.querySelector(`#${scrollTarget}`);
+      if (!element) return;
+      observer.disconnect();
+      element.scrollIntoView({ block: "center", behavior: "smooth" });
+      setScrollTarget(null);
+    };
+    const observer = new MutationObserver(scroll);
+    observer.observe(root, { childList: true, subtree: true });
+    scroll();
+    return () => observer.disconnect();
+  }, [refractionTargetRef, scrollTarget]);
 
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden">

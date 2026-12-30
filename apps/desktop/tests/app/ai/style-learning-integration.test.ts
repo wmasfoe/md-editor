@@ -16,10 +16,8 @@ import { createEmptyStyleProfileDocument } from "@md-editor/ai/style";
 import { StyleLearningEngine } from "@md-editor/ai/style-engine";
 import { StyleLearningSettings } from "../../../src/components/settings/style-learning/StyleLearningSettings";
 import { DesktopEditorActionsContext } from "../../../src/app/context/DesktopEditorActionsContext";
-import {
-  resolveMergedStyleProfile,
-  useStyleLearningStore,
-} from "../../../src/app/ai/style-learning/style-learning-store";
+import { resolveMergedStyleProfile } from "../../../src/app/ai/style-learning/style-profile-request";
+import { useStyleLearningStore } from "../../../src/app/ai/style-learning/style-learning-store";
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

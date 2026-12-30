@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "@md-editor/i18n";
 import type { CommandContext, EditorActionHandlers, EditorMode } from "@md-editor/core";
+import type { SuggestionItem } from "@md-editor/editor";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import { useDocumentSnapshot } from "../document-store";
 import { useAppSettings } from "../settings-context";
+import { listenToAppSettingsChanged } from "../settings/app-settings";
+import { aiConsentKey, aiRequestConfigKey, loadDesktopAiService } from "../ai/desktop-ai-requests";
 import {
-  ensureStyleCloudConsent,
-  getStyleProfileForRequest,
-} from "../ai/style-learning/style-profile-request";
-import { toGrammarSuggestionItems } from "../ai/grammar-suggestion-items";
-import { showHostContinuationSuggestion, showHostSuggestion } from "../ai/suggestion-origins";
+  copyDocumentAsHtml,
+  exportDocumentAsHtml,
+  exportDocumentAsPdf,
+  resolveExportStyling,
+} from "./export-controller";
+import { nextSuggestionId, showHostSuggestion } from "../ai/suggestion-origins";
 import { bindDesktopMenuCommands, bindRuntimeKeyboardShortcuts } from "../events/command-bindings";
 import { bindRecentFileMenuEvents } from "../events/recent-file-events";
 import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/window-guards";
@@ -23,18 +27,14 @@ import { mdxComponents, runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { useWysiwygLinkNavigation } from "./use-wysiwyg-link-navigation";
 import { recentFilesStore } from "./recent-files-store";
-import { desktopAiService } from "../ai/desktop-ai-service.ts";
 import { isDiscardProtectionRequired } from "@md-editor/core";
 import { checkPendingDraft } from "./session-controller";
-import {
-  copyDocumentAsHtml,
-  exportDocumentAsHtml,
-  exportDocumentAsPdf,
-  resolveExportStyling,
-} from "./export-controller";
 import { useDocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
-import { useDesktopWorkspaceSearchNavigation } from "./use-desktop-workspace-search-navigation";
+import {
+  IDLE_WORKSPACE_NAVIGATION,
+  type WorkspaceSearchNavigationHandle,
+} from "./workspace-navigation-idle";
 import { useExternalConflictResolution } from "./use-external-conflict-resolution";
 import {
   cjkTypographyNoticeKey,
@@ -80,12 +80,14 @@ export interface UseDesktopEditorControllerInput {
   readonly fileService: RuntimeFileService;
   readonly showToast: (message: string | null, action?: ToastAction, durationMs?: number) => void;
   readonly workspaceOperations?: WorkspaceFolderOperations;
+  readonly workspaceNavigation?: WorkspaceSearchNavigationHandle;
 }
 
 export function useDesktopEditorController({
   fileService,
   showToast,
   workspaceOperations = applicationWorkspaceOperations,
+  workspaceNavigation = IDLE_WORKSPACE_NAVIGATION,
 }: UseDesktopEditorControllerInput): DesktopEditorActions {
   const {
     settings,
@@ -97,26 +99,9 @@ export function useDesktopEditorController({
   } = useAppSettings();
   const snapshot = useDocumentSnapshot();
   const { t, i18n } = useTranslation();
-  const { getRendererPorts, jumpToMarkdownFragment } = useEditorUiActions();
+  const getRendererPorts = useEditorUiActions().getRendererPorts;
+  const jumpToMarkdownFragment = useEditorUiActions().jumpToMarkdownFragment;
   const setDocumentEditLocked = useDocumentEditLock(getRendererPorts, showToast);
-
-  // 用户主动发起的本地推理失败时按结构化错误码处理：缺少/损坏/不兼容运行时引导到 AI 设置页卡片，
-  // 绝不自动下载运行时；错误提示与设置页导航按需加载，避免压入首屏启动包。
-  const showAiRequestError = useCallback(
-    (error: unknown, fallbackMessage = "AI 请求失败。") => {
-      const translate = (key: string) => (t as unknown as (key: string) => string)(key);
-      import("../ai/local-ai-request-error")
-        .then(({ presentAiRequestError }) =>
-          presentAiRequestError(error, { translate, showToast, openSettings }, fallbackMessage),
-        )
-        .catch((loadError: unknown) => {
-          console.debug("[ai] load local ai request error presenter failed:", loadError);
-          showToast(fallbackMessage);
-        });
-    },
-    [openSettings, showToast, t],
-  );
-
   const requestConfirmation = useConfirmationStore((state) => state.requestConfirmation);
   const hasPendingConfirmation = useConfirmationStore((state) => state.hasPendingConfirmation);
   const setHasActiveDocument = useDocumentUiStore((state) => state.setHasActiveDocument);
@@ -131,8 +116,14 @@ export function useDesktopEditorController({
       refreshFolderForDocumentPathWithService(fileService, documentPath, proof),
     [fileService, refreshFolderForDocumentPathWithService],
   );
-  const { workspaceSearch, openWorkspaceSearch, recordOpenedSource, getOpenedSource } =
-    useWorkspaceSearchWindow();
+  const {
+    workspaceSearch,
+    workspaceSearchBundle,
+    retryWorkspaceSearch,
+    openWorkspaceSearch,
+    recordOpenedSource,
+    getOpenedSource,
+  } = useWorkspaceSearchWindow();
   const docActions = useDocumentActionsController({
     enableMarkdownLint: settings.editor?.enableMarkdownLint,
     fileService,
@@ -163,15 +154,6 @@ export function useDesktopEditorController({
     switchMode: switchDocumentMode,
   } = docActions;
 
-  const workspaceNavigation = useDesktopWorkspaceSearchNavigation({
-    search: workspaceSearch,
-    actions: docActions,
-    getOpenedSource,
-    getRendererPorts,
-    showToast,
-    commitNavigation: workspaceOperations.commitNavigation,
-  });
-
   const switchMode = useCallback(
     async (mode: EditorMode): Promise<boolean> => {
       const access = getRendererPorts();
@@ -189,22 +171,207 @@ export function useDesktopEditorController({
   );
 
   const manualAiRequestController = useMemo(() => createAiSuggestionRequestController(), []);
-
-  // 组件卸载时中止并作废在途的 AI 请求，防止异步响应再向旧编辑器注入建议。
-  useEffect(() => () => manualAiRequestController.cancelActive(), [manualAiRequestController]);
-
-  const isManualAiRequestCurrent = useCallback(
-    (request: AiSuggestionRequest, editSignal: AbortSignal | undefined): boolean => {
-      if (editSignal?.aborted || runtime.document.getEditSignal?.() !== editSignal) return false;
-      const access = getRendererPorts();
-      const currentPorts = access.status === "available" ? access.ports : null;
-      return manualAiRequestController.isCurrent(
-        request,
-        currentPorts,
-        runtime.document.getSnapshot(),
-      );
+  const aiIntent = useRef(0);
+  const [aiConfig, aiConsent] = useMemo(
+    () => [aiRequestConfigKey(settings.ai), aiConsentKey(settings.ai)] as const,
+    [settings.ai],
+  );
+  const aiRevision = useRef({ version: 0, config: aiConfig, consent: aiConsent });
+  const syncAiConfig = useCallback(
+    (config: string, consent: string | null) => {
+      const previous = aiRevision.current;
+      if (previous.config === config && previous.consent === consent) return;
+      aiRevision.current = { version: previous.version + 1, config, consent };
+      manualAiRequestController.cancelActive();
     },
-    [getRendererPorts, manualAiRequestController],
+    [manualAiRequestController],
+  );
+  useLayoutEffect(() => syncAiConfig(aiConfig, aiConsent), [aiConfig, aiConsent, syncAiConfig]);
+  useLayoutEffect(() => {
+    // React can batch a settings change and its reversal into a single render.
+    const stop = listenToAppSettingsChanged(({ ai }) =>
+      syncAiConfig(aiRequestConfigKey(ai), aiConsentKey(ai)),
+    );
+    return () => {
+      stop?.();
+      aiIntent.current += 1;
+      manualAiRequestController.cancelActive();
+    };
+  }, [manualAiRequestController, syncAiConfig]);
+
+  const requestManualAi = useCallback(
+    async (intent: "continuation" | "editing") => {
+      if (!settings.ai) return false;
+      const access = getRendererPorts();
+      if (access.status !== "available") {
+        showToast("当前编辑器未就绪。");
+        return false;
+      }
+      const revision = aiRevision.current;
+      if (revision.config !== aiConfig || revision.consent !== aiConsent) return false;
+      const attempt = ++aiIntent.current;
+      const { ports } = access;
+      const document = runtime.document.getSnapshot();
+      const selection = ports.getSelectionSnapshot();
+      const editSignal = runtime.document.getEditSignal?.();
+      let request: AiSuggestionRequest | undefined;
+      const isCurrent = () => {
+        if (editSignal?.aborted || runtime.document.getEditSignal?.() !== editSignal) return false;
+        const current = getRendererPorts();
+        if (current.status !== "available" || current.ports !== ports) return false;
+        const latest = runtime.document.getSnapshot();
+        if (request) return manualAiRequestController.isCurrent(request, ports, latest);
+        const cursor = ports.getSelectionSnapshot();
+        return (
+          attempt === aiIntent.current &&
+          latest.documentGeneration === document.documentGeneration &&
+          latest.contentRevision === document.contentRevision &&
+          latest.mode === document.mode &&
+          cursor.clientId === selection.clientId &&
+          cursor.documentGeneration === selection.documentGeneration &&
+          cursor.contentRevision === selection.contentRevision &&
+          cursor.from === selection.from &&
+          cursor.to === selection.to
+        );
+      };
+      const isPreflightCurrent = () => aiRevision.current === revision && isCurrent();
+
+      try {
+        const { desktopAiService } = await loadDesktopAiService();
+        if (!isPreflightCurrent()) return false;
+        const readiness = desktopAiService.checkReadiness(settings.ai, intent);
+        if (readiness) {
+          showToast(readiness);
+          return false;
+        }
+        const { getStyleProfileForRequest, ensureStyleCloudConsent } =
+          await import("../ai/style-learning/style-profile-request");
+        if (!isPreflightCurrent()) return false;
+        const profile = getStyleProfileForRequest(settings.ai);
+        let expectedConsent: string | null = null;
+        const requestSettings = await ensureStyleCloudConsent(settings, profile, (next) => {
+          if (!isPreflightCurrent()) return false;
+          expectedConsent = aiConsentKey(next.ai);
+          return true;
+        });
+        const observed = aiRevision.current;
+        const receivedConsent = aiConsentKey(requestSettings.ai);
+        const ownConsent = expectedConsent !== null && expectedConsent === receivedConsent;
+        if (
+          !isCurrent() ||
+          aiRequestConfigKey(requestSettings.ai) !== revision.config ||
+          (observed !== revision &&
+            !(
+              ownConsent &&
+              observed.version === revision.version + 1 &&
+              observed.config === revision.config &&
+              observed.consent === receivedConsent
+            ))
+        ) {
+          return false;
+        }
+        // A verified save can finish before React delivers its matching settings update.
+        if (ownConsent) syncAiConfig(revision.config, receivedConsent);
+        else if (receivedConsent !== revision.consent) return false;
+
+        request = manualAiRequestController.begin(ports, document);
+        const { markdown, filePath, mode } = document;
+        const editing = intent === "editing";
+        const cursorAnchor = editing ? selection.from : selection.to;
+        let from = cursorAnchor;
+        let to = selection.to;
+        let selectedText = selection.text;
+        // Grammar checks use the current line when there is no selection.
+        if (editing && from === to) {
+          const lineStart = from === 0 ? 0 : markdown.lastIndexOf("\n", from - 1) + 1;
+          const lineBreak = markdown.indexOf("\n", to);
+          from = lineStart;
+          to = lineBreak === -1 ? markdown.length : lineBreak;
+          selectedText = markdown.slice(from, to);
+        }
+        const context = {
+          before: markdown.slice(0, from),
+          after: markdown.slice(to),
+          selectedText,
+          mode,
+          document: { filePath },
+          documentContext: desktopAiService.documentContext.getOrExtract(
+            filePath || "untitled",
+            markdown,
+          ),
+        };
+        showToast(editing ? "AI 语法修复分析中..." : "AI 续写思考中...");
+        const options = { signal: request.signal, profile };
+        const suggestion = await (editing
+          ? desktopAiService.fixGrammar(requestSettings.ai, context, options)
+          : desktopAiService.continueWriting(requestSettings.ai, context, {
+              ...options,
+              isGhostText: false,
+            }));
+        if (!isCurrent()) return false;
+
+        let items: SuggestionItem[];
+        let message: string;
+        if (editing) {
+          const { toGrammarSuggestionItems } = await import("../ai/desktop-ai-bundle");
+          if (!isCurrent()) return false;
+          items = toGrammarSuggestionItems(
+            suggestion,
+            { from, to, text: selectedText, markdown },
+            {
+              badges: {
+                fix: t("editor.suggestion.kindFix"),
+                style: t("editor.suggestion.kindStyle"),
+              },
+            },
+          );
+          if (items.length === 0) {
+            showToast("未发现明显语法、错别字或标点问题。");
+            return false;
+          }
+          message = suggestion.edit?.reason
+            ? `AI 建议：${suggestion.edit.reason}（Tab 接受 · Esc 取消）`
+            : "AI 修复建议已就绪，按 Tab 接受，Esc 取消。";
+        } else {
+          const text = suggestion.continuation;
+          if (!text) {
+            showToast("未能生成有效续写建议。");
+            return false;
+          }
+          items = [{ id: nextSuggestionId("manual-continuation"), from, to, text }];
+          message = "AI 续写建议已就绪，按 Tab 采纳，按 Esc 放弃。";
+        }
+        showHostSuggestion(ports, { items, activeIndex: 0, cursorAnchor });
+        showToast(message);
+        return true;
+      } catch (error) {
+        const canReport = request ? isCurrent : isPreflightCurrent;
+        if (!canReport()) return false;
+        const bundle = await import("../ai/desktop-ai-bundle").catch(() => null);
+        if (!canReport()) return false;
+        if (bundle) {
+          bundle.presentAiRequestError(error, {
+            translate: t as unknown as (key: string) => string,
+            showToast,
+            openSettings,
+          });
+        } else {
+          showToast("AI 请求失败。");
+        }
+        return false;
+      }
+    },
+    [
+      aiConfig,
+      aiConsent,
+      getRendererPorts,
+      manualAiRequestController,
+      openSettings,
+      settings,
+      showToast,
+      syncAiConfig,
+      t,
+    ],
   );
 
   const toggleSourceMode = useCallback(async (): Promise<boolean> => {
@@ -457,7 +624,7 @@ export function useDesktopEditorController({
       openInsertTableDialog: async () => openBlockInsertion("table"),
       // 中文排版规范化：先向编辑器要计划（受保护范围由语法侧判定），再由对话框展示 diff。
       // 这里不直接改文档：确认走 `applyCjkTypography`，过期预览不会落地。
-      openCjkTypography: async () => {
+      openCjkTypography: () => {
         const portsAccess = getRendererPorts();
         const request = requestCjkTypographyPreview(
           portsAccess.status === "available" ? portsAccess.ports : null,
@@ -469,190 +636,8 @@ export function useDesktopEditorController({
         showToast(t(cjkTypographyNoticeKey(request.notice)));
         return false;
       },
-      continueAiWriting: async () => {
-        const portsAccess = getRendererPorts();
-        if (portsAccess.status !== "available") {
-          showToast("当前编辑器未就绪。");
-          return false;
-        }
-        const readiness = desktopAiService.checkReadiness(settings.ai, "continuation");
-        if (readiness) {
-          showToast(readiness);
-          return false;
-        }
-        const requestDocument = runtime.document.getSnapshot();
-        const editSignal = runtime.document.getEditSignal?.();
-        const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
-        const selection = request.selection;
-        const markdown = requestDocument.markdown;
-        // 续写插入点始终在选区末尾（无选区时即为光标位置），保证续写内容作为幽灵文本追加渲染
-        const insertPosition = selection.to;
-        const before = markdown.slice(0, insertPosition);
-        const after = markdown.slice(insertPosition);
-        const selectedText = selection.text;
-
-        const docKey = requestDocument.filePath || "untitled";
-        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
-
-        try {
-          // 写作偏好：云端首次使用需手动授权；是否附带由服务内闸门决定。
-          const profile = getStyleProfileForRequest(settings.ai);
-          const requestSettings = await ensureStyleCloudConsent(settings, profile);
-          if (!isManualAiRequestCurrent(request, editSignal)) {
-            return false;
-          }
-          showToast("AI 续写思考中...");
-          const suggestion = await desktopAiService.continueWriting(
-            requestSettings.ai,
-            {
-              before,
-              after,
-              selectedText,
-              mode: snapshot.mode,
-              document: {
-                filePath: snapshot.filePath,
-              },
-              documentContext: docContext,
-            },
-            { isGhostText: false, signal: request.signal, profile },
-          );
-
-          if (!isManualAiRequestCurrent(request, editSignal)) {
-            return false;
-          }
-
-          if (import.meta.env.DEV) {
-            console.debug("[AI Desktop] 手动续写结果 (ai.continueWriting):", suggestion);
-          }
-
-          if (suggestion.continuation) {
-            showHostContinuationSuggestion(
-              portsAccess.ports,
-              { from: insertPosition, to: insertPosition, text: suggestion.continuation },
-              { idPrefix: "manual-continuation", cursorAnchor: insertPosition },
-            );
-            showToast("AI 续写建议已就绪，按 Tab 采纳，按 Esc 放弃。");
-            return true;
-          }
-          showToast("未能生成有效续写建议。");
-          return false;
-        } catch (error) {
-          if (!isManualAiRequestCurrent(request, editSignal)) {
-            return false;
-          }
-          if (import.meta.env.DEV) {
-            console.error("AI 续写请求失败:", error);
-          }
-          showAiRequestError(error);
-          return false;
-        }
-      },
-      fixAiGrammar: async () => {
-        const portsAccess = getRendererPorts();
-        if (portsAccess.status !== "available") {
-          showToast("当前编辑器未就绪。");
-          return false;
-        }
-        const readiness = desktopAiService.checkReadiness(settings.ai, "editing");
-        if (readiness) {
-          showToast(readiness);
-          return false;
-        }
-        const requestDocument = runtime.document.getSnapshot();
-        const editSignal = runtime.document.getEditSignal?.();
-        const request = manualAiRequestController.begin(portsAccess.ports, requestDocument);
-        const selection = request.selection;
-        const markdown = requestDocument.markdown;
-        const cursorAnchor = selection.from;
-        let targetFrom = selection.from;
-        let targetTo = selection.to;
-        let selectedText = selection.text;
-
-        // 若未选中文本，则自动选取光标所在的当前句子/整行进行分析
-        if (targetFrom === targetTo) {
-          const lineStart = markdown.lastIndexOf("\n", targetFrom - 1) + 1;
-          const lineEndIndex = markdown.indexOf("\n", targetFrom);
-          const lineEnd = lineEndIndex === -1 ? markdown.length : lineEndIndex;
-          if (lineEnd > lineStart) {
-            targetFrom = lineStart;
-            targetTo = lineEnd;
-            selectedText = markdown.slice(lineStart, lineEnd);
-          }
-        }
-
-        const before = markdown.slice(0, targetFrom);
-        const after = markdown.slice(targetTo);
-        const docKey = requestDocument.filePath || "untitled";
-        const docContext = desktopAiService.documentContext.getOrExtract(docKey, markdown);
-
-        try {
-          // 与手动续写一致：云端首次使用写作偏好需要授权。
-          const gecProfile = getStyleProfileForRequest(settings.ai);
-          const gecSettings = await ensureStyleCloudConsent(settings, gecProfile);
-          if (!isManualAiRequestCurrent(request, editSignal)) {
-            return false;
-          }
-          showToast("AI 语法修复分析中...");
-          const suggestion = await desktopAiService.fixGrammar(
-            gecSettings.ai,
-            {
-              before,
-              after,
-              selectedText,
-              mode: snapshot.mode,
-              document: {
-                filePath: snapshot.filePath,
-              },
-              documentContext: docContext,
-            },
-            {
-              signal: request.signal,
-              // 写作偏好：避免把用户习惯判为错误，并给出风格统一建议（闸门在服务内）。
-              profile: gecProfile,
-            },
-          );
-
-          if (!isManualAiRequestCurrent(request, editSignal)) {
-            return false;
-          }
-
-          if (import.meta.env.DEV) {
-            console.debug("[AI Manual Fix] 审校结果:", suggestion);
-          }
-
-          // 每处修改都成为一个建议项；写作偏好的风格建议带“风格”标记，与修正分开。
-          const items = toGrammarSuggestionItems(
-            suggestion,
-            { from: targetFrom, to: targetTo, text: selectedText, markdown },
-            {
-              badges: {
-                fix: t("editor.suggestion.kindFix"),
-                style: t("editor.suggestion.kindStyle"),
-              },
-            },
-          );
-          if (items.length === 0) {
-            showToast("未发现明显语法、错别字或标点问题。");
-            return false;
-          }
-          showHostSuggestion(portsAccess.ports, { items, activeIndex: 0, cursorAnchor });
-          showToast(
-            suggestion.edit?.reason
-              ? `AI 建议：${suggestion.edit.reason}（Tab 接受 · Esc 取消）`
-              : "AI 修复建议已就绪，按 Tab 接受，Esc 取消。",
-          );
-          return true;
-        } catch (error) {
-          if (!isManualAiRequestCurrent(request, editSignal)) {
-            return false;
-          }
-          if (import.meta.env.DEV) {
-            console.error("AI 语法修复请求失败:", error);
-          }
-          showAiRequestError(error);
-          return false;
-        }
-      },
+      continueAiWriting: () => requestManualAi("continuation"),
+      fixAiGrammar: () => requestManualAi("editing"),
       toggleSourceMode,
       showWysiwygMode: () => switchMode("wysiwyg"),
       // D-2 视图模式：host→renderer 接线（mode 存于 renderer StateField，经 ports），
@@ -730,7 +715,7 @@ export function useDesktopEditorController({
       checkLinks,
       createNewDocument,
       getRendererPorts,
-      manualAiRequestController,
+      requestManualAi,
       openBlockInsertion,
       openAbout,
       openDocument,
@@ -740,10 +725,7 @@ export function useDesktopEditorController({
       openWorkspaceSearch,
       saveDocument,
       settings,
-      isManualAiRequestCurrent,
-      showAiRequestError,
       showToast,
-      snapshot,
       switchMode,
       t,
       toggleSourceMode,
@@ -1070,6 +1052,8 @@ export function useDesktopEditorController({
 
   return {
     workspaceSearch,
+    workspaceSearchBundle,
+    retryWorkspaceSearch,
     workspaceNavigation,
     getOpenedSource,
     decideDiscard,

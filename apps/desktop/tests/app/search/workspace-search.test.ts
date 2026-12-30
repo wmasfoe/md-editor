@@ -26,6 +26,8 @@ import {
 import {
   WORKSPACE_SEARCH_MAX_BYTES,
   type WorkspaceSearchBatch,
+  type WorkspaceSearchLiveDocument,
+  type WorkspaceSearchSavePublication,
   type WorkspaceSearchRead,
   type WorkspaceTextSearch,
 } from "../../../src/app/search/workspace-search-types";
@@ -47,14 +49,22 @@ function folderWith(rootPath: string, ...paths: string[]): MarkdownFolder {
 function fixture(root = "/notes") {
   const listeners = new Set<() => void>();
   const documentListeners = new Set<() => void>();
-  const disk = new Map<string, { markdown: string; version: string; target?: string }>();
+  const disk = new Map<
+    string,
+    { markdown: string; version: string; target?: string; searchStamp?: string }
+  >();
   const pathStyle: WorkspacePathStyle = root.startsWith("/") ? "posix" : "windows";
   let folder: MarkdownFolder | null = folderWith(root);
   let session = 1;
+  let refreshRequest = 0;
+  let externalRevision = 0;
+  const publications = new WeakMap<MarkdownFolder, WorkspaceSearchSavePublication>();
   let baseline: { path: string; version: string } | undefined;
   let live = {
     filePath: null as string | null,
     markdown: "",
+    isDirty: undefined as boolean | undefined,
+    persistenceStatus: undefined as WorkspaceSearchLiveDocument["persistenceStatus"],
     documentGeneration: 1,
     contentRevision: 1,
   };
@@ -62,7 +72,17 @@ function fixture(root = "/notes") {
   const host = {
     getFolder: () => folder,
     getWorkspaceSession: () => session,
-    getDocument: () => live,
+    getRefreshRequest: () => refreshRequest,
+    getExternalChangeRevision: () => externalRevision,
+    getSavePublication: (tree: MarkdownFolder) => publications.get(tree),
+    getDocument: () => {
+      const { isDirty, persistenceStatus, ...document } = live;
+      return {
+        ...document,
+        ...(isDirty === undefined ? {} : { isDirty }),
+        ...(persistenceStatus ? { persistenceStatus } : {}),
+      };
+    },
     subscribeToDocument(listener: () => void) {
       documentListeners.add(listener);
       return () => {
@@ -87,16 +107,18 @@ function fixture(root = "/notes") {
       const file = disk.get(path);
       if (!file) return { kind: "skipped", reason: "missing" };
       const filePath = file.target ?? path;
+      const evidence = file.searchStamp ? { searchStamp: file.searchStamp } : {};
       if (
         metadataOnly ||
         (livePath &&
           workspacePathIdentity(filePath, pathStyle) === workspacePathIdentity(livePath, pathStyle))
       ) {
-        return { kind: "eligible", filePath };
+        return { kind: "eligible", filePath, ...evidence };
       }
       return {
         kind: "read",
         document: { filePath, markdown: file.markdown, version: file.version },
+        ...evidence,
       };
     },
   };
@@ -107,14 +129,35 @@ function fixture(root = "/notes") {
     resetReads: () => {
       reads = [];
     },
-    setTree(next: MarkdownFolder | null, reopen = false) {
-      if (reopen || next?.rootPath !== folder?.rootPath) session += 1;
-      folder = next;
-      for (const listener of listeners) listener();
+    startExternalRefresh: () => {
+      refreshRequest++;
     },
-    setLive(next: Partial<typeof live>) {
+    noteExternalChange: () => {
+      externalRevision++;
+    },
+    setTree(
+      next: MarkdownFolder | null,
+      reopen = false,
+      firstSavePath?: string,
+      options?: { checkpointId?: string; notify?: boolean },
+    ) {
+      refreshRequest++;
+      if (reopen || next?.rootPath !== folder?.rootPath) session += 1;
+      const checkpointId = options?.checkpointId ?? live.persistenceStatus?.checkpointId;
+      if (folder && next && firstSavePath && checkpointId) {
+        publications.set(next, {
+          previousTree: folder,
+          path: firstSavePath,
+          refreshRequest,
+          checkpointId,
+        });
+      }
+      folder = next;
+      if (options?.notify !== false) for (const listener of listeners) listener();
+    },
+    setLive(next: Partial<typeof live>, notify = true) {
       live = { ...live, ...next };
-      for (const listener of documentListeners) listener();
+      if (notify) for (const listener of documentListeners) listener();
     },
     setBaseline(path: string, version: string) {
       baseline = { path, version };
@@ -151,6 +194,8 @@ function deferred<T>() {
 function diskRead(filePath: string, markdown: string, version = "v"): WorkspaceSearchRead {
   return { kind: "read", document: { filePath, markdown, version } };
 }
+
+const mixedStamp = (name: string) => ({ searchStamp: `mixed:${name}` });
 
 function versionOf(bytes: Uint8Array | string) {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -1109,7 +1154,7 @@ describe("desktop workspace body search", () => {
     search.dispose();
   });
 
-  it("notifies subscribeToScopeChange on tree refresh, root switch, and live revision changes only", () => {
+  it("notifies query consumers only on ordered Markdown membership or session changes", () => {
     const fx = fixture();
     addFiles(fx, "/notes", { "/notes/a.md": "hello" });
     fx.setLive({ filePath: "/notes/a.md", markdown: "hello", contentRevision: 1 });
@@ -1123,21 +1168,19 @@ describe("desktop workspace body search", () => {
     fx.setLive({ filePath: "/notes/a.md", markdown: "hello", contentRevision: 1 });
     expect(notifications).toBe(0);
 
-    // 实时稿内容修订变化触发通知。
     fx.setLive({ filePath: "/notes/a.md", markdown: "hello world", contentRevision: 2 });
+    fx.setTree(folderWith("/notes", "/notes/a.md"));
+    expect(notifications).toBe(0);
+
+    fx.setTree(folderWith("/notes", "/notes/a.md", "/notes/b.md"));
     expect(notifications).toBe(1);
 
-    // 同根树刷新触发通知。
-    fx.setTree(folderWith("/notes", "/notes/a.md", "/notes/b.md"));
-    expect(notifications).toBe(2);
-
-    // 切换工作区触发通知。
     fx.setTree(folderWith("/other", "/other/c.md"));
-    expect(notifications).toBe(3);
+    expect(notifications).toBe(2);
 
     unsubscribe();
     fx.setTree(null);
-    expect(notifications).toBe(3);
+    expect(notifications).toBe(2);
     search.dispose();
   });
 
@@ -1212,11 +1255,822 @@ describe("desktop workspace body search", () => {
       source: { kind: "live", filePath: livePath, documentGeneration: 3, contentRevision: 5 },
       totalMatches: 1,
     });
-    expect(await search.resolve(result.generation, groups[0]!)).toEqual({
+    expect(await search.resolve(result.generation, groups[0]!)).toMatchObject({
       kind: "live",
       path: livePath,
       revision: { documentGeneration: 3, contentRevision: 5 },
     });
     search.dispose();
+  });
+});
+
+describe("incremental workspace search", () => {
+  it("edits a streamed prefix in place and fills preview quota in tree order", async () => {
+    const fx = fixture();
+    const a = "/notes/a.md";
+    const b = "/notes/b.md";
+    const tail = "/notes/tail.md";
+    addFiles(fx, "/notes", { [a]: "needle needle", [b]: "needle needle", [tail]: "needle" });
+    fx.setBaseline(a, `v:${a}`);
+    fx.setLive({ filePath: a, markdown: "needle needle", isDirty: false });
+    const end = deferred<WorkspaceSearchRead>();
+    const read = vi.fn<typeof fx.host.read>((...args) =>
+      args[1] === tail ? end.promise : fx.host.read(...args),
+    );
+    const ports = createWorkspaceSearchPorts({ ...fx.host, read });
+    const limits = { totalPreviews: 2, previewsPerFile: 2 };
+    const search = createWorkspaceTextSearch(ports, limits);
+    const scope = vi.fn();
+    search.subscribeToScopeChange(scope);
+    let groups: WorkspaceSearchBatch["groups"] = [];
+    const batches: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle" }, (batch) => {
+      batches.push(batch);
+      groups = batch.replace ? batch.groups : [...groups, ...batch.groups];
+    });
+    try {
+      await vi.waitFor(() => expect(groups.map(({ path }) => path)).toEqual([a]));
+      const stale = groups[0]!;
+      const before = read.mock.calls.length;
+      fx.setLive({ markdown: "intermediate needle", contentRevision: 2, isDirty: true });
+      fx.setLive({ markdown: "gone", contentRevision: 3 });
+      expect(await search.resolve(run.generation, stale)).toEqual({ kind: "stale" });
+      expect(groups.map(({ path }) => path)).toEqual([a]);
+      await vi.waitFor(() => expect(groups.map(({ path }) => path)).toEqual([b]));
+      expect(batches.filter((batch) => batch.replace)).toHaveLength(1);
+      expect(batches.at(-1)?.progress).toMatchObject({
+        scannedFiles: 2,
+        matchedFiles: 1,
+        totalMatches: 2,
+        returnedMatches: 2,
+        truncated: false,
+      });
+      expect(read).toHaveBeenCalledTimes(before);
+      end.resolve(diskRead(tail, "needle", `v:${tail}`));
+      const completed = await run.done;
+      const fresh = createWorkspaceTextSearch(ports, limits);
+      try {
+        const comparison = await collect(fresh, "needle");
+        expect(groups).toEqual(comparison.groups);
+        expect(completed.progress).toEqual(comparison.result.progress);
+      } finally {
+        fresh.dispose();
+      }
+      expect(scope).not.toHaveBeenCalled();
+      expect(search.isCurrent(run.generation)).toBe(true);
+    } finally {
+      end.resolve(diskRead(tail, "needle"));
+      search.dispose();
+    }
+  });
+
+  it("waits for IME, overlays empty/oversized active drafts, and restores only the closed file's disk matches", async () => {
+    const fx = fixture();
+    const a = "/notes/a.md";
+    const b = "/notes/b.md";
+    addFiles(fx, "/notes", { [a]: "needle on disk", [b]: "needle other" });
+    fx.setLive({ filePath: a, markdown: "needle draft", isDirty: true });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+    let composing = false;
+    const patched: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle", isComposing: () => composing }, (batch) => {
+      if (batch.replace) patched.push(batch);
+    });
+    try {
+      await run.done;
+      fx.resetReads();
+      composing = true;
+      fx.setLive({ markdown: "x".repeat(WORKSPACE_SEARCH_MAX_BYTES + 1), contentRevision: 2 });
+      await new Promise((resolve) => setTimeout(resolve, 240));
+      expect(patched).toEqual([]);
+      composing = false;
+      await vi.waitFor(() => expect(patched.at(-1)?.progress.issueCounts["too-large"]).toBe(1));
+      expect(patched.at(-1)?.groups.map(({ path }) => path)).toEqual([b]);
+      fx.setLive({ markdown: "", contentRevision: 3 });
+      await vi.waitFor(() => expect(patched.at(-1)?.progress.issueCounts["too-large"]).toBe(0));
+      expect(patched.at(-1)?.groups.map(({ path }) => path)).toEqual([b]);
+      expect(fx.reads()).toEqual([]);
+
+      fx.setBaseline(b, `v:${b}`);
+      fx.setLive({
+        filePath: b,
+        markdown: "needle other",
+        documentGeneration: 2,
+        contentRevision: 4,
+        isDirty: false,
+      });
+      await vi.waitFor(() =>
+        expect(patched.at(-1)?.groups.map(({ path }) => path)).toEqual([a, b]),
+      );
+      expect(patched.at(-1)?.groups[0]?.matches[0]?.context.text).toBe("needle on disk");
+      expect(fx.reads().map(({ path }) => path)).toEqual([a]);
+      expect(search.isCurrent(run.generation)).toBe(true);
+    } finally {
+      search.dispose();
+    }
+  });
+
+  it("verifies same-membership refreshes by bytes and canonical identity and cancels on same-root reopen", async () => {
+    const fx = fixture();
+    const alias = "/notes/alias.md";
+    const a = "/notes/a.md";
+    const b = "/notes/b.md";
+    addFiles(fx, "/notes", { [alias]: "needle", [a]: "needle", [b]: "______" });
+    fx.disk.set(alias, { markdown: "needle", version: "same", target: a });
+    fx.disk.set(a, { markdown: "needle", version: "same" });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+    const batches: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
+    try {
+      expect((await run.done).progress.totalMatches).toBe(1);
+      const old = batches[0]!.groups[0]!;
+      fx.disk.set(alias, { markdown: "needle", version: "same", target: b });
+      fx.disk.set(a, { markdown: "______", version: "updated" });
+      fx.disk.set(b, { markdown: "needle", version: "same" });
+      fx.setTree(folderWith("/notes", alias, a, b));
+      await vi.waitFor(() => expect(batches.at(-1)?.replace).toBe(true));
+      expect(batches.at(-1)?.groups).toMatchObject([{ path: alias, source: { filePath: b } }]);
+      expect(batches.at(-1)?.progress).toMatchObject({
+        totalMatches: 1,
+        matchedFiles: 1,
+        scannedFiles: 3,
+      });
+      expect(await search.resolve(run.generation, old)).toEqual({ kind: "stale" });
+      fx.setTree(folderWith("/notes", alias, a, b), true);
+      expect(search.isCurrent(run.generation)).toBe(false);
+    } finally {
+      search.dispose();
+    }
+  });
+});
+
+it("reuses a matching draft and disk proof when saving or opening unchanged content", async () => {
+  const fx = fixture();
+  const path = "/notes/draft.md";
+  const other = "/notes/other.md";
+  addFiles(fx, "/notes", { [path]: "", [other]: "other needle" });
+  fx.setLive({ filePath: path, markdown: "new needle", isDirty: true });
+  const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+  const patches: WorkspaceSearchBatch[] = [];
+  const run = search.start({ query: "needle" }, (batch) => {
+    if (batch.replace) patches.push(batch);
+  });
+  try {
+    await run.done;
+    fx.resetReads();
+    fx.disk.set(path, { markdown: "new needle", version: "saved" });
+    fx.setBaseline(path, "saved");
+    fx.setLive({ isDirty: false });
+    await vi.waitFor(() =>
+      expect(patches.at(-1)?.groups[0]?.source).toEqual({
+        kind: "disk",
+        filePath: path,
+        version: "saved",
+      }),
+    );
+    const hit = patches.at(-1)?.groups[0];
+    const resolved = await search.resolve(run.generation, hit!);
+    expect(resolved.kind).toBe("live");
+    fx.setBaseline(other, `v:${other}`);
+    fx.setLive({
+      filePath: other,
+      markdown: "other needle",
+      documentGeneration: 2,
+      contentRevision: 2,
+    });
+    expect(resolved.kind === "live" && resolved.isCurrent()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 230));
+    expect(patches).toHaveLength(1);
+    expect(fx.reads()).toEqual([]);
+    expect(search.isCurrent(run.generation)).toBe(true);
+  } finally {
+    search.dispose();
+  }
+});
+
+it("rechecks the former file if a named save and departure overtake the debounce", async () => {
+  const fx = fixture();
+  const path = "/notes/draft.md";
+  const other = "/notes/other.md";
+  addFiles(fx, "/notes", { [path]: "old needle", [other]: "other needle" });
+  fx.setBaseline(path, `v:${path}`);
+  fx.setLive({ filePath: path, markdown: "old needle", isDirty: false });
+  const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+  const patches: WorkspaceSearchBatch[] = [];
+  const run = search.start({ query: "needle" }, (batch) => {
+    if (batch.replace) patches.push(batch);
+  });
+  try {
+    await run.done;
+    fx.resetReads();
+    fx.setLive({ markdown: "changed", contentRevision: 2, isDirty: true });
+    fx.disk.set(path, { markdown: "changed", version: "saved" });
+    fx.setBaseline(path, "saved");
+    fx.setLive({ isDirty: false });
+    fx.setBaseline(other, `v:${other}`);
+    fx.setLive({
+      filePath: other,
+      markdown: "other needle",
+      documentGeneration: 2,
+      contentRevision: 3,
+    });
+    await vi.waitFor(() =>
+      expect(patches.at(-1)?.groups.map((entry) => entry.path)).toEqual([other]),
+    );
+    expect(fx.reads().map((entry) => entry.path)).toEqual([path]);
+    expect(search.isCurrent(run.generation)).toBe(true);
+  } finally {
+    search.dispose();
+  }
+});
+
+describe("first-save search handoff", () => {
+  const targetPath = "/notes/a-target.md";
+  const otherPath = "/notes/z-other.md";
+  const savedPath = "/notes/m-saved.md";
+
+  async function prepare(options: { alias?: boolean; unstamped?: boolean } = {}) {
+    const fx = fixture();
+    fx.disk.set(targetPath, {
+      markdown: "needle target",
+      version: "target",
+      ...(options.unstamped ? {} : { searchStamp: "file1:c1" }),
+    });
+    fx.disk.set(otherPath, {
+      markdown: "needle other",
+      version: "other",
+      ...(options.unstamped ? {} : { searchStamp: "file2:c1" }),
+      ...(options.alias ? { target: "/notes/physical.md" } : {}),
+    });
+    function publish(
+      paths: readonly string[],
+      firstSavePath?: string,
+      publishOptions?: { checkpointId?: string; reopen?: boolean; notify?: boolean },
+    ) {
+      const folder = folderWith("/notes", ...paths);
+      const children = folder.tree.children!.map((node) => ({
+        ...node,
+        mtimeMs: 1000,
+        size: 12,
+        searchStamp: fx.disk.get(node.path)?.searchStamp,
+      }));
+      fx.setTree(
+        { ...folder, tree: { ...folder.tree, children } },
+        publishOptions?.reopen ?? false,
+        firstSavePath,
+        publishOptions,
+      );
+    }
+    publish([targetPath, otherPath]);
+    fx.setLive({ markdown: "needle draft needle", isDirty: true, contentRevision: 2 });
+    const search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host), {
+      previewsPerFile: 1,
+      totalPreviews: 2,
+    });
+    const batches: WorkspaceSearchBatch[] = [];
+    const run = search.start({ query: "needle" }, (batch) => batches.push(batch));
+    expect(await run.done).toMatchObject({
+      status: "complete",
+      progress: {
+        totalMatches: 4,
+        matchedFiles: 3,
+        returnedMatches: 2,
+        truncated: true,
+      },
+    });
+    const draft = batches.flatMap(({ groups }) => groups).find(({ path }) => path === null)!;
+    const changes = vi.fn();
+    search.subscribeToScopeChange(changes);
+    fx.resetReads();
+    return {
+      fx,
+      search,
+      run,
+      draft,
+      batches,
+      changes,
+      landSave(
+        publication = true,
+        order: "document-first" | "folder-first" | "merged" = "document-first",
+        reopen = false,
+      ) {
+        fx.disk.set(savedPath, {
+          markdown: "needle draft needle",
+          version: "saved-version",
+          ...(fx.disk.get(targetPath)?.searchStamp ? { searchStamp: "file3:c1" } : {}),
+        });
+        fx.setBaseline(savedPath, "saved-version");
+        const savedDocument = {
+          filePath: savedPath,
+          isDirty: false,
+          persistenceStatus: { kind: "verified" as const, checkpointId: "first-save" },
+        };
+        const savePublication = publication ? { checkpointId: "first-save" } : {};
+        if (order === "folder-first") {
+          publish([targetPath, savedPath, otherPath], publication ? savedPath : undefined, {
+            ...savePublication,
+            reopen,
+          });
+          fx.setLive(savedDocument);
+          return;
+        }
+        if (order === "merged") {
+          // Both stores update before a single folder notification: no separate snapshot event.
+          fx.setLive(savedDocument, false);
+        } else {
+          fx.setLive(savedDocument);
+        }
+        publish([targetPath, savedPath, otherPath], publication ? savedPath : undefined, {
+          ...savePublication,
+          reopen,
+        });
+      },
+      publish,
+    };
+  }
+
+  it("moves the first-saved draft in tree order without clearing or reading unrelated bodies", async () => {
+    const fx = await prepare();
+    try {
+      const finish = fx.search.beginFirstSaveHandoff(fx.run.generation, () => true)!;
+      expect(finish).toBeTypeOf("function");
+      fx.landSave();
+      expect(fx.changes).not.toHaveBeenCalled();
+      expect(fx.search.isCurrent(fx.run.generation)).toBe(true);
+      expect(await fx.search.resolve(fx.run.generation, fx.draft)).toMatchObject({ kind: "stale" });
+      await finish(true);
+
+      expect(fx.changes).not.toHaveBeenCalled();
+      expect(fx.batches.filter(({ replace }) => replace)).toHaveLength(1);
+      expect(fx.batches.at(-1)).toMatchObject({
+        replace: true,
+        progress: {
+          totalMatches: 4,
+          matchedFiles: 3,
+          scannedFiles: 3,
+          returnedMatches: 2,
+          truncated: true,
+        },
+        groups: [
+          { path: targetPath },
+          {
+            path: savedPath,
+            presentationId: fx.draft.id,
+            matches: fx.draft.matches,
+            source: { kind: "disk", filePath: savedPath, version: "saved-version" },
+          },
+        ],
+      });
+      fx.publish([targetPath, savedPath, otherPath]);
+      expect(fx.fx.reads().map(({ path }) => path)).toEqual([savedPath]);
+      expect(fx.search.isCurrent(fx.run.generation)).toBe(true);
+    } finally {
+      fx.search.dispose();
+    }
+  });
+
+  it.each([
+    "changed",
+    "replaced",
+    "unstamped",
+    "alias",
+    "unattributed",
+    "external-refresh",
+    "external-signal",
+  ] as const)("invalidates the saved draft handoff when evidence is %s", async (condition) => {
+    const prepared = await prepare({
+      unstamped: condition === "unstamped",
+      alias: condition === "alias",
+    });
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      if (condition === "changed" || condition === "replaced") {
+        const file = fx.disk.get(otherPath)!;
+        fx.disk.set(otherPath, {
+          ...file,
+          searchStamp: condition === "changed" ? "file2:c2" : "replacement:c1",
+          markdown: condition === "changed" ? "mutate other" : file.markdown,
+        });
+      }
+      if (condition === "external-refresh") fx.startExternalRefresh();
+      if (condition === "external-signal") fx.noteExternalChange();
+      prepared.landSave(condition !== "unattributed");
+      expect(changes).toHaveBeenCalledWith(
+        condition === "unstamped" || condition === "alias"
+          ? {
+              kind: "first-save-reverify",
+              generation: run.generation,
+              rootPath: "/notes",
+              session: 1,
+            }
+          : { kind: "invalidate" },
+      );
+      await finish(true);
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(await search.resolve(run.generation, prepared.draft)).toMatchObject({ kind: "stale" });
+      expect(fx.reads()).toEqual([]);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it("keeps invalidation and rereads every member on a compatibility first-save recheck", async () => {
+    const prepared = await prepare({ unstamped: true });
+    try {
+      const { fx, run, search, changes, batches } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave();
+      await finish(true);
+      expect(changes).toHaveBeenCalledWith({
+        kind: "first-save-reverify",
+        generation: run.generation,
+        rootPath: "/notes",
+        session: 1,
+      });
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(batches.some(({ replace }) => replace)).toBe(false);
+      expect(fx.reads()).toEqual([]);
+
+      const next = await collect(search, "needle");
+      expect(next.result.status).toBe("complete");
+      expect(next.groups.map(({ path }) => path)).toEqual([targetPath, savedPath]);
+      expect(next.groups.every(({ presentationId }) => presentationId === undefined)).toBe(true);
+      expect(fx.reads().map(({ path }) => path)).toEqual([targetPath, savedPath, otherPath]);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it.each(["folder-first", "merged"] as const)(
+    "safely falls back when folder publication arrives without a prior saved snapshot (%s)",
+    async (order) => {
+      const prepared = await prepare();
+      try {
+        const { fx, run, search, changes } = prepared;
+        const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+        prepared.landSave(true, order);
+        expect(changes).toHaveBeenCalledWith({ kind: "invalidate" });
+        expect(changes).toHaveBeenCalledOnce();
+        expect(search.isCurrent(run.generation)).toBe(false);
+        await finish(true);
+        expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+        expect(fx.reads()).toEqual([]);
+
+        const next = await collect(search, "needle");
+        expect(next.result.status).toBe("complete");
+        expect(next.groups.map(({ path }) => path)).toEqual([targetPath, savedPath]);
+        expect(fx.reads().map(({ path }) => path)).toEqual([targetPath, savedPath, otherPath]);
+      } finally {
+        prepared.search.dispose();
+      }
+    },
+  );
+
+  it("ignores a late saved document snapshot after folder publication already invalidated", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave(true, "folder-first");
+      expect(changes).toHaveBeenCalledWith({ kind: "invalidate" });
+      expect(changes).toHaveBeenCalledOnce();
+      fx.setLive({ markdown: "needle late snapshot", isDirty: false });
+      expect(changes).toHaveBeenCalledOnce();
+      await finish(true);
+      expect(fx.reads()).toEqual([]);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it("safely falls back when first-save folder publication crosses a workspace session", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave(true, "document-first", true);
+      expect(changes).toHaveBeenCalledWith({ kind: "invalidate" });
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      await finish(true);
+      expect(fx.reads()).toEqual([]);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it.each(["stamped", "unstamped"] as const)(
+    "keeps the inert first-save view while rechecking mixed skipped, failed and alias members (%s)",
+    async (mode) => {
+      const unstamped = mode === "unstamped";
+      const fx = fixture();
+      const mixedPaths = {
+        target: targetPath,
+        large: "/notes/b-large.md",
+        invalid: "/notes/c-invalid.md",
+        failed: "/notes/d-failed.md",
+        missing: "/notes/e-missing.md",
+        alias: "/notes/f-alias.md",
+        aliasTarget: "/notes/physical.md",
+      };
+      const stamp = (name: string) => (unstamped ? {} : { searchStamp: `mixed:${name}` });
+      fx.disk.set(targetPath, {
+        markdown: "needle target",
+        version: "target",
+        ...stamp("target"),
+      });
+      fx.disk.set(mixedPaths.large, {
+        markdown: "needle large",
+        version: "large",
+        ...stamp("large"),
+      });
+      fx.disk.set(mixedPaths.invalid, {
+        markdown: "needle invalid",
+        version: "invalid",
+        ...stamp("invalid"),
+      });
+      fx.disk.set(mixedPaths.failed, {
+        markdown: "needle failed",
+        version: "failed",
+        ...stamp("failed"),
+      });
+      fx.disk.set(mixedPaths.alias, {
+        markdown: "needle alias",
+        version: "alias",
+        target: mixedPaths.aliasTarget,
+        ...stamp("alias"),
+      });
+      const reads: string[] = [];
+      const fallbackRead = fx.host.read.bind(fx.host);
+      fx.host.read = async (root, path, metadataOnly, livePath) => {
+        reads.push(path);
+        if (path === mixedPaths.large)
+          return { kind: "skipped", reason: "too-large", filePath: path };
+        if (path === mixedPaths.invalid)
+          return { kind: "skipped", reason: "invalid-utf8", filePath: path };
+        if (path === mixedPaths.failed) throw new Error("synthetic read failure");
+        return fallbackRead(root, path, metadataOnly, livePath);
+      };
+      const publish = (
+        paths: readonly string[],
+        firstSavePath?: string,
+        options?: { checkpointId?: string; notify?: boolean; reopen?: boolean },
+      ) => {
+        const folder = folderWith("/notes", ...paths);
+        const children = folder.tree.children!.map((node) => ({
+          ...node,
+          mtimeMs: 1000,
+          size: 12,
+          searchStamp: fx.disk.get(node.path)?.searchStamp,
+        }));
+        fx.setTree(
+          { ...folder, tree: { ...folder.tree, children } },
+          options?.reopen ?? false,
+          firstSavePath,
+          options,
+        );
+      };
+      const workspaceMembers = [
+        mixedPaths.target,
+        mixedPaths.large,
+        mixedPaths.invalid,
+        mixedPaths.failed,
+        mixedPaths.missing,
+        mixedPaths.alias,
+      ] as const;
+      let search: WorkspaceTextSearch | undefined;
+      try {
+        publish(workspaceMembers);
+        fx.setLive({ markdown: "needle draft needle", isDirty: true, contentRevision: 2 });
+        search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host), {
+          previewsPerFile: 1,
+          totalPreviews: 3,
+        });
+        const initialBatches: WorkspaceSearchBatch[] = [];
+        const run = search.start({ query: "needle" }, (batch) => initialBatches.push(batch));
+        const initial = await run.done;
+        expect(initial).toMatchObject({
+          status: "complete",
+          progress: {
+            matchedFiles: 3,
+            totalMatches: 4,
+            issueCounts: { "too-large": 1, "invalid-utf8": 1, "read-failed": 1, missing: 1 },
+          },
+        });
+        expect(
+          initialBatches
+            .flatMap(({ issues }) => issues)
+            .map(({ reason }) => reason)
+            .toSorted(),
+        ).toEqual(["invalid-utf8", "missing", "read-failed", "too-large"]);
+        const changes = vi.fn();
+        search.subscribeToScopeChange(changes);
+        const savedFacts = {
+          markdown: "needle draft needle",
+          version: "saved-version",
+          ...stamp("saved"),
+        };
+        const save = (options?: { reopen?: boolean; mutateBefore?: () => void }) => {
+          options?.mutateBefore?.();
+          fx.disk.set(savedPath, savedFacts);
+          fx.setBaseline(savedPath, "saved-version");
+          fx.setLive({
+            filePath: savedPath,
+            isDirty: false,
+            persistenceStatus: { kind: "verified", checkpointId: "first-save" },
+          });
+          publish(
+            [...workspaceMembers.slice(0, 1), savedPath, ...workspaceMembers.slice(1)],
+            savedPath,
+            {
+              checkpointId: "first-save",
+              reopen: options?.reopen,
+            },
+          );
+        };
+        const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+        reads.length = 0;
+        save();
+        expect(changes).toHaveBeenCalledWith({
+          kind: "first-save-reverify",
+          generation: run.generation,
+          rootPath: "/notes",
+          session: 1,
+        });
+        expect(search.isCurrent(run.generation)).toBe(false);
+        await finish(true);
+        expect(initialBatches.some(({ replace }) => replace)).toBe(false);
+        expect(reads).toEqual([]);
+
+        const next = await collect(search, "needle");
+        expect(next.result.status).toBe("complete");
+        expect(next.result.progress.issueCounts).toMatchObject({
+          "too-large": 1,
+          "invalid-utf8": 1,
+          "read-failed": 1,
+          missing: 1,
+        });
+        expect(next.issues.map(({ reason }) => reason).toSorted()).toEqual([
+          "invalid-utf8",
+          "missing",
+          "read-failed",
+          "too-large",
+        ]);
+        expect(next.groups.map(({ path }) => path)).toEqual([
+          targetPath,
+          savedPath,
+          mixedPaths.alias,
+        ]);
+        expect(next.groups.every(({ presentationId }) => presentationId === undefined)).toBe(true);
+        expect(reads.toSorted()).toEqual(
+          [
+            targetPath,
+            savedPath,
+            mixedPaths.large,
+            mixedPaths.invalid,
+            mixedPaths.failed,
+            mixedPaths.missing,
+            mixedPaths.alias,
+          ].toSorted(),
+        );
+      } finally {
+        search?.dispose();
+      }
+    },
+  );
+
+  it.each(["stamp-change", "external-change", "session-change"] as const)(
+    "rejects first-save view retention for a mixed directory when evidence is %s",
+    async (condition) => {
+      const fx = fixture();
+      const mixedPaths = {
+        target: targetPath,
+        large: "/notes/b-large.md",
+        alias: "/notes/f-alias.md",
+        aliasTarget: "/notes/physical.md",
+      };
+      fx.disk.set(targetPath, {
+        markdown: "needle target",
+        version: "target",
+        ...mixedStamp("target"),
+      });
+      fx.disk.set(mixedPaths.large, {
+        markdown: "needle large",
+        version: "large",
+        ...mixedStamp("large"),
+      });
+      fx.disk.set(mixedPaths.alias, {
+        markdown: "needle alias",
+        version: "alias",
+        target: mixedPaths.aliasTarget,
+        ...mixedStamp("alias"),
+      });
+      const fallbackRead = fx.host.read.bind(fx.host);
+      fx.host.read = async (root, path, metadataOnly, livePath) => {
+        if (path === mixedPaths.large)
+          return { kind: "skipped", reason: "too-large", filePath: path };
+        return fallbackRead(root, path, metadataOnly, livePath);
+      };
+      const publish = (
+        paths: readonly string[],
+        firstSavePath?: string,
+        options?: { checkpointId?: string; reopen?: boolean },
+      ) => {
+        const folder = folderWith("/notes", ...paths);
+        const children = folder.tree.children!.map((node) => ({
+          ...node,
+          mtimeMs: 1000,
+          size: 12,
+          searchStamp: fx.disk.get(node.path)?.searchStamp,
+        }));
+        fx.setTree(
+          { ...folder, tree: { ...folder.tree, children } },
+          options?.reopen ?? false,
+          firstSavePath,
+          options,
+        );
+      };
+      const workspaceMembers = [mixedPaths.target, mixedPaths.large, mixedPaths.alias] as const;
+      let search: WorkspaceTextSearch | undefined;
+      try {
+        publish(workspaceMembers);
+        fx.setLive({ markdown: "needle draft needle", isDirty: true, contentRevision: 2 });
+        search = createWorkspaceTextSearch(createWorkspaceSearchPorts(fx.host));
+        const run = search.start({ query: "needle" });
+        await run.done;
+        const changes = vi.fn();
+        search.subscribeToScopeChange(changes);
+        const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+        fx.resetReads();
+        if (condition === "external-change") fx.noteExternalChange();
+        if (condition === "stamp-change")
+          fx.disk.set(targetPath, {
+            ...fx.disk.get(targetPath)!,
+            searchStamp: "mixed:target:changed",
+          });
+        fx.disk.set(savedPath, {
+          markdown: "needle draft needle",
+          version: "saved-version",
+          ...mixedStamp("saved"),
+        });
+        fx.setBaseline(savedPath, "saved-version");
+        fx.setLive({
+          filePath: savedPath,
+          isDirty: false,
+          persistenceStatus: { kind: "verified", checkpointId: "first-save" },
+        });
+        publish([savedPath, ...workspaceMembers], savedPath, {
+          checkpointId: "first-save",
+          reopen: condition === "session-change",
+        });
+        expect(changes).toHaveBeenCalledWith({ kind: "invalidate" });
+        expect(search.isCurrent(run.generation)).toBe(false);
+        await finish(true);
+        expect(fx.reads()).toEqual([]);
+      } finally {
+        search?.dispose();
+      }
+    },
+  );
+
+  it("rejects a saved file whose reread version does not match the save receipt", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => true)!;
+      prepared.landSave();
+      const saved = fx.disk.get(savedPath)!;
+      fx.disk.set(savedPath, { ...saved, version: "replacement-version" });
+      await finish(true);
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+      expect(fx.reads().map(({ path }) => path)).toEqual([savedPath]);
+    } finally {
+      prepared.search.dispose();
+    }
+  });
+
+  it("revokes a pending handoff when a later navigation cancels it before disk verification", async () => {
+    const prepared = await prepare();
+    try {
+      const { fx, run, search, changes } = prepared;
+      let current = true;
+      const finish = search.beginFirstSaveHandoff(run.generation, () => current)!;
+      prepared.landSave();
+      const pending = finish(true);
+      current = false;
+      await pending;
+      expect(changes).toHaveBeenCalledOnce();
+      expect(search.isCurrent(run.generation)).toBe(false);
+      expect(prepared.batches.some(({ replace }) => replace)).toBe(false);
+      expect(fx.reads().every(({ path }) => path === savedPath)).toBe(true);
+    } finally {
+      prepared.search.dispose();
+    }
   });
 });

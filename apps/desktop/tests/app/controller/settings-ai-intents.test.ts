@@ -37,9 +37,7 @@ const modelMocks = vi.hoisted(() => ({
 }));
 const styleMocks = vi.hoisted(() => ({
   loadStyleProfile: vi.fn(),
-  clearStyleProfile: vi.fn(),
-  clearPendingEditFeedback: vi.fn(),
-  setProfile: vi.fn(),
+  clearLocalStyleProfile: vi.fn(),
 }));
 
 const savedPayloads = vi.hoisted(() => [] as AppSettings[]);
@@ -80,15 +78,11 @@ vi.mock("../../../src/app/ai/local-ai-model", async (importOriginal) => {
   };
 });
 
-vi.mock("../../../src/app/ai/style-learning/style-learning-host", () => ({
+vi.mock("../../../src/app/ai/style-learning/style-learning-storage", () => ({
   loadStyleProfile: styleMocks.loadStyleProfile,
-  clearStyleProfile: styleMocks.clearStyleProfile,
 }));
-vi.mock("../../../src/app/ai/style-learning/edit-feedback-buffer", () => ({
-  clearPendingEditFeedback: styleMocks.clearPendingEditFeedback,
-}));
-vi.mock("../../../src/app/ai/style-learning/style-learning-store", () => ({
-  useStyleLearningStore: { getState: () => ({ setProfile: styleMocks.setProfile }) },
+vi.mock("../../../src/app/ai/style-learning/style-learning-host", () => ({
+  clearLocalStyleProfile: styleMocks.clearLocalStyleProfile,
 }));
 
 vi.mock("../../../src/desktop/settings-window", () => ({
@@ -282,10 +276,8 @@ beforeEach(async () => {
   modelMocks.readAll.mockResolvedValue([]);
   styleMocks.loadStyleProfile.mockReset();
   styleMocks.loadStyleProfile.mockResolvedValue(null);
-  styleMocks.clearStyleProfile.mockReset();
-  styleMocks.clearStyleProfile.mockResolvedValue(undefined);
-  styleMocks.clearPendingEditFeedback.mockReset();
-  styleMocks.setProfile.mockReset();
+  styleMocks.clearLocalStyleProfile.mockReset();
+  styleMocks.clearLocalStyleProfile.mockResolvedValue(undefined);
 
   loadedRef.current = baseSettings();
   container = document.createElement("div");

@@ -108,8 +108,8 @@ export class StyleLearningCoordinator {
   }
 
   /** 用户在编辑器中输入时调用 */
-  public noteUserInput(): void {
-    this.lastInputAt = this.env.now();
+  public noteUserInput(at = this.env.now()): void {
+    this.lastInputAt = at;
     this.schedule();
   }
 
@@ -210,20 +210,19 @@ export class StyleLearningCoordinator {
     this.lastAttemptAt = this.env.now();
     // 先消耗本次变化；运行期间新到的变化会把它重新置为 true。
     this.pending = false;
-    this.roundMetrics = { preemptions: 0, modelSwitches: 0 };
-    const today = dayKey(this.env.now());
-    this.windowsByDay.set(today, (this.windowsByDay.get(today) ?? 0) + 1);
-    // 只保留最近 7 天，避免长期运行时无限增长。
-    const cutoff = dayKey(this.env.now() - 7 * 24 * 60 * 60 * 1000);
-    for (const day of this.windowsByDay.keys()) {
-      if (day < cutoff) this.windowsByDay.delete(day);
-    }
-    if (
-      this.waitsForLocalRuntimeToCool(conditions) &&
-      conditions.settings.localModel.modelId !== STANDARD_LOCAL_MODEL_ID
-    ) {
-      // 仅本地模式需要为学习从 Lite 切到 Standard：记录切换次数，用于评估学习机会与代价。
-      this.roundMetrics.modelSwitches += 1;
+    if (import.meta.env?.DEV) {
+      // 计量只供开发日志读取，发布包无需记录每轮或每日统计。
+      this.roundMetrics = { preemptions: 0, modelSwitches: 0 };
+      const today = dayKey(this.env.now());
+      this.windowsByDay.set(today, (this.windowsByDay.get(today) ?? 0) + 1);
+      // 只保留最近 7 天，避免长期运行时无限增长。
+      const cutoff = dayKey(this.env.now() - 7 * 24 * 60 * 60 * 1000);
+      for (const day of this.windowsByDay.keys()) {
+        if (day < cutoff) this.windowsByDay.delete(day);
+      }
+      if (this.waitsForLocalRuntimeToCool(conditions)) {
+        this.roundMetrics.modelSwitches += 1;
+      }
     }
     try {
       const outcome = await this.runner.run({
@@ -231,7 +230,9 @@ export class StyleLearningCoordinator {
         autoRelink: conditions.settings.styleLearning.autoRelink,
         signal: controller.signal,
       });
-      if (outcome.status === "preempted") this.roundMetrics.preemptions += 1;
+      if (import.meta.env?.DEV && outcome.status === "preempted") {
+        this.roundMetrics.preemptions += 1;
+      }
       // 引擎把失败转成状态返回；这里补上带 feature 标签的上报，beforeSend 才会去掉路径（O-3）。
       if (outcome.status === "failed" && outcome.error) {
         void captureStyleLearningError(new Error(outcome.error));

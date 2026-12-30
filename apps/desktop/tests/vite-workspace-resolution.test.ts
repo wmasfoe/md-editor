@@ -25,6 +25,7 @@ const workspacePackages = Object.keys({
 
 /** 仓库实际使用的工作区子路径入口（仅校验本应用确实声明了其根包的那些） */
 const WORKSPACE_SUBPATHS = [
+  "@md-editor/ai/style-contract",
   "@md-editor/app-ui/hooks",
   "@md-editor/editor/react",
   "@md-editor/editor/react/testing",

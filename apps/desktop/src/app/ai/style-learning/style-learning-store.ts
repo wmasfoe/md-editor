@@ -6,13 +6,11 @@
  * 学习协调器写入，设置页与写作请求读取。画像只在本机保存，这里只是内存镜像。
  */
 import { create } from "zustand";
-import {
-  createEmptyStyleExclusionsDocument,
-  mergeStyleProfile,
-  type MergedStyleProfile,
-  type StyleExclusionsDocument,
-  type StyleProfileDocument,
-  type WorkspaceStyleProfileRecord,
+import { STYLE_DOCUMENT_VERSION } from "@md-editor/ai/style-contract";
+import type {
+  StyleExclusionsDocument,
+  StyleProfileDocument,
+  WorkspaceStyleProfileRecord,
 } from "@md-editor/ai/style";
 
 export interface StyleLearningStore {
@@ -27,7 +25,7 @@ export interface StyleLearningStore {
 
 export const useStyleLearningStore = create<StyleLearningStore>((set) => ({
   profile: null,
-  exclusions: createEmptyStyleExclusionsDocument(),
+  exclusions: { version: STYLE_DOCUMENT_VERSION, workspaces: {} },
   verifiedRoot: null,
   // 广播事件与本地写入的回调可能乱序到达：同一数据代次只接受不更旧的 revision。
   setProfile: (profile) =>
@@ -35,6 +33,13 @@ export const useStyleLearningStore = create<StyleLearningStore>((set) => ({
   setExclusions: (exclusions) => set({ exclusions }),
   setVerifiedRoot: (verifiedRoot) => set({ verifiedRoot }),
 }));
+
+/** 文件树操作和其他窗口的广播都更新同一份排除列表。 */
+export function subscribeToStyleExclusions(listener: () => void): () => void {
+  return useStyleLearningStore.subscribe((state, previous) => {
+    if (state.exclusions !== previous.exclusions) listener();
+  });
+}
 
 /** 当前工作区对应的已关联画像 */
 export function findLinkedWorkspaceProfile(
@@ -45,26 +50,6 @@ export function findLinkedWorkspaceProfile(
   return profile.workspaces.find(
     (workspace) => workspace.rootPath === rootPath && workspace.linkState === "linked",
   );
-}
-
-/**
- * 计算某个工作区写作请求使用的合并画像（尚未经过闸门）。
- * 工作区失去关联或尚未学习时，只使用全局画像与自定义规则。
- */
-export function resolveMergedStyleProfile(
-  profile: StyleProfileDocument | null,
-  rootPath: string | null | undefined,
-  verifiedRoot: string | null,
-): MergedStyleProfile | undefined {
-  if (!profile) return undefined;
-  // 本次会话尚未通过身份校验的工作区，只使用全局画像与自定义规则。
-  const verified = Boolean(rootPath) && rootPath === verifiedRoot;
-  const merged = mergeStyleProfile({
-    global: profile.global.rules,
-    workspace: verified ? findLinkedWorkspaceProfile(profile, rootPath)?.rules : undefined,
-    custom: profile.custom,
-  });
-  return merged.rules.length > 0 ? merged : undefined;
 }
 
 /** `next` 是否应替换 `current`：清除（null）、新数据代次或不更旧的 revision */

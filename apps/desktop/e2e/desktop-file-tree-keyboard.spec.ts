@@ -13,6 +13,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { WORKSPACE_SEARCH_MAX_BYTES } from "../src/app/search/workspace-search-types";
 
 const ROOT_NAME = "根目录超长名称-very-long-workspace-root-name-for-220px-sidebar";
 const ROOT = `/fixtures/${ROOT_NAME}`;
@@ -823,6 +824,14 @@ async function readTreeMutationCounts(page: Page) {
   );
 }
 
+async function readFileSideEffects(page: Page) {
+  return page.evaluate(() => {
+    const { nativeSaveCount, openedMarkdownPaths, treeMutationCounts } =
+      window.__MD_EDITOR_E2E__!.getDiagnostics().platform;
+    return { nativeSaveCount, openedMarkdownPaths, treeMutationCounts };
+  });
+}
+
 test("行内输入的组字与按住确认键不会穿过抽屉层级", async ({ page, browserName }) => {
   await page.setViewportSize({ width: 880, height: 700 });
   await openTreeWorkspace(page);
@@ -1148,45 +1157,36 @@ test("晚到的改名回执不抢正文、其他行或离开后重回的输入�
   }
 });
 
-test("旧文件名结果显式转到树中改名，展开实际祖先且不会打开文档", async ({ page }) => {
+test("文件名结果原位改名，取消后回到结果且不会打开文档", async ({ page }) => {
   await openTreeWorkspace(page, { active: ALPHA });
-  await treeItem(page, NESTED).focus();
-  await page.keyboard.press("ArrowLeft");
-  await treeItem(page, NOTES).focus();
-  await page.keyboard.press("ArrowLeft");
-  await expect(treeItem(page, NOTES)).toHaveAttribute("aria-expanded", "false");
+  const before = await readFileSideEffects(page);
   await page.getByTestId("sidebar-top-tools").getByRole("button", { name: "搜索文件" }).click();
   const query = page.getByRole("searchbox");
   await query.fill("00-deep");
-  const result = page.getByRole("button", { name: /00-deep.md/u });
+  const result = page.locator(`button[data-search-path="${ACTIVE}"]`);
   await result.click({ button: "right" });
-  const rename = page.getByRole("menuitem", { name: "在文件树中重命名" });
+  const rename = page.getByRole("menuitem", { name: "重命名", exact: true });
   await expect(rename).toBeEnabled();
+  await expect(page.getByRole("menuitem", { name: "删除", exact: true })).toBeDisabled();
   await page.keyboard.press("Escape");
   await expect(result).toBeFocused();
   await expect(query).toHaveValue("00-deep");
 
   await result.click({ button: "right" });
   await rename.click();
-  await expect(query).toHaveCount(0);
-  await expect(treeItem(page, NOTES)).toHaveAttribute("aria-expanded", "true");
-  await expect(treeItem(page, NESTED)).toHaveAttribute("aria-expanded", "true");
-  await expect(inlineInput(page)).toBeFocused();
-  await expect(inlineInput(page)).toHaveValue("00-deep.md");
+  const renameInput = page.getByRole("textbox", { name: "重命名 00-deep.md", exact: true });
+  await expect(renameInput).toBeFocused();
+  await expect(renameInput).toHaveValue("00-deep.md");
+  await expect(query).toBeVisible();
+  await expect(query).toHaveValue("00-deep");
+  await expect(page.getByRole("tree")).toHaveCount(0);
+  await renameInput.fill("discarded-search-name.md");
   await page.keyboard.press("Escape");
-  await expect(treeItem(page, ACTIVE)).toBeFocused();
-  await expectRowFullyVisibleAboveFade(page, ACTIVE);
-  expect(await activeDocumentPath(page)).toBe(ALPHA);
-  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 0 });
-
-  await page.getByTestId("sidebar-top-tools").getByRole("button", { name: "搜索文件" }).click();
-  await result.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "删除" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "删除" }).click();
-  await expect(result).toHaveCount(0);
+  await expect(renameInput).toHaveCount(0);
+  await expect(result).toBeFocused();
   await expect(query).toHaveValue("00-deep");
   expect(await activeDocumentPath(page)).toBe(ALPHA);
-  expect(await readTreeMutationCounts(page)).toEqual({ create: 0, rename: 0, delete: 1 });
+  expect(await readFileSideEffects(page)).toEqual(before);
 });
 
 test("菜单按触发顺序双向 Tab，普通字符不误写，点击正文保留新焦点", async ({
@@ -1377,6 +1377,65 @@ test.describe("模拟 Windows 键位", () => {
   test("Enter 打开 / F2 改名 / 修饰键精确匹配", async ({ page }) => {
     await verifyDefaultPlatformConvention(page, "Win32");
   });
+
+  test("搜索命中的大文件可以定位到树中用 F2 改名，取消后回到原行", async ({ page }) => {
+    await openTreeWorkspace(page, {
+      active: ALPHA,
+      files: { ...workspaceFiles(), [ACTIVE]: "x".repeat(WORKSPACE_SEARCH_MAX_BYTES + 1) },
+    });
+    const before = await readFileSideEffects(page);
+    await treeItem(page, NESTED).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(treeItem(page, NESTED)).toHaveAttribute("aria-expanded", "false");
+    await treeItem(page, NOTES).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(treeItem(page, NOTES)).toHaveAttribute("aria-expanded", "false");
+
+    const searchButton = page.getByTestId("sidebar-top-tools").getByRole("button", {
+      name: "搜索文件",
+    });
+    await searchButton.click();
+    const query = page.getByRole("searchbox");
+    await query.fill("00-deep");
+    const result = page.locator(`button[data-search-path="${ACTIVE}"]`);
+    await result.click();
+    const notice = page.getByRole("alert");
+    await expect(notice).toContainText("文件超过搜索读取上限，请在文件树中打开");
+    await notice.getByRole("button", { name: "在文件树中定位", exact: true }).click();
+
+    const target = treeItem(page, ACTIVE);
+    await expect(query).toHaveCount(0);
+    await expect(treeItem(page, NOTES)).toHaveAttribute("aria-expanded", "true");
+    await expect(treeItem(page, NESTED)).toHaveAttribute("aria-expanded", "true");
+    await expect(target).toBeFocused();
+    await expect(target).toHaveAttribute("tabindex", "0");
+    await page.keyboard.press("F2");
+    await expect(inlineInput(page)).toBeFocused();
+    await expect(inlineInput(page)).toHaveValue("00-deep.md");
+    await inlineInput(page).fill("discarded-tree-name.md");
+    await page.keyboard.press("Escape");
+    await expect(inlineInput(page)).toHaveCount(0);
+    await expect(target).toBeFocused();
+    await expectRowFullyVisibleAboveFade(page, ACTIVE);
+    expect(await activeDocumentPath(page)).toBe(ALPHA);
+    expect(await readFileSideEffects(page)).toEqual(before);
+
+    await test.step("从文件树确认删除，返回搜索后已删除文件不再出现", async () => {
+      await treeRow(page, ACTIVE).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "删除", exact: true }).click();
+      await expect(target).toHaveCount(0);
+      await searchButton.click();
+      await expect(query).toHaveValue("00-deep");
+      await expect(page.getByText(/没有结果$/u)).toBeVisible();
+      await expect(result).toHaveCount(0);
+      expect(await activeDocumentPath(page)).toBe(ALPHA);
+      expect(await readFileSideEffects(page)).toEqual({
+        ...before,
+        treeMutationCounts: { create: 0, rename: 0, delete: 1 },
+      });
+    });
+  });
 });
 
 test.describe("模拟 Linux 键位", () => {
@@ -1499,7 +1558,7 @@ test("刷新移除菜单来源时只交接给仍有效的树或文件名视图",
 
   await page.getByTestId("sidebar-top-tools").getByRole("button", { name: "搜索文件" }).click();
   const input = page.getByRole("searchbox");
-  const result = (name: string) => page.getByRole("button", { name: new RegExp(name) });
+  const result = (name: string) => page.locator(`button[data-search-path="${ROOT}/${name}.md"]`);
   await input.fill("find-");
   await result("a-find-first").click({ button: "right" });
   await expect(menu.getByRole("menuitem", { name: "复制相对路径" })).toBeFocused();

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   _resetSentryStateForTesting,
+  captureStyleLearningError,
   ensureSentryInitialized,
   handleBeforeSend,
   isDevelopmentEnvironment,
@@ -11,9 +12,17 @@ import {
 } from "../src/app/error-reporting/sentry";
 
 const mockSentryInit = vi.fn();
+const mockSentryWithScope = vi.fn();
+const mockSentryCaptureException = vi.fn();
+const mockSentrySetTag = vi.fn();
 
 vi.mock("@sentry/react", () => ({
   init: (...args: unknown[]) => mockSentryInit(...args),
+  withScope: (callback: (scope: { setTag: (...args: unknown[]) => void }) => void) => {
+    mockSentryWithScope(callback);
+    callback({ setTag: (...args: unknown[]) => mockSentrySetTag(...args) });
+  },
+  captureException: (...args: unknown[]) => mockSentryCaptureException(...args),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -186,6 +195,39 @@ describe("sentry error reporting", () => {
       } finally {
         Object.assign(import.meta.env, originalEnv);
       }
+    });
+
+    it("captures a style-learning failure through withScope and captureException in production", async () => {
+      const originalEnv = { ...import.meta.env };
+      try {
+        Object.assign(import.meta.env, {
+          DEV: false,
+          PROD: true,
+          MODE: "production",
+          VITE_ENABLE_SENTRY: undefined,
+        });
+        syncSentryWithSettings({ enabled: true });
+        const error = new Error("style learning failed");
+        await captureStyleLearningError(error);
+
+        expect(mockSentryWithScope).toHaveBeenCalledTimes(1);
+        expect(mockSentrySetTag).toHaveBeenCalledWith("feature", "style-learning");
+        expect(mockSentryCaptureException).toHaveBeenCalledWith(error);
+      } finally {
+        Object.assign(import.meta.env, originalEnv);
+      }
+    });
+
+    it("does not report style-learning failures in development", async () => {
+      syncSentryWithSettings({ enabled: true });
+      await captureStyleLearningError(new Error("dev failure"));
+      expect(mockSentryWithScope).not.toHaveBeenCalled();
+      expect(mockSentryCaptureException).not.toHaveBeenCalled();
+    });
+
+    it("exposes only the used Sentry APIs through the lazy boundary", async () => {
+      const sdk = await import("../src/app/error-reporting/sentry-sdk");
+      expect(Object.keys(sdk).toSorted()).toEqual(["captureException", "init", "withScope"]);
     });
 
     it("updates reporting enabled state when user toggles setting", async () => {
