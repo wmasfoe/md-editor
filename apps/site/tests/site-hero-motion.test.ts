@@ -12,7 +12,6 @@ function fixture({ hidden = false, enabled = true } = {}) {
         <span data-hero-draw="wordmark" data-draw-wordmark>Inkpoint</span>
         <a href="#download" data-hero-draw="button">Download</a>
         <figure data-hero-draw="window"></figure>
-        <button data-draw-replay hidden>Replay</button>
       </section>
     </main>
     <svg aria-hidden="true"></svg>`;
@@ -36,7 +35,6 @@ function fixture({ hidden = false, enabled = true } = {}) {
   const hero = document.querySelector("section")!;
   const layer = document.querySelector("svg")!;
   const preview = document.querySelector("figure")!;
-  const button = document.querySelector("button")!;
   let logoTop = 90;
   vi.spyOn(hero, "getBoundingClientRect").mockImplementation(
     () => new DOMRect(0, logoTop - 45, 1280, 800),
@@ -53,7 +51,6 @@ function fixture({ hidden = false, enabled = true } = {}) {
     hero,
     layer,
     preview,
-    button,
     main,
     media,
     frames,
@@ -94,8 +91,8 @@ describe("home drawing lifecycle", () => {
     expect(frames.size).toBe(0);
   });
 
-  it("keeps a background-first visit pending and supports explicit replay after leaving view", () => {
-    const { hero, layer, button, frame, show, moveHero } = fixture({ hidden: true });
+  it("starts a background-first visit on visibility and plays the hero once", () => {
+    const { hero, layer, frame, show, moveHero } = fixture({ hidden: true });
     frame(100);
     expect(layer.childElementCount).toBe(0);
     show();
@@ -106,12 +103,7 @@ describe("home drawing lifecycle", () => {
     expect(hero.dataset.drawState).toBe("complete");
     expect(layer.childElementCount).toBe(0);
     moveHero(90);
-    button.focus();
-    button.click();
     frame(200);
-    expect(hero.dataset.drawState).toBe("running");
-    expect(document.activeElement).toBe(button);
-    frame(2630);
     expect(hero.dataset.drawState).toBe("complete");
     expect(layer.childElementCount).toBe(0);
   });
@@ -126,16 +118,15 @@ describe("home drawing lifecycle", () => {
     expect(preview.hasAttribute("data-drawing")).toBe(false);
   });
 
-  it("leaves the static page and a hidden replay control for unsupported motion settings", () => {
-    const { hero, preview, layer, button, frame } = fixture({ enabled: false });
+  it("leaves the static page for unsupported motion settings", () => {
+    const { hero, preview, layer, frame } = fixture({ enabled: false });
     frame(100);
-    expect(button.hidden).toBe(true);
     expect(hero.dataset.drawState).toBeUndefined();
     expect(preview.hasAttribute("data-drawing")).toBe(false);
     expect(layer.childElementCount).toBe(0);
   });
 
-  it("waits for a lazy later scene to settle, accepts repeated markers and skips CM-owned markers", async () => {
+  it("starts a lazy later scene on its viewport deadline and skips CM-owned markers", async () => {
     const { main, layer, hero, moveHero, frame } = fixture();
     moveHero(-900);
     frame(10);
@@ -149,9 +140,9 @@ describe("home drawing lifecycle", () => {
     main.append(scene);
     await Promise.resolve();
     frame(100);
-    frame(304);
+    frame(199);
     expect(scene.dataset.drawState).toBeUndefined();
-    frame(305);
+    frame(200);
     expect(scene.dataset.drawState).toBe("running");
     expect(layer.querySelectorAll("[data-draw-selection]")).toHaveLength(2);
     expect(scene.querySelector(".cm-editor [data-draw]")!.hasAttribute("data-drawing")).toBe(false);
@@ -159,6 +150,84 @@ describe("home drawing lifecycle", () => {
     expect(layer.childElementCount).toBe(0);
     expect(scene.dataset.drawState).toBe("complete");
     expect(hero.dataset.drawState).toBeUndefined();
+  });
+
+  it("starts multiple visible scenes during page wheel input and retires individual offscreen targets", async () => {
+    const { main, layer, frame, moveHero } = fixture();
+    moveHero(-900);
+    frame(10);
+    main.insertAdjacentHTML(
+      "beforeend",
+      `<section data-draw-scene="writing">
+        <button data-draw="frame">Control</button><div data-draw="frame"></div>
+      </section>
+      <section data-draw-scene="details"><div data-draw="frame"></div></section>`,
+    );
+    const [writing, details] = main.querySelectorAll<HTMLElement>(
+      "section:not([data-draw-scene=hero])",
+    );
+    const [first, second, third] = main.querySelectorAll<HTMLElement>("[data-draw]");
+    let scroll = 0;
+    for (const [node, top, height] of [
+      [writing, 400, 320],
+      [details, 720, 350],
+      [first, 404, 56],
+      [second, 480, 140],
+      [third, 736, 120],
+    ] as const) {
+      vi.spyOn(node, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(100, top - scroll, 200, height),
+      );
+    }
+    function wheel(distance: number, time: number) {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: distance });
+      expect(first.dispatchEvent(event)).toBe(true);
+      scroll += distance;
+      document.dispatchEvent(new Event("scroll"));
+      frame(time);
+    }
+    await Promise.resolve();
+    wheel(30, 100);
+    wheel(40, 145);
+    wheel(20, 199);
+    expect(writing.dataset.drawState).toBeUndefined();
+    wheel(20, 200);
+    expect(writing.dataset.drawState).toBe("running");
+    wheel(30, 245);
+    expect(details.dataset.drawState).toBeUndefined();
+    wheel(30, 300);
+    expect(details.dataset.drawState).toBe("running");
+    expect(layer.querySelectorAll("[data-draw-playback]")).toHaveLength(2);
+    expect(layer.querySelectorAll("[data-draw-cursor]")).toHaveLength(3);
+
+    frame(425);
+    const [selection] = layer.querySelectorAll("[data-draw-selection]");
+    const [cursor] = layer.querySelectorAll("[data-draw-cursor]");
+    expect(selection.children[1].getAttribute("d")).toMatch(/^M100\.5 234\.5/);
+    expect(cursor.firstElementChild?.getAttribute("style")).toContain("translate(");
+    // Layout can move between frames even with no scroll or resize event.
+    scroll += 40;
+    frame(441);
+    expect(selection.children[1].getAttribute("d")).toMatch(/^M100\.5 194\.5/);
+    const [, , y] =
+      cursor.firstElementChild
+        ?.getAttribute("style")
+        ?.match(/translate\(([\d.]+)px, ([\d.]+)px\)/) ?? [];
+    expect(Number(y)).toBeGreaterThan(194);
+    expect(Number(y)).toBeLessThan(250);
+
+    wheel(250, 457);
+    expect(writing.dataset.drawState).toBe("running");
+    expect(first.hasAttribute("data-drawing")).toBe(false);
+    expect(selection.isConnected).toBe(false);
+    expect(cursor.isConnected).toBe(false);
+    wheel(-40, 473);
+    expect(first.hasAttribute("data-drawing")).toBe(false);
+    expect(layer.querySelectorAll("[data-draw-cursor]")).toHaveLength(2);
+    wheel(720, 489);
+    expect(layer.childElementCount).toBe(0);
+    expect(second.hasAttribute("data-drawing")).toBe(false);
+    expect(third.hasAttribute("data-drawing")).toBe(false);
   });
 });
 
@@ -176,7 +245,7 @@ describe("MDX drawing projection", () => {
     main.append(scene);
     await Promise.resolve();
     frame(100);
-    frame(360);
+    frame(200);
     expect(layer.querySelectorAll("[data-draw-selection]")).toHaveLength(1);
     expect(layer.querySelector("[data-draw-type-cover]")).toBeNull();
     frame(1450);

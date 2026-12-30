@@ -21,6 +21,64 @@ function readPageScroll() {
   };
 }
 
+test("chromium draws multiple targets along a continuous pass through the page", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, locale: "en-US" });
+    await page.goto(home, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#hero")).toHaveAttribute("data-draw-state", "running");
+    await expect(page.locator("#hero button")).toHaveCount(0);
+    await page.evaluate(() => {
+      const samples = { scroll: [], drawing: {}, peakCursors: 0, preventedWheels: 0 };
+      window.drawScrollSamples = samples;
+      window.addEventListener("scroll", () => samples.scroll.push(scrollY), { passive: true });
+      window.addEventListener(
+        "wheel",
+        (event) => {
+          if (event.defaultPrevented) samples.preventedWheels++;
+        },
+        { passive: true },
+      );
+      const layer = document.querySelector("[data-site-draw-layer]");
+      new MutationObserver(() => {
+        for (const stage of layer.querySelectorAll("[data-draw-playback]")) {
+          const visible = [...stage.querySelectorAll("[data-draw-cursor]")].filter(
+            (cursor) => Number(cursor.style.opacity) > 0.2,
+          ).length;
+          if (visible) samples.drawing[stage.dataset.drawPlayback] = true;
+          if (stage.dataset.drawPlayback !== "hero") {
+            samples.peakCursors = Math.max(samples.peakCursors, visible);
+          }
+        }
+      }).observe(layer, { subtree: true, childList: true, attributeFilter: ["style"] });
+    });
+
+    await page.mouse.move(1252, 360);
+    for (let step = 0; step < 85; step++) {
+      await page.mouse.wheel(0, 94);
+      await page.waitForTimeout(54);
+      if ((await page.evaluate(readPageScroll)).remaining < 5) break;
+    }
+
+    // Sample before any pause near the footer can trigger additional drawings.
+    const evidence = await page.evaluate(() => window.drawScrollSamples);
+    for (const scene of ["writing", "details", "theme", "mdx", "ai"]) {
+      assert.ok(
+        evidence.drawing[scene],
+        `no visible cursor in ${scene}: ${JSON.stringify(evidence.drawing)}`,
+      );
+    }
+    assert.ok(evidence.peakCursors >= 2);
+    assert.equal(evidence.preventedWheels, 0);
+    assert.ok(evidence.scroll.length > 40);
+    assert.ok(evidence.scroll.every((y, index) => index === 0 || y >= evidence.scroll[index - 1]));
+    assert.ok((await page.evaluate(readPageScroll)).remaining < 5);
+    await expect(page.locator("[data-draw-playback], [data-drawing]")).toHaveCount(0);
+  } finally {
+    await browser.close();
+  }
+});
+
 for (const browserType of [chromium, firefox, webkit]) {
   test(`${browserType.name()} keeps page scroll and editor interaction after a late focus demo mount`, async () => {
     // Use a fresh macOS Firefox home, as Playwright's profile alone does not isolate Quartz state.

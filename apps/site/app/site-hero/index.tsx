@@ -1,4 +1,4 @@
-import { ArrowDownIcon, ArrowPathIcon, ArrowUpRightIcon } from "@heroicons/react/24/outline";
+import { ArrowDownIcon, ArrowUpRightIcon } from "@heroicons/react/24/outline";
 import { RELEASES_PORTAL_URL } from "../../lib/site-links";
 import { InkpointWordmark } from "../../components/inkpoint-wordmark";
 import { heroCopy } from "./copy";
@@ -56,10 +56,6 @@ export default function SiteHero({ locale }: { locale: string }) {
         </div>
         <div className={styles.meta}>
           <DesktopVersion label={copy.desktop} />
-          <button type="button" className={styles.replay} data-draw-replay="" hidden>
-            <ArrowPathIcon aria-hidden="true" />
-            {copy.replay}
-          </button>
         </div>
       </div>
       <EditorPreview copy={copy} html={previewHtml[language]} />

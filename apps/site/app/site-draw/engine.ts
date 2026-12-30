@@ -4,8 +4,9 @@ import { createPlayback, isAction, type Action, type Playback, type Target } fro
 
 const mediaQuery =
   "(min-width: 768px) and (pointer: fine) and (prefers-reduced-motion: no-preference)";
-const dwell = { writing: 175, details: 205, theme: 230, mdx: 260, ai: 305 } as const;
-type SceneName = keyof typeof dwell | "hero";
+const sceneNames = ["hero", "writing", "details", "theme", "mdx", "ai"] as const;
+const viewportDelay = 100;
+type SceneName = (typeof sceneNames)[number];
 const controls =
   "a, button, input, textarea, select, summary, [role='button'], [role='tab'], [contenteditable], .cm-editor";
 const sceneSelector = "[data-draw-scene]";
@@ -40,7 +41,7 @@ const heroPriority = [
 ];
 
 function sceneName(value: string | undefined): SceneName | undefined {
-  if (value === "hero" || (value && Object.hasOwn(dwell, value))) return value as SceneName;
+  return sceneNames.find((name) => name === value);
 }
 
 type Scene = {
@@ -49,25 +50,28 @@ type Scene = {
   played: WeakSet<HTMLElement>;
   projected: WeakSet<HTMLElement>;
   interacted?: boolean;
-  since?: number;
-  position?: string;
+  enteredAt?: number;
 };
 
 function drawTargets({ element, name, played, projected }: Scene, viewport: Viewport): Target[] {
   if (name === "hero") {
-    return heroShots.flatMap(([id, action, start, end]) => {
+    const targets = heroShots.flatMap(([id, action, start, end]) => {
       const node = element.querySelector<HTMLElement>(`[data-hero-draw="${id}"]`);
       return node && node.getBoundingClientRect().width ? [{ node, action, start, end }] : [];
     });
+    return targets.some(({ node }) => visibleHeight(node.getBoundingClientRect(), viewport) > 0)
+      ? targets
+      : [];
   }
   const targets = [...element.querySelectorAll<HTMLElement>("[data-draw]")].flatMap((node) => {
     const action = node.dataset.draw;
     if (!isAction(action) || node.closest(".cm-editor") || node.closest(sceneSelector) !== element)
       return [];
-    if (visibleHeight(node.getBoundingClientRect(), viewport) < 12) return [];
     const needsProjection =
       name === "mdx" && node.hasAttribute("data-draw-mdx-stage") && !projected.has(node);
-    return played.has(node) && !needsProjection ? [] : [{ node, action, needsProjection }];
+    if (played.has(node) && !needsProjection) return [];
+    if (visibleHeight(node.getBoundingClientRect(), viewport) < 12) return [];
+    return [{ node, action, needsProjection }];
   });
   return targets.flatMap(({ node, action, needsProjection }, index) => {
     const start = 215 + Math.floor(index / 3) * 150 + (index % 3) * 50;
@@ -79,12 +83,13 @@ function drawTargets({ element, name, played, projected }: Scene, viewport: View
     // A projected line must belong to the formatted editor and be exposed by its scrollport.
     // A line outside that clip can still report an on-screen client rectangle.
     const editor = node.querySelector(formattedEditor);
-    const scrollport = editor?.querySelector(".cm-scroller")?.getBoundingClientRect();
+    const scrollport = editor?.querySelector(".cm-scroller");
     if (!editor || !scrollport) return outer;
+    const clip = scrollport.getBoundingClientRect();
     const contentView = {
       ...viewport,
-      top: Math.max(viewport.top, scrollport.top),
-      height: Math.min(viewport.height, scrollport.bottom),
+      top: Math.max(viewport.top, clip.top),
+      height: Math.min(viewport.height, clip.bottom),
     };
     const paragraph = [
       ...editor.querySelectorAll<HTMLElement>(".cm-line:not(.cm-md-heading, .cm-md-code-line)"),
@@ -109,6 +114,7 @@ function drawTargets({ element, name, played, projected }: Scene, viewport: View
               start: innerStart + 35,
               end: innerStart + 405,
               projection: node,
+              scrollport,
             },
           ]
         : []),
@@ -120,6 +126,7 @@ function drawTargets({ element, name, played, projected }: Scene, viewport: View
               start: innerStart + 145,
               end: innerStart + 485,
               projection: node,
+              scrollport,
             },
           ]
         : []),
@@ -133,8 +140,6 @@ function isControl(node: Element | null) {
 
 function markComplete(scene: Scene) {
   scene.element.dataset.drawState = "complete";
-  scene.since = undefined;
-  scene.position = undefined;
 }
 
 export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
@@ -144,12 +149,11 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   const header = document.querySelector(".site-header");
   const scenes = new Map<HTMLElement, Scene>();
   const near = new Set<HTMLElement>();
-  let active: { scene: Scene; playback: Playback; targets: Target[] } | undefined;
+  const active = new Map<Scene, { playback: Playback; targets: Target[] }>();
   let heroPlayed = false;
   let heroCompleted = false;
   let frame = 0;
   let dirty = true;
-  let lastScroll = -Infinity;
   let bonusUsed = false;
   let bonus:
     | { cursor: ReturnType<typeof makeCursor>; position: Point; target: Point; started: number }
@@ -163,24 +167,23 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     };
   }
 
-  function showStatus(value: boolean) {
-    for (const replay of root.querySelectorAll<HTMLButtonElement>("[data-draw-replay]"))
-      replay.hidden = !value;
-  }
-
   function stopBonus() {
     bonus?.cursor.remove();
     bonus = undefined;
   }
 
-  function finish(completed = false) {
-    if (!active) return;
-    const { scene, playback, targets } = active;
-    active = undefined;
+  function finish(scene: Scene) {
+    const drawing = active.get(scene);
+    if (!drawing) return;
+    const { playback, targets } = drawing;
+    active.delete(scene);
     for (const { node } of targets) resize?.unobserve(node);
     playback.finish();
     markComplete(scene);
-    if (scene.name === "hero" && completed) heroCompleted = true;
+  }
+
+  function finishAll() {
+    for (const scene of active.keys()) finish(scene);
   }
 
   function request() {
@@ -194,9 +197,9 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   }
 
   function register() {
-    for (const [element] of scenes) {
+    for (const [element, scene] of scenes) {
       if (root.contains(element)) continue;
-      if (active?.scene.element === element) finish();
+      finish(scene);
       intersection?.unobserve(element);
       resize?.unobserve(element);
       near.delete(element);
@@ -231,39 +234,32 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
       now,
       scene.name === "hero",
     );
-    active = { scene, playback, targets };
+    active.set(scene, { playback, targets });
     scene.element.dataset.drawState = "running";
-    playback.paint(now);
   }
 
   function consider(now: number, view: Viewport) {
+    const starting: { scene: Scene; targets: Target[] }[] = [];
     let waiting = false;
     for (const scene of scenes.values()) {
-      if (scene.interacted || (scene.name === "hero" && heroPlayed)) continue;
+      if (active.has(scene) || scene.interacted || (scene.name === "hero" && heroPlayed)) continue;
       if (!near.has(scene.element)) continue;
       const box = scene.element.getBoundingClientRect();
       const visible = visibleHeight(box, view);
       if (visible < (scene.name === "hero" ? 1 : Math.max(1, Math.min(96, box.height * 0.25)))) {
-        scene.since = undefined;
+        scene.enteredAt = undefined;
         continue;
       }
-      const position = `${Math.round(box.left)}:${Math.round(box.top)}:${Math.round(box.width)}:${Math.round(box.height)}`;
-      if (scene.position !== position) {
-        scene.position = position;
-        scene.since = now;
-      }
-      scene.since ??= now;
-      const delay = scene.name === "hero" ? 0 : dwell[scene.name];
-      if (delay && now - Math.max(lastScroll, scene.since) < delay) {
+      // The first visible frame sets the deadline, including while the page keeps moving.
+      scene.enteredAt ??= now;
+      if (scene.name !== "hero" && now - scene.enteredAt < viewportDelay) {
         waiting = true;
         continue;
       }
       const targets = drawTargets(scene, view);
-      if (!targets.length) continue;
-      begin(scene, targets, view, now);
-      return true;
+      if (targets.length) starting.push({ scene, targets });
     }
-    return waiting;
+    return { starting, waiting };
   }
 
   function drawBonus(now: number, view: Viewport) {
@@ -299,29 +295,21 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
       return;
     }
     const view = viewport();
-    if (active) {
-      // CodeMirror can replace a projected node without changing the surrounding layout.
-      if (
-        active.targets.some(({ node, projection }) => projection && !node.closest(formattedEditor))
-      )
-        finish();
-      if (
-        active &&
-        dirty &&
-        (!visibleHeight(active.scene.element.getBoundingClientRect(), view) ||
-          active.targets.some(({ node }) => !node.isConnected) ||
-          !active.targets.some(({ node }) => visibleHeight(node.getBoundingClientRect(), view) > 0))
-      )
-        finish();
-      if (active) {
-        if (dirty) active.playback.measure(view);
-        if (!active.playback.paint(now)) finish(true);
-      }
+    const { starting, waiting } = consider(now, view);
+    for (const { scene, targets } of starting) begin(scene, targets, view, now);
+
+    // Sample current geometry together before writing any frame's drawing styles.
+    const hadPlayback = active.size > 0;
+    for (const { playback } of active.values()) playback.measure(view, dirty);
+    for (const [scene, { playback }] of active) {
+      const state = playback.paint(now);
+      if (state === "running") continue;
+      if (scene.name === "hero" && state === "complete") heroCompleted = true;
+      finish(scene);
     }
     dirty = false;
-    const more = active ? true : consider(now, view);
     const following = drawBonus(now, view);
-    if (more || following) request();
+    if (hadPlayback || waiting || following) request();
   }
 
   const resize = typeof ResizeObserver === "function" ? new ResizeObserver(refresh) : undefined;
@@ -334,8 +322,7 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
             else {
               near.delete(element);
               const scene = scenes.get(element);
-              if (scene) scene.since = undefined;
-              if (active?.scene.element === element) finish();
+              if (scene) scene.enteredAt = undefined;
             }
           }
           refresh();
@@ -359,7 +346,7 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     const next = document.documentElement.dataset.theme;
     if (next === theme) return;
     theme = next;
-    finish();
+    finishAll();
     stopBonus();
     refresh();
   });
@@ -371,9 +358,9 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   function still() {
     cancelAnimationFrame(frame);
     frame = 0;
-    finish();
+    finishAll();
     stopBonus();
-    for (const scene of scenes.values()) scene.since = undefined;
+    for (const scene of scenes.values()) scene.enteredAt = undefined;
   }
 
   document.addEventListener(
@@ -388,7 +375,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     "change",
     () => {
       still();
-      showStatus(motion.matches);
       if (motion.matches) refresh();
     },
     { signal: events.signal },
@@ -397,18 +383,15 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     "scroll",
     (event) => {
       if (event.target !== document && event.target !== window) {
-        if (
-          active &&
-          event.target instanceof Element &&
-          active.scene.element.contains(event.target) &&
-          isControl(event.target)
-        )
-          finish();
+        if (event.target instanceof Element && isControl(event.target)) {
+          const element = event.target.closest<HTMLElement>(sceneSelector);
+          const scene = element && scenes.get(element);
+          if (scene) finish(scene);
+        }
         return;
       }
-      lastScroll = performance.now();
       stopBonus();
-      refresh();
+      request();
     },
     options,
   );
@@ -416,13 +399,7 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   document.fonts?.addEventListener("loadingdone", refresh, { signal: events.signal });
 
   function stopForInteraction(event: Event) {
-    if (
-      event.target instanceof Element &&
-      event.target.closest("[data-draw-replay]") &&
-      event.type !== "focusin"
-    )
-      return;
-    finish();
+    finishAll();
     stopBonus();
     if (event.target instanceof Element) {
       const element = event.target.closest<HTMLElement>(sceneSelector);
@@ -436,46 +413,7 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
 
   for (const type of ["pointerdown", "focusin", "selectstart", "beforeinput"])
     root.addEventListener(type, stopForInteraction, options);
-  root.addEventListener(
-    "wheel",
-    (event) => {
-      if (event.target instanceof Element && isControl(event.target)) stopForInteraction(event);
-    },
-    options,
-  );
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      if (
-        event.key !== "Escape" &&
-        event.target instanceof Element &&
-        event.target.closest("[data-draw-replay]")
-      )
-        return;
-      stopForInteraction(event);
-    },
-    options,
-  );
-  root.addEventListener(
-    "click",
-    (event) => {
-      if (
-        !(event.target instanceof Element) ||
-        !event.target.closest("[data-draw-replay]") ||
-        !motion.matches
-      )
-        return;
-      finish();
-      const hero = root.querySelector<HTMLElement>('[data-draw-scene="hero"]');
-      if (!hero) return;
-      heroPlayed = false;
-      if (hero.getBoundingClientRect().top < viewport().top)
-        hero.scrollIntoView({ block: "start", behavior: "instant" });
-      near.add(hero);
-      refresh();
-    },
-    options,
-  );
+  document.addEventListener("keydown", stopForInteraction, options);
 
   root.addEventListener(
     "pointermove",
@@ -484,7 +422,7 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
         event.pointerType !== "mouse" ||
         !motion.matches ||
         !heroCompleted ||
-        active ||
+        active.size > 0 ||
         event.buttons ||
         !(event.target instanceof Element) ||
         isControl(event.target)
@@ -520,7 +458,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   root.addEventListener("pointerleave", stopBonus, { signal: events.signal, passive: true });
 
   register();
-  showStatus(motion.matches);
   return () => {
     events.abort();
     still();
@@ -528,6 +465,5 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     intersection?.disconnect();
     structure.disconnect();
     watchTheme.disconnect();
-    showStatus(false);
   };
 }
