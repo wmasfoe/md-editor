@@ -6,6 +6,7 @@ const ROOT = "/fixtures/长名称-very-long-workspace-root-name-for-220px-sideba
 const ACTIVE = `${ROOT}/00-current.md`;
 const OTHER = `${ROOT}/01-另一文件-with-a-long-name.md`;
 const EMPTY = `${ROOT}/02-empty`;
+const ASSET = `${ROOT}/03-image.png`;
 const NOTES = `${ROOT}/99-notes`;
 const NESTED = `${NOTES}/nested`;
 const MDX_NOTE = `${NESTED}/00-note.mdx`;
@@ -31,7 +32,12 @@ async function openWorkspace(
   {
     builtinTheme = theme === "dark" ? "charcoal-dark" : "paper-light",
     lastNoteIndex = 19,
-  }: { readonly builtinTheme?: string; readonly lastNoteIndex?: number } = {},
+    includeAsset = false,
+  }: {
+    readonly builtinTheme?: string;
+    readonly lastNoteIndex?: number;
+    readonly includeAsset?: boolean;
+  } = {},
 ) {
   await page.addInitScript(
     ({ mode, root, selectedTheme }) => {
@@ -59,6 +65,7 @@ async function openWorkspace(
       ),
     ].map((path) => [path, "# Workspace note\n"]),
   );
+  if (includeAsset) files[ASSET] = "fixture image";
   await page.evaluate(
     async ({ root, active, empty, documents }) => {
       const e2e = window.__MD_EDITOR_E2E__!;
@@ -107,9 +114,18 @@ async function expectNoSidebarOverflow(page: Page) {
   expect(fit).toBe(true);
 }
 
-async function textContrast(text: Locator, surfaceToken: string, overlays: readonly string[]) {
+async function textContrast(
+  text: Locator,
+  surfaceToken: string,
+  overlays: readonly string[],
+  ink: "color" | "stroke" = "color",
+) {
   return text.evaluate(
-    (element, { surface, layers }) => {
+    async (element, { surface, layers, inkProperty }) => {
+      const paintedLayers = layers.map((selector) => element.closest(selector)!);
+      await Promise.all(
+        paintedLayers.flatMap((layer) => layer.getAnimations().map((a) => a.finished)),
+      );
       const context = document.createElement("canvas").getContext("2d")!;
       const paint = (color: string) => {
         context.fillStyle = color;
@@ -123,15 +139,15 @@ async function textContrast(text: Locator, surfaceToken: string, overlays: reado
         return 0.2126 * red! + 0.7152 * green! + 0.0722 * blue!;
       };
       paint(getComputedStyle(document.documentElement).getPropertyValue(surface).trim());
-      for (const selector of layers) {
-        paint(getComputedStyle(element.closest(selector)!).backgroundColor);
+      for (const layer of paintedLayers) {
+        paint(getComputedStyle(layer).backgroundColor);
       }
       const background = luminance();
-      paint(getComputedStyle(element).color);
+      paint(getComputedStyle(element)[inkProperty]);
       const foreground = luminance();
       return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
     },
-    { surface: surfaceToken, layers: overlays },
+    { surface: surfaceToken, layers: overlays, inkProperty: ink },
   );
 }
 
@@ -144,9 +160,10 @@ for (const [builtinTheme, mode] of [
   ["kami-dark", "dark"],
   ["night-dark", "dark"],
 ] as const) {
-  test(`原主题边栏底色与新版树选中文字 ${builtinTheme}`, async ({ page }) => {
+  test(`原主题边栏底色与文件树文字和图标对比度 ${builtinTheme}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
-    await openWorkspace(page, mode, { builtinTheme });
+    await page.emulateMedia({ colorScheme: mode === "dark" ? "light" : "dark" });
+    await openWorkspace(page, mode, { builtinTheme, includeAsset: true });
     const sidebar = page.locator("[data-sidebar-surface]");
     const colors = await sidebar.evaluate((aside) => {
       const marker = document.createElement("span");
@@ -165,9 +182,21 @@ for (const [builtinTheme, mode] of [
     expect(colors.toolbar).toBe(colors.chrome);
     const current = row(page, ACTIVE);
     await expect(current).toHaveCSS("font-weight", "600");
-    const ratio = await textContrast(current, "--theme-chrome", ["[data-file-tree-node]"]);
-    console.log(`TREE_CURRENT_CHROME ${builtinTheme} ${ratio.toFixed(2)}`);
-    expect(ratio).toBeGreaterThanOrEqual(4.5);
+    const assetIcon = row(page, ASSET).locator("svg");
+    await expect(assetIcon).toHaveCSS("width", "15px");
+    await expect(assetIcon).toHaveCSS("height", "15px");
+    await expect(assetIcon).toHaveCSS("stroke-width", "1.5px");
+
+    const layers = ["[data-file-tree-node]"];
+    for (const path of [ACTIVE, OTHER, EMPTY, ASSET]) {
+      const entry = row(page, path);
+      const ratio = await textContrast(entry, "--theme-chrome", layers);
+      expect(ratio, `${builtinTheme} text: ${path}`).toBeGreaterThanOrEqual(4.5);
+      const glyph = entry.locator("svg");
+      await expect(glyph).toHaveCount(1);
+      const iconRatio = await textContrast(glyph, "--theme-chrome", layers, "stroke");
+      expect(iconRatio, `${builtinTheme} icon: ${path}`).toBeGreaterThanOrEqual(3);
+    }
   });
 }
 

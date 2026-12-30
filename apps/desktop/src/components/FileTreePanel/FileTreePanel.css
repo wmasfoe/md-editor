@@ -95,17 +95,30 @@
 }
 
 [data-file-tree-root] {
-  /* Mix toward the theme ink so the accent stays legible over the chrome and row fill. */
-  --file-tree-accent-ink: light-dark(
-    color-mix(in srgb, var(--theme-primary) 84%, var(--theme-title)),
-    color-mix(in srgb, var(--theme-primary) 58%, var(--theme-title))
-  );
+  /* Use the resolved app theme so a manually selected palette follows its own scheme. */
+  --file-tree-accent-weight: 84%;
+}
+
+[data-theme-scheme="dark"] [data-file-tree-root] {
+  --file-tree-accent-weight: 58%;
 }
 
 .file-tree-treeitem[aria-selected="true"] > .file-tree-row:not([data-file-tree-kind="directory"]) {
-  background-color: color-mix(in srgb, var(--theme-primary) 10%, transparent);
-  color: var(--file-tree-accent-ink);
+  background-color: var(--theme-primary-soft);
+  color: var(--theme-primary);
   font-weight: var(--font-weight-semibold);
+}
+
+@supports (color: color-mix(in srgb, currentColor, transparent)) {
+  .file-tree-treeitem[aria-selected="true"]
+    > .file-tree-row:not([data-file-tree-kind="directory"]) {
+    background-color: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+    color: color-mix(
+      in srgb,
+      var(--theme-primary) var(--file-tree-accent-weight),
+      var(--theme-title)
+    );
+  }
 }
 
 .file-tree-row[data-file-tree-root-row],
