@@ -100,23 +100,29 @@ test("retained first-save rows keep keyboard focus and block stale activation", 
       target: targetPath,
     },
   );
+  const saveDelay = 1200;
   await page.evaluate(
-    (path) =>
+    ({ path, delayMs }) =>
       window.__MD_EDITOR_E2E__!.enqueueSaveBehavior({
         status: "success",
         actualPath: path,
-        delayMs: 1200,
+        delayMs,
       }),
-    savedPath,
+    { path: savedPath, delayMs: saveDelay },
   );
 
   await targetRow.click();
   const save = page.getByRole("button", { name: "保存并继续", exact: true });
   await expect(save).toBeVisible();
+  // Keep browser test overhead out of the production two-second retention window.
+  const clockStart = new Date();
+  await page.clock.install({ time: clockStart });
+  await page.clock.pauseAt(new Date(clockStart.getTime() + 60_000));
   await save.click();
   await expect(save).toHaveCount(0);
   await draftRow.focus();
   expect(await draftRow.evaluate((row) => row === document.activeElement)).toBe(true);
+  await page.clock.runFor(saveDelay);
   await expect(draftRow).toHaveAttribute("aria-disabled", "true", { timeout: 5_000 });
   expect(await searchAnnouncement.getAttribute("aria-busy")).toBe("true");
   expect(await searchAnnouncement.textContent()).not.toContain("2 个文件 · 2 处");
@@ -134,10 +140,10 @@ test("retained first-save rows keep keyboard focus and block stale activation", 
       window as unknown as { focusReverifyProbe: { releaseTarget: () => void } }
     ).focusReverifyProbe.releaseTarget();
   });
+  await page.clock.runFor(150);
   await expect.poll(async () => (await snapshot(page)).filePath).toBe(targetPath);
   await expect.poll(() => selection(page)).toEqual([targetNeedle[0], targetNeedle[1]]);
   await expect(page.locator(".cm-content")).toBeFocused();
-  await page.waitForTimeout(150);
   const expectTargetDocument = async () => {
     expect((await snapshot(page)).filePath).toBe(targetPath);
     expect(await selection(page)).toEqual([targetNeedle[0], targetNeedle[1]]);
@@ -209,6 +215,7 @@ test("retained first-save rows keep keyboard focus and block stale activation", 
       window as unknown as { focusReverifyProbe: { releaseSaved: () => void } }
     ).focusReverifyProbe.releaseSaved();
   });
+  await page.clock.resume();
   await expect(page.getByRole("button", { name: "a-saved-draft.md · 1" })).toBeVisible();
   await expect(page.getByRole("button", { name: /未命名文档/ })).toHaveCount(0);
   await expect(page.locator('button[data-search-row][aria-disabled="true"]')).toHaveCount(0);
