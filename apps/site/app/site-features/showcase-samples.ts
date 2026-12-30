@@ -158,8 +158,7 @@ const FOCUS_DETAIL_ZH = [
   "",
   "只留下正在编辑的段落，其余文字向后退一点。",
   "",
-  "- 关掉无关的窗口",
-  "- 留下眼前这一句",
+  "关掉无关的窗口，把注意力留给眼前这一句。",
   "",
   "写累了就停一下，再继续。",
 ].join("\n");
@@ -171,8 +170,7 @@ const FOCUS_DETAIL_EN = [
   "",
   "Only the paragraph you are editing stays in full ink. Everything else steps back.",
   "",
-  "- Close the extra windows",
-  "- Keep the sentence in front of you",
+  "Close the extra windows and give the sentence in front of you your attention.",
   "",
   "Pause when you need to, then keep going.",
 ].join("\n");

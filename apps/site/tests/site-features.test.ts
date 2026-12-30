@@ -176,14 +176,22 @@ describe("restored editor samples", () => {
     },
   );
 
-  it("provides a multi-block focus detail sample and resolves filenames locally", () => {
+  it("provides three focus paragraphs after the heading and quote in both languages", () => {
     expect(getSampleFilename(FOCUS_DETAIL_SAMPLE, "zh")).toBe("专注小练.md");
     expect(getSampleFilename(FOCUS_DETAIL_SAMPLE, "en")).toBe("focus-drill.md");
-    expect(getSampleMarkdown(FOCUS_DETAIL_SAMPLE, "zh")).toContain("只留下正在编辑的段落");
-    expect(getSampleMarkdown(FOCUS_DETAIL_SAMPLE, "en")).toContain(
-      "Only the paragraph you are editing",
-    );
-    expect(getSampleMarkdown(FOCUS_DETAIL_SAMPLE, "zh").split("\n\n").length).toBeGreaterThan(3);
+    for (const [locale, opening] of [
+      ["zh", "只留下正在编辑的段落"],
+      ["en", "Only the paragraph you are editing"],
+    ] as const) {
+      const [heading, quote, ...paragraphs] = getSampleMarkdown(FOCUS_DETAIL_SAMPLE, locale).split(
+        "\n\n",
+      );
+      expect(heading).toMatch(/^# /u);
+      expect(quote).toMatch(/^> /u);
+      expect(paragraphs).toHaveLength(3);
+      expect(paragraphs[0]).toContain(opening);
+      expect(paragraphs.every((paragraph) => /^\p{L}[^\n]+$/u.test(paragraph))).toBe(true);
+    }
   });
 });
 

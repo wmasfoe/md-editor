@@ -1,33 +1,38 @@
 "use client";
 
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import type { SiteFeaturesCopy } from "./copy";
 import { StaticDocumentPreview } from "./document-preview";
+import styles from "./focus-detail-editor.module.css";
 import { FOCUS_DETAIL_SAMPLE, getSampleFilename, getSampleMarkdown } from "./showcase-samples";
 
 export interface FocusDetailShellProps {
   readonly copy: SiteFeaturesCopy;
   readonly children: ReactNode;
   readonly mounted: boolean;
+  /** Live editor attaches this ref so page scroll can advance the preview ink. */
+  readonly stageRef?: RefObject<HTMLDivElement | null>;
 }
 
 /**
  * Shared responsive shell for the focus card. Both the live editor and its
  * loading mirror use this frame, so header wrapping and body growth agree.
  */
-export function FocusDetailShell({ copy, children, mounted }: FocusDetailShellProps) {
+export function FocusDetailShell({ copy, children, mounted, stageRef }: FocusDetailShellProps) {
   const locale = copy.locale;
   const visual = copy.sections.details.visuals.focus;
   const sample = FOCUS_DETAIL_SAMPLE;
 
   return (
     <div
-      className="sf-stage sf-stage--focus-editor"
+      ref={stageRef}
+      className={`sf-stage sf-stage--focus-editor${mounted ? ` ${styles.stage}` : ""}`}
       role="group"
       aria-label={visual.ariaLabel}
       aria-hidden={mounted ? undefined : "true"}
       data-focus-editor={mounted ? "true" : undefined}
       data-focus-placeholder={mounted ? undefined : "true"}
+      data-focus-paragraph={mounted ? "1" : undefined}
     >
       <div className="sf-focus-editor">
         <div className="sf-focus-editor__bar">

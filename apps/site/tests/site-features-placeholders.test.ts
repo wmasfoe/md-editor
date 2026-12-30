@@ -87,11 +87,11 @@ describe("lazy preview placeholders", () => {
         expect.arrayContaining([
           expect.objectContaining({ kind: "blank" }),
           expect.objectContaining({ kind: "quote" }),
-          expect.objectContaining({ kind: "list-item" }),
           expect.objectContaining({ kind: "paragraph" }),
         ]),
       );
     }
+    expect(parseDocumentPreviewLines("- item")[0]).toMatchObject({ kind: "list-item" });
   });
 
   it("shares the same initial search model between the placeholder and live demo", () => {
