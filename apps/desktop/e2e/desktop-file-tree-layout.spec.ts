@@ -197,6 +197,24 @@ for (const [builtinTheme, mode] of [
       const iconRatio = await textContrast(glyph, "--theme-chrome", layers, "stroke");
       expect(iconRatio, `${builtinTheme} icon: ${path}`).toBeGreaterThanOrEqual(3);
     }
+
+    // Remove the enhancement to exercise the real CSS fallback on current engines.
+    const removedEnhancement = await page.evaluate(() => {
+      for (const sheet of document.styleSheets) {
+        if (sheet.href && new URL(sheet.href).origin !== location.origin) continue;
+        const index = Array.from(sheet.cssRules).findIndex(
+          (rule) =>
+            rule instanceof CSSSupportsRule && rule.cssText.includes("--file-tree-accent-weight"),
+        );
+        if (index === -1) continue;
+        sheet.deleteRule(index);
+        return true;
+      }
+      return false;
+    });
+    expect(removedEnhancement).toBe(true);
+    const fallbackRatio = await textContrast(current, "--theme-chrome", layers);
+    expect(fallbackRatio, `${builtinTheme} fallback text`).toBeGreaterThanOrEqual(4.5);
   });
 }
 

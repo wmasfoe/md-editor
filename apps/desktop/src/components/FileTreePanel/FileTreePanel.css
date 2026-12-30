@@ -105,7 +105,7 @@
 
 .file-tree-treeitem[aria-selected="true"] > .file-tree-row:not([data-file-tree-kind="directory"]) {
   background-color: var(--theme-primary-soft);
-  color: var(--theme-primary);
+  color: var(--theme-title);
   font-weight: var(--font-weight-semibold);
 }
 
