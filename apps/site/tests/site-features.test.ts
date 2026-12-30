@@ -24,7 +24,11 @@ import {
   activeSuggestionItemIds,
   ShowcaseSuggestionTracker,
 } from "../app/site-features/showcase-suggestion-tracker";
-import { isElementOutOfView, localScrollProgress } from "../app/site-features/use-local-scroll";
+import {
+  isElementOutOfView,
+  localScrollProgress,
+  mdxPinProgress,
+} from "../app/site-features/use-local-scroll";
 import {
   findLineMatches,
   getDocLines,
@@ -400,6 +404,17 @@ describe("local scroll math", () => {
     expect(isElementOutOfView({ top: -400, bottom: 0 }, 800)).toBe(true);
     expect(isElementOutOfView({ top: 100, bottom: 500 }, 800)).toBe(false);
   });
+
+  it("maps only the MDX canvas's pinned travel, in either scroll direction", () => {
+    const height = 1200;
+    const pin = { top: 72, height: 800 };
+    expect(mdxPinProgress({ top: 90, height }, { ...pin, top: 90 })).toBe(0);
+    expect(mdxPinProgress({ top: -128, height }, pin)).toBe(0.5);
+    expect(mdxPinProgress({ top: -328, height }, pin)).toBe(1);
+    expect(mdxPinProgress({ top: -428, height }, { ...pin, top: -28 })).toBe(1);
+    expect(mdxPinProgress({ top: -128, height }, pin)).toBe(0.5);
+    expect(mdxPinProgress({ top: -128, height: 800 }, pin)).toBe(0);
+  });
 });
 
 describe("site-features module guardrails", () => {
@@ -432,7 +447,7 @@ describe("site-features module guardrails", () => {
     expect(editorDemo?.source.match(/<SiteLiveEditor/g)).toHaveLength(1);
   });
 
-  it("drives source/preview switching locally without sticky/scroll-lock or global theme selectors", () => {
+  it("limits pinning to the MDX scroll track and keeps natural page scrolling", () => {
     for (const token of [
       "--site-bg",
       "--site-surface",
@@ -444,7 +459,9 @@ describe("site-features module guardrails", () => {
       expect(cssSource).toContain(token);
     }
     expect(cssSource).not.toMatch(/--site-(bg|surface|ink|accent|muted|line)\s*:/);
-    expect(cssSource).not.toMatch(/position:\s*(sticky|fixed)/);
+    expect(cssSource.match(/position:\s*sticky/g)).toHaveLength(1);
+    expect(cssSource).toMatch(/\.sf-mdx__pin\s*\{[^}]+position:\s*sticky/);
+    expect(cssSource).not.toMatch(/position:\s*fixed/);
     expect(cssSource).not.toMatch(/scroll-snap/);
     expect(cssSource).not.toMatch(/transition:\s*all/);
     expect(cssSource).not.toMatch(/html\[data-theme/);

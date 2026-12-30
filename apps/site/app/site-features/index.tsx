@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import { useRef } from "react";
 import "./site-features.css";
 import { getSiteFeaturesCopy, resolveSiteFeaturesLocale } from "./copy";
 import { FeatureDetails } from "./feature-details";
@@ -15,6 +16,11 @@ function DemoSkeleton({ variant }: { readonly variant: "editor" | "theme" | "mdx
 const DynamicEditorFeatureDemo = dynamic(
   () => import("./editor-feature-demo").then((module) => module.EditorFeatureDemo),
   { ssr: false, loading: () => <DemoSkeleton variant="editor" /> },
+);
+
+const DynamicMdxFeatureDemo = dynamic(
+  () => import("./editor-feature-demo").then((module) => module.EditorFeatureDemo),
+  { ssr: false, loading: () => <DemoSkeleton variant="mdx" /> },
 );
 
 const DynamicThemePreview = dynamic(
@@ -40,6 +46,8 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
   const uiLocale = resolveSiteFeaturesLocale(locale);
   const copy = getSiteFeaturesCopy(locale);
   const { features, details, preview, mdx, ai } = copy.sections;
+  const mdxTrack = useRef<HTMLDivElement>(null);
+  const mdxPin = useRef<HTMLDivElement>(null);
 
   return (
     <div className="site-features" data-locale={uiLocale}>
@@ -68,12 +76,20 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
         </div>
       </section>
 
-      <section id="mdx" className="sf-section" aria-labelledby="sf-mdx-title">
+      <section id="mdx" className="sf-section sf-mdx" aria-labelledby="sf-mdx-title">
         <div className="sf-container">
           <SectionHeading id="sf-mdx-title" title={mdx.title} lead={mdx.lead} />
-          <NearViewport placeholder={<DemoSkeleton variant="mdx" />}>
-            <DynamicEditorFeatureDemo mdx key={`mdx-${uiLocale}`} copy={copy} />
-          </NearViewport>
+          <div className="sf-mdx__track" ref={mdxTrack}>
+            <div className="sf-mdx__pin" ref={mdxPin}>
+              <NearViewport placeholder={<DemoSkeleton variant="mdx" />}>
+                <DynamicMdxFeatureDemo
+                  key={`mdx-${uiLocale}`}
+                  copy={copy}
+                  mdxScroll={{ track: mdxTrack, pin: mdxPin }}
+                />
+              </NearViewport>
+            </div>
+          </div>
         </div>
       </section>
 

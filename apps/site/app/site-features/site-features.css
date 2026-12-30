@@ -224,6 +224,35 @@
   height: clamp(380px, 44vw, 460px);
 }
 
+/* Reserve the same local runway before the editor loads. Small viewports keep the
+   canvas in normal flow so both the mode control and the content can be reached. */
+@media (min-width: 768px) and (min-height: 620px) and (prefers-reduced-motion: no-preference) {
+  .sf-mdx {
+    display: flex;
+    min-height: 200svh;
+  }
+
+  .sf-mdx > .sf-container {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sf-mdx__track {
+    flex: 1;
+  }
+
+  .sf-mdx__pin {
+    --sf-mdx-pin-top: calc(var(--site-nav-height) + env(safe-area-inset-top, 0px) + 1rem);
+    position: sticky;
+    top: var(--sf-mdx-pin-top);
+    min-height: calc(100svh - var(--sf-mdx-pin-top) - 1rem);
+  }
+
+  .sf-editor-demo__stage[data-mdx] .site-live-editor-cm {
+    opacity: var(--sf-mdx-ink-opacity, 1);
+  }
+}
+
 .sf-editor-demo__stage > .sf-live-editor {
   height: 100%;
 }
@@ -535,19 +564,25 @@
   overflow-y: auto !important;
 }
 
-.site-features .cm-md-ai-ghost-text {
+.site-features .sf-ai-card .cm-md-ai-ghost-text {
   color: var(--sf-muted);
+  opacity: 1;
 }
 
-.site-features .cm-md-ai-diff-added {
+.site-features .sf-ai-card .cm-md-ai-diff-deleted {
+  color: color-mix(in srgb, var(--sf-muted) 78%, var(--sf-ink));
+  opacity: 1;
+}
+
+.site-features .sf-ai-card .cm-md-ai-diff-added {
   background: var(--sf-accent-soft);
-  color: var(--sf-accent);
+  color: color-mix(in srgb, var(--sf-accent) 65%, var(--sf-ink));
 }
 
-.site-features .cm-md-ai-badge {
+.site-features .sf-ai-card .cm-md-ai-badge {
   border-color: var(--sf-line);
   background: var(--sf-accent-soft);
-  color: var(--sf-accent);
+  color: color-mix(in srgb, var(--sf-accent) 65%, var(--sf-ink));
 }
 
 /* 错落宽幅细节展示 */

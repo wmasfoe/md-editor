@@ -5,20 +5,21 @@ import type { SiteFeaturesCopy } from "./copy";
 import { SegmentedControl } from "./segmented-control";
 import { getSampleFilename, MDX_SHOWCASE_SAMPLE } from "./showcase-samples";
 import { SiteLiveEditor } from "./site-live-editor";
-import { useLocalScrollMode } from "./use-local-scroll";
+import { useLocalScrollMode, type MdxScrollTrack } from "./use-local-scroll";
 
 const MDX_SAMPLES = [MDX_SHOWCASE_SAMPLE] as const;
 
 export function EditorFeatureDemo({
   copy,
-  mdx = false,
+  mdxScroll,
 }: {
   readonly copy: SiteFeaturesCopy;
-  readonly mdx?: boolean;
+  readonly mdxScroll?: MdxScrollTrack;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const mdx = !!mdxScroll;
   const section = mdx ? copy.sections.mdx : copy.sections.features;
-  const { mode, selectManual } = useLocalScrollMode({ rootRef });
+  const { mode, selectManual } = useLocalScrollMode({ rootRef, mdxScroll });
 
   return (
     <div className="sf-editor-demo" ref={rootRef} data-draw-scene={mdx ? "mdx" : "writing"}>

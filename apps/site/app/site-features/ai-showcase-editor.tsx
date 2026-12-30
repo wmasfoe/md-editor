@@ -1,6 +1,14 @@
 "use client";
 
-import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createDocumentState, type DocumentState } from "@md-editor/core";
 import { AppEditor, EditorUiProvider } from "@md-editor/app-ui";
 import { type CodeMirrorEditorPorts, type SuggestionAcceptedEvent } from "@md-editor/editor";
@@ -29,6 +37,20 @@ export interface AiShowcaseEditorHandle {
 export interface AiShowcaseEditorProps {
   readonly locale?: SiteFeaturesUiLocale;
   readonly onStateChange?: (state: AiShowcaseFlowState) => void;
+}
+
+function isShowcasePrimary(section: HTMLElement, card: HTMLElement): boolean {
+  const viewportTop = document.querySelector(".site-header")?.getBoundingClientRect().bottom ?? 0;
+  const viewportBottom = window.innerHeight;
+  const center = (viewportTop + viewportBottom) / 2;
+  const sectionRect = section.getBoundingClientRect();
+  const cardRect = card.getBoundingClientRect();
+  const visible = Math.min(cardRect.bottom, viewportBottom) - Math.max(cardRect.top, viewportTop);
+  return (
+    sectionRect.top <= center &&
+    sectionRect.bottom > center &&
+    visible >= Math.min(cardRect.height, viewportBottom - viewportTop) / 2
+  );
 }
 
 export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEditorProps>(
@@ -62,6 +84,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
       }),
     );
 
+    const editorRef = useRef<HTMLDivElement>(null);
     const portsRef = useRef<CodeMirrorEditorPorts | null>(null);
     const setPorts = useCallback((ports: CodeMirrorEditorPorts | null) => {
       portsRef.current = ports;
@@ -233,11 +256,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
     // 处理驳回建议逻辑
     const handleDismiss = useCallback(() => {
       const activePorts = portsRef.current;
-      if (!activePorts) {
-        return;
-      }
-
-      if (!activePorts.dismissSuggestion()) return;
+      if (!activePorts?.dismissSuggestion()) return false;
 
       if (stageRef.current === "grammar") {
         const current = activePorts.getSuggestion();
@@ -258,6 +277,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
         isDismissedRef.current = true;
         emitState();
       }
+      return true;
     }, [activeLocale, emitState, startPhase2]);
 
     // 处理重新获取建议逻辑
@@ -294,6 +314,51 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
       }
     }, [documentState, activeLocale, suggestionLabels, emitState, showContinuationStep]);
 
+    useEffect(() => {
+      const editor = editorRef.current;
+      const card = editor?.closest<HTMLElement>(".sf-ai-card");
+      const section = card?.closest("section");
+      if (!editor || !card || !section) return;
+
+      const handleShortcut = (event: KeyboardEvent) => {
+        const { key, altKey, ctrlKey, metaKey, shiftKey } = event;
+        if (
+          event.defaultPrevented ||
+          (key !== "Tab" && key !== "Escape") ||
+          altKey ||
+          ctrlKey ||
+          metaKey ||
+          (shiftKey && key !== "Tab")
+        ) {
+          return;
+        }
+
+        const focused = document.activeElement;
+        const editorFocused = !!focused?.matches(".cm-content") && editor.contains(focused);
+        const pageFocused = focused === document.body || focused === document.documentElement;
+        const ports = portsRef.current;
+        if ((!editorFocused && !pageFocused) || !ports) return;
+        if (event.isComposing || event.keyCode === 229 || ports.isComposing()) return;
+
+        if (!shiftKey && isShowcasePrimary(section, card)) {
+          // The renderer focuses on showSuggestion. Start only after an explicit shortcut
+          // or editor interaction, and send each key to exactly one suggestion command.
+          startIfNeeded();
+          const handled = key === "Tab" ? ports.acceptSuggestion() : handleDismiss();
+          if (handled) event.preventDefault();
+        }
+
+        // Allow native focus navigation when there is no suggestion action, including
+        // Shift+Tab. The normal editor Tab binding can indent even with an empty queue.
+        if (event.defaultPrevented || (editorFocused && (key === "Tab" || ports.getSuggestion()))) {
+          event.stopPropagation();
+        }
+      };
+
+      document.addEventListener("keydown", handleShortcut, true);
+      return () => document.removeEventListener("keydown", handleShortcut, true);
+    }, [handleDismiss, startIfNeeded]);
+
     // 暴露给父组件的受控操作
     useImperativeHandle(
       ref,
@@ -327,6 +392,7 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
     return (
       <EditorUiProvider markdown={flowData.initialMarkdown} showToast={noopToast}>
         <div
+          ref={editorRef}
           className="sf-ai-editor sf-editor-theme"
           role="group"
           aria-label={copy.editorAria}
@@ -336,30 +402,14 @@ export const AiShowcaseEditor = forwardRef<AiShowcaseEditorHandle, AiShowcaseEdi
             // A pointer focus precedes CodeMirror's selection update for the same click.
             // Wait for it to settle so the first suggestion anchors to the user's caret.
             requestAnimationFrame(() => {
-              if (editor.contains(document.activeElement)) startIfNeeded();
+              if (
+                document.activeElement?.matches(".cm-content") &&
+                editor.contains(document.activeElement) &&
+                !portsRef.current?.isComposing()
+              ) {
+                startIfNeeded();
+              }
             });
-          }}
-          onKeyDownCapture={(event) => {
-            const target = event.target as HTMLElement;
-            if (!target.closest(".cm-content") || event.nativeEvent.isComposing) return;
-
-            // The editor owns Tab acceptance. The host only observes skip and replay.
-            if (event.key === "Escape" && portsRef.current?.getSuggestion()) {
-              event.preventDefault();
-              event.stopPropagation();
-              handleDismiss();
-            } else if (
-              event.key === "Tab" &&
-              !event.shiftKey &&
-              !event.altKey &&
-              !event.ctrlKey &&
-              !event.metaKey &&
-              isDismissedRef.current
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              handleRetrigger();
-            }
           }}
         >
           <AppEditor
