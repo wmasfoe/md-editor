@@ -83,11 +83,49 @@ describe("Suggestion accepted event", () => {
     const fix = createSuggestionBadge(document, labels, "", "修正");
     const style = createSuggestionBadge(document, labels, " (1/2)", "风格");
 
-    expect(plain.textContent).toBe("Tab Accept · Esc Dismiss");
+    // 纯续写：无 meta、无分隔线，仅两枚动作微键帽
     expect(plain.dataset.badge).toBeUndefined();
-    expect(fix.textContent).toBe("修正 · Tab Accept · Esc Dismiss");
+    expect(plain.querySelector(".cm-md-ai-badge__meta")).toBeNull();
+    expect(plain.querySelector(".cm-md-ai-badge__sep")).toBeNull();
+    expect(plain.textContent).not.toContain("·");
+    expect(
+      plain.querySelector(".cm-md-ai-badge__action--primary .cm-md-ai-badge__key")?.textContent,
+    ).toBe("Tab");
+    expect(
+      plain.querySelector(".cm-md-ai-badge__action--primary .cm-md-ai-badge__label")?.textContent,
+    ).toBe("Accept");
+    expect(
+      plain.querySelector(".cm-md-ai-badge__action--secondary .cm-md-ai-badge__key")?.textContent,
+    ).toBe("Esc");
+    expect(
+      plain.querySelector(".cm-md-ai-badge__action--secondary .cm-md-ai-badge__label")?.textContent,
+    ).toBe("Dismiss");
+
+    // 仅有类别：meta 内只有 kind，无 step
     expect(fix.dataset.badge).toBe("修正");
-    expect(style.textContent).toBe("风格 · Tab Accept (1/2) · Esc Dismiss");
+    expect(fix.querySelector(".cm-md-ai-badge__meta")).not.toBeNull();
+    expect(fix.querySelector(".cm-md-ai-badge__kind")?.textContent).toBe("修正");
+    expect(fix.querySelector(".cm-md-ai-badge__step")).toBeNull();
+    expect(fix.querySelector(".cm-md-ai-badge__sep")).not.toBeNull();
+
+    // 类别 + 带括号旧步骤：归一化为纯分数 `1/2`，去掉括号与中点
     expect(style.dataset.badge).toBe("风格");
+    expect(style.querySelector(".cm-md-ai-badge__kind")?.textContent).toBe("风格");
+    expect(style.querySelector(".cm-md-ai-badge__step")?.textContent).toBe("1/2");
+    expect(style.querySelector(".cm-md-ai-badge__sep")).not.toBeNull();
+    expect(style.textContent).not.toContain("(");
+    expect(style.textContent).not.toContain("·");
+  });
+
+  it("normalizes already-bare step labels and ignores empty step labels", () => {
+    const labels = DEFAULT_SUGGESTION_LABELS;
+    const bare = createSuggestionBadge(document, labels, "1/2", "修正");
+    const padded = createSuggestionBadge(document, labels, "  (2/3)  ", "修正");
+    const blank = createSuggestionBadge(document, labels, "   ", "修正");
+
+    expect(bare.querySelector(".cm-md-ai-badge__step")?.textContent).toBe("1/2");
+    expect(padded.querySelector(".cm-md-ai-badge__step")?.textContent).toBe("2/3");
+    expect(blank.querySelector(".cm-md-ai-badge__step")).toBeNull();
+    expect(blank.querySelector(".cm-md-ai-badge__meta")).not.toBeNull();
   });
 });
