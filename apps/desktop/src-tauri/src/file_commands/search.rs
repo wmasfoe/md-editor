@@ -42,9 +42,13 @@ pub(crate) enum SearchSkipReason {
 pub(crate) enum SearchFileRead {
     Read {
         document: MarkdownDocumentFile,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search_stamp: Option<String>,
     },
     Eligible {
         file_path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search_stamp: Option<String>,
     },
     Skipped {
         reason: SearchSkipReason,
@@ -105,13 +109,19 @@ fn read_search_file_for_live(
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(file_path) = live_fallback_when_unopened(&workspace, raw_path, live_path) {
-                return Ok(SearchFileRead::Eligible { file_path });
+                return Ok(SearchFileRead::Eligible {
+                    file_path,
+                    search_stamp: None,
+                });
             }
             return skipped(SearchSkipReason::Missing);
         }
         Err(error) => {
             if let Some(file_path) = live_fallback_when_unopened(&workspace, raw_path, live_path) {
-                return Ok(SearchFileRead::Eligible { file_path });
+                return Ok(SearchFileRead::Eligible {
+                    file_path,
+                    search_stamp: None,
+                });
             }
             return Err(format!(
                 "Failed to open search file {}: {error}",
@@ -134,7 +144,10 @@ fn read_search_file_for_live(
         if !snapshot_still_current(&workspace, &path, &file, &target, &metadata, metadata.len())? {
             return skipped(SearchSkipReason::Changed);
         }
-        return Ok(SearchFileRead::Eligible { file_path });
+        return Ok(SearchFileRead::Eligible {
+            file_path,
+            search_stamp: search_reuse_stamp(&metadata),
+        });
     }
     if metadata.len() > MAX_SEARCH_FILE_BYTES {
         return skipped_target(SearchSkipReason::TooLarge, file_path);
@@ -159,6 +172,7 @@ fn read_search_file_for_live(
         return skipped_target(SearchSkipReason::InvalidUtf8, file_path);
     };
     Ok(SearchFileRead::Read {
+        search_stamp: search_reuse_stamp(&metadata),
         document: MarkdownDocumentFile {
             version: content_version(markdown.as_bytes()),
             file_path,
@@ -251,7 +265,7 @@ fn snapshot_still_current(
     Ok(fs::metadata(opened).is_ok_and(|current| file_stamp(&after) == file_stamp(&current)))
 }
 
-fn file_stamp(metadata: &Metadata) -> impl Eq {
+fn file_stamp(metadata: &Metadata) -> impl Eq + std::fmt::Debug {
     let basic = (
         metadata.len(),
         metadata.modified().ok(),
@@ -270,6 +284,20 @@ fn file_stamp(metadata: &Metadata) -> impl Eq {
     }
     #[cfg(not(unix))]
     basic
+}
+
+/// Opaque, lossless identity and change evidence for a regular Unix filesystem object.
+/// Windows' portable metadata does not expose a reliable change stamp here.
+#[cfg(unix)]
+pub(super) fn search_reuse_stamp(metadata: &Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    // Fail closed when the filesystem supplies only coarse change times.
+    (metadata.ctime_nsec() % 1_000_000 != 0).then(|| format!("{:?}", file_stamp(metadata)))
+}
+
+#[cfg(not(unix))]
+pub(super) fn search_reuse_stamp(_: &Metadata) -> Option<String> {
+    None
 }
 
 #[cfg(test)]
@@ -314,6 +342,7 @@ mod tests {
         let path = "/fixture/post.md".to_string();
         assert_eq!(
             serde_json::to_value(SearchFileRead::Eligible {
+                search_stamp: None,
                 file_path: path.clone()
             })
             .unwrap(),
@@ -329,6 +358,33 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn workspace_search_stamp_detects_a_replacement_with_the_same_mtime_and_size() {
+        let root = Fixture::new("stamp-replacement");
+        let path = root.0.join("post.md");
+        let replacement = root.0.join("replacement.md");
+        fs::write(&path, "before").unwrap();
+        let before = fs::metadata(&path).unwrap();
+        fs::write(&replacement, "change").unwrap();
+        File::open(&replacement)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(before.modified().unwrap()))
+            .unwrap();
+        fs::rename(replacement, &path).unwrap();
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        assert_ne!(file_stamp(&before), file_stamp(&after));
+
+        let SearchFileRead::Read { search_stamp, .. } =
+            read_search_file(&root.0, &path, false).unwrap()
+        else {
+            panic!("expected a readable file");
+        };
+        assert_eq!(search_stamp, search_reuse_stamp(&after));
+    }
+
     #[test]
     fn workspace_search_reads_exact_limit_and_versions_original_bytes() {
         let root = Fixture::new("exact");
@@ -336,7 +392,8 @@ mod tests {
         let mut bytes = "你好😀\r\n".as_bytes().to_vec();
         bytes.resize(MAX_SEARCH_FILE_BYTES as usize, b'x');
         fs::write(&path, &bytes).unwrap();
-        let SearchFileRead::Read { document } = read_search_file(&root.0, &path, false).unwrap()
+        let SearchFileRead::Read { document, .. } =
+            read_search_file(&root.0, &path, false).unwrap()
         else {
             panic!("exact-limit MDX file must be searchable");
         };
@@ -470,7 +527,7 @@ mod tests {
         for invalid_disk in [vec![0xff], vec![0xff; MAX_SEARCH_FILE_BYTES as usize + 1]] {
             fs::write(&canonical, invalid_disk).unwrap();
             let data = read_search_file_for_live(&root.0, &alias, false, Some(&canonical)).unwrap();
-            let SearchFileRead::Eligible { file_path } = data else {
+            let SearchFileRead::Eligible { file_path, .. } = data else {
                 panic!("live alias must not load the disk snapshot");
             };
             assert_eq!(Path::new(&file_path), canonical);
@@ -490,7 +547,7 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         for path in [root.0.join(r"a\..\..\name.md"), directory.join("name.mdx")] {
             fs::write(&path, "needle\r\n").unwrap();
-            let SearchFileRead::Read { document } =
+            let SearchFileRead::Read { document, .. } =
                 read_search_file(&root.0, &path, false).unwrap()
             else {
                 panic!("the literal name belongs to the workspace");
@@ -513,7 +570,7 @@ mod tests {
         // 实时编辑稿在树刷新前被删除或改名：应返回 Eligible 以便前端继续搜索内存稿。
         assert!(matches!(
             read_search_file_for_live(&root.0, &live, false, Some(&live_stripped)).unwrap(),
-            SearchFileRead::Eligible { ref file_path } if file_path == &live_string
+            SearchFileRead::Eligible { ref file_path, .. } if file_path == &live_string
         ));
         // 非实时稿缺失仍返回 Missing，不会误匹配当前实时稿。
         assert!(matches!(
@@ -583,7 +640,7 @@ mod tests {
             fs::remove_file(&live).unwrap();
             assert!(matches!(
                 unreadable_result,
-                SearchFileRead::Eligible { ref file_path } if file_path == &live_string
+                SearchFileRead::Eligible { ref file_path, .. } if file_path == &live_string
             ));
 
             // 悬空符号链接指向工作区外：即使 live_path 与链接路径相同也绝不回退。
@@ -659,7 +716,7 @@ mod tests {
                             let mut too_large = 0;
                             for path in paths.iter().skip(offset).step_by(6) {
                                 match read_search_file(root, path, false).unwrap() {
-                                    SearchFileRead::Read { document } => {
+                                    SearchFileRead::Read { document, .. } => {
                                         bytes += document.markdown.len()
                                     }
                                     SearchFileRead::Skipped {

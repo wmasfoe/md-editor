@@ -1,0 +1,17 @@
+{
+  "command": "show_file_tree_context_menu",
+  "arguments": {
+    "request": {
+      "menuInstance": "5342cd2e-05ad-4720-ab21-4a8f554240db",
+      "x": 18.5,
+      "y": 41,
+      "hasNode": true,
+      "canCreate": true,
+      "canRename": true,
+      "canDelete": false,
+      "renameLabel": "Rename in tree",
+      "styleLearning": "restore"
+    }
+  },
+  "renameEvent": "md-editor:file-tree:5342cd2e-05ad-4720-ab21-4a8f554240db:rename"
+}

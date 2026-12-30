@@ -9,6 +9,8 @@ import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { findFileTreeNode } from "../../src/app/files/file-tree-mutations";
 import {
   collectVisibleFileTreeRows,
+  createFileTreeFocusLookup,
+  findFileTreeAncestor,
   indexVisibleFileTreeRows,
   resolveFileTreeFocusFallback,
   resolveFileTreeNavigation,
@@ -59,29 +61,25 @@ function rowByPath(path: string): VisibleFileTreeRow {
 }
 
 describe("collectVisibleFileTreeRows", () => {
-  it("keeps disclosure available when a directory's children are unknown", () => {
-    const pending = { kind: "directory", name: "pending", path: `${ROOT}/pending` } as const;
-    const root = { ...tree, children: [pending] };
-    const collapsed = collectVisibleFileTreeRows(root, new Set([pending.path]));
-    const expanded = collectVisibleFileTreeRows(root, new Set());
-    expect(
-      resolveFileTreeNavigation(
-        collapsed,
-        indexVisibleFileTreeRows(collapsed),
-        pending.path,
-        "right",
-      ),
-    ).toEqual({
-      kind: "expand",
-      path: pending.path,
-    });
-    expect(
-      resolveFileTreeNavigation(expanded, indexVisibleFileTreeRows(expanded), pending.path, "left"),
-    ).toEqual({
-      kind: "collapse",
-      path: pending.path,
-    });
-  });
+  it.each([null, undefined])(
+    "treats unloaded children (%s) as a leaf for navigation",
+    (children) => {
+      const boundary = {
+        kind: "directory",
+        name: "boundary",
+        path: `${ROOT}/boundary`,
+        children,
+      } as const;
+      const rows = collectVisibleFileTreeRows({ ...tree, children: [boundary] }, new Set());
+      const index = indexVisibleFileTreeRows(rows);
+      expect(rows[1]).toMatchObject({ isExpandable: false, isExpanded: false });
+      expect(resolveFileTreeNavigation(rows, index, boundary.path, "right")).toBeNull();
+      expect(resolveFileTreeNavigation(rows, index, boundary.path, "left")).toEqual({
+        kind: "focus",
+        path: ROOT,
+      });
+    },
+  );
 
   it("flattens the expanded tree in visual depth-first order and records parent paths", () => {
     expect(ALL_ROWS.map((row) => row.path)).toEqual([
@@ -325,6 +323,40 @@ describe("resolveFileTreeRowKey", () => {
 });
 
 describe("focus restoration helpers", () => {
+  it.each([
+    ["windows", String.raw`C:\docs\notes`, String.raw`\\?\C:\Docs\NOTES\buried\a.md`],
+    ["windows", String.raw`\\server\share\notes`, "//server/share/notes/buried/a.md"],
+    ["posix", String.raw`/docs/with\slash`, String.raw`/docs/with\slash/buried/a.md`],
+  ] as const)(
+    "matches the closest %s ancestor and returns its original DOM path",
+    (pathStyle, path, lostPath) => {
+      const row = { path, parentPath: null, isExpanded: false, isExpandable: true };
+      expect(
+        resolveFileTreeFocusFallback({
+          rows: [row, ALL_ROWS[0]!],
+          previousRows: [],
+          lostPath,
+          activeFilePath: null,
+          pathStyle,
+        }),
+      ).toBe(path);
+      expect(
+        findFileTreeAncestor(createFileTreeFocusLookup([path], pathStyle), lostPath, pathStyle),
+      ).toBe(path);
+    },
+  );
+
+  it("prefers Windows case-exact rows and falls back to an unambiguous ancestor", () => {
+    const root = String.raw`C:\Docs`;
+    const upper = `${root}\\NOTES`;
+    const lower = `${root}\\notes`;
+    const lookup = createFileTreeFocusLookup([root, upper, lower], "windows");
+    expect(lookup("C:/Docs/NOTES")).toBe(upper);
+    expect(lookup("C:/DOCS/Notes")).toBeUndefined();
+    expect(findFileTreeAncestor(lookup, "C:/DOCS/Notes/a.md", "windows")).toBe(root);
+    expect(createFileTreeFocusLookup(["/docs/notes"], "posix")("/docs/Notes")).toBeUndefined();
+  });
+
   it("initial tab stop prefers the visible current file, otherwise root", () => {
     const collapsed = collectVisibleFileTreeRows(tree, new Set([`${ROOT}/notes`]));
     for (const [rows, activeFilePath, expected] of [
@@ -386,6 +418,39 @@ describe("focus restoration helpers", () => {
     expect(candidates.at(-1)).toBe(ROOT);
     expect(candidates).not.toContain(LONG_FILE);
     expect(candidates).not.toContain(`${ROOT}/notes/deep/deep.md`);
+  });
+
+  it.each([
+    [String.raw`C:\docs`, String.raw`C:\docs\notes`],
+    [String.raw`C:\docs`, String.raw`\\?\C:\docs\notes`],
+    [String.raw`\\server\share`, String.raw`\\?\UNC\server\share\notes`],
+  ])("keeps raw Windows deletion candidates in tree order for %s / %s", (root, removedPath) => {
+    const before = `${root}\\a.md`;
+    const after = `${root}\\z.md`;
+    const folder = `${root}\\notes`;
+    const rows = collectVisibleFileTreeRows(
+      {
+        kind: "directory",
+        name: "docs",
+        path: root,
+        children: [
+          { kind: "markdown", name: "a.md", path: before },
+          {
+            kind: "directory",
+            name: "notes",
+            path: folder,
+            children: [{ kind: "markdown", name: "child.md", path: `${folder}\\child.md` }],
+          },
+          { kind: "markdown", name: "z.md", path: after },
+        ],
+      },
+      new Set(),
+    );
+    expect(resolveFocusCandidatesAfterRemoval(rows, removedPath, "windows")).toEqual([
+      after,
+      before,
+      root,
+    ]);
   });
 
   it("findFileTreeNode locates collapsed descendants", () => {

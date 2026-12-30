@@ -7,6 +7,7 @@ import { folderWatchLifecycle } from "../stores/folder-watch-lifecycle";
 import {
   deferWorkspaceMissing,
   getWorkspaceRefreshRevision,
+  noteWorkspaceExternalChange,
   useFileTreeStore,
   type CommitWorkspaceNavigation,
 } from "../stores/file-tree-store";
@@ -60,7 +61,8 @@ export function useWorkspaceFolderWatch(
         if (!guard) {
           return canClear() ? useFileTreeStore.getState().clearFolder(workspaceSession) : "stale";
         }
-        let outcome: ReturnType<ReturnType<typeof useFileTreeStore.getState>["clearFolder"]> | undefined;
+        let outcome:
+          ReturnType<ReturnType<typeof useFileTreeStore.getState>["clearFolder"]> | undefined;
         guard(() => {
           // The navigation guard is already held by `guard`, so clear without re-entering it.
           outcome = canClear()
@@ -83,8 +85,14 @@ export function useWorkspaceFolderWatch(
         );
       },
     });
-    const disposeChanged = listenToFolderChanged(reactions.refresh);
-    const disposeMissing = listenToFolderMissing(reactions.onFolderMissing);
+    const disposeChanged = listenToFolderChanged((owner) => {
+      if (folderWatchLifecycle.owns(owner)) noteWorkspaceExternalChange();
+      reactions.refresh(owner);
+    });
+    const disposeMissing = listenToFolderMissing((owner) => {
+      if (folderWatchLifecycle.owns(owner)) noteWorkspaceExternalChange();
+      reactions.onFolderMissing(owner);
+    });
     const disposeRecovery = folderWatchLifecycle.subscribeToRecovery(reactions.refresh);
     const pending = folderWatchLifecycle.pendingRecovery();
     if (pending) reactions.refresh(pending);

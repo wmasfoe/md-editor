@@ -5,7 +5,14 @@
  * 平台快捷键解析（macOS：Return / Cmd+↓；Windows/Linux：Enter / F2）以及
  * 焦点失效后的回退候选。DOM 焦点与滚动由 `useFileTreeFocus` 负责。
  */
-import { dirname, isSameOrChildPath, type MarkdownFileTreeNode } from "@md-editor/file-system";
+import type { MarkdownFileTreeNode } from "@md-editor/file-system";
+import {
+  desktopPathStyle,
+  workspacePathContains,
+  workspacePathIdentity,
+  workspacePathParent,
+  type WorkspacePathStyle,
+} from "../../app/files/workspace-path";
 import { isComposingKeyboardEvent, type OperatingSystem } from "../../lib/keyboard";
 import { canExpandFileTreeNode } from "./utils";
 
@@ -225,59 +232,89 @@ export interface FileTreeFocusFallbackInput {
   readonly lostPath: string | null;
   readonly activeFilePath: string | null;
   readonly preferredPaths?: readonly string[];
+  readonly pathStyle?: WorkspacePathStyle;
+}
+
+/** Focus can outlive a path spelling change. Preserve exact matches and reject case collisions. */
+export function createFileTreeFocusLookup(paths: Iterable<string>, style: WorkspacePathStyle) {
+  const exact = new Map<string, string>();
+  for (const path of paths) exact.set(workspacePathIdentity(path, style), path);
+  let folded: Map<string, string | null> | undefined;
+
+  return (path: string): string | undefined => {
+    const identity = workspacePathIdentity(path, style);
+    const match = exact.get(identity);
+    if (match !== undefined || style !== "windows") return match;
+
+    if (!folded) {
+      folded = new Map();
+      for (const [key, actualPath] of exact) {
+        const lower = key.toLowerCase();
+        folded.set(lower, folded.has(lower) ? null : actualPath);
+      }
+    }
+    return folded.get(identity.toLowerCase()) ?? undefined;
+  };
+}
+
+export function findFileTreeAncestor(
+  findPath: (path: string) => string | undefined,
+  path: string | null,
+  style: WorkspacePathStyle,
+): string | null {
+  for (let candidate = path; candidate;) {
+    const match = findPath(candidate);
+    if (match !== undefined) return match;
+    const parent = workspacePathParent(candidate, style);
+    if (parent === candidate) break;
+    candidate = parent;
+  }
+  return null;
 }
 
 /**
  * 当前聚焦行不可见（折叠 / 刷新 / 删除 / 根目录切换）时的回退顺序：
- * 显式候选 → 最近可见父行 → 旧顺序里的下一可行行（跳过被删子树）→ 上一行 →
+ * 显式候选 → 同一行或最近可见父行 → 旧顺序里的下一可行行（跳过被删子树）→ 上一行 →
  * 当前可见文件 → 树首行。折叠场景因此总是回到最近可见父行。
  */
 export function resolveFileTreeFocusFallback(input: FileTreeFocusFallbackInput): string | null {
-  const visible = new Set(input.rows.map((row) => row.path));
+  const style = input.pathStyle ?? desktopPathStyle();
+  const findVisiblePath = createFileTreeFocusLookup(
+    input.rows.map((row) => row.path),
+    style,
+  );
 
   for (const path of input.preferredPaths ?? []) {
-    if (visible.has(path)) {
-      return path;
-    }
-  }
-
-  let ancestorSource = input.lostPath;
-  while (ancestorSource) {
-    const parent = dirname(ancestorSource);
-    if (!parent || parent === ancestorSource) {
-      break;
-    }
-    if (visible.has(parent)) {
-      return parent;
-    }
-    ancestorSource = parent;
+    const match = findVisiblePath(path);
+    if (match !== undefined) return match;
   }
 
   if (input.lostPath) {
-    const previousIndex = input.previousRows.findIndex((row) => row.path === input.lostPath);
-    if (previousIndex >= 0) {
+    const ancestor = findFileTreeAncestor(findVisiblePath, input.lostPath, style);
+    if (ancestor !== null) return ancestor;
+
+    const findPreviousPath = createFileTreeFocusLookup(
+      input.previousRows.map((row) => row.path),
+      style,
+    );
+    const lostPath = findPreviousPath(input.lostPath);
+    if (lostPath !== undefined) {
+      const previousIndex = input.previousRows.findIndex((row) => row.path === lostPath);
       for (let index = previousIndex + 1; index < input.previousRows.length; index += 1) {
         const path = input.previousRows[index]!.path;
-        if (isSameOrChildPath(path, input.lostPath)) {
-          continue;
-        }
-        if (visible.has(path)) {
-          return path;
-        }
+        if (workspacePathContains(path, lostPath, style)) continue;
+        const match = findVisiblePath(path);
+        if (match !== undefined) return match;
       }
       for (let index = previousIndex - 1; index >= 0; index -= 1) {
-        const path = input.previousRows[index]!.path;
-        if (visible.has(path)) {
-          return path;
-        }
+        const match = findVisiblePath(input.previousRows[index]!.path);
+        if (match !== undefined) return match;
       }
     }
   }
 
-  if (input.activeFilePath && visible.has(input.activeFilePath)) {
-    return input.activeFilePath;
-  }
-  return input.rows[0]?.path ?? null;
+  const active = input.activeFilePath ? findVisiblePath(input.activeFilePath) : undefined;
+  return active ?? input.rows[0]?.path ?? null;
 }
 
 /**
@@ -287,8 +324,10 @@ export function resolveFileTreeFocusFallback(input: FileTreeFocusFallbackInput):
 export function resolveFocusCandidatesAfterRemoval(
   previousRows: readonly VisibleFileTreeRow[],
   removedPath: string,
+  style = desktopPathStyle(),
 ): readonly string[] {
-  const index = previousRows.findIndex((row) => row.path === removedPath);
+  const removed = workspacePathIdentity(removedPath, style);
+  const index = previousRows.findIndex((row) => workspacePathIdentity(row.path, style) === removed);
   if (index < 0) {
     return [];
   }
@@ -297,13 +336,13 @@ export function resolveFocusCandidatesAfterRemoval(
   const ancestors: string[] = [];
   for (let next = index + 1; next < previousRows.length; next += 1) {
     const path = previousRows[next]!.path;
-    if (!isSameOrChildPath(path, removedPath)) {
+    if (!workspacePathContains(path, removed, style)) {
       candidates.push(path);
     }
   }
   for (let previous = index - 1; previous >= 0; previous -= 1) {
     const path = previousRows[previous]!.path;
-    if (isSameOrChildPath(removedPath, path)) ancestors.push(path);
+    if (workspacePathContains(removed, path, style)) ancestors.push(path);
     else candidates.push(path);
   }
   return [...candidates, ...ancestors];

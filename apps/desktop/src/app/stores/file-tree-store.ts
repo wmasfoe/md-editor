@@ -41,7 +41,6 @@ import { useFileActionStore } from "./file-action-store";
 import { useSidebarStore } from "./sidebar-store";
 import { clearDocumentDiskBaseline, followDocumentPath } from "../controller/document-disk-sync";
 import { setSidebarVisible } from "../controller/sidebar-visibility";
-import { syncStyleLearningRename } from "../ai/style-learning/style-exclusions";
 import { workspaceRelativePath } from "../ai/style-learning/paths";
 import { useStyleLearningStore } from "../ai/style-learning/style-learning-store";
 import {
@@ -50,6 +49,7 @@ import {
   scheduleLinkUpdateAfterPathChange,
 } from "./link-update-store";
 import { folderWatchLifecycle } from "./folder-watch-lifecycle";
+import type { WorkspaceSearchSavePublication } from "../search/workspace-search-types";
 
 function syncStyleLearningRenameForTree(
   rootPath: string,
@@ -59,7 +59,9 @@ function syncStyleLearningRenameForTree(
   const from = workspaceRelativePath(rootPath, fromPath);
   const to = workspaceRelativePath(rootPath, toPath);
   if (!from || !to) return Promise.resolve();
-  return syncStyleLearningRename(rootPath, from, to).catch(() => undefined);
+  return import("../ai/style-learning/style-learning-runtime")
+    .then(({ syncStyleLearningRename }) => syncStyleLearningRename(rootPath, from, to))
+    .catch(() => undefined);
 }
 
 export interface FileTreeStore {
@@ -75,6 +77,7 @@ export interface FileTreeStore {
     fileService: RuntimeFileService,
     stillOwned?: () => boolean,
     onPublished?: PublishedFolder,
+    savedDocument?: Pick<WorkspaceSearchSavePublication, "checkpointId" | "path">,
   ) => Promise<void>;
   showOpenedFolder: (
     folder: MarkdownFolder,
@@ -316,6 +319,25 @@ let deferredMissing: (() => void) | undefined;
 let deferredDocumentRefresh: (() => void) | undefined;
 let latestRefresh = 0;
 let committedRefresh = 0;
+let workspaceExternalChangeRevision = 0;
+
+export const getWorkspaceExternalChangeRevision = () => workspaceExternalChangeRevision;
+export function noteWorkspaceExternalChange(): void {
+  workspaceExternalChangeRevision++;
+}
+
+/**
+ * First-save search handoff proof scoped to one synchronous folder publication window.
+ * Populated immediately before `set({ folder })` below, visible only to subscribers that
+ * zustand notifies synchronously during that exact set, and deleted in `finally` right after
+ * the notification returns. Async, batched or later notifications observe undefined and
+ * must fall back to full invalidation instead of retaining an unproven view.
+ */
+const searchSavePublications = new WeakMap<MarkdownFolder, WorkspaceSearchSavePublication>();
+
+export const getWorkspaceSearchSavePublication = (folder: MarkdownFolder) =>
+  searchSavePublications.get(folder);
+export const getWorkspaceRefreshRequest = () => latestRefresh;
 
 export function getWorkspaceRefreshRevision(): number {
   return committedRefresh;
@@ -490,7 +512,14 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
     }
     if (proof && windowOperations.busy()) return;
     const refreshCurrentFolder = (ownsRequest: () => boolean) => {
-      if (!proof) return get().refreshOpenedFolder(fileService);
+      if (!proof) {
+        const status = initial.persistenceStatus;
+        const savedDocument =
+          status.kind === "verified" && status.checkpointId && !initial.isDirty
+            ? { checkpointId: status.checkpointId, path: documentPath }
+            : undefined;
+        return get().refreshOpenedFolder(fileService, undefined, undefined, savedDocument);
+      }
       return get().refreshOpenedFolder(
         fileService,
         () =>
@@ -567,7 +596,7 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       endWorkspaceNavigation(intent);
     }
   },
-  refreshOpenedFolder: async (fileService, stillOwned = () => true, onPublished) => {
+  refreshOpenedFolder: async (fileService, stillOwned = () => true, onPublished, savedDocument) => {
     const { folder, workspaceSession } = get();
     if (!folder || !stillOwned()) return;
     const request = ++latestRefresh;
@@ -582,7 +611,19 @@ export const useFileTreeStore = create<FileTreeStore>((set, get) => ({
       if (!isExpectedRoot(refreshed, folder.rootPath))
         throw new Error("The refreshed workspace root changed.");
       committedRefresh += 1;
-      set({ folder: refreshed });
+      if (savedDocument) {
+        searchSavePublications.set(refreshed, {
+          ...savedDocument,
+          previousTree: folder,
+          refreshRequest: request,
+        });
+      }
+      try {
+        // Sync subscribers (including workspace-search scope listeners) read the proof here.
+        set({ folder: refreshed });
+      } finally {
+        searchSavePublications.delete(refreshed);
+      }
       if (
         get().folder === refreshed &&
         get().workspaceSession === workspaceSession &&

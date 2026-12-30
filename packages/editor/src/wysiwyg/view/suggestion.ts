@@ -230,7 +230,7 @@ export const suggestionDecorations = StateField.define<DecorationSet>({
           widget: new DiffAdditionWidget(currentItem.text, {
             badge: currentItem.badge,
             isActive: true,
-            stepLabel: totalRemaining > 1 ? ` (1/${totalRemaining})` : "",
+            stepLabel: totalRemaining > 1 ? `1/${totalRemaining}` : "",
             labels: resolvedLabels,
           }),
           side: 1,
@@ -436,55 +436,139 @@ export const suggestionKeymap = keymap.of([
 ]);
 
 export const suggestionTheme = EditorView.baseTheme({
+  // 入场只做轻淡透明度渐显，无位移/缩放/循环；reduced-motion 下完全关闭。
+  "@keyframes cm-md-ai-fade-in": {
+    from: { opacity: "0" },
+    to: { opacity: "1" },
+  },
   ".cm-md-ai-ghost-text": {
-    color: "var(--theme-muted, #8a8a8a)",
-    opacity: "0.78",
     pointerEvents: "none",
     userSelect: "none",
     whiteSpace: "pre-wrap",
+    animation: "cm-md-ai-fade-in 110ms ease-out",
+  },
+  ".cm-md-ai-ghost-text__content": {
+    color: "var(--theme-muted, #686158)",
+    opacity: "0.78",
   },
   ".cm-md-ai-badge": {
     display: "inline-flex",
     alignItems: "center",
-    marginLeft: "0.45rem",
-    padding: "0.1rem 0.4rem",
-    borderRadius: "4px",
-    background: "var(--theme-primary-soft, rgba(110, 31, 44, 0.1))",
-    color: "var(--theme-primary, #6e1f2c)",
-    fontSize: "0.72em",
+    flexWrap: "wrap",
+    gap: "4px 8px",
+    maxWidth: "100%",
+    marginLeft: "8px",
+    marginRight: "8px",
+    fontFamily:
+      'var(--theme-ui-font, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif)',
+    fontSize: "11px",
+    fontWeight: "400",
     fontStyle: "normal",
-    fontWeight: "500",
-    lineHeight: "1.2",
-    verticalAlign: "baseline",
+    letterSpacing: "0",
+    lineHeight: "1",
+    textDecoration: "none",
+    verticalAlign: "0.08em",
+    whiteSpace: "nowrap",
     userSelect: "none",
-    border: "1px solid var(--theme-border, transparent)",
+    pointerEvents: "none",
+  },
+  ".cm-md-ai-badge__meta": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "5px",
+    whiteSpace: "nowrap",
+  },
+  ".cm-md-ai-badge__kind": {
+    color: "var(--theme-muted, #686158)",
+    fontWeight: "500",
+  },
+  ".cm-md-ai-badge__step": {
+    color: "var(--theme-control-subtle, #716a61)",
+    fontFamily:
+      'var(--theme-mono-font, ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace)',
+    fontSize: "10.5px",
+    fontVariantNumeric: "tabular-nums",
+  },
+  ".cm-md-ai-badge__sep": {
+    width: "1px",
+    height: "10px",
+    background: "var(--theme-border, rgba(34, 29, 24, 0.1))",
+    flexShrink: "0",
+  },
+  ".cm-md-ai-badge__action": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+    whiteSpace: "nowrap",
+  },
+  ".cm-md-ai-badge__key": {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    height: "17px",
+    padding: "0 5px",
+    borderRadius: "4px",
+    fontFamily:
+      'var(--theme-mono-font, ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace)',
+    fontSize: "10.5px",
+    fontWeight: "500",
+    lineHeight: "1",
+    fontVariantNumeric: "tabular-nums",
+    boxSizing: "border-box",
+  },
+  // 主动作（Tab 接受）与视口定位浮条的 Tab 键帽复用同一枚微键帽语言。
+  ".cm-md-ai-badge__action--primary .cm-md-ai-badge__key, .cm-md-ai-viewport-cue-btn .cm-md-ai-badge__key":
+    {
+      background: "var(--theme-bg-muted, #f3efe8)",
+      color: "var(--theme-control-text, #4a453e)",
+      boxShadow:
+        "inset 0 0 0 0.5px var(--theme-border-strong, rgba(34, 29, 24, 0.14)), 0 1px 0 var(--theme-hairline, rgba(34, 29, 24, 0.065))",
+    },
+  ".cm-md-ai-badge__action--primary .cm-md-ai-badge__label": {
+    color: "var(--theme-muted, #686158)",
+    fontWeight: "500",
+  },
+  ".cm-md-ai-badge__action--secondary .cm-md-ai-badge__key": {
+    background: "transparent",
+    color: "var(--theme-control-subtle, #716a61)",
+    boxShadow: "inset 0 0 0 0.5px var(--theme-border, rgba(34, 29, 24, 0.1))",
+  },
+  ".cm-md-ai-badge__action--secondary .cm-md-ai-badge__label": {
+    color: "var(--theme-control-subtle, #716a61)",
+    fontWeight: "400",
+  },
+  ".cm-md-ai-diff-group": {
+    display: "inline",
+    pointerEvents: "none",
+    userSelect: "none",
+    animation: "cm-md-ai-fade-in 110ms ease-out",
   },
   ".cm-md-ai-diff-deleted": {
     textDecoration: "line-through",
-    textDecorationColor: "var(--theme-danger-text, #cf222e)",
-    backgroundColor: "var(--theme-danger-bg, rgba(207, 34, 46, 0.1))",
+    textDecorationColor: "var(--theme-danger-text, #b53333)",
+    backgroundColor: "var(--theme-danger-bg, rgba(181, 51, 51, 0.09))",
     color: "var(--theme-muted, currentColor)",
-    opacity: "0.75",
-    borderRadius: "2px",
-    padding: "0 0.15rem",
+    opacity: "0.78",
+    borderRadius: "4px",
+    padding: "0.05em 0.2em",
   },
   ".cm-md-ai-diff-deleted.cm-md-ai-diff-pending": {
     opacity: "0.45",
     textDecorationStyle: "dashed",
   },
   ".cm-md-ai-diff-added": {
-    display: "inline-flex",
-    alignItems: "baseline",
-    backgroundColor: "rgba(46, 160, 67, 0.15)",
-    color: "var(--theme-code-string, #2e7d32)",
-    padding: "0 0.25rem",
-    borderRadius: "3px",
+    display: "inline",
+    boxDecorationBreak: "clone",
+    WebkitBoxDecorationBreak: "clone",
+    backgroundColor: "var(--theme-tip-bg, rgba(47, 107, 75, 0.08))",
+    color: "var(--theme-tip, #2f6b4b)",
+    padding: "0.05em 0.28em",
+    borderRadius: "4px",
     fontStyle: "normal",
-    marginLeft: "0.2rem",
+    marginLeft: "0.2em",
   },
   ".cm-md-ai-diff-added.cm-md-ai-diff-pending": {
     opacity: "0.55",
-    backgroundColor: "rgba(46, 160, 67, 0.08)",
   },
   ".cm-md-ai-viewport-cue": {
     position: "absolute",
@@ -493,54 +577,72 @@ export const suggestionTheme = EditorView.baseTheme({
     zIndex: "50",
     display: "inline-flex",
     alignItems: "center",
+    padding: "6px 10px 6px 12px",
     gap: "8px",
-    padding: "6px 14px",
-    borderRadius: "20px",
+    background:
+      "var(--theme-glass-surface, var(--theme-surface-glass, var(--theme-surface, #faf8f4)))",
+    backdropFilter: "var(--theme-glass-blur, blur(18px) saturate(160%))",
+    WebkitBackdropFilter: "var(--theme-glass-blur, blur(18px) saturate(160%))",
+    border: "0",
+    borderRadius: "12px",
+    boxShadow:
+      "0 0 0 0.5px var(--theme-glass-outer, var(--theme-glass-border, var(--theme-hairline, rgba(34, 29, 24, 0.08)))), var(--theme-glass-shadow, var(--theme-shadow, 0 12px 32px -10px rgba(28, 24, 20, 0.16)))",
+    color: "var(--theme-title, #181614)",
+    fontFamily:
+      'var(--theme-ui-font, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif)',
     fontSize: "12px",
     fontWeight: "500",
-    color: "var(--theme-title, #1c1c1e)",
-    background: "var(--theme-card, rgba(255, 255, 255, 0.92))",
-    backdropFilter: "blur(16px)",
-    WebkitBackdropFilter: "blur(16px)",
-    border: "1px solid var(--theme-border, rgba(0, 0, 0, 0.12))",
-    boxShadow: "0 4px 16px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08)",
     cursor: "pointer",
     userSelect: "none",
-    transition: "all 0.2s cubic-bezier(0.16, 1, 0.3, 1)",
+    transition:
+      "background-color 150ms ease-out, transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out",
   },
   ".cm-md-ai-viewport-cue:hover": {
-    background: "var(--theme-card-hover, rgba(255, 255, 255, 0.98))",
-    transform: "translateX(-50%) scale(1.02)",
+    transform: "translateX(-50%) scale(1.015)",
   },
   ".cm-md-ai-viewport-cue-top": { top: "12px" },
   ".cm-md-ai-viewport-cue-bottom": { bottom: "16px" },
   ".cm-md-ai-viewport-cue-btn": {
     display: "inline-flex",
     alignItems: "center",
-    justifyContent: "center",
-    padding: "2px 6px",
-    borderRadius: "4px",
-    background: "var(--theme-primary-soft, rgba(110, 31, 44, 0.1))",
-    color: "var(--theme-primary, #6e1f2c)",
+    gap: "4px",
+    color: "var(--theme-muted, #686158)",
     fontSize: "11px",
-    fontWeight: "600",
+    fontWeight: "500",
+    lineHeight: "1",
   },
   ".cm-md-ai-viewport-cue-close": {
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    width: "16px",
-    height: "16px",
-    borderRadius: "50%",
+    width: "18px",
+    height: "18px",
+    borderRadius: "6px",
     marginLeft: "2px",
-    color: "var(--theme-muted, #8a8a8a)",
+    color: "var(--theme-muted, #686158)",
     cursor: "pointer",
     fontSize: "14px",
     lineHeight: "1",
+    transition: "background-color 120ms ease-out, color 120ms ease-out",
   },
   ".cm-md-ai-viewport-cue-close:hover": {
-    color: "var(--theme-title, #1c1c1e)",
-    background: "rgba(0, 0, 0, 0.08)",
+    color: "var(--theme-title, #181614)",
+    background: "var(--theme-control-hover, rgba(34, 29, 24, 0.06))",
+  },
+  "@media (prefers-reduced-motion: reduce)": {
+    ".cm-md-ai-ghost-text": { animation: "none" },
+    ".cm-md-ai-diff-group": { animation: "none" },
+    ".cm-md-ai-viewport-cue": {
+      transition: "background-color 150ms ease-out, opacity 150ms ease-out",
+    },
+    ".cm-md-ai-viewport-cue:hover": { transform: "translateX(-50%)" },
+  },
+  "@media (prefers-reduced-transparency: reduce)": {
+    ".cm-md-ai-viewport-cue": {
+      backdropFilter: "none",
+      WebkitBackdropFilter: "none",
+      background: "var(--theme-surface, #faf8f4)",
+    },
   },
 });
 
@@ -549,6 +651,8 @@ export const suggestionViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.f
     private readonly dom: HTMLElement;
     private readonly textSpan: HTMLElement;
     private readonly tabBadge: HTMLElement;
+    private readonly tabBadgeKey: HTMLElement;
+    private readonly tabBadgeLabel: HTMLElement;
     private readonly closeBtn: HTMLElement;
     private readonly onScroll: () => void;
     private destroyed = false;
@@ -559,9 +663,16 @@ export const suggestionViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.f
       this.dom.style.display = "none";
 
       this.textSpan = document.createElement("span");
-      this.tabBadge = Object.assign(document.createElement("span"), {
-        className: "cm-md-ai-viewport-cue-btn",
-      });
+      this.tabBadge = document.createElement("span");
+      this.tabBadge.className = "cm-md-ai-viewport-cue-btn";
+      // 复用行内提示的微键帽：`<kbd>` + 空格文本节点 + 定位动作词。
+      // 保留空格文本节点让 `textContent` 仍是 `"Tab 定位"`（宿主本地化测试契约），
+      // 而在 inline-flex + gap 中纯空白匿名项按 Flexbox 规范不参与布局，不会产生双倍间距。
+      this.tabBadgeKey = document.createElement("kbd");
+      this.tabBadgeKey.className = "cm-md-ai-badge__key";
+      this.tabBadgeLabel = document.createElement("span");
+      this.tabBadgeLabel.className = "cm-md-ai-viewport-cue-btn__label";
+      this.tabBadge.append(this.tabBadgeKey, document.createTextNode(" "), this.tabBadgeLabel);
       this.closeBtn = Object.assign(document.createElement("span"), {
         className: "cm-md-ai-viewport-cue-close",
         textContent: "×",
@@ -652,7 +763,8 @@ export const suggestionViewportCuePlugin: ViewPlugin<PluginValue> = ViewPlugin.f
       this.textSpan.textContent = `${isAbove ? "↑" : "↓"} ${
         isAbove ? measure.viewportAbove : measure.viewportBelow
       }`;
-      this.tabBadge.textContent = `${measure.tabKey} ${measure.viewportLocate}`;
+      this.tabBadgeKey.textContent = measure.tabKey;
+      this.tabBadgeLabel.textContent = measure.viewportLocate;
       this.closeBtn.title = measure.escKey;
     }
   },

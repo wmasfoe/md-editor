@@ -1,0 +1,63 @@
+/**
+ * `sidebar` 域文案（zh）。
+ *
+ * 四语言 locale 文件受体量硬阈值约束（单文件 >1200 行即 `lint:structure` 失败），
+ * 因此侧栏与工作区搜索这一整域文案拆到独立模块，由 `locales/zh.ts` 以 spread 合回
+ * `sidebar`。键集合、字面量类型与 `TranslationSchema` 推断完全不变，
+ * 新增文案请直接改本文件。
+ */
+export const sidebarZh = {
+  files: "文件",
+  outline: "大纲",
+  fileTreeAria: "文件树",
+  outlineAria: "大纲目录",
+  closeSidebar: "关闭侧栏",
+  showSidebar: "显示侧栏",
+  withShortcut: "{{label}}（{{shortcut}}）",
+  collapsedAnnouncement: "侧栏已收起，可从窗口左缘展开",
+  switchToOutline: "切换到大纲",
+  switchToFiles: "切换到文件",
+  searchFiles: "搜索文件",
+  closeFileSearch: "关闭文件搜索",
+  searchFilesPlaceholder: "搜索文件",
+  searchFilesAria: "搜索当前打开文件夹下的文件",
+  workspaceSearch: "搜索工作区",
+  workspaceMatchCase: "区分大小写",
+  workspaceFileNames: "文件名",
+  workspaceContents: "正文",
+  workspaceCounts: "{{files}} 个文件 · {{matches}} 处",
+  workspaceShowMore: "显示其余 {{count}} 条",
+  workspaceSearching: "正在搜索…",
+  workspaceNoResults: "没有结果",
+  workspaceQueryTooLong: "查询过长",
+  workspaceFailed: "搜索失败",
+  workspaceMatchLabel: "{{name}}，第 {{line}} 行，{{snippet}}",
+  workspaceReadFailures: "{{count}} 个文件读取失败",
+  workspaceSkipped: "跳过 {{count}} 个文件",
+  workspaceLimit: "结果已达上限",
+  workspaceUntitled: "未命名文档",
+  workspaceReturnLine: "返回原文，{{name}}，第 {{line}} 行",
+  workspaceReturnFile: "返回原文，{{name}}",
+  workspaceOriginUnavailable: "无法返回原文",
+  workspaceRevealInTree: "在文件树中定位",
+  workspaceRenameBusy: "文件操作忙，请重试",
+  workspaceTargetStale: "搜索结果已失效，请重新选择",
+  workspaceTargetTooLarge: "文件超过搜索读取上限，请在文件树中打开",
+  workspaceNoFolder: "尚未打开文件夹",
+  workspaceOpenFolder: "打开文件夹…",
+  workspaceFindDocument: "在当前文档中查找",
+  matchCount: "匹配数量",
+  resizeSidebarAria: "调整侧栏宽度",
+  editorAria: "Markdown 编辑器",
+  newFile: "新建文件",
+  newFolder: "新建文件夹",
+  refresh: "重新扫描刷新",
+  openFolder: "打开本地文件夹",
+  openFile: "打开单文件",
+  newDraft: "新建空白草稿",
+  noFolderOpened: "未打开本地文件夹",
+  noFolderOpenedDesc:
+    "通过浏览器原生文件系统，直接管理本地 Markdown 文档库。无需上传云端，完全本地安全保密。",
+  newFileNamePlaceholder: "新文件名称 (.md)",
+  newFolderNamePlaceholder: "新文件夹名称",
+} as const;

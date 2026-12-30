@@ -8,6 +8,60 @@ import { ConfirmActionDialog } from "../../src/components/ConfirmActionDialog";
 
 const enter = { key: "Enter", code: "Enter", bubbles: true, cancelable: true };
 
+it.each(["tree item", "editor"] as const)("guards the returning Enter on a %s", async (source) => {
+  const area = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(area);
+  const returnedKey = vi.fn();
+  function Harness() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <div
+          id="opener"
+          role={source === "tree item" ? "treeitem" : undefined}
+          contentEditable={source === "editor" || undefined}
+          tabIndex={0}
+          onClick={() => setOpen(true)}
+          onKeyDown={returnedKey}
+        />
+        <ConfirmActionDialog
+          confirmation={
+            open ? { title: "Check", description: "Example", confirmLabel: "Proceed" } : null
+          }
+          onResolve={() => setOpen(false)}
+        />
+      </>
+    );
+  }
+  try {
+    await act(async () => root.render(<Harness />));
+    const opener = area.querySelector<HTMLElement>("#opener")!;
+    await act(async () => {
+      opener.focus();
+      opener.click();
+    });
+    const confirm = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Proceed",
+    )!;
+    await act(async () => {
+      confirm.focus();
+      confirm.dispatchEvent(new KeyboardEvent("keydown", enter));
+    });
+    expect(document.activeElement).toBe(opener);
+    expect(opener.dispatchEvent(new KeyboardEvent("keydown", { ...enter, repeat: true }))).toBe(
+      false,
+    );
+    expect(returnedKey).not.toHaveBeenCalled();
+    opener.dispatchEvent(new KeyboardEvent("keyup", enter));
+    expect(opener.dispatchEvent(new KeyboardEvent("keydown", enter))).toBe(true);
+    expect(returnedKey).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    area.remove();
+    window.dispatchEvent(new Event("pagehide"));
+  }
+});
+
 it.each(["keyup", "fresh press", "blur", "other target", "IME", "destroy"] as const)(
   "holds the confirming Enter only for the original opener until %s",
   async (interrupt) => {

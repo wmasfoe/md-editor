@@ -1,9 +1,9 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { ConfirmActionDialog, useEditorUiActions } from "@md-editor/app-ui";
-import { CommandPalette } from "./CommandPalette";
+import { useTranslation } from "@md-editor/i18n";
 import { MdxComponentMenu } from "./MdxComponentMenu";
 import { InsertTableDialog } from "./InsertTableDialog";
-import { UpdateNoticeDialog } from "./updates/UpdateNoticeDialog";
+import { CommandPalette } from "./CommandPalette";
 import { COMMAND_PALETTE_SHORTCUT } from "../app/settings/shortcuts/defaults";
 import { matchesRuntimeKeymap } from "../lib/keyboard";
 import { createTableMarkdown } from "../app/controller/table-markdown";
@@ -16,6 +16,36 @@ import { useExternalConflictStore } from "../app/stores/external-conflict-store"
 import { useLinkUpdateStore } from "../app/stores/link-update-store";
 import { useToastStore } from "../app/stores/toast-store";
 import { useAppSettings } from "../app/settings-context";
+
+import { createLazySurface } from "./LazySurface";
+import type { UpdateNoticeDialogProps } from "./updates/UpdateNoticeDialog";
+
+const UpdateNoticeDialog = createLazySurface(
+  () => import("./updates/UpdateNoticeDialog").then((module) => module.UpdateNoticeDialog),
+  (retry, props) => <UpdateNoticeLoadFailure {...props} retry={retry} />,
+);
+
+function UpdateNoticeLoadFailure({
+  version,
+  onResolve,
+  retry,
+}: UpdateNoticeDialogProps & { readonly retry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <ConfirmActionDialog
+      confirmation={{
+        title: t("settings.updates.noticeTitle", { version: version ?? "" }),
+        description: t("common.loadFailed"),
+        confirmLabel: t("common.retry"),
+        secondaryLabel: t("settings.updates.actions.updateNow"),
+      }}
+      onResolve={(choice) => {
+        if (choice === "confirm") retry();
+        else onResolve(choice === "secondary" ? "update" : "later");
+      }}
+    />
+  );
+}
 
 const HistoryDrawer = lazy(() =>
   import("./history/HistoryDrawer").then((m) => ({ default: m.HistoryDrawer })),
@@ -227,14 +257,16 @@ export function DesktopModals() {
       ) : null}
 
       {/* 新版本提示：展示本次更新内容，关闭后同版本不再自动出现 */}
-      <UpdateNoticeDialog
-        version={updateNotice?.version ?? null}
-        entry={updateNotice?.entry ?? null}
-        onResolve={(choice) => {
-          if (!updateNotice) return;
-          void resolveUpdateNotice(choice, updateNotice.version);
-        }}
-      />
+      {updateNotice ? (
+        <UpdateNoticeDialog
+          key={updateNotice.version}
+          version={updateNotice.version}
+          entry={updateNotice.entry}
+          onResolve={(choice) => {
+            void resolveUpdateNotice(choice, updateNotice.version);
+          }}
+        />
+      ) : null}
       {/* 外部变更差异审阅：只有真冲突才出现，三个动作都不静默覆盖磁盘文件 */}
       {externalConflictReview ? (
         <Suspense fallback={null}>

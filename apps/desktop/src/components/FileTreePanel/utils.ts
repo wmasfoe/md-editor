@@ -1,13 +1,9 @@
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import type { SearchResultNode } from "./types";
 
-/** 缺失 children 表示子项未知，只有显式空数组才代表已知空目录。 */
+/** Only loaded children can be disclosed. Depth-limited directories have none in this snapshot. */
 export function canExpandFileTreeNode(node: MarkdownFileTreeNode): boolean {
-  return node.kind === "directory" && node.children?.length !== 0;
-}
-
-export function normalizeSearchQuery(query: string): string {
-  return query.trim().toLowerCase();
+  return node.kind === "directory" && (node.children?.length ?? 0) > 0;
 }
 
 export function collectSearchResults(

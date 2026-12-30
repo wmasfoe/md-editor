@@ -28,6 +28,10 @@ test("undo keeps a locked same-content document intact after the recorded path r
   await page.getByRole("menuitem", { name: "锁定编辑" }).click();
   await expect(page.locator(".cm-content")).toHaveAttribute("aria-readonly", "true");
 
+  // Fail the first real lazy import and let the next apply request fetch it again.
+  await page.route("**/src/app/stores/link-update-runtime.ts", (route) => route.abort(), {
+    times: 1,
+  });
   const result = await page.evaluate(
     async (fixture) => {
       const modulePath = "/src/app/stores/link-update-store.ts";
@@ -130,12 +134,21 @@ test("undo keeps a locked same-content document intact after the recorded path r
           edits,
         },
       });
-      const applied = await useLinkUpdateStore.getState().applyPlan();
+      const plan = useLinkUpdateStore.getState().mergedPlan;
+      const failedApply = await useLinkUpdateStore.getState().applyPlan();
+      const keptPlan = useLinkUpdateStore.getState().mergedPlan === plan;
+      const writesAfterFailure = requests.length;
+      const { applyPlan } = useLinkUpdateStore.getState();
+      const [applied, concurrentApply] = await Promise.all([applyPlan(), applyPlan()]);
       const canUndoBefore = useLinkUpdateStore.getState().canUndo;
       redirected = true;
       const undone = await useLinkUpdateStore.getState().undoLast();
       return {
+        failedApply,
+        keptPlan,
+        writesAfterFailure,
         applied,
+        concurrentApply,
         canUndoBefore,
         undone,
         requests,
@@ -149,7 +162,11 @@ test("undo keeps a locked same-content document intact after the recorded path r
     { root, a, b, alias, before, after },
   );
 
+  expect(result.failedApply).toBeNull();
+  expect(result.keptPlan).toBe(true);
+  expect(result.writesAfterFailure).toBe(0);
   expect(result.applied?.fixed).toBe(1);
+  expect(result.concurrentApply).toBeNull();
   expect(result.canUndoBefore).toBe(true);
   expect(result.undone).toMatchObject({ restored: [], conflicts: [a], failed: [] });
   expect(result.canUndoAfter).toBe(false);

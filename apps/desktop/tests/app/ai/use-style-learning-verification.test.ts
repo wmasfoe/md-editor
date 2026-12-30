@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()), emit: vi.fn() }));
 vi.mock("@md-editor/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@md-editor/ai/style-engine", () => ({
   StyleLearningEngine: class {
@@ -44,9 +45,7 @@ vi.mock("../../../src/app/ai/style-learning/use-style-learning-data", () => ({
   useStyleLearningData: vi.fn(),
 }));
 vi.mock("../../../src/app/ai/style-learning/style-exclusions", () => ({
-  listenToStyleOpenSource: vi.fn(async () => vi.fn()),
   moveStyleExclusions: vi.fn(async () => undefined),
-  onStyleLearningChanged: () => vi.fn(),
   undoStyleRelinkTo: vi.fn(async () => undefined),
 }));
 

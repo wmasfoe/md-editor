@@ -14,12 +14,12 @@ import { extractReferenceSource } from "../../../src/app/references/reference-ex
 import {
   buildLinkUpdatePlan,
   inverseMovedPath,
-  linkUpdateEditKey,
   mapMovedPath,
   mergeLinkUpdatePlans,
   type LinkUpdatePlan,
   type PathMoveMapping,
 } from "../../../src/app/references/link-update-plan";
+import { linkUpdateEditKey } from "../../../src/app/references/link-update-edit-key";
 
 const ROOT = "/ws";
 

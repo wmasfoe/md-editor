@@ -41,7 +41,7 @@ async function documentState(page: Page) {
 }
 
 for (const control of ["filename", "match", "toggle", "toast"] as const) {
-  test(`focused ${control} protects the retained editor selection`, async ({ page }, testInfo) => {
+  test(`focused ${control} protects the retained editor selection`, async ({ page }) => {
     await openWorkspace(page);
     let target = page.getByRole("button", { name: "搜索文件", exact: true });
     if (control === "filename" || control === "match") {
@@ -73,7 +73,6 @@ for (const control of ["filename", "match", "toggle", "toast"] as const) {
     const before = await documentState(page);
     expect(before.selected).toBe("t");
     expect((await clipboardProbe(page)).clipboard).toEqual([]);
-    const evidence: unknown[] = [];
     for (const key of ["Shift+Delete", "Shift+Backspace", "Delete", "Backspace", "x"]) {
       const shifted = key.startsWith("Shift+");
       const actualKey = shifted ? key.slice("Shift+".length) : key;
@@ -86,25 +85,15 @@ for (const control of ["filename", "match", "toggle", "toast"] as const) {
       const focus = await handle.evaluate((element) => ({
         connected: element.isConnected,
         same: element === document.activeElement,
-        active: document.activeElement?.outerHTML,
       }));
       const probe = await clipboardProbe(page);
-      evidence.push({ key, before, after, focus, probe });
-      console.log(
-        "BUTTON_KEY_STATE",
-        JSON.stringify({ control, key, before, after, focus, probe }),
-      );
-      expect(probe.clipboard).toEqual([]);
-      expect(probe.keys.filter((entry) => entry.key === actualKey).slice(-2)).toMatchObject([
+      expect(probe.clipboard, key).toEqual([]);
+      expect(probe.keys.filter((entry) => entry.key === actualKey).slice(-2), key).toMatchObject([
         { repeat: false, defaultPrevented: true },
         { repeat: true, defaultPrevented: true },
       ]);
-      await testInfo.attach(`state-${key}`, {
-        body: JSON.stringify(evidence),
-        contentType: "application/json",
-      });
-      expect(after).toEqual(before);
-      expect(focus.connected && focus.same).toBe(true);
+      expect(after, key).toEqual(before);
+      expect(focus, key).toEqual({ connected: true, same: true });
     }
   });
 }

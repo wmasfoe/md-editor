@@ -4,10 +4,10 @@
  * 文件树右键菜单的“不参与 / 恢复参与风格学习”：只在风格学习开启且选中节点时出现，点击后无弹窗。
  */
 import { useCallback } from "react";
+import { isUserStyleExcluded } from "@md-editor/ai/style-contract";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { useAppSettings } from "../../settings-context";
 import { useFileTreeStore } from "../../stores/file-tree-store";
-import { excludeStylePath, isStylePathExcluded, restoreStylePath } from "./style-exclusions";
 import { useStyleLearningStore } from "./style-learning-store";
 import { workspaceRelativePath } from "./paths";
 
@@ -22,7 +22,7 @@ export interface FileTreeStyleLearning {
 
 export function useFileTreeStyleLearning(): FileTreeStyleLearning {
   const { settings } = useAppSettings();
-  const enabled = settings.ai.styleLearning.enabled;
+  const enabled = settings.ai?.styleLearning.enabled;
   const rootPath = useFileTreeStore((state) => state.folder?.rootPath ?? null);
   const exclusions = useStyleLearningStore((state) => state.exclusions);
 
@@ -36,26 +36,26 @@ export function useFileTreeStyleLearning(): FileTreeStyleLearning {
     (node: MarkdownFileTreeNode | null): FileTreeStyleLearningItem => {
       const relPath = relPathOf(node);
       if (!enabled || !rootPath || !relPath) return null;
-      return isStylePathExcluded(exclusions, rootPath, relPath) ? "restore" : "exclude";
+      return isUserStyleExcluded(relPath, exclusions.workspaces[rootPath] ?? [])
+        ? "restore"
+        : "exclude";
     },
     [enabled, exclusions, relPathOf, rootPath],
   );
 
-  const exclude = useCallback(
-    async (node: MarkdownFileTreeNode) => {
+  const changeExclusion = useCallback(
+    async (node: MarkdownFileTreeNode, exclude: boolean) => {
       const relPath = relPathOf(node);
-      if (rootPath && relPath) await excludeStylePath(rootPath, relPath);
+      if (!rootPath || !relPath) return;
+      const { excludeStylePath, restoreStylePath } = await import("./style-learning-runtime");
+      await (exclude ? excludeStylePath : restoreStylePath)(rootPath, relPath);
     },
     [relPathOf, rootPath],
   );
 
-  const restore = useCallback(
-    async (node: MarkdownFileTreeNode) => {
-      const relPath = relPathOf(node);
-      if (rootPath && relPath) await restoreStylePath(rootPath, relPath);
-    },
-    [relPathOf, rootPath],
-  );
-
-  return { itemFor, exclude, restore };
+  return {
+    itemFor,
+    exclude: (node) => changeExclusion(node, true),
+    restore: (node) => changeExclusion(node, false),
+  };
 }

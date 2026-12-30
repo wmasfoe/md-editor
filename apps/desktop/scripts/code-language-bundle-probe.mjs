@@ -3,7 +3,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, relative, resolve } from "node:path";
 import { build } from "vite";
-import { buildBaseline, collectBootChunkFiles, evaluateBundleBudget } from "./bundle-budget.mjs";
+import {
+  assertSentryLazyChunks,
+  buildBaseline,
+  collectBootChunkFiles,
+  evaluateBundleBudget,
+} from "./bundle-budget.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(scriptDirectory, "..");
@@ -43,6 +48,7 @@ const outputs = (Array.isArray(buildResult) ? buildResult : [buildResult]).flatM
 );
 const chunks = outputs.filter((output) => output.type === "chunk");
 const bootFiles = collectBootChunkFiles(chunks);
+assertSentryLazyChunks(chunks, bootFiles);
 const chunksByFileName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
 
 const excludedModules = [];

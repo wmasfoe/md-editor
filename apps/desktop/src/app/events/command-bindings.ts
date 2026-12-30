@@ -1,8 +1,7 @@
-import { EditorView } from "@codemirror/view";
 import { resolveDesktopShortcuts } from "../settings/shortcuts/effective";
 import { FILE_TREE_MENU_ACTION_PREFIX } from "../../desktop/file-tree-context-menu";
 import { listenToDesktopMenuActions } from "../../desktop/menu-events";
-import { isComposingKeyboardEvent, matchesRuntimeKeymap } from "../../lib/keyboard";
+import { matchesRuntimeKeymap } from "../../lib/keyboard";
 import type { KeyboardShortcut } from "../../types";
 import type { AppSettings } from "../settings/app-settings";
 import { runtime } from "../runtime/editor-runtime";
@@ -65,6 +64,10 @@ export function createRuntimeKeyboardShortcuts(
 export function bindRuntimeKeyboardShortcuts(
   dispatchCommand: DesktopCommandDispatcher,
   settings: AppSettings,
+  composition?: {
+    readonly isInputComposing: (target: EventTarget | null) => boolean;
+    readonly isEditorComposing: () => boolean;
+  },
 ) {
   // keymap 来自 core，菜单、命令和快捷键共享同一组 command id，避免各自漂移。
   // 外部插件会在运行中注册或注销快捷键，所以匹配表不能只在绑定时建一次；
@@ -87,16 +90,32 @@ export function bindRuntimeKeyboardShortcuts(
     if (!shortcut) {
       return;
     }
-    // Composition owns its keystrokes, including the workspace search chord.
+    const target = event.target as HTMLElement | null;
     if (shortcut.commandId === "workspace.search") {
-      const target = event.target as HTMLElement | null;
-      const editor = target?.closest?.<HTMLElement>("[data-desktop-editor-root] .cm-editor");
-      if (isComposingKeyboardEvent(event) || (editor && EditorView.findFromDOM(editor)?.composing))
+      if (
+        composition?.isInputComposing(target) ||
+        (target?.closest?.("[data-desktop-editor-root] .cm-editor") &&
+          composition?.isEditorComposing())
+      )
+        return;
+
+      // Only the document's table cells and the two search surfaces may give up text focus.
+      const input = target?.closest?.("input, textarea, select");
+      const editable = target?.closest?.<HTMLElement>("[contenteditable]");
+      if (
+        input
+          ? !input.matches(
+              "[data-workspace-search-input], .cm-search-liquid-panel input.cm-search-input",
+            )
+          : editable?.isContentEditable &&
+            !editable.matches(
+              ".cm-content, .cm-content .cm-md-table-widget .cm-md-table-widget__cell-editor",
+            )
+      )
         return;
     }
 
     // 编辑器正文中的编辑命令由 CodeMirror 执行，宿主只处理正文以外的源码切换。
-    const target = event.target as HTMLElement | null;
     // A retained editor selection does not mean the editor still owns keyboard focus.
     if (shortcut.commandId && BLOCK_EDIT_COMMANDS.has(shortcut.commandId)) {
       const content = getBlockShortcutContent(target);
@@ -153,8 +172,8 @@ export function bindRuntimeKeyboardShortcuts(
     shortcut.run(event);
   };
 
-  window.addEventListener("keydown", listener, { capture: true });
-  return () => window.removeEventListener("keydown", listener, { capture: true });
+  window.addEventListener("keydown", listener, true);
+  return () => window.removeEventListener("keydown", listener, true);
 }
 
 interface ShortcutEventTarget {

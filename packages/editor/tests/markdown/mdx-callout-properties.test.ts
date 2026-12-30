@@ -1,7 +1,9 @@
 import { EditorState } from "@codemirror/state";
+import { history, isolateHistory, undo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { parser } from "@lezer/markdown";
 import { beforeAll, describe, expect, it } from "vitest";
+import { provideWysiwygDiagnostics, WysiwygDiagnostics } from "../../src/diagnostics.ts";
 import {
   encodeMdxCalloutProperty,
   readMdxCalloutProperties,
@@ -13,6 +15,7 @@ import {
   markdownRangeIndexField,
   mdxAutoModeFacet,
   mdxModeFacet,
+  type MarkdownRangeIndex,
 } from "../../src/markdown/range-index.ts";
 import { preloadOptionalModules } from "../../src/module-loader.ts";
 
@@ -25,6 +28,23 @@ function projectedCallouts(state: EditorState): string[] {
     .field(markdownRangeIndexField)
     .byKind("mdx-jsx")
     .map(({ fullRange }) => state.sliceDoc(fullRange.from, fullRange.to));
+}
+
+function projection(index: MarkdownRangeIndex) {
+  return index.byKind("mdx-jsx").map(({ fullRange, renderPolicy, mdxBlock }) => ({
+    fullRange,
+    renderPolicy,
+    mdxBlock,
+  }));
+}
+
+function checkFreshProjection(state: EditorState): void {
+  const text = state.doc.toString();
+  const fresh = buildMarkdownRangeIndex(text, parser.parse(text), { mdxMode: true });
+  const incremental = state.field(markdownRangeIndexField);
+  expect(projection(incremental)).toEqual(projection(fresh));
+  expect(incremental.mdxSourceOnlyCallouts).toEqual(fresh.mdxSourceOnlyCallouts);
+  expect(incremental.mdxCodeRanges).toEqual(fresh.mdxCodeRanges);
 }
 
 describe("static MDX Callout properties", () => {
@@ -209,28 +229,70 @@ describe("static MDX Callout properties", () => {
   });
 
   const expressionDecoy = "<Callout title='old' />";
+  const realCallout = "<Callout title='real' />";
   it.each([
+    ["division", `{a / b && "${expressionDecoy}"}`],
+    ["a comparison", `{a < b && "${expressionDecoy}"}`],
+    ["nested brackets", `{f([({ text: "${expressionDecoy}", end: "}" })])}`],
+    ["a block comment", `{f(/* } ${expressionDecoy} */ 1)}`],
+    ["an escaped quote", `{f("escaped \\" } ${expressionDecoy}")}`],
+    ["a regular expression", `{/[}\\/]/.test("${expressionDecoy}")}`],
+    [
+      "nested template interpolation",
+      '{`outer ${f(`inner ${{ text: "}" }.text} ' + expressionDecoy + "`)}`}",
+    ],
+    ["a JSX expression", `{items.map(() => <>{value}${expressionDecoy}</>)}`],
+    [
+      "a multiline expression in a Markdown blockquote",
+      `> > {f(\n> >   1 / 2, "${expressionDecoy}"\n> > )}`,
+    ],
+    ["a Markdown quote in a list item", `- item\n    > {f(\n    > "${expressionDecoy}")}`],
+    [
+      "a Markdown quote in a numbered list item",
+      `1.  item\n    > {f(\n    > "${expressionDecoy}")}`,
+    ],
+    ["a tab-indented Markdown quote in a list item", `- item\n\t> {f(\n\t> "${expressionDecoy}")}`],
+    ["a greater-than operator after a quote prefix", `> {1\n> > ("${expressionDecoy}", 0)}`],
     ["a JSX apostrophe", `{<span>It's</span> && fn("' }") && fn("${expressionDecoy}")}`],
     ...["\r", "\u2028", "\u2029"].map((lineEnd) => [
       `a line comment ending in U+${lineEnd.charCodeAt(0).toString(16).toUpperCase()}`,
       `{// comment${lineEnd}\`\n}\n${expressionDecoy}\n\`}`,
     ]),
-  ])("rejects a decoy inside an expression with %s", (_description, source) => {
-    const from = source.indexOf(expressionDecoy);
-    const range = { from, to: from + expressionDecoy.length };
-    const [literal] = readMdxCalloutProperties(expressionDecoy, {
-      from: 0,
-      to: expressionDecoy.length,
-    });
-    expect(readMdxCalloutProperties(source, range)).toEqual([]);
+  ])(
+    "rejects a decoy inside an expression with %s and keeps the next Callout",
+    (_description, expression) => {
+      const source = `${expression}\n\n${realCallout}`;
+      const from = source.indexOf(expressionDecoy);
+      const range = { from, to: from + expressionDecoy.length };
+      const [literal] = readMdxCalloutProperties(expressionDecoy, {
+        from: 0,
+        to: expressionDecoy.length,
+      });
+      expect(readMdxCalloutProperties(source, range)).toEqual([]);
+      expect(
+        parseMdxJsxElements(source).map((element) => source.slice(element.from, element.to)),
+      ).toEqual([realCallout]);
+      expect(
+        validateMdxCalloutPropertyEdit(
+          source,
+          range,
+          { ...literal!, from: from + literal!.from, to: from + literal!.to },
+          'cannot insert "here"',
+        ),
+      ).toBe("invalid");
+    },
+  );
+
+  it("recovers the following Callout when a complete expression contains an unmatched tag", () => {
+    const expression = "{`before\n\n<Callout title='unclosed'>\n\nafter`}";
+    const source = `${expression}\n\n${realCallout}`;
+    const result = buildMarkdownRangeIndex(source, parser.parse(source), { mdxMode: true });
     expect(
-      validateMdxCalloutPropertyEdit(
-        source,
-        range,
-        { ...literal!, from: from + literal!.from, to: from + literal!.to },
-        'cannot insert "here"',
-      ),
-    ).toBe("invalid");
+      result.byKind("mdx-jsx").map(({ fullRange }) => source.slice(fullRange.from, fullRange.to)),
+    ).toEqual([realCallout]);
+    expect(result.at(source.indexOf("<Callout")).map(({ renderPolicy }) => renderPolicy)).toContain(
+      "deferred-raw",
+    );
   });
 
   it("restores distant HTML after the last Callout is removed in automatic MDX mode", () => {
@@ -256,7 +318,6 @@ describe("static MDX Callout properties", () => {
   });
 
   const moduleDecoy = "<Callout title='decoy' />";
-  const realCallout = "<Callout title='real' />";
   it.each([
     ["single-line export with a blank line", `export const sample = "${moduleDecoy}"\n\n`],
     ["single-line export without a blank line", `export const sample = "${moduleDecoy}"\n`],
@@ -265,19 +326,151 @@ describe("static MDX Callout properties", () => {
     ["multiline export template", `export const sample = \`before\n\n${moduleDecoy}\n\nend\`\n`],
     ["single-line import", `import sample from "${moduleDecoy}"\n\n`],
     ["multiline import", `import sample from\n  "${moduleDecoy}"\n`],
+    ["named imports with a multiline from clause", `import{a}\n\nfrom\n  "${moduleDecoy}"\n\n`],
     ["import with a continued string", `import sample from "before\\\n${moduleDecoy}"\n`],
+    ["compact named export", `export{a}from"${moduleDecoy}"\n\n`],
+    ["compact wildcard export", `export*from"${moduleDecoy}"\n\n`],
+    ["compact named import", `import{a}from"${moduleDecoy}"\n\n`],
+    ["compact namespace import", `import*as a from"${moduleDecoy}"\n\n`],
+    ["compact side-effect import", `import"${moduleDecoy}"\n\n`],
+    ["compact import continued after a blank line", `import{a}from\n\n"${moduleDecoy}"\n\n`],
+    ["compact export continued after a blank line", `export*\n\nfrom"${moduleDecoy}"\n\n`],
   ])("rejects a decoy in a %s and keeps the following Callout", (_description, moduleSource) => {
     const source = moduleSource + realCallout;
     const decoyFrom = source.indexOf(moduleDecoy);
     const elements = parseMdxJsxElements(source);
     expect(elements.map(({ from, to }) => source.slice(from, to))).toEqual([realCallout]);
+    const range = { from: decoyFrom, to: decoyFrom + moduleDecoy.length };
+    const decoyLiteral = readMdxCalloutProperties(moduleDecoy, {
+      from: 0,
+      to: moduleDecoy.length,
+    })[0]!;
+    expect(readMdxCalloutProperties(source, range)).toEqual([]);
     expect(
-      readMdxCalloutProperties(source, { from: decoyFrom, to: decoyFrom + moduleDecoy.length }),
-    ).toEqual([]);
+      validateMdxCalloutPropertyEdit(
+        source,
+        range,
+        {
+          ...decoyLiteral,
+          from: decoyLiteral.from + decoyFrom,
+          to: decoyLiteral.to + decoyFrom,
+        },
+        "forged edit",
+      ),
+    ).toBe("invalid");
     expect(
       readMdxCalloutProperties(source, { from: moduleSource.length, to: source.length })[0]?.value,
     ).toBe("real");
   });
+
+  it.each([
+    ["import{a}from", `"${moduleDecoy}"`],
+    ["export*", `from"${moduleDecoy}"`],
+    ["import{a}", `from"${moduleDecoy}"`],
+    ["import{a},", `from"${moduleDecoy}"`],
+  ])("keeps verified JSX after %s across typing and undo", (prefix, continuation) => {
+    const original = `${prefix}\n\n${realCallout}`;
+    let state = EditorState.create({
+      doc: original,
+      extensions: [markdown(), mdxModeFacet.of(true), history(), markdownRangeIndexField],
+    });
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    checkFreshProjection(state);
+    let position = prefix.length;
+    const annotation = isolateHistory.of("full");
+    const trailingComma = prefix.endsWith(",");
+    if (trailingComma) {
+      state = state.update({
+        changes: { from: --position, to: prefix.length },
+        annotations: annotation,
+      }).state;
+      checkFreshProjection(state);
+    }
+    for (const character of continuation) {
+      state = state.update({
+        changes: { from: position++, insert: character },
+        annotations: annotation,
+      }).state;
+      checkFreshProjection(state);
+      expect(projectedCallouts(state)).not.toContain(moduleDecoy);
+    }
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    for (let index = 0; index < continuation.length + Number(trailingComma); index += 1) {
+      expect(
+        undo({
+          state,
+          dispatch: (transaction) => {
+            state = transaction.state;
+          },
+        }),
+      ).toBe(true);
+      checkFreshProjection(state);
+      expect(projectedCallouts(state)).not.toContain(moduleDecoy);
+    }
+    expect(state.doc.toString()).toBe(original);
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+  });
+
+  it.each([
+    "import{a}from /*",
+    "import{a} /*",
+    "import{a}, /*",
+    "import{a}\n\n/*",
+    "import{a},\n\n/*",
+    "export* from `",
+    "export default (",
+    "export default /unfinished",
+    'import{a}from"',
+    'import{a}from"escaped\\"',
+  ])("protects both Callouts while module syntax remains unclosed (%s)", (prefix) => {
+    const source = `${prefix}\n\n${moduleDecoy}\n\n${realCallout}`;
+    expect(parseMdxJsxElements(source)).toEqual([]);
+    const from = source.indexOf(moduleDecoy);
+    expect(readMdxCalloutProperties(source, { from, to: from + moduleDecoy.length })).toEqual([]);
+  });
+
+  it.each(["explicit", "automatic"])(
+    "matches a fresh %s MDX index through frontmatter fence edits",
+    (mode) => {
+      const before = `---\ntitle: "{"\n---\n\n# Heading\n\n`;
+      const source = before + realCallout;
+      const options = mode === "explicit" ? { mdxMode: true } : { mdxAutoMode: true };
+      let state = EditorState.create({
+        doc: source,
+        extensions: [
+          markdown(),
+          options.mdxMode ? mdxModeFacet.of(true) : mdxAutoModeFacet.of(true),
+          markdownRangeIndexField,
+        ],
+      });
+      function check(projected: string[]) {
+        const text = state.doc.toString();
+        const fresh = buildMarkdownRangeIndex(text, parser.parse(text), options);
+        const incremental = state.field(markdownRangeIndexField);
+        expect(projectedCallouts(state)).toEqual(projected);
+        expect(incremental.byKind("mdx-jsx")).toEqual(fresh.byKind("mdx-jsx"));
+        expect(incremental.mdxSourceOnlyCallouts).toEqual(fresh.mdxSourceOnlyCallouts);
+      }
+      expect(state.field(markdownRangeIndexField).mdxSourceOnlyCallouts).toEqual([]);
+      check([realCallout]);
+      state = state.update({ changes: { from: 0, insert: "x" } }).state;
+      check([]);
+      state = state.update({ changes: { from: 0, to: 1 } }).state;
+      check([realCallout]);
+
+      // Move the closing fence past another brace in prose, without changing
+      // the distant component or any JavaScript punctuation.
+      const closingFence = source.indexOf("---", 4);
+      state = state.update({
+        changes: { from: before.length, insert: 'note: "{"\n---\n\n' },
+      }).state;
+      check([]);
+      state = state.update({ changes: { from: closingFence, insert: "x" } }).state;
+      check([realCallout]);
+      state = state.update({ changes: { from: closingFence, to: closingFence + 1 } }).state;
+      check([]);
+    },
+  );
 
   it("recognizes a paired Callout tight to a multiline module declaration", () => {
     const paired = "<Callout>\n\nbody\n\n</Callout>";
@@ -371,4 +564,117 @@ describe("static MDX Callout properties", () => {
     expect(restored.doc.toString()).toBe(source);
     expect(restored.field(markdownRangeIndexField).byKind("mdx-jsx")).toHaveLength(1);
   });
+
+  it("refreshes a distant Callout when an expression loses and regains a valid boundary", () => {
+    const before = "{[\n\nvalue\n\n]}\n\n# Heading\n\nSeparate paragraph\n\n";
+    const source = before + realCallout;
+    const state = EditorState.create({
+      doc: source,
+      extensions: [markdown(), mdxModeFacet.of(true), markdownRangeIndexField],
+    });
+    expect(projectedCallouts(state)).toEqual([realCallout]);
+    const from = before.indexOf("value");
+    const invalid = state.update({ changes: { from, to: from + 5, insert: "return" } }).state;
+    expect(parseMdxJsxElements(invalid.doc.toString())).toEqual([]);
+    expect(projectedCallouts(invalid)).toEqual([]);
+    const restored = invalid.update({ changes: { from, to: from + 6, insert: "value" } }).state;
+    expect(projectedCallouts(restored)).toEqual([realCallout]);
+  });
+
+  it("rechecks an expression when its last token-separating space is removed", () => {
+    const source = `{a b}\n\n${realCallout}`;
+    const state = EditorState.create({
+      doc: source,
+      extensions: [markdown(), mdxModeFacet.of(true), markdownRangeIndexField],
+    });
+    expect(projectedCallouts(state)).toEqual([]);
+    const joined = state.update({ changes: { from: 2, to: 3 } }).state;
+    expect(projectedCallouts(joined)).toEqual([realCallout]);
+    const split = joined.update({ changes: { from: 2, insert: " " } }).state;
+    expect(projectedCallouts(split)).toEqual([]);
+  });
+
+  it("extends an unclosed expression's source protection when appending at EOF", () => {
+    const source = `{[return\n\n${realCallout}`;
+    let state = EditorState.create({
+      doc: source,
+      extensions: [markdown(), mdxModeFacet.of(true), markdownRangeIndexField],
+    });
+    expect(state.field(markdownRangeIndexField).mdxCodeRanges).toEqual([
+      { from: 0, to: source.length },
+    ]);
+    for (const insert of "word") {
+      state = state.update({ changes: { from: state.doc.length, insert } }).state;
+      expect(projectedCallouts(state)).toEqual([]);
+      checkFreshProjection(state);
+    }
+  });
+
+  it.each([
+    { location: "string contents", anchor: '"aa', insert: "q", valid: true },
+    { location: "a JS identifier", anchor: "{fm", insert: "q", valid: true },
+    { location: "a token separator", anchor: "[0, ", insert: " ", valid: true },
+    { location: "an array's numeric literal", anchor: "[0", insert: "q", valid: false },
+  ])(
+    "checks incremental projection against a fresh parse while typing and undoing in $location",
+    ({ anchor, insert, valid }) => {
+      const diagnostics = new WysiwygDiagnostics();
+      const array = Array.from({ length: 80 }, (_, index) => index).join(", ");
+      const source =
+        "A paragraph with text for the editor.\n\n".repeat(375) +
+        `{fmt([${array}], "aaaa")}\n\n${realCallout}`;
+      let state = EditorState.create({
+        doc: source,
+        extensions: [
+          markdown(),
+          mdxModeFacet.of(true),
+          history(),
+          provideWysiwygDiagnostics(diagnostics),
+          markdownRangeIndexField,
+        ],
+      });
+      expect(projectedCallouts(state)).toEqual([realCallout]);
+      const countExtractions = () => diagnostics.snapshot().mdxExtractionCount;
+      const hasCompleteCoverage = () => state.field(markdownRangeIndexField).coverage.complete;
+      let localEdits = 0;
+      const checkExtractions = (before: number, complete: boolean) => {
+        const extractions = countExtractions() - before;
+        // CodeMirror may hit its Markdown parse budget under load. Recovering
+        // partial coverage is an independent reason to rebuild MDX projection.
+        const expected = valid ? (complete ? [0] : [0, 1]) : [1];
+        expect(expected).toContain(extractions);
+        if (extractions === 0) localEdits += 1;
+      };
+      const offset = source.indexOf(anchor) + anchor.length;
+      for (let index = 0; index < 30; index += 1) {
+        const before = countExtractions();
+        const complete = hasCompleteCoverage();
+        state = state.update({
+          changes: { from: offset + index, insert },
+          annotations: isolateHistory.of("full"),
+        }).state;
+        checkExtractions(before, complete);
+        expect(projectedCallouts(state)).toEqual(valid ? [realCallout] : []);
+        checkFreshProjection(state);
+      }
+      for (let index = 0; index < 30; index += 1) {
+        const before = countExtractions();
+        const complete = hasCompleteCoverage();
+        expect(
+          undo({
+            state,
+            dispatch: (tr) => {
+              state = tr.state;
+            },
+          }),
+        ).toBe(true);
+        checkExtractions(before, complete);
+        expect(projectedCallouts(state)).toEqual(valid || index === 29 ? [realCallout] : []);
+        checkFreshProjection(state);
+      }
+      expect(localEdits > 0).toBe(valid);
+      expect(state.doc.toString()).toBe(source);
+    },
+    15_000,
+  );
 });

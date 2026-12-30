@@ -464,7 +464,14 @@ test.describe("CodeMirror S1 desktop product surface", () => {
   test("E14: clears residual DOM selection on document replacement and places collapsed cursor on subsequent click", async ({
     page,
   }) => {
-    await openFixture(page, SCROLL_FIXTURE);
+    await page.goto("/");
+    await expect(page.locator("#welcome-title")).toBeVisible();
+    await page.evaluate(async (path) => {
+      const bridge = window.__MD_EDITOR_E2E__!;
+      await bridge.openFolder();
+      await bridge.openFixture(path);
+    }, SCROLL_FIXTURE);
+    await expect.poll(async () => (await diagnostics(page)).snapshot.filePath).toBe(SCROLL_FIXTURE);
     const lines = page.locator(".cm-line");
     await expect(lines.first()).toBeVisible();
     await lines.nth(15).click();
@@ -472,8 +479,8 @@ test.describe("CodeMirror S1 desktop product surface", () => {
     const beforeSwitch = await diagnostics(page);
     expect(beforeSwitch.renderer?.selectionAnchor).toBe(beforeSwitch.renderer?.selectionHead);
 
-    const mediaButton = page.locator("aside button").filter({ hasText: "m1-s2-media.md" });
-    await mediaButton.click();
+    const mediaItem = page.getByRole("treeitem", { name: "m1-s2-media.md", exact: true });
+    await mediaItem.click();
 
     await expect
       .poll(async () => (await diagnostics(page)).snapshot.filePath)

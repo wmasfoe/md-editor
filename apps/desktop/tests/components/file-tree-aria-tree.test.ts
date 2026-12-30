@@ -48,7 +48,9 @@ const tree: MarkdownFileTreeNode = {
       children: [{ kind: "markdown", name: "nested.md", path: NESTED }],
     },
     { kind: "directory", name: "empty", path: EMPTY, children: [] },
-    { kind: "directory", name: "unknown", path: UNKNOWN },
+    JSON.parse(
+      '{"kind":"directory","name":"depth-limited","path":"/docs/unknown","children":null}',
+    ) as MarkdownFileTreeNode,
   ],
 };
 
@@ -81,7 +83,6 @@ function TreeHarness(props: HarnessProps) {
     indexByPath,
     workspaceKey: props.workspaceKey ?? ROOT,
     activeFilePath,
-    treeVisible: true,
     editingActive: editing !== null,
     editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
     memory,
@@ -110,7 +111,7 @@ function TreeHarness(props: HarnessProps) {
         collapsedPaths,
         editing,
         dragState: null,
-        reserveRootActionSpace: true,
+        isWorkspaceRoot: true,
         onToggleCollapsed: props.onToggleCollapsed ?? vi.fn(),
         onOpenFile: props.onOpenFile ?? vi.fn(),
         onOpenAsset: vi.fn(),
@@ -242,24 +243,25 @@ describe("single-select ARIA tree semantics", () => {
     expect(treeItem(README).getAttribute("tabindex")).toBe("-1");
   });
 
-  it("reserves the chevron column without treating an unknown directory as empty", () => {
+  it("reserves the chevron column without disclosure for an empty or depth-limited directory", () => {
     const onToggleCollapsed = vi.fn();
     renderHarness({ onToggleCollapsed });
 
     const emptySlot = row(EMPTY).firstElementChild!;
     const unknownSlot = row(UNKNOWN).firstElementChild!;
-    expect(emptySlot.classList.contains("w-4")).toBe(true);
+    expect(emptySlot.classList.contains("size-[15px]")).toBe(true);
     expect(emptySlot.querySelector("svg")).toBeNull();
-    expect(unknownSlot.querySelector("svg")).not.toBeNull();
+    expect(unknownSlot.querySelector("svg")).toBeNull();
     expect(treeItem(EMPTY).getAttribute("aria-expanded")).toBeNull();
-    expect(treeItem(UNKNOWN).getAttribute("aria-expanded")).toBe("true");
+    expect(treeItem(UNKNOWN).getAttribute("aria-expanded")).toBeNull();
+    expect(treeItem(UNKNOWN).querySelector('[role="group"]')).toBeNull();
 
     act(() => row(EMPTY).click());
     expect(document.activeElement).toBe(treeItem(EMPTY));
     expect(onToggleCollapsed).not.toHaveBeenCalled();
     act(() => row(UNKNOWN).click());
-    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
-    expect(onToggleCollapsed).toHaveBeenCalledWith(UNKNOWN);
+    expect(document.activeElement).toBe(treeItem(UNKNOWN));
+    expect(onToggleCollapsed).not.toHaveBeenCalled();
   });
 
   it("keeps data-file-tree-node on the row hit area and does not nest interactive buttons", () => {

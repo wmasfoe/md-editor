@@ -7,10 +7,10 @@ import {
   type LinkUpdateDocumentPorts,
 } from "../../../src/app/references/link-update-native-port";
 import {
-  linkUpdateEditKey,
   type LinkUpdateEdit,
   type LinkUpdatePlan,
 } from "../../../src/app/references/link-update-plan";
+import { linkUpdateEditKey } from "../../../src/app/references/link-update-edit-key";
 import type { LinkRetryValidation } from "../../../src/app/references/link-retry-settlement";
 import {
   extractReferenceSource,
