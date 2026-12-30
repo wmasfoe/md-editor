@@ -1060,6 +1060,13 @@ test("展开长目录时只按直属行计算焦点和可见区", async ({ page,
   await tools.getByRole("button", { name: "文件", exact: true }).click();
   await newFileButton(page).focus();
   await page.keyboard.press(tab);
+  // The focus hook reveals the direct row on the frame after native Tab scrolls the treeitem.
+  await page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        window.requestAnimationFrame(resolve);
+      }),
+  );
   await expect(treeItem(page, directory)).toBeFocused();
   await expectRowFullyVisibleAboveFade(page, directory);
 });
