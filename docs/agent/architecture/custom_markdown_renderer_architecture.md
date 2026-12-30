@@ -223,7 +223,7 @@ WYSIWYG 代码块不是源码围栏预览，而是直接可编辑的代码块：
 - 正常状态不显示 `Frontmatter` 标题或 `YAML` 徽标；只在解析失败或 fence 未闭合时显示一行简短状态。
 - 隐藏外层 `---` 分隔符。
 - YAML 内容直接编辑并提供 YAML 高亮。
-- 顶部提供可折叠的 `Properties` 属性面板，把全部顶层简单标量属性（`string` / `number` / `boolean` / `null`，键名不限，例如 `title`、`date`、`tags` 等）渲染为可编辑字段；非标量值仍留在 YAML 源码中。
+- 顶部提供可折叠的 `Properties` 属性面板，把全部顶层简单标量属性（`string` / `number` / `boolean` / `null`，键名不限，例如 `title`、`date`、`draft` 等）渲染为可编辑字段；`tags` 仅在作为单个标量时支持，常见序列写法与其他非标量值仍留在 YAML 源码中。
 - 未编辑时保持原始 Frontmatter 文本；用户编辑后只更新 Frontmatter 范围。
 - 解析失败时在同一面板显示错误状态并保留可编辑原文，不得误判为分割线和 Setext 标题。
 
@@ -788,9 +788,9 @@ pnpm build
 - 代码块直接编辑，支持语言、高亮、行号和复制。
 - 表格可视化：始终显示的可编辑网格（整表 Widget、contenteditable 单元格就地编辑并经受保护 transaction 回写 GFM 源码、Notion 式手柄菜单增删行列/切换对齐、点击原子选中、Delete 整块删除、undo 可恢复）；多单元格拖选、列宽调整、末端 Tab 退出/循环语义继续留待（S4 评估无成熟引擎触发 No-Go，不引入嵌套编辑器）。
 - 可视化表格只支持标准 GFM 管道表格，其他表格语法保留源码。
-- Frontmatter 使用无卡片标题的可编辑 YAML 元数据块，仅在异常时显示简短状态。
+- Frontmatter 使用无卡片标题的可编辑 YAML 元数据块，顶部提供可折叠 `Properties` 面板编辑顶层简单标量属性，仅在异常时显示简短状态。
 - 基础 HTML 白名单直接渲染；最内层活动节点原位显示完整标签和属性，控件默认行为不执行。
-- MDX 仅支持官方内置组件，WYSIWYG 中原子选择和整块删除，后代交互统一拦截。
+- MDX 仅支持官方内置组件，WYSIWYG 中原子选择和整块删除，后代交互统一拦截；静态 `Callout` 的 `title` / `type` 字面量属性由 renderer 属性行内联编辑，其余 props 与 children 走源码模式。
 - 未单列的标准 CommonMark / GFM 语法默认可视化，没有专用交互时只能在全局源码模式修改。
 - 模式切换保持同一 history、selection 和 scroll。
 - 保存统一 LF。

@@ -631,7 +631,7 @@ WYSIWYG：
 - 不应被当作普通正文段落。
 - 序列化时必须保持在文档顶部。
 - 未被用户主动编辑时必须保留 raw YAML 文本，包括注释、字段顺序、引号和日期格式。
-- 顶部可折叠 `Properties` 面板支持编辑任意顶层简单标量字段（`string` / `number` / `boolean` / `null`，包括 `title`、`date`、`tags` 等键）；面板编辑只更新 Frontmatter 源码范围，未编辑时仍保留 raw YAML。
+- 顶部可折叠 `Properties` 面板支持编辑任意顶层简单标量字段（`string` / `number` / `boolean` / `null`，例如 `title`、`date`、`draft` 等键；`tags` 仅在作为单个标量时支持，序列写法仍留在 YAML 源文）；面板编辑只更新 Frontmatter 源码范围，未编辑时仍保留 raw YAML。
 - 若无法解析 YAML，应显示错误状态，但不丢失原始内容。
 
 ---

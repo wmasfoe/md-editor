@@ -204,7 +204,7 @@ interface Exporter {
 - 识别文档顶部 Frontmatter。
 - 在 WYSIWYG 模式下显示无卡片、无常驻标题的可编辑 YAML 元数据块，隐藏外层 `---` 分隔符并提供 YAML 高亮。
 - 在源码模式下显示完整原始 YAML 和分隔符。
-- 顶部提供可折叠的 `Properties` 属性面板，把全部顶层简单标量属性（`string` / `number` / `boolean` / `null`，键名不限，例如 `title`、`date`、`tags` 等）渲染为可编辑字段并回写对应 YAML 源码范围；非标量值继续在 YAML 源文中编辑。
+- 顶部提供可折叠的 `Properties` 属性面板，把全部顶层简单标量属性（`string` / `number` / `boolean` / `null`，键名不限，例如 `title`、`date`、`draft` 等）渲染为可编辑字段并回写对应 YAML 源码范围；`tags` 仅在作为单个标量时支持，下方示例中的序列写法与其他非标量值继续在 YAML 源文中编辑。
 - 未编辑时保留原始 YAML 源文、注释、字段顺序、引号和日期格式；解析错误时仍保留可编辑原文。
 
 示例：

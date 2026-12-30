@@ -277,17 +277,19 @@ WYSIWYG 中真实渲染官方组件。点击组件任意位置后显示高亮描
 
 （历史方案）该完整能力不在当时路线内；props 和 children 只在全局源码模式修改。当前实现仅支持静态 `Callout` 的 `title`（`string`）与 `type`（`enum`）字面量属性在 WYSIWYG 内联编辑，children、动态表达式及其他 props 仍走源码模式，详见文首“历史交互说明”。
 
-## 6. 当前进度与后续顺序
+## 6. 当前进度与后续顺序（历史快照）
+
+> 以下为迁移实施阶段的历史进度与排期，不代表当前实现；当前状态见 [`custom_markdown_renderer_architecture.md`](./custom_markdown_renderer_architecture.md) 与 [迁移状态文档](../status/codemirror_renderer_migration_status.md)。
 
 | 能力 | 当前状态 | 代码证据 / 后续动作 |
 | --- | --- | --- |
 | 协议包收敛 | 已完成 | `packages/mdx-component-registry` 已提供 descriptor、registry 和查询 API；仓库已无受依赖的 `@md-editor/mdx-registry` 实现 |
 | 官方组件包 | 已完成 | `packages/mdx-plugins` 已提供 `Callout`、`officialMdxPlugins`、`officialMdxComponents` 和 metadata 子出口 |
-| WYSIWYG 插入菜单 | 已完成（迁移前路径） | 当前 Milkdown 表面已有 `mdx.openComponentMenu`、`Mod-Shift-M`、Headless UI 菜单和 snippet 插入；M5 前迁移到 CM6 命令适配层 |
-| Callout 真实渲染与原子选择 | 未开始（CM6） | 当前 Milkdown 轻量预览已有 ProseMirror `NodeSelection`、选中描边和两步整块删除，但不是官方 React 组件渲染，不具备 CM6 renderer 的原子交互状态、后代事件拦截或 Widget 生命周期证据。在 M4 实现目标能力 |
+| WYSIWYG 插入菜单 | 已完成（迁移前路径） | 当时 Milkdown 表面已有 `mdx.openComponentMenu`、`Mod-Shift-M`、Headless UI 菜单和 snippet 插入；M5 前迁移到 CM6 命令适配层 |
+| Callout 真实渲染与原子选择 | 已完成（CM6；此处为历史快照，原记录为“未开始”） | 当前由 CM6 renderer 的 `MdxComponentWidget` 实现真实渲染、原子选择、后代交互拦截、整块删除和错误占位；静态 `Callout` 的 `title`（`string`）与 `type`（`enum`）字面量属性支持 WYSIWYG 内联编辑。详见 [`custom_markdown_renderer_architecture.md`](./custom_markdown_renderer_architecture.md) |
 | npm 发布准备 | 部分完成 | 已有 `exports`、React peer dependency 和组件测试；包仍为 `private`，博客侧文档与正式发布验证尚未完成 |
 
-后续执行顺序：
+后续执行顺序（历史）：
 
 1. M0 建立 CM6 单编辑器路径，并保留 registry、官方 component map、命令和插入菜单适配能力。
 2. M4 用 `Callout` 完成真实渲染、原子选择、后代事件拦截、整块删除和错误占位。
@@ -314,6 +316,6 @@ WYSIWYG 中真实渲染官方组件。点击组件任意位置后显示高亮描
 - `mdx-plugins` 可以被博客复用，因此不能依赖桌面端能力。
 - `core` 不能硬编码官方组件名称。
 - renderer 不能直接依赖 `mdx-plugins`；组件实现通过 `app-ui` 的 typed map 注入。
-- WYSIWYG 中官方组件是原子交互边界，后代 DOM 不能打开链接、提交表单、接收输入或改变 Markdown。
+- WYSIWYG 中官方组件内容 DOM 是原子交互边界：后代 DOM 不能打开链接、提交表单、接收输入或改变 Markdown；仅 renderer 渲染的受控属性编辑控件（静态 `Callout` 的 `title` / `type` 字面量属性行）可接收输入并回写 MDX 源码。
 - 快捷键配置必须复用现有设置体系。
 - UI 插入菜单应保持写作低干扰，不引入固定工具栏作为第一入口。
