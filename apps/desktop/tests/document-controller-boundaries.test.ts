@@ -153,18 +153,18 @@ describe("desktop document controller boundaries", () => {
     );
   });
 
-  it("commandActions 的依赖表包含 settings 与 snapshot（宿主命令处理器不能拿旧值）", () => {
-    // 行为用例证明不了这件事：控制器里其余依赖每次渲染都会变，useMemo 无论如何都会重算。
-    // 所以直接盯依赖表本身 —— 少一项就意味着某个处理器会拿旧设置/旧快照跑。
+  it("keeps command settings dependencies and reads document state at invocation", () => {
     const slice = desktopControllerSource.slice(
       desktopControllerSource.indexOf("const commandActions = useMemo"),
       desktopControllerSource.indexOf("const getCommandContext = useCallback"),
     );
     expect(slice, "commandActions 的 useMemo 片段没找到").not.toBe("");
     const deps = slice.slice(slice.lastIndexOf("\n    ["));
-    for (const dependency of ["settings", "snapshot", "showToast", "getRendererPorts"]) {
+    for (const dependency of ["settings", "showToast", "getRendererPorts"]) {
       expect(deps, `commandActions 依赖表缺少 ${dependency}`).toContain(`${dependency},`);
     }
+    // The captured command context is also exercised after a document change in host-command-freshness.
+    expect(slice).not.toMatch(/\bsnapshot\b/u);
   });
 
   it("guards mode switch against concurrent re-entrancy and aborts in-flight AI continuation", () => {
@@ -180,7 +180,7 @@ describe("desktop document controller boundaries", () => {
 
     // Active AI continuation abort on mode transition
     expect(desktopEditorSource).toMatch(
-      /if \(event\.transition\.kind === "mode"\) \{[\s\S]{0,300}abortControllerRef\.current\.abort\(\);/u,
+      /if \(kind === "document-replace" \|\| kind === "mode"\) \{[\s\S]{0,300}pendingPrediction\?\.abort\(\);/u,
     );
   });
 });

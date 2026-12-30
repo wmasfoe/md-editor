@@ -1,37 +1,24 @@
-import { normalizeLineEndings } from "@md-editor/shared";
 import { sameLiveRevision } from "./workspace-search-scope";
-import { findWorkspaceMatches, literalSearchPattern } from "./workspace-search-matches";
 import {
-  WORKSPACE_SEARCH_MAX_BYTES,
+  createWorkspaceSearchRun,
+  type Loaded,
+  type SearchLimits,
+  type Session,
+} from "./workspace-search-run";
+import {
+  WORKSPACE_SEARCH_READ_CONCURRENCY,
   type WorkspaceSearchCandidate,
-  type WorkspaceSearchDiskDocument,
   type WorkspaceSearchLiveDocument,
   type WorkspaceSearchOrigin,
   type WorkspaceSearchOriginResolution,
   type WorkspaceSearchScope,
   type WorkspaceSearchGroup,
-  type WorkspaceSearchIssue,
-  type WorkspaceSearchIssueReason,
   type WorkspaceSearchPorts,
-  type WorkspaceSearchProgress,
   type WorkspaceSearchRead,
   type WorkspaceSearchResolution,
-  type WorkspaceSearchResult,
-  type WorkspaceSearchSource,
+  type WorkspaceSearchScopeChange,
   type WorkspaceTextSearch,
 } from "./workspace-search-types";
-
-const READ_CONCURRENCY = 6;
-const MAX_QUERY_LENGTH = 4096;
-const ISSUE_SAMPLE_LIMIT = 100;
-const BATCH_SIZE = 20;
-const BATCH_INTERVAL_MS = 16;
-const INTERACTION_BUDGET_MS = 8;
-
-interface SearchLimits {
-  readonly totalPreviews: number;
-  readonly previewsPerFile: number;
-}
 
 const defaultLimits: SearchLimits = { totalPreviews: 1000, previewsPerFile: 100 };
 
@@ -42,7 +29,7 @@ function createReadQueue() {
 
   async function acquire(signal: AbortSignal): Promise<boolean> {
     if (signal.aborted) return false;
-    if (inFlight < READ_CONCURRENCY) {
+    if (inFlight < WORKSPACE_SEARCH_READ_CONCURRENCY) {
       inFlight += 1;
       return true;
     }
@@ -83,86 +70,10 @@ function createReadQueue() {
 const withReadSlot = createReadQueue();
 let lastGeneration = 0;
 
-function createYieldBudget() {
-  let resumedAt = performance.now();
-  let paused: Promise<void> | undefined;
-  return () => {
-    if (performance.now() - resumedAt < INTERACTION_BUDGET_MS) return;
-    // Yield to input even when an adapter resolves reads synchronously from memory.
-    paused ??= new Promise<void>((resolve) => {
-      setTimeout(() => {
-        resumedAt = performance.now();
-        paused = undefined;
-        resolve();
-      }, 0);
-    });
-    return paused;
-  };
-}
-
-function emptyIssueCounts(): Record<WorkspaceSearchIssueReason, number> {
-  return {
-    "too-large": 0,
-    missing: 0,
-    "outside-workspace": 0,
-    unsupported: 0,
-    changed: 0,
-    "invalid-utf8": 0,
-    "read-failed": 0,
-  };
-}
-
-function createProgress() {
-  return {
-    scannedFiles: 0,
-    matchedFiles: 0,
-    totalMatches: 0,
-    returnedMatches: 0,
-    skippedFiles: 0,
-    issueCounts: emptyIssueCounts(),
-  };
-}
-
-function snapshotProgress(counters = createProgress()): WorkspaceSearchProgress {
-  const { scannedFiles, matchedFiles, totalMatches, returnedMatches, skippedFiles, issueCounts } =
-    counters;
-  return {
-    scannedFiles,
-    matchedFiles,
-    totalMatches,
-    returnedMatches,
-    truncated: totalMatches > returnedMatches,
-    issuesTruncated: skippedFiles > ISSUE_SAMPLE_LIMIT,
-    issueCounts: { ...issueCounts },
-  };
-}
-
-function exceedsByteLimit(markdown: string): boolean {
-  // A UTF-16 code unit accounts for between one and three UTF-8 bytes on average.
-  if (markdown.length > WORKSPACE_SEARCH_MAX_BYTES) return true;
-  if (markdown.length <= WORKSPACE_SEARCH_MAX_BYTES / 3) return false;
-  return new TextEncoder().encode(markdown).byteLength > WORKSPACE_SEARCH_MAX_BYTES;
-}
-
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-type Loaded =
-  | {
-      readonly kind: "live";
-      readonly document: WorkspaceSearchLiveDocument;
-      readonly filePath: string | null;
-    }
-  | { readonly kind: "read"; readonly document: WorkspaceSearchDiskDocument }
-  | {
-      readonly kind: "skipped";
-      readonly reason: WorkspaceSearchIssueReason;
-      readonly filePath?: string;
-      readonly message?: string;
-    };
-
-type Session = Pick<WorkspaceSearchScope, "rootPath" | "session">;
 type OriginRecord = {
   readonly session: Session;
   readonly memberId: string;
@@ -184,58 +95,262 @@ function liveIdentity({
   return { filePath, documentGeneration, contentRevision };
 }
 
+function sameMembership(previous: WorkspaceSearchScope | null, next: WorkspaceSearchScope | null) {
+  if (previous?.session !== next?.session || previous?.rootPath !== next?.rootPath) return false;
+  if (!previous || !next || previous.tree === next.tree) return true;
+  const members = next.members[Symbol.iterator]();
+  for (const old of previous.members) {
+    const candidate = members.next();
+    if (candidate.done || candidate.value.id !== old.id || candidate.value.path !== old.path)
+      return false;
+  }
+  return Boolean(members.next().done);
+}
+
+function saveCheckpoint(document: WorkspaceSearchLiveDocument): string | null {
+  const status = document.persistenceStatus;
+  return status?.kind === "verified" ? status.checkpointId : null;
+}
+
 export function createWorkspaceTextSearch(
   ports: WorkspaceSearchPorts,
   limits: SearchLimits = defaultLimits,
 ): WorkspaceTextSearch {
-  type Query = {
+  type Query = ReturnType<typeof createWorkspaceSearchRun> & {
     generation: number;
     scope: WorkspaceSearchScope | null;
-    live: ReturnType<typeof liveIdentity>;
     controller: AbortController;
   };
+  type Handoff = {
+    readonly query: Query;
+    readonly scope: WorkspaceSearchScope;
+    readonly draft: WorkspaceSearchLiveDocument;
+    readonly refreshRequest: number;
+    readonly externalChangeRevision: number;
+    readonly isIntentCurrent: () => boolean;
+    saved?: WorkspaceSearchLiveDocument;
+    destination?: { scope: WorkspaceSearchScope; member: WorkspaceSearchCandidate };
+  };
+  type FirstSaveInspection =
+    | { readonly kind: "retained" }
+    | {
+        readonly kind: "reverify";
+        readonly change: Extract<WorkspaceSearchScopeChange, { kind: "first-save-reverify" }>;
+      }
+    | { readonly kind: "rejected" };
   let current: Query | null = null;
+  let firstSave: Handoff | null = null;
   const lifetime = new AbortController();
   let origins = new WeakMap<WorkspaceSearchOrigin, OriginRecord>();
   let liveMember: { session: number; memberId: string; canonicalPath: string } | null = null;
-  const scopeListeners = new Set<() => void>();
+  const scopeListeners = new Set<(change: WorkspaceSearchScopeChange) => void>();
   const pendingChecks = new Set<() => void>();
   let observedScope = ports.getScope();
+  let observedDocument = ports.getDocument();
+
   const unsubscribe = ports.subscribeToScopeChange(() => {
+    const previousScope = observedScope;
+    const previousDocument = observedDocument;
     const latest = ports.getScope();
+    const scopeChanged = !sameMembership(previousScope, latest);
+    const treeChanged = latest?.tree !== previousScope?.tree;
     if (
-      latest?.session !== observedScope?.session ||
-      latest?.rootPath !== observedScope?.rootPath
+      latest?.session !== previousScope?.session ||
+      latest?.rootPath !== previousScope?.rootPath
     ) {
       origins = new WeakMap();
     }
-    if (latest?.tree !== observedScope?.tree || latest?.session !== observedScope?.session)
-      liveMember = null;
+    if (treeChanged || scopeChanged) liveMember = null;
+    // Ordering contract: the saved document snapshot callback must be observed while the old
+    // tree is still current so the same-tree branch can record handoff.saved. The folder
+    // publication then supplies the savePublication receipt. Reversed, coalesced or late
+    // notifications fail inspection and safely fall back to invalidation instead of guessing.
     observedScope = latest;
-    if (current && !queryScopeIsCurrent(current)) cancel();
+    observedDocument = ports.getDocument();
+    const handoff = firstSave;
+    const inspection = handoff ? inspectFirstSave(handoff, latest) : { kind: "rejected" as const };
+    if (inspection.kind === "retained") {
+      for (const check of pendingChecks) check();
+      return;
+    }
+    if (handoff && (handoff.saved || scopeChanged || !handoff.isIntentCurrent())) firstSave = null;
+    if (scopeChanged || handoff?.destination || inspection.kind === "reverify") {
+      invalidateScope(inspection.kind === "reverify" ? inspection.change : { kind: "invalidate" });
+    } else {
+      const sameVerifiedFiles =
+        treeChanged && previousScope && latest && current?.canSkipSaveEcho(previousScope, latest);
+      current?.refresh(
+        handoff?.saved ? handoff.draft : previousDocument,
+        treeChanged && !sameVerifiedFiles,
+      );
+    }
     for (const check of pendingChecks) check();
-    for (const callback of scopeListeners) callback();
   });
 
   function cancel(): void {
     const old = current;
     current = null;
+    firstSave = null;
     old?.controller.abort();
   }
 
-  function queryScopeIsCurrent(query: Query): boolean {
-    const latest = ports.getScope();
-    const scope = query.scope;
-    return (
-      latest?.rootPath === scope?.rootPath &&
-      latest?.session === scope?.session &&
-      latest?.tree === scope?.tree &&
-      sameLiveRevision(query.live, ports.getDocument())
-    );
+  function invalidateScope(change: WorkspaceSearchScopeChange = { kind: "invalidate" }): void {
+    cancel();
+    for (const callback of scopeListeners) callback(change);
+  }
+
+  function inspectFirstSave(
+    handoff: Handoff,
+    latest: WorkspaceSearchScope | null,
+  ): FirstSaveInspection {
+    const { scope, draft } = handoff;
+    const saved = observedDocument;
+    const path = saved.filePath;
+    const checkpoint = saveCheckpoint(saved);
+    if (
+      !handoff.isIntentCurrent() ||
+      ports.getExternalChangeRevision?.() !== handoff.externalChangeRevision ||
+      !latest ||
+      !sameSession(scope, latest) ||
+      path === null ||
+      saved.isDirty !== false ||
+      !checkpoint ||
+      checkpoint === saveCheckpoint(draft) ||
+      saved.documentGeneration !== draft.documentGeneration ||
+      saved.contentRevision !== draft.contentRevision ||
+      saved.markdown !== draft.markdown
+    )
+      return { kind: "rejected" };
+
+    const refreshRequest = ports.getRefreshRequest?.();
+    if (latest.tree === scope.tree) {
+      if (refreshRequest !== handoff.refreshRequest || !handoff.query.holdFirstSave())
+        return { kind: "rejected" };
+      handoff.saved = saved;
+      return { kind: "retained" };
+    }
+    const publication = latest.savePublication;
+    const member = latest.getMemberByPath(path);
+    if (
+      !handoff.saved ||
+      !sameLiveRevision(handoff.saved, saved) ||
+      handoff.destination ||
+      !publication ||
+      publication.previousTree !== scope.tree ||
+      publication.checkpointId !== checkpoint ||
+      publication.path !== path ||
+      publication.refreshRequest !== handoff.refreshRequest + 1 ||
+      refreshRequest !== publication.refreshRequest ||
+      !member ||
+      member.path !== path ||
+      scope.getMemberByPath(path)
+    )
+      return { kind: "rejected" };
+
+    // Reusing old hits requires complete stamped disk proof. Skipped/issue, alias or other
+    // unverified contributions never reuse hits; the exact same-session save may still retain
+    // the previous view as an inert placeholder while a full recheck rebuilds every member.
+    if (member.searchStamp && handoff.query.canReuseFirstSaveHits(scope, latest, member)) {
+      handoff.destination = { member, scope: latest };
+      return { kind: "retained" };
+    }
+    if (!handoff.query.canRetainFirstSaveView(scope, latest, member)) return { kind: "rejected" };
+    // Compatibility hosts and unverified members still invalidate and reread every member;
+    // only the view may hold its previous completed projection until replacement completes.
+    return {
+      kind: "reverify",
+      change: {
+        kind: "first-save-reverify",
+        generation: handoff.query.generation,
+        rootPath: scope.rootPath,
+        session: scope.session,
+      },
+    };
+  }
+
+  function beginFirstSaveHandoff(
+    generation: number,
+    isIntentCurrent: () => boolean,
+  ): ((saved: boolean) => Promise<void>) | null {
+    const query = current;
+    const scope = ports.getScope();
+    const draft = ports.getDocument();
+    const refreshRequest = ports.getRefreshRequest?.();
+    const externalChangeRevision = ports.getExternalChangeRevision?.();
+    if (
+      !query ||
+      !isCurrent(generation) ||
+      firstSave ||
+      !scope?.untitled ||
+      draft.filePath !== null ||
+      refreshRequest === undefined ||
+      externalChangeRevision === undefined
+    )
+      return null;
+    const handoff: Handoff = {
+      query,
+      scope,
+      draft,
+      refreshRequest,
+      externalChangeRevision,
+      isIntentCurrent,
+    };
+    firstSave = handoff;
+    return (saved) => settleFirstSave(handoff, saved);
+  }
+
+  async function settleFirstSave(handoff: Handoff, saved: boolean): Promise<void> {
+    if (firstSave !== handoff) return;
+    const { query, destination, draft } = handoff;
+    try {
+      if (!saved || !destination || !handoff.saved) return;
+      const { scope, member } = destination;
+      const document = handoff.saved;
+      const path = member.path;
+      const version = path && ports.expectedVersionFor(path);
+      if (!path || !version) return;
+      const still = () => {
+        const active = ports.getDocument();
+        return (
+          firstSave === handoff &&
+          current === query &&
+          handoff.isIntentCurrent() &&
+          ports.getScope()?.tree === scope.tree &&
+          ports.getRefreshRequest?.() === handoff.refreshRequest + 1 &&
+          ports.getExternalChangeRevision?.() === handoff.externalChangeRevision &&
+          sameLiveRevision(document, active) &&
+          active.isDirty === false &&
+          saveCheckpoint(document) === saveCheckpoint(active) &&
+          ports.expectedVersionFor(path) === version
+        );
+      };
+      // Use the persisted bytes for the new member before promoting its contribution to disk.
+      const loaded = await load(scope, member.id, query.controller.signal, false, still, true);
+      if (
+        loaded?.kind === "read" &&
+        still() &&
+        loaded.document.filePath === path &&
+        loaded.document.version === version &&
+        loaded.searchStamp === member.searchStamp &&
+        (await query.migrateFirstSave(scope, member, loaded, draft, still))
+      ) {
+        firstSave = null;
+      }
+    } finally {
+      if (firstSave === handoff) {
+        firstSave = null;
+        if (destination) invalidateScope();
+        else if (handoff.saved) query.refresh(draft, false);
+      }
+    }
   }
 
   function isCurrent(generation: number): boolean {
-    return current?.generation === generation && queryScopeIsCurrent(current);
+    if (current?.generation !== generation) return false;
+    const latest = ports.getScope();
+    return (
+      latest?.session === current.scope?.session && latest?.rootPath === current.scope?.rootPath
+    );
   }
 
   function targetIsLive(canonicalPath: string, filePath: string | null): boolean {
@@ -253,6 +368,7 @@ export function createWorkspaceTextSearch(
     signal: AbortSignal,
     metadataOnly = false,
     stillValid = () => true,
+    readDisk = false,
   ): Promise<Loaded | undefined> {
     if (signal.aborted || !stillValid()) return;
     const initial = memberIn(session, memberId);
@@ -266,7 +382,12 @@ export function createWorkspaceTextSearch(
         if (!stillValid()) return;
         const path = memberIn(session, memberId)?.path;
         return path
-          ? ports.read(session.rootPath, path, metadataOnly, ports.getDocument().filePath)
+          ? ports.read(
+              session.rootPath,
+              path,
+              metadataOnly,
+              readDisk ? null : ports.getDocument().filePath,
+            )
           : { kind: "skipped", reason: "missing" };
       });
     } catch (error) {
@@ -279,218 +400,49 @@ export function createWorkspaceTextSearch(
     const canonical = reply.kind === "read" ? reply.document.filePath : reply.filePath;
     const live = ports.getDocument();
     // Identity is the canonical path of the actual opened handle, never the tree spelling.
-    if (canonical && targetIsLive(canonical, live.filePath)) {
-      return { kind: "live", document: live, filePath: canonical };
+    if (!readDisk && canonical && targetIsLive(canonical, live.filePath)) {
+      return {
+        kind: "live",
+        document: live,
+        filePath: canonical,
+        searchStamp: reply.kind === "skipped" ? undefined : reply.searchStamp,
+      };
     }
-    if (reply.kind === "eligible") return { kind: "skipped", reason: "changed" };
+    if (reply.kind === "eligible") {
+      if (!metadataOnly && !readDisk)
+        return load(session, memberId, signal, false, stillValid, true);
+      return { kind: "skipped", reason: "changed", filePath: reply.filePath };
+    }
     if (reply.kind === "read" && !reply.document.version?.trim()) {
       return { kind: "skipped", reason: "read-failed", message: "Missing workspace file version" };
     }
     return reply;
   }
 
-  function start(
-    request: Parameters<WorkspaceTextSearch["start"]>[0],
-    onBatch?: Parameters<WorkspaceTextSearch["start"]>[1],
-  ) {
+  function start(...[request, onBatch, onError]: Parameters<WorkspaceTextSearch["start"]>) {
     cancel();
-    const scope = lifetime.signal.aborted ? null : ports.getScope();
+    const disposed = lifetime.signal.aborted;
+    const scope = disposed ? null : ports.getScope();
     const controller = new AbortController();
-    const { signal } = controller;
     const generation = ++lastGeneration;
-    const queryRun: Query = {
+    const run = createWorkspaceSearchRun({
       generation,
       scope,
-      live: liveIdentity(ports.getDocument()),
       controller,
-    };
-    const base = { generation, rootPath: scope?.rootPath ?? null };
-    if (!lifetime.signal.aborted) current = queryRun;
-    const query = normalizeLineEndings(request.query);
-
-    function finish(
-      status: WorkspaceSearchResult["status"],
-      progress = snapshotProgress(),
-    ): WorkspaceSearchResult {
-      return { ...base, status, progress };
-    }
-
-    function validate(): boolean {
-      if (signal.aborted) return false;
-      if (isCurrent(generation)) return true;
-      if (current === queryRun) cancel();
-      return false;
-    }
-
-    async function scan(): Promise<WorkspaceSearchResult> {
-      if (lifetime.signal.aborted) return finish("cancelled");
-      if (!query) return finish("empty-query");
-      if (!scope) return finish("no-workspace");
-      if (query.length > MAX_QUERY_LENGTH) return finish("query-too-long");
-      const scanScope = scope;
-      const pattern = literalSearchPattern(query, request.caseSensitive ?? false);
-      const queue = scope.candidates[Symbol.iterator]();
-      const yieldWhenBusy = createYieldBudget();
-      const counters = createProgress();
-      // A failed snapshot cannot settle a known target while another visible alias
-      // can still read it. Retain only identity and issue metadata until the scan ends.
-      const targets = new Map<string, WorkspaceSearchIssue | null>();
-      let issueSamples = 0;
-      let groups: WorkspaceSearchGroup[] = [];
-      let issues: WorkspaceSearchIssue[] = [];
-      let lastBatchAt = -Infinity;
-      let publishedMatch = false;
-
-      function publish(force = false): void {
-        if (!validate()) return;
-        const pending = groups.length + issues.length;
-        if (!pending) return;
-        const now = performance.now();
-        const firstMatch = !publishedMatch && groups.length > 0;
-        if (!force && !firstMatch && pending < BATCH_SIZE && now - lastBatchAt < BATCH_INTERVAL_MS)
-          return;
-        lastBatchAt = now;
-        publishedMatch ||= groups.length > 0;
-        const batch = { ...base, groups, issues, progress: snapshotProgress(counters) };
-        groups = [];
-        issues = [];
-        onBatch?.(batch);
-      }
-
-      function recordIssue(issue: WorkspaceSearchIssue): void {
-        counters.skippedFiles += 1;
-        counters.issueCounts[issue.reason] += 1;
-        if (issueSamples >= ISSUE_SAMPLE_LIMIT) return;
-        issueSamples += 1;
-        issues.push(issue);
-      }
-
-      function acceptIssue(
-        candidate: WorkspaceSearchCandidate,
-        reason: WorkspaceSearchIssueReason,
-        target?: string,
-        message?: string,
-      ): void {
-        const issue = { id: candidate.id, path: candidate.path, reason, message };
-        if (target === undefined) {
-          recordIssue(issue);
-        } else if (!targets.has(target)) {
-          targets.set(target, issue);
-        }
-      }
-
-      async function accept(candidate: WorkspaceSearchCandidate, loaded: Loaded): Promise<void> {
-        if (loaded.kind === "skipped") {
-          acceptIssue(
-            candidate,
-            loaded.reason,
-            loaded.filePath ? ports.pathIdentity(loaded.filePath) : undefined,
-            loaded.message,
-          );
-          return;
-        }
-        const canonical = loaded.kind === "live" ? loaded.filePath : loaded.document.filePath;
-        const target = canonical === null ? candidate.id : ports.pathIdentity(canonical);
-        if (targets.get(target) === null) return;
-        if (loaded.kind === "live") {
-          if (canonical !== null) {
-            liveMember = {
-              session: scanScope.session,
-              memberId: candidate.id,
-              canonicalPath: target,
-            };
-          }
-          if (exceedsByteLimit(loaded.document.markdown)) {
-            acceptIssue(candidate, "too-large", target);
-            return;
-          }
-        }
-        targets.set(target, null);
-        const previewLimit = Math.min(
-          limits.previewsPerFile,
-          limits.totalPreviews - counters.returnedMatches,
-        );
-        const { matches, totalMatches } = await findWorkspaceMatches(
-          loaded.document.markdown,
-          pattern,
-          previewLimit,
-          signal,
-          yieldWhenBusy,
-        );
-        if (!validate()) return;
-        counters.scannedFiles += 1;
-        if (!totalMatches) return;
-        counters.matchedFiles += 1;
-        counters.totalMatches += totalMatches;
-        if (!matches.length) return;
-        counters.returnedMatches += matches.length;
-        const source: WorkspaceSearchSource =
-          loaded.kind === "live"
-            ? {
-                kind: "live",
-                filePath: canonical,
-                documentGeneration: loaded.document.documentGeneration,
-                contentRevision: loaded.document.contentRevision,
-              }
-            : {
-                kind: "disk",
-                version: loaded.document.version,
-                filePath: loaded.document.filePath,
-              };
-        groups.push({ id: candidate.id, path: candidate.path, source, matches, totalMatches });
-      }
-
-      // Read ahead by six, but commit as soon as the next tree member settles. A late
-      // tail cannot hold a confirmed prefix, and a fast alias cannot claim its owner.
-      const pending: {
-        candidate: WorkspaceSearchCandidate;
-        result: Promise<Loaded | undefined>;
-      }[] = [];
-      function enqueue(): void {
-        const next = queue.next();
-        if (!next.done)
-          pending.push({
-            candidate: next.value,
-            result: load(scanScope, next.value.id, signal, false, validate),
-          });
-      }
-      for (let index = 0; index < READ_CONCURRENCY; index += 1) enqueue();
-      while (pending.length && validate()) {
-        const next = pending.shift()!;
-        const loaded = await next.result;
-        if (!validate()) break;
-        if (loaded) await accept(next.candidate, loaded);
-        if (!validate()) break;
-        publish();
-        if (!validate()) break;
-        enqueue();
-        const pause = yieldWhenBusy();
-        if (pause) await pause;
-      }
-      if (!validate()) return finish("cancelled");
-      for (const issue of targets.values()) {
-        if (issue) recordIssue(issue);
-      }
-      publish(true);
-      return validate() ? finish("complete", snapshotProgress(counters)) : finish("cancelled");
-    }
-
-    const done = new Promise<WorkspaceSearchResult>((finishRun) => {
-      const cancelled = () => finishRun(finish("cancelled"));
-      signal.addEventListener("abort", cancelled, { once: true });
-      void scan().then(
-        (result) => {
-          signal.removeEventListener("abort", cancelled);
-          finishRun(result);
-        },
-        (error: unknown) => {
-          signal.removeEventListener("abort", cancelled);
-          finishRun({ ...finish("failed"), error: describeError(error) });
-          controller.abort();
-        },
-      );
+      request,
+      onBatch,
+      onError,
+      isCurrent: () => isCurrent(generation),
+      load,
+      rememberLiveMember: (session, memberId, canonicalPath) => {
+        liveMember = { session, memberId, canonicalPath };
+      },
+      ports,
+      limits,
+      disposed,
     });
-    return { generation, done };
+    if (!disposed) current = { ...run, generation, scope, controller };
+    return { generation, done: run.begin() };
   }
 
   function guarded<T>(
@@ -525,8 +477,56 @@ export function createWorkspaceTextSearch(
     const query = current;
     const scope = query?.scope;
     const stale = { kind: "stale" } as const;
-    if (!query || !scope || !isCurrent(generation)) return Promise.resolve(stale);
-    const valid = () => isCurrent(generation) && memberIn(scope, group.id)?.path === group.path;
+    if (!query || !scope || firstSave?.saved || !isCurrent(generation))
+      return Promise.resolve(stale);
+    const originalTree = ports.getScope()?.tree;
+    const valid = () =>
+      !firstSave?.saved &&
+      !query.controller.signal.aborted &&
+      !signal?.aborted &&
+      isCurrent(generation) &&
+      ports.getScope()?.tree === originalTree &&
+      memberIn(scope, group.id)?.path === group.path;
+    const liveResolution = (
+      loaded: Extract<Loaded, { kind: "live" }>,
+    ): WorkspaceSearchResolution => {
+      const { filePath, documentGeneration, contentRevision } = loaded.document;
+      const ownsLiveRevision = () => {
+        const snapshot = ports.getDocument();
+        if (!valid() || !sameLiveRevision(loaded.document, snapshot)) return false;
+        if (group.source.kind === "live") {
+          return (
+            group.source.documentGeneration === documentGeneration &&
+            group.source.contentRevision === contentRevision
+          );
+        }
+        return (
+          filePath !== null &&
+          snapshot.isDirty === false &&
+          ports.expectedVersionFor(filePath) === group.source.version
+        );
+      };
+      if (group.source.filePath !== loaded.filePath || !ownsLiveRevision()) return stale;
+      return {
+        kind: "live",
+        path: filePath,
+        revision: { documentGeneration, contentRevision },
+        isCurrent: ownsLiveRevision,
+      };
+    };
+    // An exact canonical open already owns these bytes. Aliases always need a fresh handle check.
+    const live = ports.getDocument();
+    if (
+      !signal?.aborted &&
+      valid() &&
+      query.canUseOpenDocument(group) &&
+      group.path === live.filePath &&
+      group.source.filePath === live.filePath
+    ) {
+      return Promise.resolve(
+        liveResolution({ kind: "live", document: live, filePath: live.filePath }),
+      );
+    }
     return guarded<WorkspaceSearchResolution>(
       [query.controller.signal, signal],
       valid,
@@ -534,27 +534,19 @@ export function createWorkspaceTextSearch(
       async (request) => {
         const loaded = await load(scope, group.id, request, false, valid);
         if (request.aborted || !valid()) return stale;
-        if (loaded?.kind === "live" && group.source.kind === "live") {
-          const { filePath, documentGeneration, contentRevision } = loaded.document;
-          if (
-            group.source.filePath === loaded.filePath &&
-            group.source.documentGeneration === documentGeneration &&
-            group.source.contentRevision === contentRevision
-          ) {
-            return {
-              kind: "live",
-              path: filePath,
-              revision: { documentGeneration, contentRevision },
-            };
-          }
-        }
+        if (loaded?.kind === "live") return liveResolution(loaded);
         if (
           loaded?.kind === "read" &&
           group.source.kind === "disk" &&
           loaded.document.filePath === group.source.filePath &&
           loaded.document.version === group.source.version
         ) {
-          return { kind: "disk", document: loaded.document };
+          return {
+            kind: "disk",
+            document: loaded.document,
+            isCurrent: () =>
+              valid() && !targetIsLive(loaded.document.filePath, ports.getDocument().filePath),
+          };
         }
         return stale;
       },
@@ -723,6 +715,7 @@ export function createWorkspaceTextSearch(
 
   return {
     start,
+    beginFirstSaveHandoff,
     isCurrent,
     cancel,
     resolve,

@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./style": "./src/style/index.ts",
+    "./style-contract": "./src/style/contract.ts",
     "./style-engine": "./src/style/engine-entry.ts"
   },
   "scripts": {

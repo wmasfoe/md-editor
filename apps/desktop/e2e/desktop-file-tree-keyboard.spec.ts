@@ -1278,6 +1278,16 @@ for (const operation of ["create", "rename"] as const) {
     await outline.click();
     await expect(outline).toBeFocused();
     await expect(input).toHaveCount(0);
+    // A focused sidebar button must consume editing keys before WebKit can edit the old selection.
+    const prevented = await outline.evaluate((button) =>
+      ["Backspace", "Delete", "x"].every(
+        (key) =>
+          !button.dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          ),
+      ),
+    );
+    expect(prevented).toBe(true);
     await files.click();
     await expect(treeItem(page, ACTIVE)).toBeVisible();
     await expect(treeItem(page, `${parent}/discarded.md`)).toHaveCount(0);

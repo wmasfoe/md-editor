@@ -19,6 +19,7 @@ import {
   type LocalAiDataSummary,
 } from "../ai/local-ai-data-summary";
 import type { LocalAiRuntimeStatus } from "../ai/local-ai-runtime-state";
+import { loadStyleProfile } from "../ai/style-learning/style-learning-storage";
 
 /** 清理失败后的分步结果与磁盘真实状态，用于仅持久化已确认删除项的最小化变更。 */
 export interface LocalAiDataCleanupProgress {
@@ -66,7 +67,6 @@ function isE2eForcedLocalData(): boolean {
 async function probeLocalProfilePresence(): Promise<boolean> {
   if (!isTauri()) return isE2eForcedLocalData();
   try {
-    const { loadStyleProfile } = await import("../ai/style-learning/style-learning-host");
     return Boolean(await loadStyleProfile());
   } catch {
     return false;
@@ -170,7 +170,8 @@ export function useSettingsLocalData({
         hasProfile: hasLocalProfileRef.current,
       });
 
-      if (isTauri()) {
+      const persist = isTauri();
+      if (persist) {
         if (cleanupSummary.runtimeInstalled) {
           await deleteRuntimeSilent();
           deletedRuntime = true;
@@ -183,14 +184,6 @@ export function useSettingsLocalData({
           deletedModelIds.add(modelId);
           applyLocalModelStatus(deleted);
         }
-        const [styleHost, feedback, store] = await Promise.all([
-          import("../ai/style-learning/style-learning-host"),
-          import("../ai/style-learning/edit-feedback-buffer"),
-          import("../ai/style-learning/style-learning-store"),
-        ]);
-        feedback.clearPendingEditFeedback();
-        await styleHost.clearStyleProfile();
-        store.useStyleLearningStore.getState().setProfile(null);
       } else {
         // Web 预览没有本地运行时与模型磁盘文件：仅清空内存态，便于 e2e / 预览验证交互。
         for (const modelId of cleanupSummary.downloadedModelIds) {
@@ -207,13 +200,9 @@ export function useSettingsLocalData({
             error: null,
           });
         }
-        const [feedback, store] = await Promise.all([
-          import("../ai/style-learning/edit-feedback-buffer"),
-          import("../ai/style-learning/style-learning-store"),
-        ]);
-        feedback.clearPendingEditFeedback();
-        store.useStyleLearningStore.getState().setProfile(null);
       }
+      const { clearLocalStyleProfile } = await import("../ai/style-learning/style-learning-host");
+      await clearLocalStyleProfile(persist);
 
       // 最小化落盘：让已保存设置与已被删除的本地模型/运行时对齐，避免不保存关闭后残留过期状态。
       await persistLocalDataCleared();

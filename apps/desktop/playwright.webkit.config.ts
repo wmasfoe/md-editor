@@ -23,6 +23,8 @@ export default defineConfig({
     /codemirror-syntax-plugin-translator\.spec\.ts$/u,
     /mermaid-export-readability\.spec\.ts$/u,
     /workspace-text-search\.spec\.ts$/u,
+    "**/workspace-search-cold-load.spec.ts",
+    "**/workspace-search-reverify-focus.spec.ts",
   ],
   outputDir: "./test-results/playwright-webkit",
   fullyParallel: false,

@@ -88,6 +88,8 @@ export const ja: TranslationSchema = {
     installedBadge: "インストール済み",
   },
   common: {
+    loadFailed: "読み込めませんでした",
+    retry: "再試行",
     cancel: "キャンセル",
     confirm: "確定",
     save: "保存",

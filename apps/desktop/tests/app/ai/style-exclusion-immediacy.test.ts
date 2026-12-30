@@ -29,10 +29,12 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 import {
   excludeStylePath,
-  onStyleLearningChanged,
   restoreStylePath,
 } from "../../../src/app/ai/style-learning/style-exclusions";
-import { useStyleLearningStore } from "../../../src/app/ai/style-learning/style-learning-store";
+import {
+  subscribeToStyleExclusions,
+  useStyleLearningStore,
+} from "../../../src/app/ai/style-learning/style-learning-store";
 
 const workspace = () => ({
   id: "ws-1",
@@ -70,7 +72,7 @@ beforeEach(() => {
 describe("PRD 2.10: exclusions take effect immediately", () => {
   it("drops the excluded file from the profile without waiting for the next round", async () => {
     const changed = vi.fn();
-    const unsubscribe = onStyleLearningChanged(changed);
+    const unsubscribe = subscribeToStyleExclusions(changed);
 
     await excludeStylePath("/notes", "diary");
 
@@ -90,7 +92,7 @@ describe("PRD 2.10: exclusions take effect immediately", () => {
 
   it("notifies the coordinator when a file is restored", async () => {
     const changed = vi.fn();
-    const unsubscribe = onStyleLearningChanged(changed);
+    const unsubscribe = subscribeToStyleExclusions(changed);
     await excludeStylePath("/notes", "diary");
     changed.mockClear();
     await restoreStylePath("/notes", "diary");

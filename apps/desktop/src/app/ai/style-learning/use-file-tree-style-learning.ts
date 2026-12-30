@@ -4,6 +4,7 @@
  * 文件树右键菜单的“不参与 / 恢复参与风格学习”：只在风格学习开启且选中节点时出现，点击后无弹窗。
  */
 import { useCallback } from "react";
+import { isUserStyleExcluded } from "@md-editor/ai/style-contract";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { useAppSettings } from "../../settings-context";
 import { useFileTreeStore } from "../../stores/file-tree-store";
@@ -19,16 +20,9 @@ export interface FileTreeStyleLearning {
   readonly restore: (node: MarkdownFileTreeNode) => Promise<void>;
 }
 
-function matchesExcludedEntry(relPath: string, excluded: readonly string[]): boolean {
-  return excluded.some((entry) => {
-    const normalized = entry.replace(/\/+$/u, "");
-    return relPath === normalized || relPath.startsWith(`${normalized}/`);
-  });
-}
-
 export function useFileTreeStyleLearning(): FileTreeStyleLearning {
   const { settings } = useAppSettings();
-  const enabled = settings.ai.styleLearning.enabled;
+  const enabled = settings.ai?.styleLearning.enabled;
   const rootPath = useFileTreeStore((state) => state.folder?.rootPath ?? null);
   const exclusions = useStyleLearningStore((state) => state.exclusions);
 
@@ -42,32 +36,26 @@ export function useFileTreeStyleLearning(): FileTreeStyleLearning {
     (node: MarkdownFileTreeNode | null): FileTreeStyleLearningItem => {
       const relPath = relPathOf(node);
       if (!enabled || !rootPath || !relPath) return null;
-      return matchesExcludedEntry(relPath, exclusions.workspaces[rootPath] ?? [])
+      return isUserStyleExcluded(relPath, exclusions.workspaces[rootPath] ?? [])
         ? "restore"
         : "exclude";
     },
     [enabled, exclusions, relPathOf, rootPath],
   );
 
-  const exclude = useCallback(
-    async (node: MarkdownFileTreeNode) => {
+  const changeExclusion = useCallback(
+    async (node: MarkdownFileTreeNode, exclude: boolean) => {
       const relPath = relPathOf(node);
       if (!rootPath || !relPath) return;
-      const { excludeStylePath } = await import("./style-learning-runtime");
-      await excludeStylePath(rootPath, relPath);
+      const { excludeStylePath, restoreStylePath } = await import("./style-learning-runtime");
+      await (exclude ? excludeStylePath : restoreStylePath)(rootPath, relPath);
     },
     [relPathOf, rootPath],
   );
 
-  const restore = useCallback(
-    async (node: MarkdownFileTreeNode) => {
-      const relPath = relPathOf(node);
-      if (!rootPath || !relPath) return;
-      const { restoreStylePath } = await import("./style-learning-runtime");
-      await restoreStylePath(rootPath, relPath);
-    },
-    [relPathOf, rootPath],
-  );
-
-  return { itemFor, exclude, restore };
+  return {
+    itemFor,
+    exclude: (node) => changeExclusion(node, true),
+    restore: (node) => changeExclusion(node, false),
+  };
 }

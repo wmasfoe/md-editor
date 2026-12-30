@@ -97,6 +97,8 @@ export const zh = {
     copied: "已复制",
     search: "搜索",
     loading: "加载中...",
+    loadFailed: "加载失败",
+    retry: "重试",
     error: "错误",
     success: "成功",
     warning: "警告",

@@ -84,30 +84,10 @@ export function openSettingsTarget(target: SettingsTarget, openSettings: () => v
   }, 200);
 }
 
-/**
- * 滚动到目标卡片。
- *
- * 卡片可能还在按需加载的 chunk 里（AI 运行时卡片、听写小节都是懒加载），
- * 因此用有限次数的 rAF 短轮询等待它挂载，而不是假设同一帧就存在。
- */
-function scrollToTargetElement(target: SettingsTarget, attempt = 0): void {
-  const element = document.getElementById(TARGET_ELEMENT_ID[target]);
-  if (element && typeof element.scrollIntoView === "function") {
-    element.scrollIntoView({ block: "center", behavior: "smooth" });
-    return;
-  }
-  if (attempt >= 20) return;
-  if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => scrollToTargetElement(target, attempt + 1));
-  } else {
-    globalThis.setTimeout?.(() => scrollToTargetElement(target, attempt + 1), 50);
-  }
-}
-
 export interface SettingsTargetSubscriptionOptions {
   readonly surface: SettingsSurface;
-  /** 选中目标所属的标签页（传入 `SettingsTabItem.id`）。 */
-  readonly onSelectTab: (tabId: string) => void;
+  /** 选中目标标签页，待内容挂载后定位到指定卡片。 */
+  readonly onSelectTarget: (tabId: string, elementId: string) => void;
 }
 
 /**
@@ -117,8 +97,7 @@ export interface SettingsTargetSubscriptionOptions {
 export function subscribeToSettingsTarget(options: SettingsTargetSubscriptionOptions): () => void {
   const apply = (target: SettingsTarget | null) => {
     if (target === null) return;
-    options.onSelectTab(TARGET_TAB[target]);
-    scrollToTargetElement(target);
+    options.onSelectTarget(TARGET_TAB[target], TARGET_ELEMENT_ID[target]);
   };
 
   apply(consumeSettingsTarget());

@@ -24,7 +24,11 @@ import { CollapsibleReveal } from "./CollapsibleReveal";
 import { LocalDataCleanupBar } from "./LocalDataCleanupBar";
 import { LocalModelGrid } from "./LocalModelGrid";
 import { LocalRuntimeCompactBar } from "./LocalRuntimeCompactBar";
-import { StyleLearningSettings } from "./style-learning/StyleLearningSettings";
+import { createLazySettingsSurface } from "./SettingsSurface";
+
+const StyleLearningSettings = createLazySettingsSurface(() =>
+  import("./style-learning/StyleLearningSettings").then((module) => module.StyleLearningSettings),
+);
 
 export interface LocalAiEngineCardProps {
   readonly aiSettingsDraft: AiSettings;
