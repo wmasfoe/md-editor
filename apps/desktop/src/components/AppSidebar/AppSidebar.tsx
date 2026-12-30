@@ -10,9 +10,9 @@ import {
 } from "react";
 import {
   ArrowLeftIcon,
-  FolderIcon,
+  Bars3BottomLeftIcon,
+  FolderOpenIcon,
   MagnifyingGlassIcon,
-  QueueListIcon,
 } from "@heroicons/react/24/outline";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import {
@@ -390,7 +390,7 @@ export function AppSidebar({
                 onClick={() => setSidebarMode("files")}
                 onBlur={(event) => event.currentTarget.removeAttribute("data-keyboard-handoff")}
               >
-                <FolderIcon aria-hidden="true" />
+                <FolderOpenIcon aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -426,7 +426,7 @@ export function AppSidebar({
                   }
                 }}
               >
-                <QueueListIcon aria-hidden="true" />
+                <Bars3BottomLeftIcon aria-hidden="true" />
               </button>
               <span
                 className="mx-0.5 h-[13px] w-px shrink-0 bg-[var(--theme-hairline)]"

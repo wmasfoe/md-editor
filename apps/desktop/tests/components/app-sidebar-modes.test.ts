@@ -23,7 +23,11 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { FolderIcon, MagnifyingGlassIcon, QueueListIcon } from "@heroicons/react/24/outline";
+import {
+  FolderOpenIcon,
+  MagnifyingGlassIcon,
+  Bars3BottomLeftIcon,
+} from "@heroicons/react/24/outline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
 import { EditorUiProvider } from "@md-editor/app-ui";
@@ -152,7 +156,7 @@ function getIconPaths(svg: SVGSVGElement | null): string[] {
   return [...svg.querySelectorAll("path")].map((path) => path.getAttribute("d") ?? "");
 }
 
-function renderExpectedIconPaths(Icon: typeof FolderIcon): string[] {
+function renderExpectedIconPaths(Icon: typeof FolderOpenIcon): string[] {
   const host = document.createElement("div");
   host.innerHTML = renderToStaticMarkup(createElement(Icon, { "aria-hidden": "true" }));
   return getIconPaths(host.querySelector("svg"));
@@ -213,7 +217,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(filesBtn.getAttribute("data-active")).toBe("true");
     expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
     expect(getIconPaths(filesBtn.querySelector("svg"))).toEqual(
-      renderExpectedIconPaths(FolderIcon),
+      renderExpectedIconPaths(FolderOpenIcon),
     );
 
     expect(outlineBtn.className).not.toContain("ink-glass-orb");
@@ -224,7 +228,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(outlineBtn.getAttribute("data-active")).toBeNull();
     expect(outlineBtn.getAttribute("aria-pressed")).toBe("false");
     expect(getIconPaths(outlineBtn.querySelector("svg"))).toEqual(
-      renderExpectedIconPaths(QueueListIcon),
+      renderExpectedIconPaths(Bars3BottomLeftIcon),
     );
 
     expect(searchBtn.className).not.toContain("ink-glass-orb");

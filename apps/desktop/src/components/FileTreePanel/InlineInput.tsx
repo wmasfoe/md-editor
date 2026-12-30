@@ -70,7 +70,7 @@ export function InlineInput({
   };
 
   return (
-    <div className="flex h-8 min-h-8 items-center pr-2" style={{ paddingLeft }}>
+    <div className="flex h-8 min-h-8 items-center pr-2" style={{ paddingInlineStart: paddingLeft }}>
       <input
         ref={inputRef}
         type="text"

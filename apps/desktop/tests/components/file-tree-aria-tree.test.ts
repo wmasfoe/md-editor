@@ -111,7 +111,7 @@ function TreeHarness(props: HarnessProps) {
         collapsedPaths,
         editing,
         dragState: null,
-        reserveRootActionSpace: true,
+        isWorkspaceRoot: true,
         onToggleCollapsed: props.onToggleCollapsed ?? vi.fn(),
         onOpenFile: props.onOpenFile ?? vi.fn(),
         onOpenAsset: vi.fn(),
@@ -249,7 +249,7 @@ describe("single-select ARIA tree semantics", () => {
 
     const emptySlot = row(EMPTY).firstElementChild!;
     const unknownSlot = row(UNKNOWN).firstElementChild!;
-    expect(emptySlot.classList.contains("w-4")).toBe(true);
+    expect(emptySlot.classList.contains("size-[15px]")).toBe(true);
     expect(emptySlot.querySelector("svg")).toBeNull();
     expect(unknownSlot.querySelector("svg")).toBeNull();
     expect(treeItem(EMPTY).getAttribute("aria-expanded")).toBeNull();
