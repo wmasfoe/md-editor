@@ -125,25 +125,31 @@ test("keyboard search keeps valid selections and preserves an existing query for
     await window.__MD_EDITOR_E2E__!.openFolder();
     await window.__MD_EDITOR_E2E__!.setMode("source");
   }, text);
-  const setSelection = (anchor: number, head: number) =>
-    page.evaluate(([from, to]) => window.__MD_EDITOR_E2E__!.setSelection(from, to), [anchor, head]);
+  const selectInEditor = async (anchor: number, head: number) => {
+    // A selection seeds the query only when the shortcut is pressed from the editor.
+    await page.locator(".cm-content").focus();
+    await page.evaluate(
+      ([from, to]) => window.__MD_EDITOR_E2E__!.setSelection(from, to),
+      [anchor, head],
+    );
+  };
   const input = page.getByRole("searchbox", { name: "搜索工作区" });
-  await setSelection(128, 0);
+  await selectInEditor(128, 0);
   await page.keyboard.press(`${MOD_KEY}+Shift+F`);
   await expect(input).toHaveValue("😀".repeat(64));
   await input.fill("manual");
   await page.keyboard.press(`${MOD_KEY}+Shift+F`);
   await expect(input).toHaveValue("manual");
-  await setSelection(0, 129);
+  await selectInEditor(0, 129);
   await page.keyboard.press(`${MOD_KEY}+Shift+F`);
   await expect(input).toHaveValue("manual");
-  await setSelection(128, 129);
+  await selectInEditor(128, 129);
   await page.keyboard.press(`${MOD_KEY}+Shift+F`);
   await expect(input).toHaveValue("manual");
-  await setSelection(128, 132);
+  await selectInEditor(128, 132);
   await page.keyboard.press(`${MOD_KEY}+Shift+F`);
   await expect(input).toHaveValue("manual");
-  await setSelection(131, 128);
+  await selectInEditor(131, 128);
   await page.keyboard.press(`${MOD_KEY}+Shift+F`);
   await expect(input).toHaveValue(" x ");
 });

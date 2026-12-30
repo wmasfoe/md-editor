@@ -190,13 +190,15 @@ export function WorkspaceSearchResults(props: Props) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  // Filename search ignores outer whitespace. Content matches use the original query.
+  const filenameQuery = query.trim();
   const names = useMemo(() => {
-    if (!query.trim()) return [];
-    if (!caseSensitive) return collectSearchResults(tree, query.toLowerCase());
-    return collectSearchResults(tree, query.toLowerCase()).filter((node) =>
-      `${node.name}\n${node.path}`.includes(query),
-    );
-  }, [tree, query, caseSensitive]);
+    if (!filenameQuery) return [];
+    const matches = collectSearchResults(tree, filenameQuery.toLowerCase());
+    return caseSensitive
+      ? matches.filter((node) => `${node.name}\n${node.path}`.includes(filenameQuery))
+      : matches;
+  }, [tree, filenameQuery, caseSensitive]);
   const displayPaths = useMemo(
     () =>
       shortestSearchPaths([
@@ -325,13 +327,12 @@ export function WorkspaceSearchResults(props: Props) {
       const rows = Array.from(
         event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-search-row]"),
       );
-      const index = rows.indexOf(document.activeElement as HTMLButtonElement);
+      const index = rows.indexOf(event.target as HTMLButtonElement);
+      if (index < 0) return;
       const next =
         event.key === "ArrowDown" ? Math.min(rows.length - 1, index + 1) : Math.max(0, index - 1);
-      if (rows[next]) {
-        event.preventDefault();
-        rows[next].focus();
-      }
+      event.preventDefault();
+      rows[next]?.focus();
       return;
     }
     if (reverifyingRef.current && isActivationKey(event)) {

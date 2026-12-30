@@ -57,7 +57,7 @@ for (const control of ["case", "return", "match-exact"] as const) {
   for (const selected of [true, false]) {
     test(`${control} retains ${selected ? "selection" : "caret"} under editing keys`, async ({
       page,
-    }, testInfo) => {
+    }) => {
       const { target, query } = await setup(page, control);
       await page.locator(".cm-content").getByText("Start", { exact: false }).first().click();
       await page.keyboard.press("End");
@@ -81,25 +81,16 @@ for (const control of ["case", "return", "match-exact"] as const) {
         const focus = await original.evaluate((node) => ({
           connected: node.isConnected,
           same: document.activeElement === node,
-          active: document.activeElement?.tagName,
         }));
         const probe = await clipboardProbe(page);
-        console.log(
-          "HEADER_KEY_STATE",
-          JSON.stringify({ control, selected, key, before, after, focus, probe }),
-        );
-        await testInfo.attach(`header-${key}`, {
-          body: JSON.stringify({ control, selected, key, before, after, focus, probe }),
-          contentType: "application/json",
-        });
-        expect(probe.clipboard).toEqual([]);
+        expect(probe.clipboard, key).toEqual([]);
         const keydowns = probe.keys.filter((entry) => entry.key === actual).slice(-2);
-        expect(keydowns).toMatchObject([
+        expect(keydowns, key).toMatchObject([
           { repeat: false, defaultPrevented: true },
           { repeat: true, defaultPrevented: true },
         ]);
-        expect(after).toEqual(before);
-        expect(focus).toMatchObject({ connected: true, same: true });
+        expect(after, key).toEqual(before);
+        expect(focus, key).toEqual({ connected: true, same: true });
         await expect(query).toHaveValue("Start");
       }
     });

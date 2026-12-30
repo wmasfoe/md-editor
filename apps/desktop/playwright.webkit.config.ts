@@ -22,6 +22,7 @@ export default defineConfig({
     /codemirror-m4-mdx\.spec\.ts$/u,
     /codemirror-syntax-plugin-translator\.spec\.ts$/u,
     /mermaid-export-readability\.spec\.ts$/u,
+    "**/workspace-search-input.spec.ts",
     /workspace-text-search\.spec\.ts$/u,
     "**/workspace-search-cold-load.spec.ts",
     "**/workspace-search-reverify-focus.spec.ts",
