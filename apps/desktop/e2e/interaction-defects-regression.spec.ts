@@ -202,20 +202,28 @@ test.describe("#3 当前打开文件行键盘聚焦有可见指示（WCAG 2.4.7�
     await expect(activeTreeItem, "首次入树应聚焦当前可见文件").toBeFocused();
     expect(await page.locator('[role="treeitem"][tabindex="0"]').count()).toBe(1);
 
-    await expect(activeRow, "当前文件柔底必须保留（与键盘焦点并存）").toHaveCSS(
-      "background-color",
-      activeFill,
-    );
-    const outline = await activeRow.evaluate((element) => {
-      const style = getComputedStyle(element);
-      return {
-        style: style.outlineStyle,
-        width: style.outlineWidth,
-        color: style.outlineColor,
-        offset: style.outlineOffset,
-      };
-    });
-    expect(outline).toEqual({ style: "solid", width: "2px", color: primary, offset: "-2px" });
+    await expect
+      .poll(
+        () =>
+          activeRow.evaluate((element) => {
+            const style = getComputedStyle(element);
+            return {
+              backgroundColor: style.backgroundColor,
+              style: style.outlineStyle,
+              width: style.outlineWidth,
+              color: style.outlineColor,
+              offset: style.outlineOffset,
+            };
+          }),
+        { message: "当前文件柔底必须与 2px 焦点环并存" },
+      )
+      .toEqual({
+        backgroundColor: activeFill,
+        style: "solid",
+        width: "2px",
+        color: primary,
+        offset: "-2px",
+      });
 
     // 再按 Tab 必须离开树（不会逐行走过所有文件）。
     await page.keyboard.press("Tab");
