@@ -1,47 +1,34 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type PointerEvent,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createDocumentState, type DocumentState } from "@md-editor/core";
 import { AppEditor, EditorUiProvider } from "@md-editor/app-ui";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
-import { getSiteFeaturesCopy, type SiteFeaturesUiLocale } from "./copy";
-import {
-  getSampleFilename,
-  getSampleMarkdown,
-  getSampleTitle,
-  SHOWCASE_SAMPLES,
-  type ShowcaseSample,
-} from "./showcase-samples";
+import type { SiteFeaturesUiLocale } from "./copy";
+import { getSampleMarkdown, SHOWCASE_SAMPLES, type ShowcaseSample } from "./showcase-samples";
 import {
   noopToast,
   openLinkTarget,
-  ShowcaseIcon,
   SITE_MDX_REGISTRY,
   SITE_SYNTAX_PLUGINS,
 } from "./site-live-editor";
-import { clamp } from "./use-local-scroll";
-import { resolveWipeState, type WipeController } from "./use-wipe-scroll";
-import "./wipe-live-editor.css";
+import { findFirstPlainProseOffset } from "./use-auto-wipe";
+import { clamp, type LocalScrollMode } from "./use-local-scroll";
 
 export interface WipeLiveEditorProps {
   readonly locale: SiteFeaturesUiLocale;
   readonly samples?: readonly ShowcaseSample[];
+  readonly activeSampleId: string;
   readonly mdxMode?: boolean;
-  readonly layout: "workspace" | "document";
+  readonly mode: LocalScrollMode;
+  readonly animating: boolean;
+  readonly animationKey: number;
+  readonly isVisible: boolean;
   readonly ariaLabel: string;
-  readonly handleAriaLabel: string;
-  readonly controller: WipeController;
+  readonly onUserInteract: () => void;
+  readonly onEditorsReady?: () => void;
 }
 
-const KEY_STEP = 5;
-const KEY_SHIFT_STEP = 15;
 const SCROLL_SYNC_RELEASE_MS = 80;
 
 function syncDocumentContent(from: DocumentState, to: DocumentState) {
@@ -60,23 +47,26 @@ function syncDocumentContent(from: DocumentState, to: DocumentState) {
 }
 
 /**
- * 双真实编辑器 CSS clip-path 零重排幕布：
- * 底层为所见即所得（左），顶层为源码（右，通过 --sf-wipe-x 裁切），
- * 双向同步文档内容与垂直滚动，并支持指针拖拽与键盘微调分割线。
+ * 双真实编辑器 CSS clip-path 零重排纸墨扫幕画布：
+ * 底层为源码层（暖墨色阶），顶层为所见即所得层（纯宣纸/炭焙面），
+ * 双向同步文档内容与垂直滚动，静止态非激活层设 inert + aria-hidden 保持焦点卫生。
  */
 export function WipeLiveEditor({
   locale,
   samples = SHOWCASE_SAMPLES,
+  activeSampleId,
   mdxMode = false,
-  layout,
+  mode,
+  animating,
+  animationKey,
+  isVisible,
   ariaLabel,
-  handleAriaLabel,
-  controller,
+  onUserInteract,
+  onEditorsReady,
 }: WipeLiveEditorProps) {
-  const copy = getSiteFeaturesCopy(locale).liveEditor;
-  const [activeId, setActiveId] = useState(samples[0]?.id);
-  const activeSample = samples.find((item) => item.id === activeId);
-  const initialMarkdown = activeSample ? getSampleMarkdown(activeSample, locale) : "";
+  const initialSample = samples.find((item) => item.id === activeSampleId) ?? samples[0];
+  const initialMarkdown = initialSample ? getSampleMarkdown(initialSample, locale) : "";
+  const activeIdRef = useRef(initialSample?.id);
   const draftsRef = useRef(new Map<string, string>());
   const syncingRef = useRef(false);
 
@@ -87,21 +77,111 @@ export function WipeLiveEditor({
     createDocumentState({ markdown: initialMarkdown, mode: "source" }),
   );
 
-  const wipeBoxRef = useRef<HTMLDivElement>(null);
   const previewLayerRef = useRef<HTMLDivElement>(null);
   const sourceLayerRef = useRef<HTMLDivElement>(null);
-  const dividerRef = useRef<HTMLDivElement>(null);
-  const handleRef = useRef<HTMLDivElement>(null);
-
-  const draggingRef = useRef(false);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-  const dragRafRef = useRef(0);
-  const pendingDragXRef = useRef(0);
+  const previewPortsRef = useRef<CodeMirrorEditorPorts | null>(null);
+  const previewUserTouchedRef = useRef(false);
+  const parkedSampleRef = useRef<string | null>(null);
 
   const [mountedRevision, setMountedRevision] = useState(0);
-  const handlePortsReady = useCallback((ports: CodeMirrorEditorPorts | null) => {
-    if (ports) setMountedRevision((rev) => rev + 1);
-  }, []);
+  const readyCountRef = useRef({ preview: false, source: false, notified: false });
+
+  const notifyReadyIfBothMounted = useCallback(() => {
+    const state = readyCountRef.current;
+    if (!state.notified && state.preview && state.source) {
+      state.notified = true;
+      onEditorsReady?.();
+    }
+  }, [onEditorsReady]);
+
+  const handlePreviewPortsReady = useCallback(
+    (ports: CodeMirrorEditorPorts | null) => {
+      previewPortsRef.current = ports;
+      if (ports) {
+        readyCountRef.current.preview = true;
+        setMountedRevision((rev) => rev + 1);
+        notifyReadyIfBothMounted();
+      }
+    },
+    [notifyReadyIfBothMounted],
+  );
+
+  const handleSourcePortsReady = useCallback(
+    (ports: CodeMirrorEditorPorts | null) => {
+      if (ports) {
+        readyCountRef.current.source = true;
+        setMountedRevision((rev) => rev + 1);
+        notifyReadyIfBothMounted();
+      }
+    },
+    [notifyReadyIfBothMounted],
+  );
+
+  // 将所见即所得层的默认选区移离首行标题（落在正文段落起点），避免未编辑时露出 `#` 语法符；
+  // 仅在编辑窗位于视口内且用户尚未点击排版正文时执行，杜绝懒挂载触发页面跳滚。
+  const parkPreviewCaretOnProse = useCallback(
+    (sampleId: string | undefined, force = false) => {
+      const ports = previewPortsRef.current;
+      const previewEl = previewLayerRef.current;
+      if (!ports || !previewEl || !sampleId) return;
+      if (!force && (previewUserTouchedRef.current || parkedSampleRef.current === sampleId)) return;
+      if (previewEl.contains(document.activeElement)) return;
+      const rect = previewEl.getBoundingClientRect();
+      if (rect.top < -40 || rect.top > window.innerHeight - 120) return;
+
+      const offset = findFirstPlainProseOffset(wysiwygDocument.getSnapshot().markdown);
+      parkedSampleRef.current = sampleId;
+      ports.setSelection(offset, offset);
+    },
+    [wysiwygDocument],
+  );
+
+  useEffect(() => {
+    if (!isVisible && mode !== "preview") return;
+    parkPreviewCaretOnProse(activeIdRef.current);
+  }, [isVisible, mode, mountedRevision, parkPreviewCaretOnProse]);
+
+  // 切换示例文稿：保存当前草稿并同步更新双份 DocumentState。
+  useEffect(() => {
+    const nextSample = samples.find((item) => item.id === activeSampleId);
+    if (!nextSample || nextSample.id === activeIdRef.current) return;
+
+    const currentMarkdown = wysiwygDocument.getSnapshot().markdown;
+    if (activeIdRef.current) draftsRef.current.set(activeIdRef.current, currentMarkdown);
+    const original = getSampleMarkdown(nextSample, locale);
+    const markdown = draftsRef.current.get(nextSample.id) ?? original;
+
+    syncingRef.current = true;
+    try {
+      wysiwygDocument.replaceDocument(
+        {
+          markdown,
+          savedMarkdown: original,
+          filePath: null,
+          mode: "wysiwyg",
+          replaceIntent: "different",
+        },
+        { kind: "command", commandId: "sample.switch" },
+      );
+      sourceDocument.replaceDocument(
+        {
+          markdown,
+          savedMarkdown: original,
+          filePath: null,
+          mode: "source",
+          replaceIntent: "different",
+        },
+        { kind: "command", commandId: "sample.switch" },
+      );
+    } finally {
+      syncingRef.current = false;
+    }
+
+    activeIdRef.current = nextSample.id;
+    previewUserTouchedRef.current = false;
+    parkedSampleRef.current = null;
+    parkPreviewCaretOnProse(nextSample.id, true);
+  }, [activeSampleId, locale, parkPreviewCaretOnProse, samples, sourceDocument, wysiwygDocument]);
 
   // 1. 双向内容同步：仅响应用户编辑发出的 content 事务，避免同步回环。
   useEffect(() => {
@@ -153,14 +233,16 @@ export function WipeLiveEditor({
         } finally {
           syncingRef.current = false;
         }
+        parkedSampleRef.current = null;
+        parkPreviewCaretOnProse(activeIdRef.current);
       }, delay),
     );
     return () => {
       for (const timer of timers) window.clearTimeout(timer);
     };
-  }, [mdxMode, mountedRevision, wysiwygDocument]);
+  }, [mdxMode, mountedRevision, parkPreviewCaretOnProse, wysiwygDocument]);
 
-  // 2. 双向垂直滚动同步：领导者锁防止回环抖动，且编辑器内滚触发手动接管。
+  // 2. 双向垂直滚动同步：领导者锁防止回环抖动，且编辑器内滚立即打断自动扫幕。
   useEffect(() => {
     const previewScroller = previewLayerRef.current?.querySelector<HTMLElement>(".cm-scroller");
     const sourceScroller = sourceLayerRef.current?.querySelector<HTMLElement>(".cm-scroller");
@@ -182,7 +264,7 @@ export function WipeLiveEditor({
       if (leader && leader !== from) return;
       leader = from;
       scheduleRelease();
-      controller.takeOver();
+      onUserInteract();
 
       const maxTarget = Math.max(0, to.scrollHeight - to.clientHeight);
       const nextTop = clamp(from.scrollTop, 0, maxTarget);
@@ -202,238 +284,43 @@ export function WipeLiveEditor({
       sourceScroller.removeEventListener("scroll", onSourceScroll);
       if (releaseTimer) window.clearTimeout(releaseTimer);
     };
-  }, [controller, mountedRevision]);
+  }, [mountedRevision, onUserInteract]);
 
-  // 3. 同步无障碍状态与终态焦点卫生（不触发 React 重渲染）。
-  const syncLayerA11y = useCallback((split: number) => {
-    const clamped = clamp(split, 0, 100);
-    const state = resolveWipeState(clamped);
-    const rounded = Math.round(clamped);
+  // 3. 静止态非激活层设置 inert + aria-hidden，保持焦点卫生与读屏语义。
+  useEffect(() => {
     const preview = previewLayerRef.current;
     const source = sourceLayerRef.current;
-    const handle = handleRef.current;
+    const hidePreview = mode === "source";
+    const hideSource = mode === "preview";
 
     if (preview) {
-      const hidden = state === "source";
-      preview.inert = hidden;
-      if (hidden) preview.setAttribute("aria-hidden", "true");
+      preview.inert = hidePreview;
+      if (hidePreview) preview.setAttribute("aria-hidden", "true");
       else preview.removeAttribute("aria-hidden");
     }
     if (source) {
-      const hidden = state === "preview";
-      source.inert = hidden;
-      if (hidden) source.setAttribute("aria-hidden", "true");
+      source.inert = hideSource;
+      if (hideSource) source.setAttribute("aria-hidden", "true");
       else source.removeAttribute("aria-hidden");
     }
-    if (handle) {
-      handle.setAttribute("aria-valuenow", String(rounded));
-      handle.tabIndex = state === "split" ? 0 : -1;
-    }
-  }, []);
+  }, [mode]);
 
-  useEffect(() => {
-    syncLayerA11y(controller.getSplit());
-    return controller.subscribe((split) => syncLayerA11y(split));
-  }, [controller, syncLayerA11y]);
-
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.();
-      if (dragRafRef.current) window.cancelAnimationFrame(dragRafRef.current);
-    };
-  }, []);
-
-  // 4. 分割把手指针拖拽（Pointer Capture + window 监听 + rAF 合并，保证 WebKit/触控可靠）。
-  const commitDragAtClientX = useCallback(
-    (clientX: number) => {
-      const box = wipeBoxRef.current;
-      if (!box) return;
-      const rect = box.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const next = clamp(((clientX - rect.left) / rect.width) * 100, 0, 100);
-      controller.setManualSplit(next);
-    },
-    [controller],
-  );
-
-  const handlePointerDown = useCallback(
-    (event: PointerEvent<HTMLDivElement>) => {
-      if (event.pointerType === "mouse" && event.button !== 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      dragCleanupRef.current?.();
-
-      const target = event.currentTarget;
-      const pointerId = event.pointerId;
-      draggingRef.current = true;
-      if (dividerRef.current) dividerRef.current.dataset.dragging = "true";
-      try {
-        target.setPointerCapture(pointerId);
-      } catch {
-        // 部分合成指针环境不支持 capture，依靠下方 window 级监听兜底。
-      }
-      commitDragAtClientX(event.clientX);
-
-      const onMove = (moveEvent: globalThis.PointerEvent) => {
-        if (!draggingRef.current || moveEvent.pointerId !== pointerId) return;
-        pendingDragXRef.current = moveEvent.clientX;
-        if (!dragRafRef.current) {
-          dragRafRef.current = window.requestAnimationFrame(() => {
-            dragRafRef.current = 0;
-            if (draggingRef.current) commitDragAtClientX(pendingDragXRef.current);
-          });
-        }
-      };
-
-      const stopDrag = (endEvent?: globalThis.PointerEvent) => {
-        if (endEvent && endEvent.pointerId !== pointerId) return;
-        if (endEvent && endEvent.type === "pointerup" && draggingRef.current) {
-          // 若松手快于下一帧 rAF，补齐最终落点避免丢弃末尾位移。
-          commitDragAtClientX(endEvent.clientX);
-        }
-        draggingRef.current = false;
-        if (dragRafRef.current) {
-          window.cancelAnimationFrame(dragRafRef.current);
-          dragRafRef.current = 0;
-        }
-        if (dividerRef.current) delete dividerRef.current.dataset.dragging;
-        if (target.hasPointerCapture?.(pointerId)) {
-          try {
-            target.releasePointerCapture(pointerId);
-          } catch {
-            // ignore
-          }
-        }
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", stopDrag);
-        window.removeEventListener("pointercancel", stopDrag);
-        dragCleanupRef.current = null;
-      };
-
-      dragCleanupRef.current = () => stopDrag();
-      window.addEventListener("pointermove", onMove, { passive: true });
-      window.addEventListener("pointerup", stopDrag, { passive: true });
-      window.addEventListener("pointercancel", stopDrag, { passive: true });
-    },
-    [commitDragAtClientX],
-  );
-
-  // 5. 分割把手键盘操作（±5%、Shift ±15%、Home 0%、End 100%）。
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
-      const current = controller.getSplit();
-      const step = event.shiftKey ? KEY_SHIFT_STEP : KEY_STEP;
-      let next: number | null = null;
-
-      if (event.key === "ArrowLeft") next = clamp(current - step, 0, 100);
-      else if (event.key === "ArrowRight") next = clamp(current + step, 0, 100);
-      else if (event.key === "Home") next = 0;
-      else if (event.key === "End") next = 100;
-
-      if (next === null) return;
-      event.preventDefault();
-      controller.setManualSplit(next);
-
-      // 若键盘直达终态导致把手淡出不可聚焦，将焦点温和移交至顶栏当前模式按钮。
-      if (resolveWipeState(next) !== "split") {
-        const demo = wipeBoxRef.current?.closest(".sf-editor-demo");
-        const activeRadio = demo?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]');
-        activeRadio?.focus({ preventScroll: true });
-      }
-    },
-    [controller],
-  );
-
-  function selectSample(sample: ShowcaseSample) {
-    if (activeId === sample.id) return;
-    const currentMarkdown = wysiwygDocument.getSnapshot().markdown;
-    if (activeId) draftsRef.current.set(activeId, currentMarkdown);
-    const original = getSampleMarkdown(sample, locale);
-    const markdown = draftsRef.current.get(sample.id) ?? original;
-
-    syncingRef.current = true;
-    try {
-      wysiwygDocument.replaceDocument(
-        {
-          markdown,
-          savedMarkdown: original,
-          filePath: null,
-          mode: "wysiwyg",
-          replaceIntent: "different",
-        },
-        { kind: "command", commandId: "sample.switch" },
-      );
-      sourceDocument.replaceDocument(
-        {
-          markdown,
-          savedMarkdown: original,
-          filePath: null,
-          mode: "source",
-          replaceIntent: "different",
-        },
-        { kind: "command", commandId: "sample.switch" },
-      );
-    } finally {
-      syncingRef.current = false;
-    }
-    setActiveId(sample.id);
-  }
-
-  function sampleButtons(mobile: boolean) {
-    return samples.map((sample) => {
-      const active = sample.id === activeId;
-      return (
-        <button
-          key={sample.id}
-          type="button"
-          onClick={() => selectSample(sample)}
-          className={mobile ? "sf-live-editor__mobile-tab" : "sf-live-editor__sample"}
-          data-active={active || undefined}
-          aria-current={active || undefined}
-        >
-          <ShowcaseIcon iconKey={sample.iconKey} className="sf-live-editor__sample-icon" />
-          <span>{mobile ? getSampleTitle(sample, locale) : getSampleFilename(sample, locale)}</span>
-        </button>
-      );
-    });
-  }
+  const markPreviewTouched = useCallback(() => {
+    previewUserTouchedRef.current = true;
+    onUserInteract();
+  }, [onUserInteract]);
 
   const language = locale === "zh" ? "zh-CN" : "en";
-  const initialSplitRounded = Math.round(clamp(controller.getSplit(), 0, 100));
-  const initialTabIndex = resolveWipeState(controller.getSplit()) === "split" ? 0 : -1;
 
-  const wipeCanvas = (
-    <div
-      ref={wipeBoxRef}
-      className={layout === "document" ? "sf-wipe sf-wipe--document" : "sf-wipe sf-wipe--workspace"}
-    >
-      <div
-        ref={previewLayerRef}
-        className="sf-wipe__layer sf-wipe__layer--preview"
-        data-wipe-layer="preview"
-      >
-        <EditorUiProvider markdown={initialMarkdown} showToast={noopToast}>
-          <AppEditor
-            document={wysiwygDocument}
-            plugins={SITE_SYNTAX_PLUGINS}
-            theme={{ typography: { fontSize: 15 } }}
-            codeBlockLineNumbers
-            showInlineStyleMarkers={false}
-            mdxMode={mdxMode}
-            mdxComponents={mdxMode ? SITE_MDX_REGISTRY : undefined}
-            className="site-live-editor-cm"
-            ariaLabel={ariaLabel}
-            language={language}
-            onRendererPortsChange={handlePortsReady}
-            openLinkTarget={openLinkTarget}
-          />
-        </EditorUiProvider>
-      </div>
-
+  return (
+    <div className="sf-wipe sf-editor-theme">
+      {/* 底层：完整源码面（暖墨色阶） */}
       <div
         ref={sourceLayerRef}
         className="sf-wipe__layer sf-wipe__layer--source"
         data-wipe-layer="source"
+        onPointerDown={onUserInteract}
+        onFocusCapture={onUserInteract}
       >
         <EditorUiProvider markdown={initialMarkdown} showToast={noopToast}>
           <AppEditor
@@ -447,60 +334,53 @@ export function WipeLiveEditor({
             className="site-live-editor-cm"
             ariaLabel={ariaLabel}
             language={language}
-            onRendererPortsChange={handlePortsReady}
+            onRendererPortsChange={handleSourcePortsReady}
             openLinkTarget={openLinkTarget}
           />
         </EditorUiProvider>
       </div>
 
-      <div ref={dividerRef} className="sf-wipe__divider">
-        <div
-          ref={handleRef}
-          className="sf-wipe__handle"
-          role="separator"
-          aria-orientation="vertical"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={initialSplitRounded}
-          aria-label={handleAriaLabel}
-          tabIndex={initialTabIndex}
-          onPointerDown={handlePointerDown}
-          onKeyDown={handleKeyDown}
-        >
-          <span className="sf-wipe__line" aria-hidden="true" />
-          <span className="sf-wipe__pill" aria-hidden="true">
-            <span className="sf-wipe__grip" />
-            <span className="sf-wipe__grip" />
-          </span>
-        </div>
+      {/* 顶层：完整所见即所得面（通过 clip-path 从左向右扫入、反向扫出） */}
+      <div
+        ref={previewLayerRef}
+        className="sf-wipe__layer sf-wipe__layer--preview"
+        data-wipe-layer="preview"
+        onPointerDown={markPreviewTouched}
+        onFocusCapture={markPreviewTouched}
+      >
+        <EditorUiProvider markdown={initialMarkdown} showToast={noopToast}>
+          <AppEditor
+            document={wysiwygDocument}
+            plugins={SITE_SYNTAX_PLUGINS}
+            theme={{ typography: { fontSize: 15 } }}
+            codeBlockLineNumbers
+            showInlineStyleMarkers={false}
+            mdxMode={mdxMode}
+            mdxComponents={mdxMode ? SITE_MDX_REGISTRY : undefined}
+            className="site-live-editor-cm"
+            ariaLabel={ariaLabel}
+            language={language}
+            onRendererPortsChange={handlePreviewPortsReady}
+            openLinkTarget={openLinkTarget}
+          />
+        </EditorUiProvider>
       </div>
-    </div>
-  );
 
-  return (
-    <div className="sf-live-editor sf-editor-theme">
-      {layout === "document" ? (
-        <div className="sf-live-editor__document">
-          <div className="sf-live-editor__doc-body sf-live-editor__doc-body--wipe">
-            {wipeCanvas}
-          </div>
+      {/* 扫动前沿纸边：仅在扫幕进行期间挂载，到达终态即刻卸载。 */}
+      {animating ? (
+        <div
+          key={animationKey}
+          className={
+            mode === "preview"
+              ? "sf-wipe__edge sf-wipe__edge--ltr"
+              : "sf-wipe__edge sf-wipe__edge--rtl"
+          }
+          aria-hidden="true"
+        >
+          <span className="sf-wipe__edge-trail" />
+          <span className="sf-wipe__edge-line" />
         </div>
-      ) : (
-        <div className="sf-live-editor__workspace">
-          <aside className="sf-live-editor__sidebar">
-            <p className="sf-live-editor__sidebar-head">{copy.samplesTitle}</p>
-            <nav className="sf-live-editor__samples" aria-label={copy.samplesTitle}>
-              {sampleButtons(false)}
-            </nav>
-          </aside>
-          <div className="sf-live-editor__main">
-            <nav className="sf-live-editor__mobile-tabs" aria-label={copy.samplesTitle}>
-              {sampleButtons(true)}
-            </nav>
-            <div className="sf-live-editor__canvas sf-live-editor__canvas--wipe">{wipeCanvas}</div>
-          </div>
-        </div>
-      )}
+      ) : null}
     </div>
   );
 }

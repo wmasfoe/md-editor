@@ -96,7 +96,6 @@ export interface SiteFeaturesCopy {
       readonly previewTab: string;
       readonly sourceTab: string;
       readonly toggleAria: string;
-      readonly wipeHandleAria: string;
     };
     readonly details: {
       readonly title: string;
@@ -118,7 +117,6 @@ export interface SiteFeaturesCopy {
       readonly previewTab: string;
       readonly sourceTab: string;
       readonly toggleAria: string;
-      readonly wipeHandleAria: string;
     };
     readonly ai: {
       readonly title: string;
@@ -153,7 +151,6 @@ const ZH_COPY: SiteFeaturesCopy = {
       previewTab: "即时排版",
       sourceTab: "Markdown 源码",
       toggleAria: "切换 Markdown 源码与即时排版",
-      wipeHandleAria: "拖动调整即时排版与 Markdown 源码分屏比例",
     },
     details: {
       title: "日常用得上的，都在手边。",
@@ -248,7 +245,6 @@ const ZH_COPY: SiteFeaturesCopy = {
       previewTab: "效果",
       sourceTab: "源码",
       toggleAria: "切换 MDX 效果与源码",
-      wipeHandleAria: "拖动调整 MDX 效果与源码分屏比例",
     },
     ai: {
       title: "润色，接着写下去。",
@@ -296,11 +292,10 @@ const EN_COPY: SiteFeaturesCopy = {
     features: {
       title: "Write Markdown. See it typeset.",
       lead: "Keep the freedom of Markdown and the clarity of seeing exactly what you write.",
-      workspaceLabel: "Sample draft",
+      workspaceLabel: "Samples",
       previewTab: "Typeset",
       sourceTab: "Markdown source",
       toggleAria: "Switch between Markdown source and typeset view",
-      wipeHandleAria: "Drag to adjust typeset and Markdown source split",
     },
     details: {
       title: "The everyday details, close at hand.",
@@ -398,7 +393,6 @@ const EN_COPY: SiteFeaturesCopy = {
       previewTab: "Rendered",
       sourceTab: "Source",
       toggleAria: "Switch MDX rendered view and source",
-      wipeHandleAria: "Drag to adjust MDX rendered and source split",
     },
     ai: {
       title: "Polish it, then keep going.",

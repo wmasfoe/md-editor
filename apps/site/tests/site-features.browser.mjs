@@ -15,32 +15,12 @@ async function withPage(engine, options, run) {
   }
 }
 
-async function readMdxPin(page) {
-  return page.locator("#mdx").evaluate((section) => {
-    const track = section.querySelector(".sf-mdx__track").getBoundingClientRect();
-    const pin = section.querySelector(".sf-mdx__pin");
-    const inset = parseFloat(getComputedStyle(pin).top);
-    const pinned = pin.getBoundingClientRect();
-    const distance = track.height - pinned.height;
-    const stage = section.querySelector(".sf-editor-demo__stage");
-    return {
-      inset,
-      distance,
-      top: pinned.top,
-      scrollDelta: track.top - inset,
-      progress: (pinned.top - track.top) / distance,
-      height: section.getBoundingClientRect().height,
-      split: Number(stage.dataset.wipeSplit),
-      state: stage.dataset.wipeState,
-    };
+async function scrollMdxIntoCenter(page) {
+  await page.locator("#mdx .sf-editor-demo").evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const targetY = window.scrollY + rect.top - (window.innerHeight - rect.height) / 2;
+    window.scrollTo({ top: Math.max(0, targetY), behavior: "instant" });
   });
-}
-
-async function wheelMdxTo(page, progress) {
-  const { scrollDelta, distance } = await readMdxPin(page);
-  await page.mouse.move(desktop.width - 25, desktop.height / 2);
-  await page.mouse.wheel(0, Math.round(scrollDelta + distance * progress));
-  await expect.poll(async () => (await readMdxPin(page)).progress).toBeCloseTo(progress, 2);
 }
 
 for (const engine of [chromium, webkit]) {
@@ -95,20 +75,27 @@ for (const engine of [chromium, webkit]) {
     });
   });
 
-  test(`${engine.name()}: MDX wipes smoothly right-to-left, reverses, syncs both sides, and supports manual takeover`, async () => {
+  test(`${engine.name()}: MDX uses merged doc window chrome, auto-wipes once from source to rendered, and syncs manual edits`, async () => {
     await withPage(engine, {}, async (page) => {
       const section = page.locator("#mdx");
-      const stage = section.locator(".sf-editor-demo__stage");
-      const wipe = section.locator(".sf-wipe");
-      const previewContent = section.locator('[data-wipe-layer="preview"] .cm-content');
-      const sourceContent = section.locator('[data-wipe-layer="source"] .cm-content');
-      const divider = section.locator(".sf-wipe__divider");
-      const handle = section.getByRole("separator");
-      const callout = section.locator(".cm-md-mdx-widget--callout");
-      const renderedToggle = section.getByRole("radio", { name: "Rendered" });
-      const sourceToggle = section.getByRole("radio", { name: "Source" });
+      const demo = section.locator(".sf-editor-demo");
+      const previewContent = demo.locator('[data-wipe-layer="preview"] .cm-content');
+      const sourceContent = demo.locator('[data-wipe-layer="source"] .cm-content');
+      const callout = demo.locator(".cm-md-mdx-widget--callout");
+      const renderedToggle = demo.getByRole("radio", { name: "Rendered" });
+      const sourceToggle = demo.getByRole("radio", { name: "Source" });
 
-      await page.goto(new URL("#mdx", base).href);
+      // Start at top of page so #mdx begins offscreen in source mode.
+      await page.goto(new URL("/", base).href, { waitUntil: "load" });
+      await expect(demo).toHaveAttribute("data-wipe-mode", "source");
+      await expect(demo).toHaveAttribute("data-wipe-auto-played", "false");
+      await expect(demo.locator(".sf-window__lights--doc i")).toHaveCount(3);
+      await expect(demo.locator(".sf-window__filename")).toHaveText("architecture.mdx");
+      await expect(demo.locator(".sf-window__header")).toHaveCSS("border-bottom-width", "0px");
+      await expect(demo.getByRole("separator")).toHaveCount(0);
+
+      // Scroll #mdx into >=55% visibility -> dwells 280ms then auto-wipes once over 560ms to rendered.
+      await scrollMdxIntoCenter(page);
       await expect(previewContent).toBeVisible();
       await expect(sourceContent).toBeVisible();
       await expect(callout).toBeVisible();
@@ -116,86 +103,49 @@ for (const engine of [chromium, webkit]) {
       const initialSource = await sourceContent.elementHandle();
       assert.ok(initialPreview && initialSource);
 
-      // Start of runway: ~64% split, rendered-dominant on left, real source prose crossing right.
-      await wheelMdxTo(page, 0.06);
-      const start = await readMdxPin(page);
-      assert.equal(start.height, desktop.height * 2);
-      assert.ok(Math.abs(start.top - start.inset) < 1);
-      await expect(stage).toHaveAttribute("data-wipe-split", "64");
-      await expect(stage).toHaveAttribute("data-wipe-state", "split");
+      await expect(demo).toHaveAttribute("data-wipe-auto-played", "true");
+      await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
+      await expect(demo).toHaveAttribute("data-wipe-animating", "false");
       await expect(renderedToggle).toHaveAttribute("aria-checked", "true");
-      await expect(divider).toHaveCSS("opacity", "1");
 
-      const mdxStartCrossing = await section.evaluate((node) => {
-        const wipeRect = node.querySelector(".sf-wipe").getBoundingClientRect();
-        const seam = wipeRect.left + wipeRect.width * 0.64;
-        const sourceLines = [...node.querySelectorAll('[data-wipe-layer="source"] .cm-line')];
-        return sourceLines.some((line) => {
-          const range = document.createRange();
-          range.selectNodeContents(line);
-          return range.getBoundingClientRect().right > seam + 16;
-        });
-      });
-      assert.equal(mdxStartCrossing, true);
+      // Settled heading is pure without `#` or stray fold triangle.
+      const heading = previewContent.locator(".cm-md-heading--level-1");
+      await expect(heading).toHaveText("Architecture Notes");
+      await expect(heading.locator(".cm-md-marker--heading-atx")).toHaveCount(0);
+      await expect(heading.locator(".cm-md-fold-toggle")).toHaveCSS("opacity", "0");
 
-      // Mid-scroll sweeps past 50/50 and highlights Source.
-      await wheelMdxTo(page, 0.48);
-      await expect.poll(async () => (await readMdxPin(page)).split).toBeLessThanOrEqual(46);
-      const mid = await readMdxPin(page);
-      assert.ok(mid.split >= 20 && mid.split <= 46, `unexpected mdx mid split=${mid.split}`);
-      await expect(sourceToggle).toHaveAttribute("aria-checked", "true");
+      // Scrolling away and back stays stably in rendered view (no reverse flip).
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await page.waitForTimeout(200);
+      await scrollMdxIntoCenter(page);
+      await page.waitForTimeout(500);
+      await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
 
-      // End of runway settles at 0% full source and fades divider out.
-      await wheelMdxTo(page, 0.92);
-      await expect(stage).toHaveAttribute("data-wipe-split", "0");
-      await expect(stage).toHaveAttribute("data-wipe-state", "source");
-      await expect(divider).toHaveCSS("opacity", "0");
-      await expect(sourceContent).toContainText('<Callout type="info"');
-      await expect(section.locator('[data-wipe-layer="preview"]')).toHaveAttribute(
-        "aria-hidden",
-        "true",
-      );
-      assert.ok(Math.abs((await readMdxPin(page)).top - start.top) < 1);
-      assert.ok(await previewContent.evaluate((cur, init) => cur === init, initialPreview));
-      assert.ok(await sourceContent.evaluate((cur, init) => cur === init, initialSource));
-
-      // Reverse scroll sweeps back to 64% split.
-      await wheelMdxTo(page, 0.06);
-      await expect(stage).toHaveAttribute("data-wipe-split", "64");
-      await expect(stage).toHaveAttribute("data-wipe-state", "split");
-      await expect(callout).toBeVisible();
-
-      // Clicking inside left preview edits and syncs to source, and pauses scroll-drive.
-      const box = await wipe.boundingBox();
-      assert.ok(box);
-      await page.mouse.click(box.x + box.width * 0.2, box.y + 72);
+      // Edit rendered view -> syncs to source view; manual toggles wipe cleanly without remounting.
+      await previewContent
+        .locator(".cm-line", { hasText: "Write interactive components" })
+        .click({ position: { x: 24, y: 8 } });
       await expect(previewContent).toBeFocused();
       await page.keyboard.insertText("MDX_SYNC ");
       await expect(previewContent).toContainText("MDX_SYNC ");
       await expect(sourceContent).toContainText("MDX_SYNC ");
-      await wheelMdxTo(page, 0.8);
-      await expect(stage).toHaveAttribute("data-wipe-split", "64");
 
-      // Divider handle drag works in MDX too.
-      const handleBox = await handle.boundingBox();
-      assert.ok(handleBox);
-      await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width * 0.35, handleBox.y + handleBox.height / 2, {
-        steps: 5,
-      });
-      await page.mouse.up();
-      const dragged = Number(await stage.getAttribute("data-wipe-split"));
-      assert.ok(dragged >= 30 && dragged <= 40, `expected dragged ~35, got ${dragged}`);
-
-      // Top bar segmented toggle slides cleanly between 0% and 100%.
       await sourceToggle.click();
-      await expect(stage).toHaveAttribute("data-wipe-split", "0");
-      await expect(stage).toHaveAttribute("data-wipe-state", "source");
+      await expect(demo).toHaveAttribute("data-wipe-mode", "source");
+      await expect(demo).toHaveAttribute("data-wipe-origin", "manual");
+      await expect(demo).toHaveAttribute("data-wipe-animating", "false");
+      await expect(sourceContent).toContainText('<Callout type="info"');
+      await expect(demo.locator('[data-wipe-layer="preview"]')).toHaveAttribute(
+        "aria-hidden",
+        "true",
+      );
+
       await renderedToggle.click();
-      await expect(stage).toHaveAttribute("data-wipe-split", "100");
-      await expect(stage).toHaveAttribute("data-wipe-state", "preview");
+      await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
+      await expect(demo).toHaveAttribute("data-wipe-animating", "false");
       await expect(callout).toBeVisible();
+      assert.ok(await previewContent.evaluate((cur, init) => cur === init, initialPreview));
+      assert.ok(await sourceContent.evaluate((cur, init) => cur === init, initialSource));
     });
   });
 }
@@ -249,33 +199,27 @@ for (const [name, options] of [
     await withPage(chromium, options, async (page) => {
       await page.goto(new URL("#mdx", base).href);
       const section = page.locator("#mdx");
-      const pin = section.locator(".sf-mdx__pin");
-      const stage = section.locator(".sf-editor-demo__stage");
-      const sourceLayer = section.locator('[data-wipe-layer="source"]');
-      const divider = section.locator(".sf-wipe__divider");
-      await expect(section.locator(".cm-editor")).toHaveCount(2);
-      await expect(pin).toHaveCSS("position", "static");
-      await expect(stage).toHaveAttribute("data-wipe-split", "100");
-      await expect(stage).toHaveAttribute("data-wipe-state", "preview");
-      await expect(divider).toHaveCSS("opacity", "0");
+      const demo = section.locator(".sf-editor-demo");
+      const previewLayer = demo.locator('[data-wipe-layer="preview"]');
+      const sourceLayer = demo.locator('[data-wipe-layer="source"]');
+      await expect(demo.locator(".cm-editor")).toHaveCount(2);
+      await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
+      await expect(demo).toHaveAttribute("data-wipe-animating", "false");
       assert.ok(await section.evaluate((element) => element.scrollWidth <= element.clientWidth));
       if (options.hasTouch) {
         await section.getByRole("radio", { name: "Source" }).tap();
-        await expect(stage).toHaveAttribute("data-wipe-split", "0");
-        await expect(stage).toHaveAttribute("data-wipe-state", "source");
+        await expect(demo).toHaveAttribute("data-wipe-mode", "source");
         await section.getByRole("radio", { name: "Rendered" }).tap();
-        await expect(stage).toHaveAttribute("data-wipe-split", "100");
-        await expect(stage).toHaveAttribute("data-wipe-state", "preview");
+        await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
       }
       await section.getByRole("radio", { name: "Rendered" }).focus();
       await page.keyboard.press("ArrowRight");
       await expect(section.getByRole("radio", { name: "Source" })).toBeFocused();
-      await expect(stage).toHaveAttribute("data-wipe-split", "0");
-      await expect(stage).toHaveAttribute("data-wipe-state", "source");
+      await expect(demo).toHaveAttribute("data-wipe-mode", "source");
       await expect(sourceLayer.locator(".cm-content")).toContainText('<Callout type="info"');
       if (options.reducedMotion === "reduce") {
-        await expect(sourceLayer).toHaveCSS("transition-duration", "0s");
-        await expect(divider).toHaveCSS("transition-duration", "0s");
+        await expect(demo).toHaveAttribute("data-wipe-auto-played", "false");
+        await expect(previewLayer).toHaveCSS("transition-duration", "0s");
       }
     });
   });

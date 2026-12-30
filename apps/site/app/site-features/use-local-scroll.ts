@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState } from "react";
 
 export type LocalScrollMode = "preview" | "source";
 
@@ -26,20 +26,9 @@ export function isElementOutOfView(
   return rect.bottom <= 0 || rect.top >= viewportHeight;
 }
 
-/** Progress depends on the CSS pin's actual travel, including viewport and header sizing. */
-export function stickyScrollProgress(
-  track: { readonly top: number; readonly height: number },
-  pin: { readonly top: number; readonly height: number },
-): number {
-  const distance = track.height - pin.height;
-  return distance > 0 ? clamp((pin.top - track.top) / distance, 0, 1) : 0;
-}
-
 export function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return false;
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  });
+  // 保持 SSR 与首帧客户端水合值一致，再于 effect 中同步真实媒体查询，避免水合失配。
+  const [reduced, setReduced] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -51,9 +40,4 @@ export function usePrefersReducedMotion(): boolean {
   }, []);
 
   return reduced;
-}
-
-export interface MdxScrollTrack {
-  readonly track: RefObject<HTMLDivElement | null>;
-  readonly pin: RefObject<HTMLDivElement | null>;
 }

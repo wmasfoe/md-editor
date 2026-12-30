@@ -236,29 +236,15 @@ for (const browserType of [chromium, firefox, webkit]) {
       await expect(editor).toContainText("Still editable.");
 
       await page.goto(new URL("#features", home).href);
-      const writingTrack = page.locator("#features .sf-writing__track");
-      const writingStage = writingTrack.locator(".sf-editor-demo__stage");
-      const placeWritingDemo = (progress) =>
-        writingTrack.evaluate((node, fraction) => {
-          const track = node.getBoundingClientRect();
-          const pin = node.firstElementChild;
-          const distance = track.height - pin.getBoundingClientRect().height;
-          const inset = parseFloat(getComputedStyle(pin).top);
-          window.scrollBy({ top: track.top - inset + distance * fraction, behavior: "instant" });
-        }, progress);
-      await placeWritingDemo(0.04);
-      await expect(writingStage).toHaveAttribute("data-wipe-split", "26");
-      await expect(writingStage).toHaveAttribute("data-wipe-state", "split");
-      await placeWritingDemo(0.92);
-      await expect(writingStage).toHaveAttribute("data-wipe-split", "100");
-      await expect(writingStage).toHaveAttribute("data-wipe-state", "preview");
+      const writingDemo = page.locator("#features .sf-editor-demo");
+      await expect(writingDemo).toHaveAttribute("data-wipe-mode", "preview");
+      await expect(writingDemo).toHaveAttribute("data-wipe-animating", "false");
       const modes = page.locator("#features [role=radio]");
       await modes.first().focus();
       await page.keyboard.press("ArrowRight");
       await expect(modes.last()).toBeFocused();
       await expect(modes.last()).toHaveAttribute("aria-checked", "true");
-      await expect(writingStage).toHaveAttribute("data-wipe-split", "0");
-      await expect(writingStage).toHaveAttribute("data-wipe-state", "source");
+      await expect(writingDemo).toHaveAttribute("data-wipe-mode", "source");
       const writing = page.locator('#features [data-wipe-layer="source"] .cm-content');
       const scroller = page.locator('#features [data-wipe-layer="source"] .cm-scroller');
       await writing.click();
@@ -267,7 +253,7 @@ for (const browserType of [chromium, firefox, webkit]) {
       );
       await expect
         .poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight))
-        .toBeGreaterThan(400);
+        .toBeGreaterThan(380);
       await scroller.evaluate((node) => {
         node.scrollTop = 0;
       });

@@ -43,7 +43,7 @@ export const SHOWCASE_SAMPLES: readonly ShowcaseSample[] = Object.freeze([
       "",
       "> 窗外刚亮，纸还带着一点凉。",
       "",
-      "把窗推开一点，风先进来，字再慢慢落下。桌面只留一扇窗，光标停在第一行，其余的都先放下。",
+      "把窗推开一点，风先进来，文字再慢慢落下。桌面只留一扇窗，光标停在第一行，其余的都先放下。",
       "",
       "### 今天先写三件小事",
       "",
@@ -51,7 +51,7 @@ export const SHOWCASE_SAMPLES: readonly ShowcaseSample[] = Object.freeze([
       "- **再删多余的字**：让每一句都站得住",
       "- **最后读一遍**：把标点放回该在的位置",
       "",
-      "试着点击此处，直接敲入你的文字，感受落笔生辉的质感...",
+      "试着点进这里改一句，或切回源码看看。",
     ].join("\n"),
     markdownEn: [
       "# Morning on the Desk",
@@ -66,7 +66,7 @@ export const SHOWCASE_SAMPLES: readonly ShowcaseSample[] = Object.freeze([
       "- **Cut what does not help**: let every line stand on its own",
       "- **Read it once more**: put the punctuation back where it belongs",
       "",
-      "Click anywhere here to type, edit, or craft your next thought...",
+      "Click in to edit a line, or switch back to see the Markdown source.",
     ].join("\n"),
   },
   {

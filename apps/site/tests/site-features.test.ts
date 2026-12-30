@@ -25,19 +25,15 @@ import {
   ShowcaseSuggestionTracker,
 } from "../app/site-features/showcase-suggestion-tracker";
 import {
-  isElementOutOfView,
-  localScrollProgress,
-  stickyScrollProgress,
-} from "../app/site-features/use-local-scroll";
-import {
-  MDX_WIPE_END,
-  MDX_WIPE_START,
-  resolveWipeDominantMode,
-  resolveWipeState,
-  wipeSplitFromProgress,
-  WRITING_WIPE_END,
-  WRITING_WIPE_START,
-} from "../app/site-features/use-wipe-scroll";
+  AUTO_WIPE_DWELL_MS,
+  AUTO_WIPE_DURATION_MS,
+  AUTO_WIPE_VISIBLE_RATIO,
+  findFirstPlainProseOffset,
+  initialWipeMode,
+  MANUAL_WIPE_DURATION_MS,
+  shouldArmAutoWipe,
+} from "../app/site-features/use-auto-wipe";
+import { isElementOutOfView, localScrollProgress } from "../app/site-features/use-local-scroll";
 import {
   findLineMatches,
   getDocLines,
@@ -48,7 +44,6 @@ import {
 const moduleDir = new URL("../app/site-features/", import.meta.url);
 const indexSource = readFileSync(new URL("index.tsx", moduleDir), "utf8");
 const cssSource = readFileSync(new URL("site-features.css", moduleDir), "utf8");
-const writingCss = readFileSync(new URL("writing-scroll.css", moduleDir), "utf8");
 const wipeCss = readFileSync(new URL("wipe-live-editor.css", moduleDir), "utf8");
 const moduleFiles = readdirSync(moduleDir).filter((name) => /\.(ts|tsx)$/.test(name));
 const moduleSources = moduleFiles.map((name) => ({
@@ -124,12 +119,12 @@ describe("restored editor samples", () => {
     expect(focus).toBeDefined();
     expect(craft).toBeDefined();
     expect(focus?.markdownZh).toContain("# 桌上的清晨");
-    expect(focus?.markdownZh).toContain("试着点击此处，直接敲入你的文字，感受落笔生辉的质感...");
+    expect(focus?.markdownZh).toContain("试着点进这里改一句，或切回源码看看。");
     expect(focus?.markdownZh).not.toContain("==");
     expect(focus?.markdownZh).not.toContain("静水流深");
     expect(focus?.markdownEn).toContain("# Morning on the Desk");
     expect(focus?.markdownEn).toContain(
-      "Click anywhere here to type, edit, or craft your next thought...",
+      "Click in to edit a line, or switch back to see the Markdown source.",
     );
     expect(focus?.markdownEn).not.toContain("==");
     expect(focus?.markdownEn).not.toContain("The Art of Quiet Writing");
@@ -433,50 +428,64 @@ describe("local scroll math", () => {
     expect(isElementOutOfView({ top: 100, bottom: 500 }, 800)).toBe(false);
   });
 
-  it("maps only the MDX canvas's pinned travel, in either scroll direction", () => {
-    const height = 1200;
-    const pin = { top: 72, height: 800 };
-    expect(stickyScrollProgress({ top: 90, height }, { ...pin, top: 90 })).toBe(0);
-    expect(stickyScrollProgress({ top: -128, height }, pin)).toBe(0.5);
-    expect(stickyScrollProgress({ top: -328, height }, pin)).toBe(1);
-    expect(stickyScrollProgress({ top: -428, height }, { ...pin, top: -28 })).toBe(1);
-    expect(stickyScrollProgress({ top: -128, height }, pin)).toBe(0.5);
-    expect(stickyScrollProgress({ top: -128, height: 800 }, pin)).toBe(0);
-  });
+  it("arms one-shot auto-wipe only at >=55% visibility and parks preview caret on plain prose", () => {
+    expect(AUTO_WIPE_VISIBLE_RATIO).toBe(0.55);
+    expect(AUTO_WIPE_DWELL_MS).toBe(280);
+    expect(AUTO_WIPE_DURATION_MS).toBe(560);
+    expect(MANUAL_WIPE_DURATION_MS).toBe(380);
+    expect(initialWipeMode(false)).toBe("source");
+    expect(initialWipeMode(true)).toBe("preview");
 
-  it("maps scroll progress onto continuous left-to-right and right-to-left wipe splits", () => {
-    // #features: left -> right from WRITING_WIPE_START to 100
-    expect(wipeSplitFromProgress(0, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(WRITING_WIPE_START);
-    expect(wipeSplitFromProgress(0.08, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(
-      WRITING_WIPE_START,
-    );
-    expect(wipeSplitFromProgress(0.47, WRITING_WIPE_START, WRITING_WIPE_END)).toBeCloseTo(
-      (WRITING_WIPE_START + WRITING_WIPE_END) / 2,
-      4,
-    );
-    expect(wipeSplitFromProgress(0.86, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(100);
-    expect(wipeSplitFromProgress(1, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(100);
+    expect(
+      shouldArmAutoWipe({
+        intersectionRatio: 0.54,
+        reducedMotion: false,
+        interrupted: false,
+        autoPlayed: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldArmAutoWipe({
+        intersectionRatio: 0.55,
+        reducedMotion: false,
+        interrupted: false,
+        autoPlayed: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldArmAutoWipe({
+        intersectionRatio: 0.9,
+        reducedMotion: true,
+        interrupted: false,
+        autoPlayed: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldArmAutoWipe({
+        intersectionRatio: 0.9,
+        reducedMotion: false,
+        interrupted: true,
+        autoPlayed: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldArmAutoWipe({
+        intersectionRatio: 0.9,
+        reducedMotion: false,
+        interrupted: false,
+        autoPlayed: true,
+      }),
+    ).toBe(false);
 
-    // #mdx: right -> left from MDX_WIPE_START to 0
-    expect(wipeSplitFromProgress(0, MDX_WIPE_START, MDX_WIPE_END)).toBe(MDX_WIPE_START);
-    expect(wipeSplitFromProgress(0.08, MDX_WIPE_START, MDX_WIPE_END)).toBe(MDX_WIPE_START);
-    expect(wipeSplitFromProgress(0.47, MDX_WIPE_START, MDX_WIPE_END)).toBeCloseTo(
-      MDX_WIPE_START / 2,
-      4,
-    );
-    expect(wipeSplitFromProgress(0.86, MDX_WIPE_START, MDX_WIPE_END)).toBe(0);
-    expect(wipeSplitFromProgress(1, MDX_WIPE_START, MDX_WIPE_END)).toBe(0);
-
-    expect(resolveWipeState(100)).toBe("preview");
-    expect(resolveWipeState(99.5)).toBe("preview");
-    expect(resolveWipeState(99.4)).toBe("split");
-    expect(resolveWipeState(50)).toBe("split");
-    expect(resolveWipeState(0.6)).toBe("split");
-    expect(resolveWipeState(0.5)).toBe("source");
-    expect(resolveWipeState(0)).toBe("source");
-
-    expect(resolveWipeDominantMode(50)).toBe("preview");
-    expect(resolveWipeDominantMode(49.9)).toBe("source");
+    for (const sample of [...SHOWCASE_SAMPLES, MDX_SHOWCASE_SAMPLE]) {
+      for (const locale of ["zh", "en"] as const) {
+        const md = getSampleMarkdown(sample, locale);
+        const offset = findFirstPlainProseOffset(md);
+        const line = md.slice(offset).split("\n")[0];
+        expect(offset).toBeGreaterThan(0);
+        expect(line).not.toMatch(/^(?:#|>|-|\*|```|<)/);
+      }
+    }
   });
 });
 
@@ -513,13 +522,15 @@ describe("site-features module guardrails", () => {
     const editorDemo = moduleSources.find((file) => file.name === "editor-feature-demo.tsx");
     expect(editorDemo?.source).toContain("mdxMode={mdx}");
     expect(editorDemo?.source.match(/<WipeLiveEditor/g)).toHaveLength(1);
+    expect(editorDemo?.source).not.toContain("sf-demo__bar");
+    expect(editorDemo?.source).not.toContain('role="separator"');
     const wipeEditor = moduleSources.find((file) => file.name === "wipe-live-editor.tsx");
     expect(wipeEditor?.source).toContain("subscribeTransitions");
     expect(wipeEditor?.source).toContain('replaceIntent: "same"');
-    expect(wipeEditor?.source).toContain('role="separator"');
+    expect(wipeEditor?.source).not.toContain('role="separator"');
   });
 
-  it("keeps the writing pin local, short and independent of the MDX pin", () => {
+  it("keeps natural document flow without sticky tracks, fixed positioning, or layout transitions", () => {
     for (const token of [
       "--site-bg",
       "--site-surface",
@@ -531,18 +542,15 @@ describe("site-features module guardrails", () => {
       expect(cssSource).toContain(token);
     }
     expect(cssSource).not.toMatch(/--site-(bg|surface|ink|accent|muted|line)\s*:/);
-    expect(cssSource.match(/position:\s*sticky/g)).toHaveLength(1);
-    expect(cssSource).toMatch(/\.sf-mdx__pin\s*\{[^}]+position:\s*sticky/);
+    expect(cssSource).not.toMatch(/position:\s*sticky/);
     expect(cssSource).not.toContain(".sf-writing__");
-    expect(writingCss).toMatch(/\.sf-writing__pin\s*\{[^}]+position:\s*sticky/);
-    expect(writingCss).toMatch(/\.sf-writing__track::after\s*\{[^}]+height:\s*90svh/);
-    expect(writingCss).toMatch(/pointer: fine.*prefers-reduced-motion: no-preference/);
-    expect(writingCss).not.toMatch(/\.sf-mdx|scroll-snap|position:\s*fixed/);
-    expect(wipeCss).toContain("clip-path: inset(0 0 0 var(--sf-wipe-x");
-    expect(wipeCss).toContain("transform: translateX(var(--sf-wipe-x");
+    expect(cssSource).not.toContain(".sf-mdx__");
+    expect(cssSource).not.toContain(".sf-demo__bar");
+    expect(wipeCss).toContain("clip-path: inset(0 100% 0 0)");
+    expect(wipeCss).toContain("clip-path: inset(0 0% 0 0)");
     expect(wipeCss).toContain("prefers-reduced-motion: reduce");
+    expect(wipeCss).not.toMatch(/position:\s*(sticky|fixed)/);
     expect(wipeCss).not.toMatch(/transition:\s*all/);
-    expect(wipeCss).not.toMatch(/position:\s*fixed/);
     expect(cssSource).not.toMatch(/position:\s*fixed/);
     expect(cssSource).not.toMatch(/scroll-snap/);
     expect(cssSource).not.toMatch(/transition:\s*all/);

@@ -17,6 +17,7 @@ export interface SegmentedControlProps<T extends string> {
    * 键盘用户仍可通过 Tab 进入并用方向键切换。
    */
   readonly keepFocusOnMouseDown?: boolean;
+  readonly compact?: boolean;
 }
 
 /**
@@ -29,6 +30,7 @@ export function SegmentedControl<T extends string>({
   options,
   onChange,
   keepFocusOnMouseDown = false,
+  compact = false,
 }: SegmentedControlProps<T>) {
   const groupRef = useRef<HTMLDivElement>(null);
 
@@ -70,7 +72,12 @@ export function SegmentedControl<T extends string>({
     : undefined;
 
   return (
-    <div ref={groupRef} className="sf-segmented" role="radiogroup" aria-label={ariaLabel}>
+    <div
+      ref={groupRef}
+      className={compact ? "sf-segmented sf-segmented--compact" : "sf-segmented"}
+      role="radiogroup"
+      aria-label={ariaLabel}
+    >
       {options.map((option, index) => {
         const checked = option.value === value;
         return (

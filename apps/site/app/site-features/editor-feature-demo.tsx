@@ -1,21 +1,19 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useRef, type RefObject } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { SiteFeaturesCopy } from "./copy";
 import { NearViewport } from "./near-viewport";
 import { SegmentedControl } from "./segmented-control";
-import { getSampleFilename, MDX_SHOWCASE_SAMPLE } from "./showcase-samples";
-import type { LocalScrollMode, MdxScrollTrack } from "./use-local-scroll";
 import {
-  MDX_WIPE_END,
-  MDX_WIPE_START,
-  useWipeScroll,
-  WRITING_WIPE_END,
-  WRITING_WIPE_START,
-  type WipeController,
-} from "./use-wipe-scroll";
-import "./writing-scroll.css";
+  getSampleFilename,
+  MDX_SHOWCASE_SAMPLE,
+  SHOWCASE_SAMPLES,
+  type ShowcaseSample,
+} from "./showcase-samples";
+import { ShowcaseIcon } from "./site-live-editor";
+import { useAutoWipe } from "./use-auto-wipe";
+import "./wipe-live-editor.css";
 
 const MDX_SAMPLES = [MDX_SHOWCASE_SAMPLE] as const;
 const WipeLiveEditor = dynamic(() => import("./wipe-live-editor").then((m) => m.WipeLiveEditor), {
@@ -23,124 +21,158 @@ const WipeLiveEditor = dynamic(() => import("./wipe-live-editor").then((m) => m.
 });
 
 export function WritingFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
-  const track = useRef<HTMLDivElement>(null);
-  const pin = useRef<HTMLDivElement>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const { mode, selectManual, controller } = useWipeScroll({
-    trackRef: track,
-    pinRef: pin,
-    rootRef,
-    stageRef,
-    startSplit: WRITING_WIPE_START,
-    endSplit: WRITING_WIPE_END,
-  });
-
-  return (
-    <div className="sf-writing__track" ref={track}>
-      <div className="sf-writing__pin" ref={pin}>
-        <EditorDemo
-          copy={copy}
-          rootRef={rootRef}
-          stageRef={stageRef}
-          mode={mode}
-          selectManual={selectManual}
-          controller={controller}
-        />
-      </div>
-    </div>
-  );
+  return <EditorDemo copy={copy} samples={SHOWCASE_SAMPLES} />;
 }
 
-export function MdxFeatureDemo({
-  copy,
-  mdxScroll,
-}: {
-  readonly copy: SiteFeaturesCopy;
-  readonly mdxScroll: MdxScrollTrack;
-}) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const { mode, selectManual, controller } = useWipeScroll({
-    trackRef: mdxScroll.track,
-    pinRef: mdxScroll.pin,
-    rootRef,
-    stageRef,
-    startSplit: MDX_WIPE_START,
-    endSplit: MDX_WIPE_END,
-  });
+export function MdxFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
+  return <EditorDemo copy={copy} samples={MDX_SAMPLES} mdx />;
+}
+
+function WindowLights({ className }: { readonly className?: string }) {
   return (
-    <EditorDemo
-      copy={copy}
-      rootRef={rootRef}
-      stageRef={stageRef}
-      mode={mode}
-      selectManual={selectManual}
-      controller={controller}
-      mdx
-    />
+    <div
+      className={className ? `sf-window__lights ${className}` : "sf-window__lights"}
+      aria-hidden="true"
+    >
+      <i />
+      <i />
+      <i />
+    </div>
   );
 }
 
 function EditorDemo({
   copy,
-  rootRef,
-  stageRef,
-  mode,
-  selectManual,
-  controller,
+  samples,
   mdx = false,
 }: {
   readonly copy: SiteFeaturesCopy;
-  readonly rootRef: RefObject<HTMLDivElement | null>;
-  readonly stageRef: RefObject<HTMLDivElement | null>;
-  readonly mode: LocalScrollMode;
-  readonly selectManual: (mode: LocalScrollMode) => void;
-  readonly controller: WipeController;
+  readonly samples: readonly ShowcaseSample[];
   readonly mdx?: boolean;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [activeId, setActiveId] = useState(samples[0]?.id ?? "");
+  const [editorsReady, setEditorsReady] = useState(false);
+  const activeSample = samples.find((item) => item.id === activeId) ?? samples[0];
+  const activeFilename = activeSample ? getSampleFilename(activeSample, copy.locale) : "";
   const section = mdx ? copy.sections.mdx : copy.sections.features;
 
+  const { mode, animating, animationKey, origin, autoPlayed, isVisible, selectManual, interrupt } =
+    useAutoWipe(rootRef, editorsReady);
+
+  const handleEditorsReady = useCallback(() => {
+    setEditorsReady(true);
+  }, []);
+
+  const handleSelectSample = useCallback(
+    (sampleId: string) => {
+      interrupt();
+      setActiveId(sampleId);
+    },
+    [interrupt],
+  );
+
+  function renderSampleButtons(mobile: boolean) {
+    return samples.map((sample) => {
+      const active = sample.id === activeId;
+      const filename = getSampleFilename(sample, copy.locale);
+      return (
+        <button
+          key={sample.id}
+          type="button"
+          onClick={() => handleSelectSample(sample.id)}
+          className={mobile ? "sf-window__mobile-tab" : "sf-window__file"}
+          data-active={active || undefined}
+          aria-current={active || undefined}
+        >
+          <ShowcaseIcon iconKey={sample.iconKey} className="sf-window__file-icon" />
+          <span>{filename}</span>
+        </button>
+      );
+    });
+  }
+
   return (
-    <div className="sf-editor-demo" ref={rootRef} data-draw-scene={mdx ? "mdx" : "writing"}>
-      <div className="sf-demo__bar">
-        <span className="sf-demo__file">
-          {mdx
-            ? getSampleFilename(MDX_SHOWCASE_SAMPLE, copy.locale)
-            : copy.sections.features.workspaceLabel}
-        </span>
-        <SegmentedControl
-          ariaLabel={section.toggleAria}
-          value={mode}
-          onChange={selectManual}
-          keepFocusOnMouseDown
-          options={[
-            { value: "preview", label: section.previewTab },
-            { value: "source", label: section.sourceTab },
-          ]}
-        />
-      </div>
-      {/* stage 承载 --sf-wipe-x 与 data-wipe-* 契约，并保留 MDX 绘制投影标记。 */}
-      <div
-        ref={stageRef}
-        className="sf-editor-demo__stage"
-        data-mdx={mdx || undefined}
-        data-draw={mdx ? "frame" : undefined}
-        data-draw-mdx-stage={mdx ? "true" : undefined}
-        data-wipe-split="100"
-        data-wipe-state="preview"
-      >
-        <NearViewport className="sf-editor-demo__body">
-          <WipeLiveEditor
-            locale={copy.locale}
-            layout={mdx ? "document" : "workspace"}
-            mdxMode={mdx}
-            samples={mdx ? MDX_SAMPLES : undefined}
-            controller={controller}
-            ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
-            handleAriaLabel={section.wipeHandleAria}
+    <div
+      ref={rootRef}
+      className={
+        mdx ? "sf-editor-demo sf-editor-demo--document" : "sf-editor-demo sf-editor-demo--workspace"
+      }
+      data-draw-scene={mdx ? "mdx" : "writing"}
+      data-wipe-mode={mode}
+      data-wipe-animating={animating ? "true" : "false"}
+      data-wipe-origin={origin}
+      data-wipe-auto-played={autoPlayed ? "true" : "false"}
+    >
+      {!mdx ? (
+        <aside className="sf-window__sidebar">
+          <div className="sf-window__sidebar-head">
+            <WindowLights />
+            <span className="sf-window__sidebar-label">
+              {copy.sections.features.workspaceLabel}
+            </span>
+          </div>
+          <nav className="sf-window__files" aria-label={copy.sections.features.workspaceLabel}>
+            {renderSampleButtons(false)}
+          </nav>
+        </aside>
+      ) : null}
+
+      <div className="sf-window__pane">
+        <header className="sf-window__header">
+          <span className="sf-window__header-paper" aria-hidden="true" />
+          {mdx ? (
+            <div className="sf-window__title-group">
+              <WindowLights className="sf-window__lights--doc" />
+              <span className="sf-window__filename">{activeFilename}</span>
+            </div>
+          ) : (
+            <>
+              <span className="sf-window__filename">{activeFilename}</span>
+              <nav
+                className="sf-window__mobile-tabs"
+                aria-label={copy.sections.features.workspaceLabel}
+              >
+                {renderSampleButtons(true)}
+              </nav>
+            </>
+          )}
+          <SegmentedControl
+            compact
+            ariaLabel={section.toggleAria}
+            value={mode}
+            onChange={selectManual}
+            keepFocusOnMouseDown
+            options={[
+              { value: "preview", label: section.previewTab },
+              { value: "source", label: section.sourceTab },
+            ]}
           />
-        </NearViewport>
+        </header>
+
+        {/* 保留 MDX 绘制投影标记，stage 维持固定高度确保懒挂载零位移。 */}
+        <div
+          className="sf-editor-demo__stage"
+          data-mdx={mdx || undefined}
+          data-draw={mdx ? "frame" : undefined}
+          data-draw-mdx-stage={mdx ? "true" : undefined}
+        >
+          <NearViewport className="sf-editor-demo__body">
+            <WipeLiveEditor
+              locale={copy.locale}
+              samples={samples}
+              activeSampleId={activeId}
+              mdxMode={mdx}
+              mode={mode}
+              animating={animating}
+              animationKey={animationKey}
+              isVisible={isVisible}
+              ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
+              onUserInteract={interrupt}
+              onEditorsReady={handleEditorsReady}
+            />
+          </NearViewport>
+        </div>
       </div>
     </div>
   );
