@@ -76,16 +76,6 @@
   }
 }
 
-.file-tree-icon svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.6;
-}
-
 .file-tree-item-icon {
   position: relative;
   display: flex;

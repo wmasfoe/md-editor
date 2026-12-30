@@ -4,14 +4,13 @@ import { useTranslation } from "@md-editor/i18n";
 import { formatKeymapParts, OPEN_FOLDER_SHORTCUT, useEditorUiActions } from "@md-editor/app-ui";
 import {
   createDefaultCollapsedDirectoryPaths,
-  dirname,
   readCollapsedPaths,
   writeCollapsedPaths,
-  isSameOrChildPath,
   type MarkdownFileTreeNode,
   type RuntimeFileService,
 } from "@md-editor/file-system";
 import { findFirstMarkdownPath } from "../../app/files/file-tree-mutations";
+import { desktopPathStyle, workspacePathContains } from "../../app/files/workspace-path";
 import { useDocumentSnapshot } from "../../app/document-store";
 import { cx } from "../../lib/cx";
 import { getOperatingSystem, isComposingKeyboardEvent } from "../../lib/keyboard";
@@ -26,17 +25,15 @@ import {
   isCurrentFileTreeWorkspace,
   useFileTreeStore,
 } from "../../app/stores/file-tree-store";
-import type { RevealTreeMember } from "../../app/files/file-tree-reveal";
 import type { PendingTreeReveal } from "../AppSidebar/use-sidebar-tree-reveal";
 import type { FileTreeWorkspace } from "../../app/files/file-tree-action-results";
 import { captureSidebarFocusOwner } from "../AppSidebar/sidebar-focus-ownership";
 import type { TreeItemKind } from "../../types";
 import { FileTreeNodeView } from "./FileTreeNodeView";
-import { SearchResultRow } from "./SearchResultRow";
 import { useFileTreeStyleLearning } from "../../app/ai/style-learning/use-file-tree-style-learning";
 import type { InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
-import { canExpandFileTreeNode, normalizeSearchQuery, collectSearchResults } from "./utils";
+import { canExpandFileTreeNode } from "./utils";
 import type { FileTreeDropRejection } from "./file-tree-drag";
 import {
   collectVisibleFileTreeRows,
@@ -59,23 +56,17 @@ import "./FileTreePanel.css";
 
 export interface FileTreePanelProps {
   readonly fileService: RuntimeFileService;
-  readonly searchQuery?: string;
-  readonly searchInputRef: React.RefObject<HTMLInputElement | null>;
   readonly focusMemory: React.RefObject<FileTreeFocusMemory | null>;
   readonly showContextMenu: OpenFileTreeContextMenu;
   readonly contextMenuOpenRef: React.RefObject<boolean>;
-  readonly revealTreeMember: RevealTreeMember;
   readonly pendingTreeReveal: PendingTreeReveal | null;
 }
 
 export function FileTreePanel({
   fileService,
-  searchQuery = "",
-  searchInputRef,
   focusMemory,
   showContextMenu,
   contextMenuOpenRef,
-  revealTreeMember,
   pendingTreeReveal,
 }: FileTreePanelProps) {
   const { t } = useTranslation();
@@ -116,34 +107,20 @@ export function FileTreePanel({
     releaseFocus: () => void;
   } | null>(null);
   const removalFocus = useRef<FileTreeFocusLease | null>(null);
-  const searchResultsRef = useRef<HTMLDivElement>(null);
-  const pendingSearchRemoval = useRef<{
-    results: HTMLDivElement;
-    candidates: readonly string[];
-    fallbackToQuery: boolean;
-    lease: FileTreeFocusLease;
-  } | null>(null);
-  const [searchFocusVersion, setSearchFocusVersion] = useState(0);
   const viewLifetime = useRef({});
   useLayoutEffect(
     () => () => {
+      // Opening workspace search unmounts this tree. A late edit receipt no longer owns it.
       viewLifetime.current = {};
+      editingRef.current = null;
+      editStartLease.current?.release();
       submittingEditRef.current?.releaseFocus();
+      submittingEditRef.current = null;
       removalFocus.current?.release();
-      pendingSearchRemoval.current?.lease.release();
-      pendingSearchRemoval.current = null;
     },
-    [searchQuery],
+    [],
   );
   const collapsedPathsRootRef = useRef<string | null>(null);
-  const normalizedSearchQuery = normalizeSearchQuery(searchQuery);
-  const searchResults = useMemo(
-    () =>
-      folder && normalizedSearchQuery
-        ? collectSearchResults(folder.tree, normalizedSearchQuery)
-        : [],
-    [folder, normalizedSearchQuery],
-  );
 
   const visibleRows = useMemo(
     () => (folder ? collectVisibleFileTreeRows(folder.tree, collapsedPaths) : []),
@@ -171,14 +148,13 @@ export function FileTreePanel({
     registerRow,
     registerFocus,
     moveFocusTo,
-    focusFirstAvailableRow,
+    restoreMenuRowFocus,
     requestFocus,
   } = useFileTreeFocus({
     visibleRows,
     indexByPath,
     workspaceKey: JSON.stringify([workspaceSession, folder?.rootPath]),
     activeFilePath,
-    treeVisible: !normalizedSearchQuery,
     editingActive: editing !== null,
     editingPath: editing?.mode === "rename" ? editing.node.path : undefined,
     memory: focusMemory,
@@ -188,8 +164,7 @@ export function FileTreePanel({
   useFileTreeRevealHandoff({
     pending: pendingTreeReveal,
     folder,
-    treeReady:
-      !normalizedSearchQuery && !!folder && collapsedPathsRootRef.current === folder.rootPath,
+    treeReady: !!folder && collapsedPathsRootRef.current === folder.rootPath,
     collapsedPaths,
     indexByPath,
     setCollapsedPaths,
@@ -261,7 +236,8 @@ export function FileTreePanel({
       storedCollapsedPaths ??
         createDefaultCollapsedDirectoryPaths(
           folder.tree,
-          activeFilePath && isSameOrChildPath(activeFilePath, folder.rootPath)
+          activeFilePath &&
+            workspacePathContains(activeFilePath, folder.rootPath, desktopPathStyle())
             ? activeFilePath
             : findFirstMarkdownPath(folder.tree),
         ),
@@ -280,12 +256,11 @@ export function FileTreePanel({
     const current = editingRef.current;
     if (!current) return;
     if (
-      normalizedSearchQuery ||
       !isCurrentFileTreeWorkspace(current.workspace) ||
       (submittingEditRef.current?.edit !== current && !hasEditMember(current))
     )
       updateEditingState(null);
-  }, [folder, normalizedSearchQuery, updateEditingState, workspaceSession]);
+  }, [folder, updateEditingState, workspaceSession]);
 
   useLayoutEffect(() => {
     if (!editing) return;
@@ -322,8 +297,6 @@ export function FileTreePanel({
       editingRef.current === current && editStartLease.current?.ownsFocus() === true,
     [],
   );
-  useLayoutEffect(() => () => editStartLease.current?.release(), []);
-
   const toggleFolderCollapsed = useCallback((path: string) => {
     setCollapsedPaths((current) => {
       const next = new Set(current);
@@ -371,11 +344,7 @@ export function FileTreePanel({
       origin?: "root-new-file",
       workspace = getFileTreeWorkspace(),
     ) => {
-      if (
-        normalizedSearchQuery ||
-        getCurrentFileTreeMember(workspace, parentPath)?.kind !== "directory"
-      )
-        return;
+      if (getCurrentFileTreeMember(workspace, parentPath)?.kind !== "directory") return;
       expandFolder(parentPath);
       updateEditingState(
         {
@@ -389,7 +358,7 @@ export function FileTreePanel({
         captureTreeFocus(workspace),
       );
     },
-    [captureTreeFocus, expandFolder, normalizedSearchQuery, updateEditingState],
+    [captureTreeFocus, expandFolder, updateEditingState],
   );
 
   const startRename = useCallback(
@@ -684,38 +653,10 @@ export function FileTreePanel({
     [contextMenuOpenRef, isNarrowDrawer, returnFocusToEditor],
   );
 
-  const focusSearchResult = useCallback(
-    (candidates: readonly string[], fallbackToQuery: boolean) => {
-      const buttons = getSearchResultButtons(searchResultsRef.current);
-      const next = candidates.map((path) => buttons.get(path)).find(Boolean);
-      if (next) next.focus();
-      else if (fallbackToQuery) searchInputRef.current?.focus({ preventScroll: true });
-    },
-    [searchInputRef],
-  );
-
-  useLayoutEffect(() => {
-    const pending = pendingSearchRemoval.current;
-    if (!pending) return;
-    pendingSearchRemoval.current = null;
-    try {
-      if (searchResultsRef.current === pending.results && pending.lease.ownsFocus()) {
-        focusSearchResult(pending.candidates, pending.fallbackToQuery);
-      }
-    } finally {
-      pending.lease.release();
-    }
-  }, [focusSearchResult, searchFocusVersion]);
-
   const handleDeleteTreeItem = useCallback(
     async (node: MarkdownFileTreeNode, workspace = getFileTreeWorkspace()) => {
-      const results = searchResultsRef.current;
       const origin = document.activeElement;
-      const searchButtons = results ? getSearchResultButtons(results) : null;
-      if (searchButtons && searchButtons.get(node.path) !== origin) return;
-      const candidatesAfter = searchButtons
-        ? searchFocusCandidates([...searchButtons.keys()], node.path, false)
-        : resolveFocusCandidatesAfterRemoval(visibleRows, node.path);
+      const candidatesAfter = resolveFocusCandidatesAfterRemoval(visibleRows, node.path);
       let confirmation: ReturnType<typeof useConfirmationStore.getState>["confirmation"] = null;
       let dialog: Element | null = null;
       const lease = captureTreeFocus(workspace, origin, (target) => {
@@ -746,18 +687,7 @@ export function FileTreePanel({
         )
           return;
         const candidates = kind === "applied" ? candidatesAfter : [node.path];
-        if (results && results === searchResultsRef.current) {
-          // Select the target from the committed results after the deleted row detaches.
-          pendingSearchRemoval.current?.lease.release();
-          pendingSearchRemoval.current = {
-            results,
-            candidates,
-            fallbackToQuery: kind === "applied",
-            lease,
-          };
-          setSearchFocusVersion((version) => version + 1);
-          handedOff = true;
-        } else if (!results && containerRef.current) {
+        if (containerRef.current) {
           requestFocus({ kind: "rows", candidates, lease });
           handedOff = true;
         }
@@ -769,71 +699,27 @@ export function FileTreePanel({
     [captureTreeFocus, containerRef, deleteTreeItem, fileService, requestFocus, visibleRows],
   );
 
-  const restoreMenuSourceFocus = useCallback(
-    (path: string | undefined) => {
-      if (!normalizedSearchQuery) {
-        const candidates: string[] = [];
-        for (let candidate = path; candidate;) {
-          candidates.push(candidate);
-          const parent = dirname(candidate);
-          if (parent === candidate) break;
-          candidate = parent;
-        }
-        focusFirstAvailableRow(candidates);
-        return;
-      }
-
-      focusSearchResult(
-        searchFocusCandidates(
-          searchResults.map((node) => node.path),
-          path,
-          true,
-        ),
-        true,
-      );
-    },
-    [focusFirstAvailableRow, focusSearchResult, normalizedSearchQuery, searchResults],
-  );
-
   const openContextMenu = useCallback(
     (event: React.MouseEvent<HTMLElement>, node: MarkdownFileTreeNode | null) => {
+      event.preventDefault();
+      if (event.target instanceof Element && event.target.closest("[data-file-tree-inline-input]"))
+        return;
       const trigger = node
         ? event.currentTarget
         : containerRef.current?.querySelector<HTMLElement>('[data-file-tree-item][tabindex="0"]');
       if (!trigger) return;
       const view = viewLifetime.current;
       const workspace = getFileTreeWorkspace();
-      const renameInTree =
-        normalizedSearchQuery && node
-          ? async () => {
-              const outcome = await revealTreeMember({
-                workspaceSession: workspace.workspaceSession,
-                path: node.path,
-              });
-              if (outcome === "missing" && isCurrentFileTreeWorkspace(workspace)) {
-                showFileActionError(new Error(t("fileTree.errors.revealMissing")));
-                return;
-              }
-              if (
-                outcome === "revealed" &&
-                document.activeElement?.getAttribute("data-file-tree-item") === node.path
-              ) {
-                startRename(node, workspace);
-              }
-            }
-          : undefined;
       showContextMenu(event, {
         workspaceSession: workspace.workspaceSession,
         sourcePath: node?.path ?? null,
         trigger,
         isCurrent: () => viewLifetime.current === view,
-        onRestoreFocus: () => restoreMenuSourceFocus(node?.path ?? trigger.dataset.fileTreeItem),
-        onRequestCreate: normalizedSearchQuery
-          ? undefined
-          : (parentPath, kind, defaultName, owner) =>
-              startCreate(parentPath, kind, defaultName, undefined, owner),
-        onRequestRename: node ? (renameInTree ?? (() => startRename(node, workspace))) : undefined,
-        renameLabel: renameInTree ? t("fileTree.contextMenu.renameInTree") : undefined,
+        onRestoreFocus: () =>
+          restoreMenuRowFocus(node?.path ?? trigger.dataset.fileTreeItem ?? null),
+        onRequestCreate: (parentPath, kind, defaultName, owner) =>
+          startCreate(parentPath, kind, defaultName, undefined, owner),
+        onRequestRename: node ? () => startRename(node, workspace) : undefined,
         onRequestDelete: handleDeleteTreeItem,
         styleLearning,
       });
@@ -841,12 +727,8 @@ export function FileTreePanel({
     [
       containerRef,
       handleDeleteTreeItem,
-      normalizedSearchQuery,
-      restoreMenuSourceFocus,
-      revealTreeMember,
+      restoreMenuRowFocus,
       showContextMenu,
-      showFileActionError,
-      t,
       startCreate,
       startRename,
       styleLearning,
@@ -855,7 +737,10 @@ export function FileTreePanel({
 
   if (!folder) {
     return (
-      <div className="flex min-h-0 flex-1 select-none flex-col items-center justify-center p-5 text-center">
+      <div
+        className="flex min-h-0 flex-1 select-none flex-col items-center justify-center p-5 text-center"
+        onContextMenu={(event) => event.preventDefault()}
+      >
         <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--theme-surface)] shadow-[0_0_0_0.5px_var(--theme-hairline)]">
           <FolderIcon
             className="size-5 stroke-[1.75] text-[var(--theme-primary)]"
@@ -886,34 +771,6 @@ export function FileTreePanel({
             ))}
           </span>
         </button>
-      </div>
-    );
-  }
-
-  if (normalizedSearchQuery) {
-    return (
-      <div
-        ref={searchResultsRef}
-        className="file-tree-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-transparent pb-14 pt-1"
-        onContextMenu={(event) => openContextMenu(event, null)}
-      >
-        {searchResults.length > 0 ? (
-          searchResults.map((node) => (
-            <SearchResultRow
-              key={node.path}
-              node={node}
-              rootPath={folder.rootPath}
-              activeFilePath={activeFilePath}
-              onOpenFile={onOpenFile}
-              onOpenAsset={onOpenAsset}
-              onOpenContextMenu={openContextMenu}
-            />
-          ))
-        ) : (
-          <p className="m-0 px-4 py-3 text-[13px] text-[var(--theme-control-subtle)]">
-            {t("fileTree.noResults")}
-          </p>
-        )}
       </div>
     );
   }
@@ -999,25 +856,6 @@ export function FileTreePanel({
       ) : null}
     </div>
   );
-}
-
-function getSearchResultButtons(results: HTMLDivElement | null) {
-  return new Map(
-    Array.from(
-      results?.querySelectorAll<HTMLButtonElement>("button[title]") ?? [],
-      (button) => [button.title, button] as const,
-    ),
-  );
-}
-
-function searchFocusCandidates(
-  paths: readonly string[],
-  sourcePath: string | undefined,
-  includeSource: boolean,
-): readonly string[] {
-  const index = paths.findIndex((path) => path === sourcePath);
-  if (index < 0) return [];
-  return [...paths.slice(includeSource ? index : index + 1), ...paths.slice(0, index).toReversed()];
 }
 
 function hasEditMember(editing: EditingState): boolean {

@@ -470,7 +470,6 @@ export const zh = {
     emptyWorkspaceDesc: "选择一个本地文件夹，开始专注写作与文件管理。",
     openFolder: "打开文件夹",
     searchPlaceholder: "搜索文件...",
-    noResults: "没有匹配的文件。",
     newFileInRoot: "在{{name}}中新建文件",
     keyboardHintMac: "方向键浏览；Return 重命名；⌘↓ 打开；Esc 返回正文",
     keyboardHintOther: "方向键浏览；Enter 打开；F2 重命名；Esc 返回正文",
@@ -483,7 +482,6 @@ export const zh = {
       revealInFinder: "在访达中显示",
       revealInExplorer: "在文件资源管理器中显示",
       rename: "重命名",
-      renameInTree: "在文件树中重命名",
       delete: "删除",
     },
     errors: {
@@ -492,7 +490,6 @@ export const zh = {
       deleteFailed: "删除失败: {{error}}",
       renameConflict: "同一文件夹已有 {{name}}，请换个名称",
       renameFailed: "重命名失败: {{error}}",
-      revealMissing: "无法在文件树中定位此项目。",
       createFailed: "创建失败: {{error}}",
     },
     drag: {

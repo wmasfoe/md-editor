@@ -142,13 +142,44 @@ fn file_tree_context_menu_item(
 ) -> Result<tauri::menu::MenuItem<tauri::Wry>, String> {
     enabled_menu_item(
         app,
-        &format!("{FILE_TREE_MENU_PREFIX}{menu_instance}:{}", action.as_str()),
+        &file_tree_menu_item_id(menu_instance, action),
         label,
         enabled,
     )
     .map_err(tauri_error_to_string)
 }
 
+fn file_tree_menu_item_id(menu_instance: &str, action: FileTreeContextMenuAction) -> String {
+    format!("{FILE_TREE_MENU_PREFIX}{menu_instance}:{}", action.as_str())
+}
+
 pub(crate) fn tauri_error_to_string(error: tauri::Error) -> String {
     error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{file_tree_menu_item_id, FileTreeContextMenuAction, FileTreeMenuRequest};
+    use serde_json::Value;
+
+    #[test]
+    fn accepts_the_frontend_request_and_emits_its_instance_scoped_action() {
+        // The TS IPC test checks the same fixture against invoke and the menu listener.
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/file-tree-native-menu.json"
+        ))
+        .unwrap();
+        let request: FileTreeMenuRequest =
+            serde_json::from_value(fixture["arguments"]["request"].clone()).unwrap();
+
+        assert_eq!((request.x, request.y), (18.5, 41.0));
+        assert!(request.has_node && request.can_create && request.can_rename);
+        assert!(!request.can_delete);
+        assert_eq!(request.rename_label.as_deref(), Some("Rename in tree"));
+        assert_eq!(request.style_learning.as_deref(), Some("restore"));
+        assert_eq!(
+            file_tree_menu_item_id(&request.menu_instance, FileTreeContextMenuAction::Rename),
+            fixture["renameEvent"].as_str().unwrap(),
+        );
+    }
 }

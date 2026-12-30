@@ -137,7 +137,7 @@ export function FileTreeNodeView({
       } else if (node.kind === "asset") {
         onOpenAsset(node);
       } else if (isExpandable) {
-        // 已知空目录保留鼠标聚焦，但不切换展开态；未知目录仍可切换。
+        // 没有已加载子项的目录可以聚焦，但不切换展开态。
         onToggleCollapsed(node.path);
       }
     },
@@ -227,7 +227,7 @@ export function FileTreeNodeView({
         title={node.path}
       >
         {isFile ? (
-          <FileKindIcon kind={node.kind} name={node.name} variant="tree" />
+          <FileKindIcon kind={node.kind} name={node.name} />
         ) : !isRoot ? (
           <>
             {chevron}

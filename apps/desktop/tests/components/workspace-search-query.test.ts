@@ -77,6 +77,7 @@ beforeEach(() => {
   root = createRoot(document.createElement("div"));
   mocks.session = 1;
   mocks.service.start.mockClear();
+  mocks.service.cancel.mockClear();
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -636,4 +637,43 @@ it("releases the retained view and clears it when the query is cleared", async (
     reverifying: false,
     groups: [],
   });
+});
+
+it("cancels active text search on a blank query and drops its late batch and result", async () => {
+  const generation = 20;
+  const rootPath = "/synthetic";
+  const revision = 1;
+  const done = Promise.withResolvers<WorkspaceSearchResult>();
+  mocks.service.start.mockReturnValueOnce({ generation, done: done.promise });
+  await act(async () => root.render(createElement(Probe)));
+  const idle = result.view;
+  await act(async () => result.setQuery(" \t\u3000"));
+  expect(mocks.service.start).not.toHaveBeenCalled();
+  expect(result.view).toEqual(idle);
+
+  const query = " match with spaces ";
+  await act(async () => result.setQuery(query));
+  expect(mocks.service.start).toHaveBeenCalledWith(
+    { query, caseSensitive: false, isComposing: expect.any(Function) },
+    expect.any(Function),
+    expect.any(Function),
+  );
+  const onBatch = mocks.service.start.mock.lastCall![1]!;
+  const groups = [makeGroup("/synthetic/a.md")];
+  const progress = makeProgress(1);
+  const batch = { generation, rootPath, revision, groups, issues: [], progress, replace: true };
+  await act(async () => onBatch(batch));
+  expect(result.view.groups).toEqual(groups);
+
+  mocks.service.cancel.mockClear();
+  await act(async () => result.setQuery(" \t\u3000"));
+  expect(mocks.service.cancel).toHaveBeenCalledOnce();
+  expect(mocks.service.start).toHaveBeenCalledOnce();
+  expect(result.view).toEqual(idle);
+
+  await act(async () => {
+    onBatch(batch);
+    done.resolve({ generation, rootPath, revision, progress, status: "complete" });
+  });
+  expect(result.view).toEqual(idle);
 });
