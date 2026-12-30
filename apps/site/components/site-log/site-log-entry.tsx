@@ -8,7 +8,7 @@
  * 正文同时支持 CHANGELOG 多级列表与模型仓库的分段条目。
  */
 
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { tokenizeInlineMarkdown, type InlineToken } from "@md-editor/changelog";
 import { buildModelPrUrl } from "../../lib/model-changelog";
 import {
@@ -16,6 +16,7 @@ import {
   buildVersionPackageLinks,
   resolveDistributionDomain,
 } from "../../lib/site-links";
+import { SiteDropdown } from "../site-dropdown";
 import type { SiteLogCopy } from "./site-log-copy";
 import {
   getEntryAnchorId,
@@ -204,40 +205,6 @@ function ModelItemView({ item, copy }: { item: SiteLogModelItem; copy: SiteLogCo
 }
 
 function VersionDownloadDropdown({ version, copy }: { version: string; copy: SiteLogCopy }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
-    function handlePointerDown(event: PointerEvent) {
-      if (
-        wrapRef.current &&
-        event.target instanceof Node &&
-        !wrapRef.current.contains(event.target)
-      ) {
-        setIsOpen(false);
-      }
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setIsOpen(false);
-        buttonRef.current?.focus();
-      }
-    }
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen]);
-
   const domain = resolveDistributionDomain();
   const links = buildVersionPackageLinks(version, domain);
   if (!links) {
@@ -249,94 +216,48 @@ function VersionDownloadDropdown({ version, copy }: { version: string; copy: Sit
   const allArchitecturesUrl = `${portalBase.replace(/\/+$/u, "")}/desktop/#v${version}`;
 
   return (
-    <div className={styles.downloadWrap} ref={wrapRef}>
-      <button
-        ref={buttonRef}
-        type="button"
-        className={styles.downloadButton}
-        aria-haspopup="menu"
-        aria-expanded={isOpen}
-        aria-label={copy.downloadAria(version)}
-        onClick={() => setIsOpen((open) => !open)}
-      >
-        <DownloadIcon />
-        <span className={styles.downloadLabelLong}>{copy.downloadVersion}</span>
-        <span className={styles.downloadLabelShort}>{copy.downloadShort}</span>
-        <ChevronIcon open={isOpen} />
-      </button>
-
-      {isOpen ? (
-        <div
-          className={styles.downloadMenu}
-          role="menu"
-          aria-label={`${copy.directDownloads} v${version}`}
-        >
-          <p className={styles.downloadMenuTitle}>
-            v{version} · {copy.directDownloads}
-          </p>
-          <DownloadLink
-            href={links.macos.url}
-            fileName={links.macos.fileName}
-            label={links.macos.label}
-            format="DMG"
-            onSelect={() => setIsOpen(false)}
-          />
-          <DownloadLink
-            href={links.windows.url}
-            fileName={links.windows.fileName}
-            label={links.windows.label}
-            format="Setup.exe"
-            onSelect={() => setIsOpen(false)}
-          />
-          <DownloadLink
-            href={links.linux.url}
-            fileName={links.linux.fileName}
-            label={links.linux.label}
-            format="AppImage"
-            onSelect={() => setIsOpen(false)}
-          />
-          <div className={styles.downloadDivider} />
-          <a
-            className={styles.downloadAllLink}
-            href={allArchitecturesUrl}
-            target="_blank"
-            rel="noreferrer"
-            role="menuitem"
-            onClick={() => setIsOpen(false)}
-          >
-            <span>{copy.allArchitectures}</span>
-            <span aria-hidden>→</span>
-          </a>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function DownloadLink({
-  href,
-  fileName,
-  label,
-  format,
-  onSelect,
-}: {
-  href: string;
-  fileName: string;
-  label: string;
-  format: string;
-  onSelect: () => void;
-}) {
-  return (
-    <a
-      className={styles.downloadLink}
-      href={href}
-      download={fileName}
-      role="menuitem"
-      onClick={onSelect}
-    >
-      <span className={styles.downloadLinkLabel}>{label}</span>
-      <span className={styles.downloadLinkFormat}>{format}</span>
-    </a>
+    <SiteDropdown
+      className={styles.downloadWrap}
+      triggerClassName={styles.downloadButton}
+      label={copy.downloadAria(version)}
+      menuLabel={`${copy.directDownloads} v${version}`}
+      title={`v${version} · ${copy.directDownloads}`}
+      trigger={
+        <>
+          <DownloadIcon />
+          <span className={styles.downloadLabelLong}>{copy.downloadVersion}</span>
+          <span className={styles.downloadLabelShort}>{copy.downloadShort}</span>
+          <ChevronIcon />
+        </>
+      }
+      items={[
+        {
+          label: links.macos.label,
+          href: links.macos.url,
+          download: links.macos.fileName,
+          detail: "DMG",
+        },
+        {
+          label: links.windows.label,
+          href: links.windows.url,
+          download: links.windows.fileName,
+          detail: "Setup.exe",
+        },
+        {
+          label: links.linux.label,
+          href: links.linux.url,
+          download: links.linux.fileName,
+          detail: "AppImage",
+        },
+        {
+          label: copy.allArchitectures,
+          href: allArchitecturesUrl,
+          target: "_blank",
+          separator: true,
+          detail: <span aria-hidden>→</span>,
+        },
+      ]}
+    />
   );
 }
 
@@ -359,12 +280,10 @@ function DownloadIcon() {
   );
 }
 
-function ChevronIcon({ open }: { open: boolean }) {
+function ChevronIcon() {
   return (
     <svg
-      className={[styles.downloadChevron, open ? styles.downloadChevronOpen : ""]
-        .filter(Boolean)
-        .join(" ")}
+      className={styles.downloadChevron}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"

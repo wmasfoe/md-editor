@@ -477,7 +477,9 @@ describe("site-features module guardrails", () => {
     expect(theme).toContain('[data-preview-theme="charcoal"]');
     expect(theme).toContain("<SiteLiveEditor");
     expect(theme).not.toContain("html[data-theme]");
-    expect(theme.match(/<SegmentedControl/g)?.length).toBe(1);
+    expect(theme.match(/<fieldset/g)?.length).toBe(1);
+    expect(theme).toContain('type="radio"');
+    expect(theme).toContain('import "./theme-preview.css"');
   });
 });
 

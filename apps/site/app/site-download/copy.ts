@@ -1,4 +1,4 @@
-import type { ArchitectureLabelKey } from "./logic";
+import type { ArchitectureId } from "./logic";
 
 export type SiteDownloadLocale = "zh" | "en";
 
@@ -6,21 +6,17 @@ export interface SiteDownloadCopy {
   readonly locale: SiteDownloadLocale;
   readonly title: string;
   readonly platformLabel: string;
-  readonly architectureLabel: string;
   readonly choosePlatform: string;
-  readonly chooseArchitecture: string;
-  readonly architectureHint: string;
-  readonly macosIntel: string;
+  readonly noBuild: string;
+  readonly downloadMac: string;
+  readonly macCompatibility: string;
   readonly windowsArmChecking: string;
   readonly windowsArmMissing: string;
-  readonly noBuild: string;
-  readonly downloadButton: string;
-  readonly confirmCompatibility: string;
-  readonly macCompatibility: string;
+  readonly windowsArchitectureHelp: string;
+  readonly linuxArchitectureHelp: string;
+  readonly forThisDevice: string;
   readonly version: string;
-  readonly iosSigningRequired: string;
-  readonly mobileHint: string;
-  readonly mobileGuide: string;
+  readonly latest: string;
   readonly releaseHistory: string;
   readonly allReleases: string;
   readonly copy: string;
@@ -29,7 +25,7 @@ export interface SiteDownloadCopy {
   readonly copyCommandAria: string;
   readonly copiedAnnounce: string;
   readonly copyFailedAnnounce: string;
-  readonly arch: Readonly<Record<ArchitectureLabelKey, string>>;
+  readonly architecture: Readonly<Record<ArchitectureId, { device: string; name: string }>>;
 }
 
 /** 仅中英文；中文包含 zh-Hant 等 zh 前缀，其余语言统一走英文。 */
@@ -42,21 +38,18 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     locale: "zh",
     title: "下载 Inkpoint",
     platformLabel: "选择平台",
-    architectureLabel: "架构",
     choosePlatform: "请选择平台。",
-    chooseArchitecture: "请选择架构。",
-    architectureHint: "未能识别设备架构，请确认下方版本与设备兼容。",
-    macosIntel: "暂未提供 Intel 版安装包。",
+    noBuild: "当前暂无可用安装包。",
+    downloadMac: "下载 macOS 版",
+    macCompatibility: "适用于搭载 Apple 芯片的 Mac。Intel Mac 暂无安装包。",
     windowsArmChecking: "正在确认 ARM64 安装包…",
     windowsArmMissing: "此版本暂无 ARM64 安装包。",
-    noBuild: "当前暂无可用安装包。",
-    downloadButton: "下载",
-    confirmCompatibility: "确认兼容并继续",
-    macCompatibility: "仅支持 {arch}",
+    windowsArchitectureHelp: "在「设置 → 系统 → 关于 → 系统类型」中查看是 x64 还是 ARM64。",
+    linuxArchitectureHelp:
+      "在终端运行 {command}。结果为 x86_64 选 Intel / AMD，aarch64 或 arm64 选 ARM。",
+    forThisDevice: "适用于此设备",
     version: "v{version}",
-    iosSigningRequired: "签名后才能安装。",
-    mobileHint: "更新版本需自行编译。",
-    mobileGuide: "编译方法",
+    latest: "最新版",
     releaseHistory: "历史版本",
     allReleases: "全部版本",
     copy: "复制",
@@ -65,33 +58,28 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     copyCommandAria: "复制命令：{title}",
     copiedAnnounce: "命令已复制到剪贴板",
     copyFailedAnnounce: "复制失败，请手动选择命令",
-    arch: {
-      appleSilicon: "Apple Silicon",
-      arm64: "ARM64",
-      x64: "x64",
-      amd64: "x86_64",
+    architecture: {
+      arm64: { device: "ARM 电脑", name: "ARM64" },
+      x64: { device: "Intel / AMD 电脑", name: "x64" },
+      amd64: { device: "Intel / AMD 电脑", name: "x86_64" },
     },
   },
   en: {
     locale: "en",
     title: "Download Inkpoint",
     platformLabel: "Choose platform",
-    architectureLabel: "Architecture",
     choosePlatform: "Choose a platform.",
-    chooseArchitecture: "Choose an architecture.",
-    architectureHint:
-      "We couldn't identify your device architecture. Check the compatibility note below before continuing.",
-    macosIntel: "No Intel build is available yet.",
+    noBuild: "No build is available right now.",
+    downloadMac: "Download for macOS",
+    macCompatibility: "For Macs with Apple silicon. An Intel Mac build is currently unavailable.",
     windowsArmChecking: "Checking for the ARM64 build…",
     windowsArmMissing: "No ARM64 build is available for this version.",
-    noBuild: "No build is available right now.",
-    downloadButton: "Download",
-    confirmCompatibility: "Confirm compatibility",
-    macCompatibility: "{arch} only",
+    windowsArchitectureHelp: "Check System type in Settings → System → About for x64 or ARM64.",
+    linuxArchitectureHelp:
+      "Run {command} in Terminal. Choose Intel / AMD for x86_64 or ARM for aarch64 or arm64.",
+    forThisDevice: "For this device",
     version: "v{version}",
-    iosSigningRequired: "Signing is required before installation.",
-    mobileHint: "Newer versions require building from source.",
-    mobileGuide: "Build guide",
+    latest: "Latest",
     releaseHistory: "Release history",
     allReleases: "All releases",
     copy: "Copy",
@@ -100,11 +88,10 @@ const COPY: Readonly<Record<SiteDownloadLocale, SiteDownloadCopy>> = {
     copyCommandAria: "Copy command: {title}",
     copiedAnnounce: "Command copied to clipboard",
     copyFailedAnnounce: "Copy failed. Select the command and copy it manually.",
-    arch: {
-      appleSilicon: "Apple Silicon",
-      arm64: "ARM64",
-      x64: "x64",
-      amd64: "x86_64",
+    architecture: {
+      arm64: { device: "ARM computers", name: "ARM64" },
+      x64: { device: "Intel / AMD computers", name: "x64" },
+      amd64: { device: "Intel / AMD computers", name: "x86_64" },
     },
   },
 };

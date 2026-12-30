@@ -1,30 +1,33 @@
 "use client";
 
 import { builtInThemeCss } from "@md-editor/app-ui";
+import { useId } from "react";
 import { getSiteFeaturesCopy, type SiteFeaturesArticle, type SiteFeaturesCopy } from "./copy";
-import { SegmentedControl } from "./segmented-control";
 import type { ShowcaseSample } from "./showcase-samples";
 import { SiteLiveEditor } from "./site-live-editor";
+import "./theme-preview.css";
 import { useSiteThemePreview } from "./use-site-theme";
 
-// Scope the app's actual theme tokens to this canvas. The shell's compiled
-// light-dark() variables have already resolved before inheriting into it.
+// The page and swatches use the same built-in palette without writing to the site shell.
 const PREVIEW_THEME_CSS = [
-  builtInThemeCss("paper-light").replaceAll(":root", '.sf-preview[data-preview-theme="paper"]'),
+  builtInThemeCss("paper-light").replaceAll(":root", '.sf-theme-paper[data-preview-theme="paper"]'),
   builtInThemeCss("charcoal-dark").replaceAll(
     ":root",
-    '.sf-preview[data-preview-theme="charcoal"]',
+    '.sf-theme-paper[data-preview-theme="charcoal"]',
   ),
 ].join("\n");
 
-function toMarkdown({ title, quote, paragraph, list }: SiteFeaturesArticle) {
-  return [`# ${title}`, `> ${quote}`, paragraph, list.map((item) => `- ${item}`).join("\n")].join(
-    "\n\n",
-  );
+function toMarkdown({ title, quote, paragraph }: SiteFeaturesArticle, lastLine: string) {
+  // Start outside the heading so the editor's initial caret doesn't reveal its Markdown.
+  return `\n${[`# ${title}`, paragraph, `> ${quote}`, lastLine].join("\n\n")}`;
 }
 
 const zh = getSiteFeaturesCopy("zh").article;
 const en = getSiteFeaturesCopy("en").article;
+const THEMES = [
+  { scheme: "light", name: "paper" },
+  { scheme: "dark", name: "charcoal" },
+] as const;
 const THEME_SAMPLES: readonly ShowcaseSample[] = [
   {
     id: "theme",
@@ -32,8 +35,8 @@ const THEME_SAMPLES: readonly ShowcaseSample[] = [
     filenameEn: en.filename,
     titleZh: zh.title,
     titleEn: en.title,
-    markdownZh: toMarkdown(zh),
-    markdownEn: toMarkdown(en),
+    markdownZh: toMarkdown(zh, `给这篇存成 \`${zh.filename}\`，明天再接着写。`),
+    markdownEn: toMarkdown(en, `Save this as \`${en.filename}\` and pick it up tomorrow.`),
     iconKey: "document",
   },
 ];
@@ -41,24 +44,32 @@ const THEME_SAMPLES: readonly ShowcaseSample[] = [
 export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
   const section = copy.sections.preview;
   const [scheme, setScheme] = useSiteThemePreview();
+  const groupId = useId();
 
   return (
     <div className="sf-theme-preview" data-draw-scene="theme">
       <style>{PREVIEW_THEME_CSS}</style>
-      <div className="sf-theme-preview__head">
-        <SegmentedControl
-          ariaLabel={section.themeAria}
-          value={scheme}
-          onChange={setScheme}
-          keepFocusOnMouseDown
-          options={[
-            { value: "light", label: section.themes.paper },
-            { value: "dark", label: section.themes.charcoal },
-          ]}
-        />
-      </div>
+      <fieldset className="sf-theme-options" aria-label={section.themeAria}>
+        {THEMES.map((theme) => (
+          <label className="sf-theme-option" key={theme.name}>
+            <input
+              type="radio"
+              name={groupId}
+              checked={scheme === theme.scheme}
+              onChange={() => setScheme(theme.scheme)}
+              onMouseDown={(event) => event.preventDefault()}
+            />
+            <span
+              className="sf-theme-swatch sf-theme-paper"
+              data-preview-theme={theme.name}
+              aria-hidden
+            />
+            <span>{section.themes[theme.name]}</span>
+          </label>
+        ))}
+      </fieldset>
       <div
-        className="sf-preview"
+        className="sf-theme-sheet sf-theme-paper"
         data-preview-theme={scheme === "dark" ? "charcoal" : "paper"}
         data-draw="frame"
       >

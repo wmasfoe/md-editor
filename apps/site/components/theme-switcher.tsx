@@ -1,5 +1,6 @@
 "use client";
 
+import { MoonIcon, SunIcon } from "@heroicons/react/24/outline";
 import { useEffect, useState } from "react";
 import {
   applySiteTheme,
@@ -8,7 +9,9 @@ import {
   SITE_THEME_STORAGE_KEY,
   type SiteThemePreference,
 } from "../lib/site-theme";
-import { SitePreferenceSelect } from "./site-preference-select";
+import { SiteDropdown } from "./site-dropdown";
+
+const preferences = ["system", "light", "dark"] as const;
 
 interface ThemeSwitcherProps {
   label: string;
@@ -50,8 +53,7 @@ export function ThemeSwitcher({ label, options }: ThemeSwitcherProps) {
     return () => system.removeEventListener("change", syncSystem);
   }, [preference]);
 
-  function chooseTheme(value: string) {
-    const next = parseSiteThemePreference(value);
+  function chooseTheme(next: SiteThemePreference) {
     applySiteTheme(next, window.matchMedia(SITE_THEME_QUERY).matches);
     setPreference(next);
     try {
@@ -62,14 +64,20 @@ export function ThemeSwitcher({ label, options }: ThemeSwitcherProps) {
   }
 
   return (
-    <SitePreferenceSelect
+    <SiteDropdown
       label={label}
-      value={preference ?? "system"}
-      onChange={(event) => chooseTheme(event.target.value)}
-    >
-      <option value="system">{options.system}</option>
-      <option value="light">{options.light}</option>
-      <option value="dark">{options.dark}</option>
-    </SitePreferenceSelect>
+      triggerClassName="site-quiet-control site-preference-button"
+      trigger={
+        <>
+          <SunIcon className="site-appearance-sun" aria-hidden />
+          <MoonIcon className="site-appearance-moon" aria-hidden />
+        </>
+      }
+      items={preferences.map((value) => ({
+        label: options[value],
+        checked: value === (preference ?? "system"),
+        onSelect: () => chooseTheme(value),
+      }))}
+    />
   );
 }

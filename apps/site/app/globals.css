@@ -149,8 +149,7 @@ html[data-theme="dark"] {
     color: var(--site-accent);
   }
 
-  .site-quiet-control:focus-visible,
-  .site-preference-select:has(select:focus-visible) {
+  .site-quiet-control:focus-visible {
     outline: 2px solid var(--site-accent);
     outline-offset: 2px;
   }
@@ -162,8 +161,7 @@ html[data-theme="dark"] {
     }
   }
 
-  .site-quiet-control:active,
-  .site-preference-select:has(select:active) {
+  .site-quiet-control:active {
     transform: scale(0.97);
   }
 
@@ -172,21 +170,27 @@ html[data-theme="dark"] {
     margin-inline-start: -0.625rem;
   }
 
-  .site-preference-select {
-    position: relative;
-  }
-
-  .site-preference-select svg {
-    width: 0.75rem;
-    height: 0.75rem;
-  }
-
-  .site-preference-select select {
-    position: absolute;
-    inset: 0;
-    width: 100%;
+  .site-preference-button {
+    inline-size: 2rem;
+    min-height: 2rem;
+    padding: 0;
     cursor: pointer;
-    opacity: 0;
+  }
+
+  .site-preference-button[aria-expanded="true"] {
+    background: var(--site-hover);
+    color: var(--site-accent);
+  }
+
+  .site-preference-button svg {
+    inline-size: 1rem;
+    block-size: 1rem;
+    stroke-width: 1.5;
+  }
+
+  html[data-theme="dark"] .site-appearance-sun,
+  html:not([data-theme="dark"]) .site-appearance-moon {
+    display: none;
   }
 
   .site-footer {
@@ -263,6 +267,12 @@ html[data-theme="dark"] {
       font-size: 0.8125rem;
     }
 
+    .site-header .site-preference-button {
+      inline-size: 2.5rem;
+      min-height: 2.5rem;
+      padding: 0;
+    }
+
     .site-brand-link,
     .site-footer-links {
       margin-inline-start: -0.5rem;
@@ -274,8 +284,7 @@ html[data-theme="dark"] {
       transition-property: color, background-color;
     }
 
-    .site-quiet-control:active,
-    .site-preference-select:has(select:active) {
+    .site-quiet-control:active {
       transform: none;
     }
   }

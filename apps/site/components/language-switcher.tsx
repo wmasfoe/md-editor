@@ -1,26 +1,25 @@
 "use client";
 
+import { LanguageIcon } from "@heroicons/react/24/outline";
 import { useI18n } from "../lib/i18n/context";
-import { isLocale } from "../lib/i18n/detect";
 import { LOCALE_LABELS, SUPPORTED_LOCALES } from "../lib/i18n/types";
-import { SitePreferenceSelect } from "./site-preference-select";
+import { SiteDropdown } from "./site-dropdown";
 
 export function LanguageSwitcher({ label }: { label: string }) {
   const { locale, setLocale } = useI18n();
 
   return (
-    <SitePreferenceSelect
+    <SiteDropdown
       label={label}
-      value={locale}
-      onChange={(event) => {
-        if (isLocale(event.target.value)) setLocale(event.target.value);
-      }}
-    >
-      {SUPPORTED_LOCALES.map((code) => (
-        <option key={code} value={code}>
-          {LOCALE_LABELS[code]}
-        </option>
-      ))}
-    </SitePreferenceSelect>
+      triggerClassName="site-quiet-control site-preference-button"
+      trigger={<LanguageIcon aria-hidden />}
+      items={SUPPORTED_LOCALES.map((code) => ({
+        label: LOCALE_LABELS[code],
+        checked: code === locale,
+        onSelect: () => {
+          if (code !== locale) setLocale(code);
+        },
+      }))}
+    />
   );
 }

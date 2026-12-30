@@ -504,9 +504,7 @@
 }
 
 .downloadWrap {
-  position: relative;
-  flex: none;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .downloadButton {
@@ -560,103 +558,12 @@
   transition: transform 140ms ease-out;
 }
 
-.downloadChevronOpen {
+.downloadButton[aria-expanded="true"] .downloadChevron {
   transform: rotate(180deg);
 }
 
 .downloadLabelShort {
   display: none;
-}
-
-.downloadMenu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 20;
-  width: min(252px, calc(100vw - 32px));
-  padding: 8px;
-  border: 1px solid var(--log-line);
-  border-radius: 12px;
-  background: var(--log-surface);
-  box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.32);
-}
-
-.downloadMenuTitle {
-  margin: 0;
-  padding: 4px 8px 6px;
-  color: var(--log-muted);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
-}
-
-.downloadLink {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 36px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  color: var(--log-ink);
-  font-size: 13px;
-  line-height: 1.4;
-  transition:
-    background-color 140ms ease-out,
-    color 140ms ease-out;
-}
-
-.downloadLink:hover {
-  background: color-mix(in srgb, var(--log-ink) 5%, transparent);
-}
-
-.downloadLink:focus-visible {
-  outline: 2px solid var(--log-accent);
-  outline-offset: -2px;
-}
-
-.downloadLinkLabel {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.downloadLinkFormat {
-  flex: none;
-  color: var(--log-muted);
-  font-size: 11px;
-}
-
-.downloadDivider {
-  height: 1px;
-  margin: 6px 4px;
-  border: 0;
-  background: var(--log-line);
-}
-
-.downloadAllLink {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 36px;
-  padding: 6px 8px;
-  border-radius: 8px;
-  color: var(--log-muted);
-  font-size: 12px;
-  line-height: 1.4;
-  transition:
-    background-color 140ms ease-out,
-    color 140ms ease-out;
-}
-
-.downloadAllLink:hover {
-  background: color-mix(in srgb, var(--log-ink) 5%, transparent);
-  color: var(--log-ink);
-}
-
-.downloadAllLink:focus-visible {
-  outline: 2px solid var(--log-accent);
-  outline-offset: -2px;
 }
 
 .modelNote {
@@ -861,8 +768,6 @@
   .tab,
   .downloadButton,
   .downloadChevron,
-  .downloadLink,
-  .downloadAllLink,
   .loadMoreButton,
   .retryButton,
   .clearButton,
