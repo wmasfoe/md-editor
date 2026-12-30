@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium, expect, firefox, webkit } from "@playwright/test";
+import { removeFirefoxHome } from "./helpers/remove-firefox-home.mjs";
 
 const baseUrl = process.env.SITE_BROWSER_URL ?? "http://127.0.0.1:3000/";
 const home = new URL("/", baseUrl).href;
@@ -237,7 +238,8 @@ for (const browserType of [chromium, firefox, webkit]) {
 
       await page.goto(new URL("#features", home).href);
       const writingDemo = page.locator("#features .sf-editor-demo");
-      await expect(writingDemo).toHaveAttribute("data-wipe-mode", "preview");
+      await expect(writingDemo).toHaveAttribute("data-wipe-mode", "source");
+      await writingDemo.getByRole("radio", { name: "Typeset" }).click();
       await expect(writingDemo).toHaveAttribute("data-wipe-animating", "false");
       const modes = page.locator("#features [role=radio]");
       await modes.first().focus();
@@ -264,11 +266,7 @@ for (const browserType of [chromium, firefox, webkit]) {
       assert.ok(Math.abs((await page.evaluate(readPageScroll)).top - pageTop) < 2);
     } finally {
       await browser?.close();
-      // macOS may restrict removal of subdirectories created under the isolated home.
-      if (firefoxHome)
-        await rm(firefoxHome, { recursive: true, force: true }).catch((error) => {
-          if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
-        });
+      await removeFirefoxHome(firefoxHome);
     }
   });
 }

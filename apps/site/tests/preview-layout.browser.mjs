@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium, expect, firefox, webkit } from "@playwright/test";
+import { removeFirefoxHome } from "./helpers/remove-firefox-home.mjs";
 
 const baseUrl = process.env.SITE_BROWSER_URL ?? "http://127.0.0.1:3000/";
 const home = new URL("/", baseUrl).href;
@@ -19,22 +20,18 @@ async function withEngine(engineType, run) {
     engineType === firefox && process.platform === "darwin"
       ? await mkdtemp(join(tmpdir(), "site-preview-layout-"))
       : null;
-  const browser = await engineType.launch({
-    ...(firefoxHome && {
-      env: { ...process.env, CFFIXED_USER_HOME: firefoxHome },
-      downloadsPath: firefoxHome,
-    }),
-  });
+  let browser;
   try {
+    browser = await engineType.launch({
+      ...(firefoxHome && {
+        env: { ...process.env, CFFIXED_USER_HOME: firefoxHome },
+        downloadsPath: firefoxHome,
+      }),
+    });
     await run(browser);
   } finally {
-    await browser.close().catch(() => {});
-    if (firefoxHome) {
-      // macOS may restrict removal of subdirectories created under the isolated home.
-      await rm(firefoxHome, { recursive: true, force: true }).catch((error) => {
-        if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
-      });
-    }
+    await browser?.close().catch(() => {});
+    await removeFirefoxHome(firefoxHome);
   }
 }
 

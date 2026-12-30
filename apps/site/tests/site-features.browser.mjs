@@ -75,7 +75,7 @@ for (const engine of [chromium, webkit]) {
     });
   });
 
-  test(`${engine.name()}: MDX uses merged doc window chrome, auto-wipes once from source to rendered, and syncs manual edits`, async () => {
+  test(`${engine.name()}: MDX uses merged doc window chrome, auto-wipes from source to rendered on complete entrances, and syncs manual edits`, async () => {
     await withPage(engine, {}, async (page) => {
       const section = page.locator("#mdx");
       const demo = section.locator(".sf-editor-demo");
@@ -94,7 +94,7 @@ for (const engine of [chromium, webkit]) {
       await expect(demo.locator(".sf-window__header")).toHaveCSS("border-bottom-width", "0px");
       await expect(demo.getByRole("separator")).toHaveCount(0);
 
-      // Scroll #mdx into >=55% visibility -> dwells 280ms then auto-wipes once over 560ms to rendered.
+      // Cross the 60% viewport line in the downward direction.
       await scrollMdxIntoCenter(page);
       await expect(previewContent).toBeVisible();
       await expect(sourceContent).toBeVisible();
@@ -114,11 +114,11 @@ for (const engine of [chromium, webkit]) {
       await expect(heading.locator(".cm-md-marker--heading-atx")).toHaveCount(0);
       await expect(heading.locator(".cm-md-fold-toggle")).toHaveCSS("opacity", "0");
 
-      // Scrolling away and back stays stably in rendered view (no reverse flip).
+      // Returning above the entire window rearms the next downward entrance.
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
-      await page.waitForTimeout(200);
+      await expect(demo).toHaveAttribute("data-wipe-mode", "source");
       await scrollMdxIntoCenter(page);
-      await page.waitForTimeout(500);
+      await expect(demo).toHaveAttribute("data-wipe-animating", "false");
       await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
 
       // Edit rendered view -> syncs to source view; manual toggles wipe cleanly without remounting.
@@ -203,7 +203,10 @@ for (const [name, options] of [
       const previewLayer = demo.locator('[data-wipe-layer="preview"]');
       const sourceLayer = demo.locator('[data-wipe-layer="source"]');
       await expect(demo.locator(".cm-editor")).toHaveCount(2);
-      await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
+      await expect(demo).toHaveAttribute(
+        "data-wipe-mode",
+        options.reducedMotion ? "preview" : "source",
+      );
       await expect(demo).toHaveAttribute("data-wipe-animating", "false");
       assert.ok(await section.evaluate((element) => element.scrollWidth <= element.clientWidth));
       if (options.hasTouch) {

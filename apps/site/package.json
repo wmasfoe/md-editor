@@ -13,7 +13,7 @@
     "test:browser:scroll": "node --test tests/fast-scroll.browser.mjs",
     "test:browser:layout": "node --test tests/preview-layout.browser.mjs",
     "test:browser:theme": "node --test tests/site-theme-preview.browser.mjs",
-    "test:browser:writing": "node --test tests/writing-scroll.browser.mjs",
+    "test:browser:writing": "node --test --test-concurrency=1 tests/writing-scroll.browser.mjs tests/wipe-wheel.browser.mjs",
     "test:browser:focus": "node --test tests/focus-detail.browser.mjs"
   },
   "dependencies": {

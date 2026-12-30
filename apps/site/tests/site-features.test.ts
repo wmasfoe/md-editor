@@ -25,13 +25,8 @@ import {
   ShowcaseSuggestionTracker,
 } from "../app/site-features/showcase-suggestion-tracker";
 import {
-  AUTO_WIPE_DWELL_MS,
-  AUTO_WIPE_DURATION_MS,
-  AUTO_WIPE_VISIBLE_RATIO,
+  AUTO_WIPE_VIEWPORT_LINE,
   findFirstPlainProseOffset,
-  initialWipeMode,
-  MANUAL_WIPE_DURATION_MS,
-  shouldArmAutoWipe,
 } from "../app/site-features/use-auto-wipe";
 import { isElementOutOfView, localScrollProgress } from "../app/site-features/use-local-scroll";
 import {
@@ -428,54 +423,8 @@ describe("local scroll math", () => {
     expect(isElementOutOfView({ top: 100, bottom: 500 }, 800)).toBe(false);
   });
 
-  it("arms one-shot auto-wipe only at >=55% visibility and parks preview caret on plain prose", () => {
-    expect(AUTO_WIPE_VISIBLE_RATIO).toBe(0.55);
-    expect(AUTO_WIPE_DWELL_MS).toBe(280);
-    expect(AUTO_WIPE_DURATION_MS).toBe(560);
-    expect(MANUAL_WIPE_DURATION_MS).toBe(380);
-    expect(initialWipeMode(false)).toBe("source");
-    expect(initialWipeMode(true)).toBe("preview");
-
-    expect(
-      shouldArmAutoWipe({
-        intersectionRatio: 0.54,
-        reducedMotion: false,
-        interrupted: false,
-        autoPlayed: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldArmAutoWipe({
-        intersectionRatio: 0.55,
-        reducedMotion: false,
-        interrupted: false,
-        autoPlayed: false,
-      }),
-    ).toBe(true);
-    expect(
-      shouldArmAutoWipe({
-        intersectionRatio: 0.9,
-        reducedMotion: true,
-        interrupted: false,
-        autoPlayed: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldArmAutoWipe({
-        intersectionRatio: 0.9,
-        reducedMotion: false,
-        interrupted: true,
-        autoPlayed: false,
-      }),
-    ).toBe(false);
-    expect(
-      shouldArmAutoWipe({
-        intersectionRatio: 0.9,
-        reducedMotion: false,
-        interrupted: false,
-        autoPlayed: true,
-      }),
-    ).toBe(false);
+  it("uses the 60% viewport line and parks the preview caret on plain prose", () => {
+    expect(AUTO_WIPE_VIEWPORT_LINE).toBe(0.6);
 
     for (const sample of [...SHOWCASE_SAMPLES, MDX_SHOWCASE_SAMPLE]) {
       for (const locale of ["zh", "en"] as const) {
@@ -612,13 +561,18 @@ describe("site-features draw scene contract", () => {
       "search-detail-demo.tsx",
       "focus-detail-editor.tsx",
       "site-live-editor.tsx",
-      "wipe-live-editor.tsx",
     ]) {
       const source = sourceOf(name);
       expect(source, `${name} must not own resize targets`).not.toContain('data-draw="resize"');
-      expect(source, `${name} must not measure DOM`).not.toMatch(
-        /ResizeObserver|MutationObserver|data-draw-layer/,
+      expect(source, `${name} must not observe draw geometry`).not.toMatch(
+        /ResizeObserver|data-draw-layer/,
       );
+      expect(source).not.toContain("MutationObserver");
     }
+    const wipe = sourceOf("wipe-live-editor.tsx");
+    expect(wipe).not.toMatch(/ResizeObserver|data-draw-layer|data-draw="resize"/);
+    // MDX readiness observes the initial projection within its own preview layer.
+    expect(wipe.match(/new MutationObserver/g)).toHaveLength(1);
+    expect(wipe).toContain("observer.observe(preview, { childList: true, subtree: true })");
   });
 });

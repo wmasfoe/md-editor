@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createDocumentState, type DocumentState } from "@md-editor/core";
 import { AppEditor, EditorUiProvider } from "@md-editor/app-ui";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
@@ -21,12 +21,14 @@ export interface WipeLiveEditorProps {
   readonly activeSampleId: string;
   readonly mdxMode?: boolean;
   readonly mode: LocalScrollMode;
+  readonly activeLayer: LocalScrollMode;
   readonly animating: boolean;
   readonly animationKey: number;
-  readonly isVisible: boolean;
   readonly ariaLabel: string;
   readonly onUserInteract: () => void;
   readonly onEditorsReady?: () => void;
+  readonly onMdxPreviewReady?: () => void;
+  readonly onAnimationEnd: () => void;
 }
 
 const SCROLL_SYNC_RELEASE_MS = 80;
@@ -57,12 +59,14 @@ export function WipeLiveEditor({
   activeSampleId,
   mdxMode = false,
   mode,
+  activeLayer,
   animating,
   animationKey,
-  isVisible,
   ariaLabel,
   onUserInteract,
   onEditorsReady,
+  onMdxPreviewReady,
+  onAnimationEnd,
 }: WipeLiveEditorProps) {
   const initialSample = samples.find((item) => item.id === activeSampleId) ?? samples[0];
   const initialMarkdown = initialSample ? getSampleMarkdown(initialSample, locale) : "";
@@ -117,32 +121,23 @@ export function WipeLiveEditor({
     [notifyReadyIfBothMounted],
   );
 
-  // 将所见即所得层的默认选区移离首行标题（落在正文段落起点），避免未编辑时露出 `#` 语法符；
-  // 仅在编辑窗位于视口内且用户尚未点击排版正文时执行，杜绝懒挂载触发页面跳滚。
+  // 让未编辑的排版标题隐藏 `#`，同时避免准备画布时把页面滚到编辑器。
   const parkPreviewCaretOnProse = useCallback(
-    (sampleId: string | undefined, force = false) => {
+    (sampleId: string | undefined) => {
       const ports = previewPortsRef.current;
       const previewEl = previewLayerRef.current;
       if (!ports || !previewEl || !sampleId) return;
-      if (!force && (previewUserTouchedRef.current || parkedSampleRef.current === sampleId)) return;
+      if (previewUserTouchedRef.current || parkedSampleRef.current === sampleId) return;
       if (previewEl.contains(document.activeElement)) return;
-      const rect = previewEl.getBoundingClientRect();
-      if (rect.top < -40 || rect.top > window.innerHeight - 120) return;
-
       const offset = findFirstPlainProseOffset(wysiwygDocument.getSnapshot().markdown);
       parkedSampleRef.current = sampleId;
-      ports.setSelection(offset, offset);
+      ports.setSelection(offset, offset, { scrollIntoView: false });
     },
     [wysiwygDocument],
   );
 
-  useEffect(() => {
-    if (!isVisible && mode !== "preview") return;
-    parkPreviewCaretOnProse(activeIdRef.current);
-  }, [isVisible, mode, mountedRevision, parkPreviewCaretOnProse]);
-
   // 切换示例文稿：保存当前草稿并同步更新双份 DocumentState。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const nextSample = samples.find((item) => item.id === activeSampleId);
     if (!nextSample || nextSample.id === activeIdRef.current) return;
 
@@ -180,8 +175,11 @@ export function WipeLiveEditor({
     activeIdRef.current = nextSample.id;
     previewUserTouchedRef.current = false;
     parkedSampleRef.current = null;
-    parkPreviewCaretOnProse(nextSample.id, true);
-  }, [activeSampleId, locale, parkPreviewCaretOnProse, samples, sourceDocument, wysiwygDocument]);
+  }, [activeSampleId, locale, samples, sourceDocument, wysiwygDocument]);
+
+  useLayoutEffect(() => {
+    parkPreviewCaretOnProse(activeIdRef.current);
+  }, [activeSampleId, mountedRevision, parkPreviewCaretOnProse]);
 
   // 1. 双向内容同步：仅响应用户编辑发出的 content 事务，避免同步回环。
   useEffect(() => {
@@ -242,7 +240,25 @@ export function WipeLiveEditor({
     };
   }, [mdxMode, mountedRevision, parkPreviewCaretOnProse, wysiwygDocument]);
 
-  // 2. 双向垂直滚动同步：领导者锁防止回环抖动，且编辑器内滚立即打断自动扫幕。
+  useLayoutEffect(() => {
+    const preview = previewLayerRef.current;
+    if (!mdxMode || !preview || !onMdxPreviewReady) return;
+
+    // Ports can be available before the lazy MDX parser has projected the sample.
+    const notifyWhenProjected = () => {
+      if (!preview.querySelector(".cm-md-mdx-widget--callout")) return false;
+      onMdxPreviewReady();
+      return true;
+    };
+    if (notifyWhenProjected()) return;
+    const observer = new MutationObserver(() => {
+      if (notifyWhenProjected()) observer.disconnect();
+    });
+    observer.observe(preview, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [mdxMode, onMdxPreviewReady]);
+
+  // 2. 双向垂直滚动同步：领导者锁防止回环抖动。
   useEffect(() => {
     const previewScroller = previewLayerRef.current?.querySelector<HTMLElement>(".cm-scroller");
     const sourceScroller = sourceLayerRef.current?.querySelector<HTMLElement>(".cm-scroller");
@@ -264,8 +280,6 @@ export function WipeLiveEditor({
       if (leader && leader !== from) return;
       leader = from;
       scheduleRelease();
-      onUserInteract();
-
       const maxTarget = Math.max(0, to.scrollHeight - to.clientHeight);
       const nextTop = clamp(from.scrollTop, 0, maxTarget);
       if (Math.abs(to.scrollTop - nextTop) > 0.5) {
@@ -284,26 +298,7 @@ export function WipeLiveEditor({
       sourceScroller.removeEventListener("scroll", onSourceScroll);
       if (releaseTimer) window.clearTimeout(releaseTimer);
     };
-  }, [mountedRevision, onUserInteract]);
-
-  // 3. 静止态非激活层设置 inert + aria-hidden，保持焦点卫生与读屏语义。
-  useEffect(() => {
-    const preview = previewLayerRef.current;
-    const source = sourceLayerRef.current;
-    const hidePreview = mode === "source";
-    const hideSource = mode === "preview";
-
-    if (preview) {
-      preview.inert = hidePreview;
-      if (hidePreview) preview.setAttribute("aria-hidden", "true");
-      else preview.removeAttribute("aria-hidden");
-    }
-    if (source) {
-      source.inert = hideSource;
-      if (hideSource) source.setAttribute("aria-hidden", "true");
-      else source.removeAttribute("aria-hidden");
-    }
-  }, [mode]);
+  }, [mountedRevision]);
 
   const markPreviewTouched = useCallback(() => {
     previewUserTouchedRef.current = true;
@@ -319,6 +314,8 @@ export function WipeLiveEditor({
         ref={sourceLayerRef}
         className="sf-wipe__layer sf-wipe__layer--source"
         data-wipe-layer="source"
+        inert={activeLayer !== "source"}
+        aria-hidden={activeLayer !== "source" || undefined}
         onPointerDown={onUserInteract}
         onFocusCapture={onUserInteract}
       >
@@ -345,6 +342,8 @@ export function WipeLiveEditor({
         ref={previewLayerRef}
         className="sf-wipe__layer sf-wipe__layer--preview"
         data-wipe-layer="preview"
+        inert={activeLayer !== "preview"}
+        aria-hidden={activeLayer !== "preview" || undefined}
         onPointerDown={markPreviewTouched}
         onFocusCapture={markPreviewTouched}
       >
@@ -376,6 +375,7 @@ export function WipeLiveEditor({
               : "sf-wipe__edge sf-wipe__edge--rtl"
           }
           aria-hidden="true"
+          onAnimationEnd={onAnimationEnd}
         >
           <span className="sf-wipe__edge-trail" />
           <span className="sf-wipe__edge-line" />

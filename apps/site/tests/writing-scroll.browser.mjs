@@ -17,7 +17,7 @@ async function scrollElementIntoCenter(page, selector) {
 }
 
 for (const engine of [chromium, webkit]) {
-  test(`${engine.name()}: #features uses unified window chrome and auto-wipes once from source to pure typeset`, async () => {
+  test(`${engine.name()}: #features uses unified window chrome and auto-wipes from source to pure typeset on each complete entrance`, async () => {
     const browser = await engine.launch();
     try {
       const page = await browser.newPage({ viewport: desktop, locale: "en-US" });
@@ -49,7 +49,7 @@ for (const engine of [chromium, webkit]) {
       await expect(demo).toHaveAttribute("data-wipe-auto-played", "false");
       await expect(sourceRadio).toHaveAttribute("aria-checked", "true");
 
-      // Scroll #features into >=55% visibility -> dwells 280ms then auto-wipes once over 560ms to preview.
+      // Cross the 60% viewport line in the downward direction.
       await scrollElementIntoCenter(page, "#features .sf-editor-demo");
       await expect(previewContent).toBeVisible();
       await expect(sourceContent).toBeVisible();
@@ -75,11 +75,10 @@ for (const engine of [chromium, webkit]) {
       await expect(heading.locator(".cm-md-marker--heading-atx")).toHaveCount(0);
       await expect(heading.locator(".cm-md-fold-toggle")).toHaveCSS("opacity", "0");
 
-      // Scrolling away and back must NOT auto-reverse back to source.
+      // Returning above the entire window rearms the next downward entrance.
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
-      await page.waitForTimeout(200);
+      await expect(demo).toHaveAttribute("data-wipe-mode", "source");
       await scrollElementIntoCenter(page, "#features .sf-editor-demo");
-      await page.waitForTimeout(500);
       await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
       await expect(demo).toHaveAttribute("data-wipe-auto-played", "true");
     } finally {
@@ -101,6 +100,7 @@ for (const engine of [chromium, webkit]) {
       const sourceRadio = demo.getByRole("radio", { name: "Markdown source" });
 
       await page.goto(featuresUrl, { waitUntil: "load" });
+      await scrollElementIntoCenter(page, "#features .sf-editor-demo");
       await expect(previewContent).toBeVisible();
       await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
       await expect(demo).toHaveAttribute("data-wipe-animating", "false");
@@ -177,7 +177,7 @@ for (const engine of [chromium, webkit]) {
   });
 }
 
-test("interacting during the 280ms dwell interrupts auto-wipe immediately and stays in source", async () => {
+test("focusing the source above the trigger keeps the editor in control through the crossing", async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: desktop, locale: "en-US" });
@@ -185,7 +185,7 @@ test("interacting during the 280ms dwell interrupts auto-wipe immediately and st
     const sourceContent = demo.locator('[data-wipe-layer="source"] .cm-content');
 
     await page.goto(home, { waitUntil: "load" });
-    // Pre-mount #features at ~25% visibility (below 55% auto-wipe threshold) so the editor is ready.
+    // Enter with the window center still below the viewport line.
     await demo.evaluate((el) => {
       const top = window.scrollY + el.getBoundingClientRect().top - window.innerHeight + 120;
       window.scrollTo({ top: Math.max(0, top), behavior: "instant" });
@@ -193,13 +193,12 @@ test("interacting during the 280ms dwell interrupts auto-wipe immediately and st
     await expect(sourceContent).toBeVisible();
     await expect(demo).toHaveAttribute("data-wipe-mode", "source");
 
-    // Scroll into >=55% visibility and click the source editor immediately inside the 280ms dwell.
-    await scrollElementIntoCenter(page, "#features .sf-editor-demo");
     const box = await sourceContent.boundingBox();
     assert.ok(box);
     await page.mouse.click(box.x + 24, box.y + 40);
     await expect(sourceContent).toBeFocused();
-    await page.waitForTimeout(900);
+    await scrollElementIntoCenter(page, "#features .sf-editor-demo");
+    await expect(sourceContent).toBeFocused();
     await expect(demo).toHaveAttribute("data-wipe-mode", "source");
     await expect(demo).toHaveAttribute("data-wipe-auto-played", "false");
   } finally {
@@ -222,7 +221,7 @@ test("mobile 390px renders merged single-column tabs with zero overflow and smoo
     await expect(page.locator("#sf-features-title")).toHaveText("写下 Markdown，看见排版。");
     await expect(demo.locator(".sf-window__sidebar")).toBeHidden();
     await expect(demo.locator(".sf-window__mobile-tabs")).toBeVisible();
-    await expect(demo).toHaveAttribute("data-wipe-mode", "preview");
+    await expect(demo).toHaveAttribute("data-wipe-mode", "source");
     await expect(demo).toHaveAttribute("data-wipe-animating", "false");
 
     // Zero horizontal overflow at 390px.

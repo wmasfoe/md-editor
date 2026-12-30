@@ -7,6 +7,7 @@ import { NearViewport } from "./near-viewport";
 import { SegmentedControl } from "./segmented-control";
 import {
   getSampleFilename,
+  getSampleMarkdown,
   MDX_SHOWCASE_SAMPLE,
   SHOWCASE_SAMPLES,
   type ShowcaseSample,
@@ -53,15 +54,29 @@ function EditorDemo({
   const rootRef = useRef<HTMLDivElement>(null);
   const [activeId, setActiveId] = useState(samples[0]?.id ?? "");
   const [editorsReady, setEditorsReady] = useState(false);
+  const [mdxPreviewReady, setMdxPreviewReady] = useState(false);
   const activeSample = samples.find((item) => item.id === activeId) ?? samples[0];
   const activeFilename = activeSample ? getSampleFilename(activeSample, copy.locale) : "";
   const section = mdx ? copy.sections.mdx : copy.sections.features;
 
-  const { mode, animating, animationKey, origin, autoPlayed, isVisible, selectManual, interrupt } =
-    useAutoWipe(rootRef, editorsReady);
+  const {
+    mode,
+    animating,
+    animationKey,
+    origin,
+    autoPlayed,
+    selectManual,
+    interrupt,
+    finishAnimation,
+  } = useAutoWipe(rootRef, editorsReady && (!mdx || mdxPreviewReady));
+  const activeLayer = origin === "auto" && animating ? "source" : mode;
 
   const handleEditorsReady = useCallback(() => {
     setEditorsReady(true);
+  }, []);
+
+  const handleMdxPreviewReady = useCallback(() => {
+    setMdxPreviewReady(true);
   }, []);
 
   const handleSelectSample = useCallback(
@@ -103,6 +118,8 @@ function EditorDemo({
       data-wipe-animating={animating ? "true" : "false"}
       data-wipe-origin={origin}
       data-wipe-auto-played={autoPlayed ? "true" : "false"}
+      data-wipe-active-layer={activeLayer}
+      data-wipe-ready={editorsReady && (!mdx || mdxPreviewReady)}
     >
       {!mdx ? (
         <aside className="sf-window__sidebar">
@@ -157,6 +174,11 @@ function EditorDemo({
           data-draw={mdx ? "frame" : undefined}
           data-draw-mdx-stage={mdx ? "true" : undefined}
         >
+          {!editorsReady && mode === "source" && activeSample ? (
+            <pre className="sf-wipe__source-reserve sf-editor-theme">
+              {getSampleMarkdown(activeSample, copy.locale)}
+            </pre>
+          ) : null}
           <NearViewport className="sf-editor-demo__body">
             <WipeLiveEditor
               locale={copy.locale}
@@ -164,12 +186,14 @@ function EditorDemo({
               activeSampleId={activeId}
               mdxMode={mdx}
               mode={mode}
+              activeLayer={activeLayer}
               animating={animating}
               animationKey={animationKey}
-              isVisible={isVisible}
               ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
               onUserInteract={interrupt}
               onEditorsReady={handleEditorsReady}
+              onMdxPreviewReady={handleMdxPreviewReady}
+              onAnimationEnd={finishAnimation}
             />
           </NearViewport>
         </div>
