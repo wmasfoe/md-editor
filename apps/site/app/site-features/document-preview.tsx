@@ -10,13 +10,14 @@ import { Fragment, type ReactNode } from "react";
  */
 export type DocumentPreviewLine =
   | { readonly kind: "blank" }
+  | { readonly kind: "paragraph-separator" }
   | { readonly kind: "heading"; readonly level: number; readonly text: string }
   | { readonly kind: "quote"; readonly text: string }
   | { readonly kind: "list-item"; readonly text: string }
   | { readonly kind: "paragraph"; readonly text: string };
 
 export function parseDocumentPreviewLines(markdown: string): DocumentPreviewLine[] {
-  return markdown.split(/\r?\n/u).map((line): DocumentPreviewLine => {
+  const lines = markdown.split(/\r?\n/u).map((line): DocumentPreviewLine => {
     if (line.trim().length === 0) return { kind: "blank" };
 
     const heading = /^(#{1,6})\s+(.*)$/u.exec(line);
@@ -32,6 +33,27 @@ export function parseDocumentPreviewLines(markdown: string): DocumentPreviewLine
 
     return { kind: "paragraph", text: line };
   });
+
+  // The editor projects the last blank line between two prose paragraphs to half
+  // line-height (see paragraph-separator-projection); mirror it so loading heights agree.
+  for (let start = 0; start < lines.length;) {
+    if (lines[start].kind !== "blank") {
+      start += 1;
+      continue;
+    }
+    let end = start;
+    while (end < lines.length && lines[end].kind === "blank") end += 1;
+    if (
+      end < lines.length &&
+      start > 0 &&
+      lines[start - 1].kind === "paragraph" &&
+      lines[end].kind === "paragraph"
+    ) {
+      lines[end - 1] = { kind: "paragraph-separator" };
+    }
+    start = end;
+  }
+  return lines;
 }
 
 /** Renders inline code spans; sample paragraphs intentionally stay otherwise plain. */
@@ -64,8 +86,14 @@ export function StaticDocumentPreview({
       {parseDocumentPreviewLines(markdown).map((line, index) => {
         switch (line.kind) {
           case "blank":
+          case "paragraph-separator":
             return (
-              <div key={index} className="sf-doc-reserve__line">
+              <div
+                key={index}
+                className={`sf-doc-reserve__line${
+                  line.kind === "paragraph-separator" ? " sf-doc-reserve__paragraph-separator" : ""
+                }`}
+              >
                 <br />
               </div>
             );

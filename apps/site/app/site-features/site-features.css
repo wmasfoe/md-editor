@@ -569,6 +569,11 @@
   word-break: break-word;
 }
 
+/* Mirrors the editor's prose paragraph separator projection: half a line height. */
+.sf-doc-reserve__paragraph-separator {
+  line-height: calc(var(--theme-editor-line-height, 1.68) * 0.5);
+}
+
 .sf-doc-reserve__heading {
   font-family: var(--theme-heading-font, var(--theme-font, inherit));
   color: var(--theme-title, #111827);

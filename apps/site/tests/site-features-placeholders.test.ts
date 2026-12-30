@@ -50,6 +50,7 @@ describe("layout reservation guardrails", () => {
     expect(css).not.toContain("sf-stage-skeleton");
     expect(css).toContain(".site-live-editor-cm .cm-content,\n.site-features .sf-doc-reserve");
     expect(css).toContain(".sf-doc-reserve__widget-buffer");
+    expect(css).toContain("calc(var(--theme-editor-line-height, 1.68) * 0.5)");
     // The options keep a 44px touch target; the loading sheet must not reserve a fixed height.
     expect(featureSource("theme-preview.css")).not.toMatch(
       /\.sf-theme-sheet__body\s*\{[^}]*min-block-size/,
@@ -62,7 +63,7 @@ describe("layout reservation guardrails", () => {
     expect(details).toContain("loading: FocusDetailFallback");
     expect(details).not.toContain("StageSkeleton");
     expect(featureSource("focus-detail-editor.tsx")).toContain(
-      "<FocusDetailShell copy={copy} mounted>",
+      "<FocusDetailShell copy={copy} mounted stageRef={stageRef}>",
     );
     expect(featureSource("focus-detail-shell.tsx")).toContain("data-focus-placeholder");
 
@@ -86,11 +87,17 @@ describe("lazy preview placeholders", () => {
       expect(lines).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ kind: "blank" }),
+          expect.objectContaining({ kind: "paragraph-separator" }),
           expect.objectContaining({ kind: "quote" }),
           expect.objectContaining({ kind: "paragraph" }),
         ]),
       );
     }
+    expect(parseDocumentPreviewLines("prose\n\nprose")).toEqual([
+      { kind: "paragraph", text: "prose" },
+      { kind: "paragraph-separator" },
+      { kind: "paragraph", text: "prose" },
+    ]);
     expect(parseDocumentPreviewLines("- item")[0]).toMatchObject({ kind: "list-item" });
   });
 
