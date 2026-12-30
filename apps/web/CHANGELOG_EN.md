@@ -1,5 +1,18 @@
 # Changelog - Web Playground
 
+## 0.7.0 - 2026-12-30 (#358, #381, #383, #385, #388, #390, #401, #405, #407, #420, #422, #424, #429, #443)
+
+- Reworked AI settings and writing capabilities: a Cloud AI switch, OpenAI/Anthropic/Google protocols, quick presets, connection testing, writing capabilities that progressively disclose with the switch, and an activation glow when enabled (with reduced-motion and reduced-transparency fallbacks).
+- Non-AI settings sections now use progressive disclosure and expand only fields relevant to the current choices; the shortcuts page gains grouped sections, search by feature or shortcut, changed markers, and reset.
+- Edit simple scalar YAML frontmatter properties (string, number, boolean, null) inline in WYSIWYG while preserving quotes, comments, key order, and surrounding source; complex YAML stays in raw source editing.
+- Edit static MDX Callout title/type literal properties in WYSIWYG while preserving source and quoting; dynamic expressions and module boundaries stay source-only.
+- Added footnote previews and navigation: hover or select a footnote reference to preview its definition, jump to the definition and return to the reference while preserving selection direction and undo history; warn on missing or conflicting definitions and arbitrate Tab/Esc.
+- Improved Markdown editing and fidelity: render and round-trip backslash, double-space, and `<br>` hard breaks; table cells support Shift+Enter breaks, lossless commits, and per-cell undo, with fixed table selection paste and preserved overflow source bytes; more reliable Enter splitting for quote continuations, quotes inside lists, and hard-break boundaries; fixed task checkbox styling, focus, undo viewport, and duplicate bullets; improved link destination decoding and protocol checks, hidden reference definitions, ordered lists starting at 0, and single/double-tilde strikethrough.
+- Refined the Tab/Esc hints and out-of-viewport placement bar for inline AI completions and suggestions, eliminating line-height shifts and supporting Paper/Charcoal plus reduced-motion and reduced-transparency settings; fixed refreshed suggestion and Mermaid copy after language changes, focus order for media viewers and nested dialogs, and fence-language routing for graphical editing shortcuts.
+- Reworked Web file opening, saving, and recovery: saves bind to the user-confirmed file handle and document revision, and clear the modified marker only after a confirmed write; edits during a write, document switches, denied access, or uncertain outcomes keep pending content; recover failed saves when the original is verified, keep exportable in-memory copies when identity is uncertain or the file changed externally, and reject creating files that already exist.
+- Web rename now provides system file manager instructions: export unsaved edits first, rename in the system file manager, refresh, and reopen; the original is still verified before reopening, and saving stops with a notice if it changed or cannot be confirmed.
+- Fixed menu/list hover and selected styling, localized the code block toolbar, auto-cleared the copy status, and added related copy in all four languages.
+
 ## 0.6.1 - 2026-12-10 (#353)
 
 - The settings dialog picks up the same fix: field labels no longer collapse to one character per line, long hints such as Endpoint and the image asset directory stay on one line, and fixed-width controls are back to 220px
