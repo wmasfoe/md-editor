@@ -58,7 +58,7 @@ VMark 的 WYSIWYG 用 Tiptap/ProseMirror、Source 用 CodeMirror 6，是**两个
 | 快捷键自定义 | ✅ 已有 `settings/shortcuts/keys.ts` | ✅ 全量可自定义 |
 | **自动配对 + Tab 跳出** | ✅ 已完成：`wysiwyg/input/smart-pairs.ts` 选区包裹 + `tab-arbitration.ts`（支持括号与链接 Tab 跳出，代码块/行内代码保字面，空光标不自动补右括号以维持手感） | ✅ 含 CJK 括号 |
 | **行/块操作**（移/复/删/并/排序） | ⚠️ 部分：已完成块移动、复制、删除及快捷键与占位守护；合并和排序已推迟，见 §4 的勘误 | ✅ 8 项行操作 |
-| **Focus / Typewriter / 只读模式** | ⚠️ 部分：Focus 模式（当前块高亮/余块淡化）与 Typewriter 模式（光标居中缓动）已完成；移动端已有可切回编辑的阅读态，桌面端全文只读开关未找到，见 §7.1 | ✅ 三件套 |
+| **Focus / Typewriter / 只读模式** | ✅ 已完成：Focus 模式（当前块高亮/余块淡化）与 Typewriter 模式（光标居中缓动）已完成；桌面端已有会话级文档编辑锁（标题栏「更多操作」菜单/解锁按钮或命令面板切换，锁定时通过 `EditorState.readOnly` + `EditorView.editable` 使当前文档全文只读，不持久化为跨会话设置）；移动端已有可切回编辑的阅读态，见 §7.1 | ✅ 三件套 |
 | **Hot Exit / 会话恢复** | ✅ 已完成（v0.18.0，草稿自动暂存与启动恢复提示） | ✅ 全量含崩溃恢复 |
 | **文档历史快照** | ✅ 已完成（v0.18.0，桌面快照存于应用数据目录 `md-editor/history/`，支持历史抽屉 Diff 与回滚） | ✅ JSONL 按日分组 |
 | **CJK 排版规则** | ⚠️ 部分：仅有 CJK 友好强调/删除线定界符解析（`b6e37f1`，`markdown/cjk-friendly-emphasis.ts`）与 CJK 括号 Tab 跳出（`bracket-escape.ts`）。CJK-拉丁间距、全角/半角标点归一、弯直引号配对、技术构造保护均未做。`<\|task_punc\|>` 只是本地模型的控制 Token（见 `apps/desktop/CHANGELOG.md`），2026-11-07 核实源码中无对应任务调用，不能算已落地 | ✅ **20+ 规则，产品卖点** |
@@ -88,7 +88,7 @@ VMark 的 WYSIWYG 用 Tiptap/ProseMirror、Source 用 CodeMirror 6，是**两个
 >
 > 1. **§4.2「自动配对 + Tab 跳出」**：属主**明确否决「空光标自动补右半括号」**（含 CJK 括号）——原话「这个千万不要做，编辑起来手感很恶心」。这与仓库既有产品决策一致（`wysiwyg/input/smart-pairs.ts` 注释：「空光标状态下不进行任何自动闭合干扰」）。**最终只保留 Tab 跳出**，且其语义改为「光标位于或紧邻括号对/link 节点时移到右边界之后」（**非空对也跳**、嵌套取最内层、link/图片当整体）。CJK 括号**不做自动闭合**，但**参与跳出配对**。
 > 2. **§4.3「行操作」**：裸行语义会破坏 Markdown 结构，已改为**块操作**（复用既有 `block-move.ts`）；且「合并/排序」两项已推迟。
-> 3. **§4.4「无干扰三件套」**：只读模式推迟到 1.5 批；专注/打字机已落地，且实现采用**零 decoration 的 ViewPlugin 变体**（比本文原设想更安全）。
+> 3. **§4.4「无干扰三件套」**：~~只读模式推迟到 1.5 批~~（**该结论已被后续实现取代**：PR #419 于 2026-12-29 加入桌面端会话级文档编辑锁，见 §3、§4.4 与 §7.1）；专注/打字机已落地，且实现采用**零 decoration 的 ViewPlugin 变体**（比本文原设想更安全）。
 > 4. **本文遗漏的两个真实缺陷**（已修）：`acceptSuggestion` 缺 composing 门控；表格单元格 Tab 在 `flushCellCommit` **之后**才移动焦点（破坏零文本变更契约）。
 > 5. **本文夸大的一处复用**：`link-projection.ts` 的 link range **无法**服务表格单元格内 link（`range-index.ts:410-418` 在 table 记录处停止下钻）。
 > 6. **G006 视口过滤在生产是休眠的**（`projection-state.ts:185-197` probe 是有意 no-op），本文第 5 节若引用其性能收益需打折扣。
@@ -121,11 +121,11 @@ VMark 靠"终于有一个懂中文排版的编辑器"出圈，官网首屏主卖
 
 #### 4.4 无干扰写作三件套：Focus / Typewriter / 只读（P1）
 
-> **状态（2026-11-08）**：Focus、Typewriter 已完成；移动端有阅读态，桌面端全文只读开关未找到。
+> **状态（2026-12-30）**：Focus、Typewriter 已完成；桌面端已有会话级文档编辑锁（PR #419）：可通过标题栏「更多操作」菜单/解锁按钮或命令面板（`file.lockEditing` / `file.unlockEditing`）锁定/解锁当前文档，锁定时通过 `EditorState.readOnly` + `EditorView.editable` 使全文只读，不持久化为跨会话设置；移动端有阅读态。
 
 - **Focus Mode**：只保留当前块全透明、其余块降透明度。**我们是块级投影层，这个能力天然契合**（已有 block range model / `range-index.ts`，M3 表格已是块级 Widget），成本显著低于 VMark 在 ProseMirror 上的做法。
 - **Typewriter Mode**：当前行垂直居中。CM6 `EditorView` scroll 控制即可，注意阈值防抖（VMark 明确提到"小阈值避免抖动"，这个坑要避开）。
-- **Read-Only**：`EditorState.readOnly` + `EditorView.editable` compartment，注意与我们既有的 `protectedRanges` 语义区分（只读是全文级，protected 是范围级）。
+- **Read-Only**（已实现为会话级文档编辑锁，见 §7.1）：`EditorState.readOnly` + `EditorView.editable` compartment，注意与我们既有的 `protectedRanges` 语义区分（只读是全文级，protected 是范围级）。
 - **架构归属**：`editor` 视图状态；开关命令走 `core` Command 层。
 
 #### 4.5 Hot Exit + 会话恢复（P1，"敢日常用"的信任基石）
@@ -286,7 +286,7 @@ VMark 的定位已从「Markdown 编辑器」漂移成「通用纯文本工作�
 | 大纲过滤框 | `app-ui/src/components/OutlinePanel.tsx` 没有输入框 | 竞品要求保留祖先链 |
 | 内联 `[TOC]` | 桌面 Chromium 测试页面与静态 HTML 渲染均保留字面量；侧栏大纲、手写标题锚点跳转和 macOS PDF 书签已存在 | 仍缺正文自动目录及导出行为；未验证第三方插件和原生 Tauri 窗口 |
 | 大文件阈值（1MB 进源码模式 / 5MB 二次确认 / 50MB 拒绝） | 桌面打开路径未见分级阈值；[静态编译器](../../../packages/compiler/src/parser/tokenizer.ts)默认超过 2 MiB 截取并在内容中附提示，桌面 HTML/PDF 导出使用该编译路径 | 打开阈值及导出截取的适用范围需确认 |
-| 桌面全文只读模式 | `editor/src` 未找到 `EditorState.readOnly` / `EditorView.editable`；[移动端](../../../apps/mobile/core/src/App.tsx)已有可切换的阅读态 | 竞品文档曾推迟到“1.5 批” |
+| 桌面全文只读模式 | ✅ **已有会话级文档编辑锁（PR #419，2026-12-29）**：[document-lock-commands.ts](../../../apps/desktop/src/app/runtime/document-lock-commands.ts) 注册 `file.lockEditing` / `file.unlockEditing` 命令（命令面板可调，keywords 含 `read-only` / `锁定` / `只读`）；[EditorTitleBarControls.tsx](../../../apps/desktop/src/components/EditorTitleBarControls.tsx) 提供标题栏解锁按钮与「更多操作」菜单入口；锁定时经 [document-protocol.ts](../../../packages/editor/src/renderer/controller/document-protocol.ts) 的 `documentReadOnly` compartment 启用 `EditorState.readOnly` 与 `EditorView.editable`，并由 [document-state.ts](../../../packages/core/src/document-state.ts) 阻止本地/外部编辑；[移动端](../../../apps/mobile/core/src/App.tsx)已有可切换的阅读态 | 会话级、不持久化为跨会话设置；不是持久化的全文只读模式设置；旧勘误“推迟到 1.5 批”已被后续实现取代 |
 | 文本清理（尾随空格 / 大小写 / 行排序） | [批量 lint 修复](../../../packages/editor/tests/lint/commands.test.ts)已覆盖多余连续空行，也会修复其他启用的规则；尾随空格规则默认关闭 | 独立清理命令仍待评估 |
 | 孤儿图片清理 | 无 assets 引用扫描 | 必须走 `file-system` 能力边界 |
 | 表格 Fit-to-width | `table` 相关代码无此概念（搜到的 `computeFitWidthScale` 属图片查看器） | M3 已有基础 |
