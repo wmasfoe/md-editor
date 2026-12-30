@@ -5,10 +5,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 /** Mount each interactive demo once it approaches the viewport, without discarding edits on exit. */
 export function NearViewport({
   children,
-  placeholder,
+  placeholder = null,
+  className,
 }: {
   readonly children: ReactNode;
-  readonly placeholder: ReactNode;
+  readonly placeholder?: ReactNode;
+  readonly className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -32,5 +34,9 @@ export function NearViewport({
     return () => observer.disconnect();
   }, [visible]);
 
-  return <div ref={ref}>{visible ? children : placeholder}</div>;
+  return (
+    <div ref={ref} className={className}>
+      {visible ? children : placeholder}
+    </div>
+  );
 }

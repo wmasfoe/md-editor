@@ -79,6 +79,39 @@ test("chromium draws multiple targets along a continuous pass through the page",
   }
 });
 
+test("chromium stays at the footer when unfinished demos load after a cold wheel pass", async () => {
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, locale: "en-US" });
+    await page.goto(home, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#hero")).toHaveAttribute("data-draw-state", "running");
+    await page.evaluate(() => {
+      window.coldWheelOffsets = [];
+      window.addEventListener("scroll", () => window.coldWheelOffsets.push(scrollY), {
+        passive: true,
+      });
+    });
+    await page.mouse.move(1252, 360);
+    for (let step = 0; step < 7; step++) {
+      await page.mouse.wheel(0, 992);
+      await page.waitForTimeout(46);
+    }
+    await expect(page.locator("#themes .cm-content, #ai .cm-content")).toHaveCount(2);
+    await expect(page.locator(focusDemo)).toHaveCount(1);
+    await page.evaluate(() => document.fonts.ready);
+    await expect.poll(async () => (await page.evaluate(readPageScroll)).remaining).toBeLessThan(5);
+    const scroll = await page.evaluate(() => window.coldWheelOffsets);
+    assert.ok(
+      scroll.every((y, index) => index === 0 || y >= scroll[index - 1] - 1),
+      JSON.stringify(scroll),
+    );
+    const bottom = await page.evaluate(readPageScroll);
+    assert.ok(bottom.footerVisible && bottom.downloadVisible, JSON.stringify(bottom));
+  } finally {
+    await browser.close();
+  }
+});
+
 for (const browserType of [chromium, firefox, webkit]) {
   test(`${browserType.name()} keeps page scroll and editor interaction after a late focus demo mount`, async () => {
     // Use a fresh macOS Firefox home, as Playwright's profile alone does not isolate Quartz state.

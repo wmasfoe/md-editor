@@ -1,12 +1,15 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRef, useState } from "react";
-import {
-  AiShowcaseEditor,
-  type AiShowcaseEditorHandle,
-  type AiShowcaseFlowState,
-} from "./ai-showcase-editor";
+import type { AiShowcaseEditorHandle, AiShowcaseFlowState } from "./ai-showcase-editor";
 import type { SiteFeaturesCopy } from "./copy";
+import { NearViewport } from "./near-viewport";
+
+const AiShowcaseEditor = dynamic(
+  () => import("./ai-showcase-editor").then((m) => m.AiShowcaseEditor),
+  { ssr: false },
+);
 
 export function AiFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
   const section = copy.sections.ai;
@@ -54,7 +57,10 @@ export function AiFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }) {
       </div>
 
       <div className="sf-ai-card__editor">
-        <AiShowcaseEditor ref={editorRef} locale={copy.locale} onStateChange={setState} />
+        {/* The toolbar and actions wrap in the same shell before and after the editor mounts. */}
+        <NearViewport className="sf-ai-editor-slot">
+          <AiShowcaseEditor ref={editorRef} locale={copy.locale} onStateChange={setState} />
+        </NearViewport>
       </div>
 
       <div className="sf-ai-card__actions">

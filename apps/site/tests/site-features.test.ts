@@ -424,9 +424,12 @@ describe("site-features module guardrails", () => {
     const positions = anchors.map((anchor) => indexSource.indexOf(anchor));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect(positions).toEqual(positions.toSorted((a, b) => a - b));
-    expect(indexSource).toContain("next/dynamic");
-    expect(indexSource).toContain("ssr: false");
-    expect(indexSource).toContain("<NearViewport");
+    for (const name of ["editor-feature-demo.tsx", "theme-preview.tsx", "ai-feature-demo.tsx"]) {
+      const demo = moduleSources.find((file) => file.name === name)?.source;
+      expect(demo).toContain("next/dynamic");
+      expect(demo).toContain("ssr: false");
+      expect(demo).toContain("<NearViewport");
+    }
     expect(indexSource).not.toContain("eyebrow");
   });
 

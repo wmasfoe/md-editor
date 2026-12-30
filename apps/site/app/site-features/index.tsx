@@ -1,37 +1,13 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useRef } from "react";
 import "./site-features.css";
+import { AiFeatureDemo } from "./ai-feature-demo";
 import { getSiteFeaturesCopy, resolveSiteFeaturesLocale } from "./copy";
+import { EditorFeatureDemo } from "./editor-feature-demo";
 import { FeatureDetails } from "./feature-details";
-import { NearViewport } from "./near-viewport";
 import { SectionHeading } from "./section-heading";
-
-function DemoSkeleton({ variant }: { readonly variant: "editor" | "theme" | "mdx" | "ai" }) {
-  return <div className={`sf-skeleton sf-skeleton--${variant}`} aria-hidden="true" />;
-}
-
-// 交互与真实编辑器全部按需加载，静态标题与正文先进入首屏。
-const DynamicEditorFeatureDemo = dynamic(
-  () => import("./editor-feature-demo").then((module) => module.EditorFeatureDemo),
-  { ssr: false, loading: () => <DemoSkeleton variant="editor" /> },
-);
-
-const DynamicMdxFeatureDemo = dynamic(
-  () => import("./editor-feature-demo").then((module) => module.EditorFeatureDemo),
-  { ssr: false, loading: () => <DemoSkeleton variant="mdx" /> },
-);
-
-const DynamicThemePreview = dynamic(
-  () => import("./theme-preview").then((module) => module.ThemePreview),
-  { ssr: false, loading: () => <DemoSkeleton variant="theme" /> },
-);
-
-const DynamicAiFeatureDemo = dynamic(
-  () => import("./ai-feature-demo").then((module) => module.AiFeatureDemo),
-  { ssr: false, loading: () => <DemoSkeleton variant="ai" /> },
-);
+import { ThemePreview } from "./theme-preview";
 
 export interface SiteFeaturesProps {
   /** 壳层传入的 locale；仅 zh 前缀使用中文，其余使用英文。 */
@@ -54,9 +30,7 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
       <section id="features" className="sf-section" aria-labelledby="sf-features-title">
         <div className="sf-container">
           <SectionHeading id="sf-features-title" title={features.title} lead={features.lead} />
-          <NearViewport placeholder={<DemoSkeleton variant="editor" />}>
-            <DynamicEditorFeatureDemo key={`editor-${uiLocale}`} copy={copy} />
-          </NearViewport>
+          <EditorFeatureDemo key={`editor-${uiLocale}`} copy={copy} />
         </div>
       </section>
 
@@ -70,9 +44,7 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
       <section id="themes" className="sf-section" aria-labelledby="sf-themes-title">
         <div className="sf-container">
           <SectionHeading id="sf-themes-title" title={preview.title} lead={preview.lead} />
-          <NearViewport placeholder={<DemoSkeleton variant="theme" />}>
-            <DynamicThemePreview key={`theme-${uiLocale}`} copy={copy} />
-          </NearViewport>
+          <ThemePreview key={`theme-${uiLocale}`} copy={copy} />
         </div>
       </section>
 
@@ -81,13 +53,11 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
           <SectionHeading id="sf-mdx-title" title={mdx.title} lead={mdx.lead} />
           <div className="sf-mdx__track" ref={mdxTrack}>
             <div className="sf-mdx__pin" ref={mdxPin}>
-              <NearViewport placeholder={<DemoSkeleton variant="mdx" />}>
-                <DynamicMdxFeatureDemo
-                  key={`mdx-${uiLocale}`}
-                  copy={copy}
-                  mdxScroll={{ track: mdxTrack, pin: mdxPin }}
-                />
-              </NearViewport>
+              <EditorFeatureDemo
+                key={`mdx-${uiLocale}`}
+                copy={copy}
+                mdxScroll={{ track: mdxTrack, pin: mdxPin }}
+              />
             </div>
           </div>
         </div>
@@ -96,9 +66,7 @@ export default function SiteFeatures({ locale }: SiteFeaturesProps) {
       <section id="ai" className="sf-section" aria-labelledby="sf-ai-title">
         <div className="sf-container">
           <SectionHeading id="sf-ai-title" title={ai.title} lead={ai.lead} />
-          <NearViewport placeholder={<DemoSkeleton variant="ai" />}>
-            <DynamicAiFeatureDemo key={`ai-${uiLocale}`} copy={copy} />
-          </NearViewport>
+          <AiFeatureDemo key={`ai-${uiLocale}`} copy={copy} />
         </div>
       </section>
     </div>

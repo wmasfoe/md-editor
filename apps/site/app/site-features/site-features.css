@@ -253,7 +253,7 @@
   }
 }
 
-.sf-editor-demo__stage > .sf-live-editor {
+.sf-editor-demo__body {
   height: 100%;
 }
 
@@ -1156,6 +1156,7 @@
   padding: 18px 22px 8px;
 }
 
+.sf-ai-editor-slot,
 .sf-ai-editor {
   width: 100%;
   min-height: 172px;
@@ -1166,30 +1167,6 @@
   flex-wrap: wrap;
   gap: 8px;
   padding: 8px 18px 18px;
-}
-
-/* 按需加载占位 */
-
-.sf-skeleton {
-  border: 1px solid var(--sf-line);
-  border-radius: 18px;
-  background: var(--sf-surface);
-}
-
-.sf-skeleton--editor {
-  min-height: clamp(460px, 48vw, 540px);
-}
-
-.sf-skeleton--theme {
-  min-height: clamp(320px, 44vw, 420px);
-}
-
-.sf-skeleton--mdx {
-  min-height: clamp(440px, 48vw, 540px);
-}
-
-.sf-skeleton--ai {
-  min-height: clamp(340px, 44vw, 420px);
 }
 
 /* 桌面断点：错落双列布局 */

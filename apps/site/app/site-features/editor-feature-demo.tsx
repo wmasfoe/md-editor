@@ -1,13 +1,17 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRef } from "react";
 import type { SiteFeaturesCopy } from "./copy";
+import { NearViewport } from "./near-viewport";
 import { SegmentedControl } from "./segmented-control";
 import { getSampleFilename, MDX_SHOWCASE_SAMPLE } from "./showcase-samples";
-import { SiteLiveEditor } from "./site-live-editor";
 import { useLocalScrollMode, type MdxScrollTrack } from "./use-local-scroll";
 
 const MDX_SAMPLES = [MDX_SHOWCASE_SAMPLE] as const;
+const SiteLiveEditor = dynamic(() => import("./site-live-editor").then((m) => m.SiteLiveEditor), {
+  ssr: false,
+});
 
 export function EditorFeatureDemo({
   copy,
@@ -48,14 +52,16 @@ export function EditorFeatureDemo({
         data-draw="frame"
         data-draw-mdx-stage={mdx ? "true" : undefined}
       >
-        <SiteLiveEditor
-          locale={copy.locale}
-          layout={mdx ? "document" : "workspace"}
-          mdxMode={mdx}
-          samples={mdx ? MDX_SAMPLES : undefined}
-          requestedMode={mode === "source" ? "source" : "wysiwyg"}
-          ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
-        />
+        <NearViewport className="sf-editor-demo__body">
+          <SiteLiveEditor
+            locale={copy.locale}
+            layout={mdx ? "document" : "workspace"}
+            mdxMode={mdx}
+            samples={mdx ? MDX_SAMPLES : undefined}
+            requestedMode={mode === "source" ? "source" : "wysiwyg"}
+            ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
+          />
+        </NearViewport>
       </div>
     </div>
   );

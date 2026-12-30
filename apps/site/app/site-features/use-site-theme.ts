@@ -24,7 +24,7 @@ export function readSiteTheme(): SiteTheme {
  * one that resolves to the same color scheme, replaces that temporary choice.
  */
 export function useSiteThemePreview() {
-  const [theme, setTheme] = useState<SiteTheme>(() => readSiteTheme());
+  const [theme, setTheme] = useState<SiteTheme>();
 
   useEffect(() => {
     const root = document.documentElement;
@@ -33,6 +33,7 @@ export function useSiteThemePreview() {
 
     const observer = new MutationObserver(sync);
     observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    sync();
 
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onMediaChange = () => {

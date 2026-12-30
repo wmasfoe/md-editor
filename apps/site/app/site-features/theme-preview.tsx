@@ -1,19 +1,27 @@
 "use client";
 
 import { builtInThemeCss } from "@md-editor/app-ui";
+import dynamic from "next/dynamic";
 import { useId } from "react";
 import { getSiteFeaturesCopy, type SiteFeaturesArticle, type SiteFeaturesCopy } from "./copy";
+import { NearViewport } from "./near-viewport";
 import type { ShowcaseSample } from "./showcase-samples";
-import { SiteLiveEditor } from "./site-live-editor";
 import "./theme-preview.css";
 import { useSiteThemePreview } from "./use-site-theme";
 
+const SiteLiveEditor = dynamic(() => import("./site-live-editor").then((m) => m.SiteLiveEditor), {
+  ssr: false,
+});
+
 // The page and swatches use the same built-in palette without writing to the site shell.
 const PREVIEW_THEME_CSS = [
-  builtInThemeCss("paper-light").replaceAll(":root", '.sf-theme-paper[data-preview-theme="paper"]'),
+  builtInThemeCss("paper-light").replaceAll(
+    ":root",
+    '.sf-theme-paper[data-preview-theme="paper"], html:not([data-theme="dark"]) .sf-theme-sheet:not([data-preview-theme])',
+  ),
   builtInThemeCss("charcoal-dark").replaceAll(
     ":root",
-    '.sf-theme-paper[data-preview-theme="charcoal"]',
+    '.sf-theme-paper[data-preview-theme="charcoal"], html[data-theme="dark"] .sf-theme-sheet:not([data-preview-theme])',
   ),
 ].join("\n");
 
@@ -44,6 +52,8 @@ const THEME_SAMPLES: readonly ShowcaseSample[] = [
 export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
   const section = copy.sections.preview;
   const [scheme, setScheme] = useSiteThemePreview();
+  // Until hydration, CSS inherits the already resolved shell palette for this paper.
+  const paper = scheme && (scheme === "dark" ? "charcoal" : "paper");
   const groupId = useId();
 
   return (
@@ -68,18 +78,16 @@ export function ThemePreview({ copy }: { readonly copy: SiteFeaturesCopy }) {
           </label>
         ))}
       </fieldset>
-      <div
-        className="sf-theme-sheet sf-theme-paper"
-        data-preview-theme={scheme === "dark" ? "charcoal" : "paper"}
-        data-draw="frame"
-      >
-        <SiteLiveEditor
-          locale={copy.locale}
-          layout="document"
-          ariaLabel={section.ariaLabel}
-          samples={THEME_SAMPLES}
-          palette="inherited"
-        />
+      <div className="sf-theme-sheet sf-theme-paper" data-preview-theme={paper} data-draw="frame">
+        <NearViewport className="sf-theme-sheet__body">
+          <SiteLiveEditor
+            locale={copy.locale}
+            layout="document"
+            ariaLabel={section.ariaLabel}
+            samples={THEME_SAMPLES}
+            palette="inherited"
+          />
+        </NearViewport>
       </div>
     </div>
   );
