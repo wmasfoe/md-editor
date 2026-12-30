@@ -11,7 +11,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:browser:scroll": "node --test tests/fast-scroll.browser.mjs",
-    "test:browser:layout": "node --test tests/preview-layout.browser.mjs"
+    "test:browser:layout": "node --test tests/preview-layout.browser.mjs",
+    "test:browser:theme": "node --test tests/site-theme-preview.browser.mjs",
+    "test:browser:writing": "node --test tests/writing-scroll.browser.mjs"
   },
   "dependencies": {
     "@heroicons/react": "catalog:",

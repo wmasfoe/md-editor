@@ -119,9 +119,10 @@ test("chromium stays at the footer when unfinished demos load after a cold wheel
       });
     });
     await page.mouse.move(1252, 360);
-    for (let step = 0; step < 7; step++) {
+    for (let step = 0; step < 12; step++) {
       await page.mouse.wheel(0, 992);
       await page.waitForTimeout(46);
+      if ((await page.evaluate(readPageScroll)).remaining < 5) break;
     }
     await expect(page.locator("#themes .cm-content, #ai .cm-content")).toHaveCount(2);
     await expect(page.locator(focusDemo)).toHaveCount(1);

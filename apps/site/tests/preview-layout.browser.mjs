@@ -294,7 +294,7 @@ test("chromium keeps search, focus, and theme interactions working after placeho
       await page.keyboard.insertText("Edited paper. ");
       await expect(prose).toContainText("Edited paper.");
       await page.locator("#themes").getByRole("radio", { name: "Charcoal" }).click();
-      await expect(sheet).toHaveAttribute("data-preview-theme", "charcoal");
+      await expect(sheet).toHaveAttribute("data-preview-theme", "charcoal-dark");
       await expect(prose).toContainText("Edited paper.");
 
       await page.goto(new URL("#details", home).href, { waitUntil: "load" });

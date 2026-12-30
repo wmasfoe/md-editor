@@ -50,7 +50,10 @@ describe("layout reservation guardrails", () => {
     expect(css).not.toContain("sf-stage-skeleton");
     expect(css).toContain(".site-live-editor-cm .cm-content,\n.site-features .sf-doc-reserve");
     expect(css).toContain(".sf-doc-reserve__widget-buffer");
-    expect(featureSource("theme-preview.css")).not.toContain("min-block-size");
+    // The options keep a 44px touch target; the loading sheet must not reserve a fixed height.
+    expect(featureSource("theme-preview.css")).not.toMatch(
+      /\.sf-theme-sheet__body\s*\{[^}]*min-block-size/,
+    );
 
     const details = featureSource("feature-details.tsx");
     expect(details).toContain("SearchDetailPlaceholder");
