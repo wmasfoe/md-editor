@@ -29,7 +29,7 @@
 
 ## v0.1 后置 / v0.2 缺口
 
-- Frontmatter 目前是 raw metadata block，不是表单化 metadata editor。
+- Frontmatter 当时是 raw metadata block，不是表单化 metadata editor（历史状态；当前实现已增加可折叠 `Properties` 面板编辑顶层简单标量属性，见 [custom_markdown_renderer_architecture.md](../architecture/custom_markdown_renderer_architecture.md)）。
 - Callout 目前是由 raw source 派生的轻量视觉预览，已有 ProseMirror `NodeSelection`、选中描边和两步整块删除，但不是官方 React 渲染，也不具备 CM6 renderer 的原子交互状态、后代事件拦截或 Widget 生命周期证据；其他 MDX 仍是 raw source block，也不执行完整 MDX runtime。
 - 代码块高亮仍是轻量级 token 规则，不是 Shiki / tree-sitter 级完整语言高亮；复杂 selection 保持和更多代码块编辑细节仍可继续增强。
 - 大纲长文档性能优化仍可继续增强。
@@ -56,6 +56,6 @@
 ## 后续方向
 
 1. 不再接入新的 Milkdown / ProseMirror parser、schema 或 NodeView；相关能力迁移到 CM6 renderer。
-2. Frontmatter 继续使用可编辑 YAML raw block，不升级为表单编辑。
-3. 官方 `Callout` 在 CM6 中真实渲染并作为原子块选择，修改统一进入全局源码模式。
+2. Frontmatter 继续使用可编辑 YAML raw block（历史方向；当前实现已在此基础上增加可折叠 `Properties` 面板，不升级为完整表单编辑器）。
+3. 官方 `Callout` 在 CM6 中真实渲染并作为原子块选择（历史方向；当前实现见 [custom_markdown_renderer_architecture.md](../architecture/custom_markdown_renderer_architecture.md)：静态 `title`（`string`）与 `type`（`enum`）字面量属性支持 WYSIWYG 内联编辑，children、动态表达式及其他 props 仍走全局源码模式）。
 4. 文件树和 workspace lifecycle 属于独立桌面能力，可以继续沿现有边界演进。

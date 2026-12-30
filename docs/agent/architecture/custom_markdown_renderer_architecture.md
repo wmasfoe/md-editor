@@ -54,8 +54,8 @@
 - 不实现 Notion 式自由块拖拽或任意嵌套页面模型。
 - 不提供通用第三方编辑器插件运行时。
 - 不支持用户导入第三方 MDX React 组件。
-- 不在首版实现 MDX props 表单或 children 可视化编辑。
-- 不在首版把 Frontmatter 转换成字段表单。
+- 不提供通用 MDX props 表单或 children 可视化编辑；静态 `Callout` 的 `title`（`string`）与 `type`（`enum`）字面量属性内联编辑是已落地例外，children、动态表达式及其他 props 仍走源码模式。
+- 不提供完整 Frontmatter 表单编辑器；WYSIWYG 顶部已提供可折叠 `Properties` 面板编辑顶层简单标量属性（`string` / `number` / `boolean` / `null`，键名不限），原始 YAML 源文仍保留并可编辑。
 - 不执行 Markdown 文件中的 JavaScript 或 MDX expression。
 
 ## 3. 术语与模式
@@ -223,13 +223,13 @@ WYSIWYG 代码块不是源码围栏预览，而是直接可编辑的代码块：
 - 正常状态不显示 `Frontmatter` 标题或 `YAML` 徽标；只在解析失败或 fence 未闭合时显示一行简短状态。
 - 隐藏外层 `---` 分隔符。
 - YAML 内容直接编辑并提供 YAML 高亮。
-- 不转换成 title、date、tags 等表单字段。
+- 顶部提供可折叠的 `Properties` 属性面板，把全部顶层简单标量属性（`string` / `number` / `boolean` / `null`，键名不限，例如 `title`、`date`、`tags` 等）渲染为可编辑字段；非标量值仍留在 YAML 源码中。
 - 未编辑时保持原始 Frontmatter 文本；用户编辑后只更新 Frontmatter 范围。
 - 解析失败时在同一面板显示错误状态并保留可编辑原文，不得误判为分割线和 Setext 标题。
 
 因此，`markdown-fidelity` 中 Frontmatter 识别和保真测试不能因迁移 CM6 被直接删除。可以删除的是 Milkdown 专用 preview fence 转换，不是 Frontmatter 领域能力本身。
 
-当前实现边界（2026-07-18）：
+当前实现边界（2026-07-18 M1-FM 基线；2026-12-29 PR #420 增补属性面板）：
 
 - `markdown-fidelity.findFrontmatterSourceRange` 只负责 LF 文档中 offset 0 的 closed/unterminated 边界和 raw/content fidelity，不解析 YAML。
 - `editor/markdown/frontmatter-yaml.ts` 直接使用 `@lezer/yaml` 生成 YAML token 与 diagnostic ranges；EOF/空白错误会钳制到可见字符，解析错误不阻断编辑。
@@ -238,6 +238,7 @@ WYSIWYG 代码块不是源码围栏预览，而是直接可编辑的代码块：
 - YAML body 没有被搬入 Widget、form、nested `EditorView` 或 contenteditable island；它仍是主 `.cm-content` 的普通文本，因此 selection、IME、clipboard 和 history 沿用主 CM6 状态。
 - 未编辑源码不经过 serializer。用户编辑只产生命中正文范围的 CM6 change；全局保存仍遵循既有 LF 契约，不承诺恢复输入文件的 CRLF bytes。
 - 本实现只完成 M1-FM 与 S5-FM-only；相邻 HTML/MDX 保持 raw/deferred，不启用 S5 HTML/MDX parser、sanitizer 或 Widget。
+- PR #420 起，`editor/wysiwyg/projections/frontmatter-projection.ts` 在 Frontmatter 顶部加入块级 `FrontmatterPropertiesWidget`（`<details>` 摘要为本地化的 `Properties`）；展开后懒加载 `frontmatter-properties-panel.ts`，由 `editor/markdown/frontmatter-properties.ts` 解析顶层简单标量属性并渲染带输入控件、保存与取消的属性行，提交时只替换对应 YAML 标量源码范围。YAML 正文仍是主 `.cm-content` 的普通文本，未编辑内容保持原样，属性面板不引入嵌套编辑器或独立 history。
 
 ### 4.10 基础 HTML
 
@@ -286,7 +287,7 @@ WYSIWYG 行为：
 - 组件后代中的链接、按钮、输入框和其他交互必须统一拦截为选中整个 MDX 组件，不执行组件内部行为。
 - `Backspace` / `Delete` 删除整个 MDX 源码范围。
 - 不在 WYSIWYG 中展开源码。
-- 不提供 props 表单或 children 可视化编辑；修改统一进入源码模式。
+- 不提供通用 props 表单或 children 可视化编辑；静态字面量的 `Callout` `title`（`string`）与 `type`（`enum`，限定 schema `values`）属性可在 WYSIWYG 内联编辑并回写 MDX 源码，children、动态表达式及其他 props 仍进入源码模式。
 - 未注册组件、语法错误、不支持的 expression 和 React 渲染异常统一显示安全占位块。
 - 占位块同样支持选中描边和整块删除，原始源码保持不变。
 

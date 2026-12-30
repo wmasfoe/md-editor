@@ -145,7 +145,7 @@ CM6 迁移顺序和实时进度分别以 [`custom_markdown_renderer_architecture
 - 复杂嵌套 JSX 的完整可视化编辑。
 - HTML / PDF 导出（已实现）。
 - AI 写作辅助（已实现显式续写、选区语法纠错，以及默认关闭的后台建议；详见 [AI 需求](./markdown_editor_ai_feature_requirements.md)）。
-- 官方 `Callout` 组件的结构化表单编辑。
+- 官方 `Callout` 组件的结构化表单编辑（已部分实现：静态字面量 `title`（`string`）与 `type`（`enum`）属性支持 WYSIWYG 内联编辑；children、动态表达式及其他 props 仍走源码模式）。
 - npm 第三方插件加载。
 - 本地插件目录。
 - 插件市场。
@@ -171,7 +171,7 @@ CM6 迁移顺序和实时进度分别以 [`custom_markdown_renderer_architecture
 
 ### Level 2：真实渲染 + 原子选择
 
-WYSIWYG 中真实渲染官方 `Callout`；点击任意后代只选中整个组件，显示高亮描边，删除作用于完整源码范围。修改 props 和 children 时切换到全局源码模式。
+WYSIWYG 中真实渲染官方 `Callout`；点击任意后代只选中整个组件，显示高亮描边，删除作用于完整源码范围。当前实现中，静态字面量的 `title`（`string`）与 `type`（`enum`）属性可在 WYSIWYG 内联编辑；children、动态表达式及其他 props 的修改切换到全局源码模式。
 
 这是 CM6 迁移的官方 MDX 组件目标，用于验证 registry、AST range、React Widget、插入命令和安全降级策略。
 
@@ -179,4 +179,4 @@ WYSIWYG 中真实渲染官方 `Callout`；点击任意后代只选中整个组�
 
 WYSIWYG 中把 `Callout` 的 props 和 children 拆成可视化控件，例如 `type` 下拉选择、`title` 输入框、内容区 Markdown 编辑。
 
-该能力不在当前路线内，不得作为 beta 或稳定迁移的隐含承诺。
+（历史路线说明）该完整能力不在当前路线内，不得作为 beta 或稳定迁移的隐含承诺；当前实现仅支持静态字面量 `title`（`string`）输入框与 `type`（`enum`）选择的内联属性编辑，children 可视化 Markdown 编辑及其他 props 结构化编辑仍未实现。
