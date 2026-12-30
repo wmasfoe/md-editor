@@ -3,7 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent
 import { ChevronRightIcon, FolderIcon, FolderOpenIcon } from "@heroicons/react/24/outline";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { cx } from "../../lib/cx";
-import { FileTreeItemIcon } from "./FileTreeItemIcon";
+import { FileKindIcon } from "./FileKindIcon";
 import { InlineInput, type InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
 import type { FileTreeDragState } from "./useFileTreeDrag";
@@ -14,14 +14,18 @@ const ROOT_PADDING_PX = 8;
 const DEPTH_INDENT_PX = 16;
 const CHEVRON_SLOT_OFFSET_PX = 21; // 15px 调节箭头槽 + 6px 图标间距
 
-const treeRowClassName =
-  "group ms-2.5 flex h-8 min-h-8 min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-lg pr-2 text-left text-xs leading-[1.35] transition-colors duration-120 ease-out motion-reduce:transition-none";
-const inactiveRowClassName =
-  "bg-transparent text-[var(--theme-muted)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]";
-
 function entryPadding(depth: number) {
   // 根节点只占标题行，首层条目从视觉深度 0 开始。
   return ROW_PADDING_PX + Math.max(depth - 1, 0) * DEPTH_INDENT_PX;
+}
+
+function isOwnRowEvent({ currentTarget, target }: ReactMouseEvent<HTMLDivElement>, path: string) {
+  // 忽略子行冒泡，允许辅助技术直接在 treeitem 上触发点击。
+  return (
+    target === currentTarget ||
+    (target instanceof Element &&
+      target.closest("[data-file-tree-node]")?.getAttribute("data-file-tree-node") === path)
+  );
 }
 
 export interface FileTreeNodeViewProps {
@@ -124,16 +128,10 @@ export function FileTreeNodeView({
 
   const handleRowClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
-      const currentTarget = event.currentTarget;
-      const target = event.target instanceof Element ? event.target : null;
-      // 子行点击冒泡到父 treeitem 时不响应；辅助技术直接触发的 click（target 为 treeitem 本身）需要激活。
-      const ownRowPath = target
-        ?.closest("[data-file-tree-node]")
-        ?.getAttribute("data-file-tree-node");
-      if (target !== currentTarget && ownRowPath !== node.path) return;
+      if (!isOwnRowEvent(event, node.path)) return;
       // 鼠标点击把焦点落到对应树行（行本身是 div，不依赖浏览器默认聚焦），
       // 这样「鼠标换行后 Tab」的 roving 记忆就是刚点的行。
-      currentTarget.focus({ preventScroll: true });
+      event.currentTarget.focus({ preventScroll: true });
       if (node.kind === "markdown") {
         onOpenFile(node.path);
       } else if (node.kind === "asset") {
@@ -148,12 +146,7 @@ export function FileTreeNodeView({
 
   const handleRowContextMenu = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
-      const currentTarget = event.currentTarget;
-      const target = event.target instanceof Element ? event.target : null;
-      const ownRowPath = target
-        ?.closest("[data-file-tree-node]")
-        ?.getAttribute("data-file-tree-node");
-      if (target !== currentTarget && ownRowPath !== node.path) return;
+      if (!isOwnRowEvent(event, node.path)) return;
       onOpenContextMenu(event, node);
     },
     [node, onOpenContextMenu],
@@ -175,113 +168,76 @@ export function FileTreeNodeView({
   };
 
   const iconPadding = entryPadding(depth) + CHEVRON_SLOT_OFFSET_PX;
-  const dropRing =
-    dropTargetState === "active"
-      ? "ring-1 ring-[var(--theme-primary)]"
-      : dropTargetState === "invalid"
-        ? "ring-1 ring-[var(--theme-danger-text)]"
-        : undefined;
+  // 新建和改名输入与同层的文件图标共用起始列。
+  function renderInlineInput(edit: EditingState, defaultValue: string, paddingLeft: number) {
+    const action =
+      edit.mode === "create" ? (edit.kind === "markdown" ? "newFile" : "newFolder") : undefined;
+    return (
+      <div className="px-2.5">
+        <InlineInput
+          defaultValue={defaultValue}
+          action={action}
+          canAutoFocus={() => canFocusEdit?.(edit) ?? true}
+          paddingLeft={paddingLeft}
+          onCommit={(name, source) => onCommitEdit(edit, name, source)}
+          onCancel={() => onCancelEdit(edit)}
+        />
+      </div>
+    );
+  }
 
   if (isRenaming) {
-    // 行内编辑与同层的文件和文件夹图标共用起始列。
     return (
       <div {...treeItemCommonProps} ref={treeItemRef}>
-        <div className="px-2.5">
-          <InlineInput
-            defaultValue={node.name}
-            canAutoFocus={() => canFocusEdit?.(editing) ?? true}
-            paddingLeft={iconPadding}
-            onCommit={(name, source) => onCommitEdit(editing, name, source)}
-            onCancel={() => onCancelEdit(editing)}
-          />
-        </div>
+        {renderInlineInput(editing, node.name, iconPadding)}
       </div>
     );
   }
 
-  if (node.kind === "markdown" || node.kind === "asset") {
-    return (
-      <div {...treeItemCommonProps} ref={treeItemRef}>
-        <div
-          {...dragAttributes}
-          className={cx(
-            treeRowClassName,
-            "me-2.5",
-            isCurrent ? "file-tree-current font-semibold" : inactiveRowClassName,
-            isDragSource && "opacity-45",
-            dropRing,
-          )}
-          style={{ paddingInlineStart: iconPadding }}
-          title={node.path}
-        >
-          <FileTreeItemIcon kind={node.kind} name={node.name} isActive={isCurrent} />
-          <span className="min-w-0 flex-1 truncate">{node.name}</span>
-        </div>
-      </div>
-    );
-  }
+  const isFile = node.kind === "markdown" || node.kind === "asset";
+  const isRoot = !isFile && isWorkspaceRoot;
+  const isCollapsed = !isFile && collapsedPaths.has(node.path);
+  const isCreatingInside =
+    !isFile && editing?.mode === "create" && editing.parentPath === node.path;
+  const FolderGlyph = isExpandable && !isCollapsed ? FolderOpenIcon : FolderIcon;
 
-  const isCollapsed = collapsedPaths.has(node.path);
-  const isCreatingInside = editing?.mode === "create" && editing.parentPath === node.path;
-
-  const resolvedTreeItemProps = {
-    ...treeItemCommonProps,
-    "aria-expanded": isExpandable ? !isCollapsed : undefined,
-  };
-
-  const chevron = (
+  const chevron = !isFile && (
     <span
       aria-hidden="true"
-      className={cx(
-        "file-tree-item-icon flex size-[15px] flex-none items-center justify-center",
-        isWorkspaceRoot && "file-tree-root-chevron",
-      )}
+      className={cx("file-tree-item-icon", isRoot && "file-tree-root-chevron")}
     >
-      {isExpandable ? (
-        <ChevronRightIcon
-          className={cx(
-            "transition-transform duration-150 ease-out motion-reduce:transition-none",
-            !isCollapsed && "rotate-90",
-          )}
-        />
-      ) : null}
+      {isExpandable ? <ChevronRightIcon className="file-tree-chevron" /> : null}
     </span>
   );
 
   return (
-    <div {...resolvedTreeItemProps} ref={treeItemRef}>
+    <div
+      {...treeItemCommonProps}
+      aria-expanded={isExpandable ? !isCollapsed : undefined}
+      ref={treeItemRef}
+    >
       <div
         {...dragAttributes}
-        data-file-tree-root-row={isWorkspaceRoot ? "" : undefined}
-        className={cx(
-          treeRowClassName,
-          // 「＋」是树外的独立 Tab 停靠点，这里固定预留它的点击区。
-          isWorkspaceRoot ? "me-[42px] font-semibold" : "me-2.5",
-          isDragSource && "opacity-45",
-          isDropTarget && dropTargetState === "active"
-            ? "bg-[var(--theme-primary-soft)] text-[var(--theme-title)]"
-            : isWorkspaceRoot
-              ? "bg-transparent text-[var(--theme-title)] hover:bg-[var(--theme-control-hover)]"
-              : inactiveRowClassName,
-          dropRing,
-        )}
-        style={{ paddingInlineStart: isWorkspaceRoot ? ROOT_PADDING_PX : entryPadding(depth) }}
+        data-file-tree-kind={node.kind}
+        data-file-tree-root-row={isRoot ? "" : undefined}
+        className="file-tree-row gap-1.5"
+        style={{
+          paddingInlineStart: isFile ? iconPadding : isRoot ? ROOT_PADDING_PX : entryPadding(depth),
+        }}
         title={node.path}
       >
-        {!isWorkspaceRoot && (
+        {isFile ? (
+          <FileKindIcon kind={node.kind} name={node.name} variant="tree" />
+        ) : !isRoot ? (
           <>
             {chevron}
-            <span className="file-tree-item-icon flex size-[15px] flex-none">
-              {isExpandable && !isCollapsed ? (
-                <FolderOpenIcon aria-hidden="true" />
-              ) : (
-                <FolderIcon aria-hidden="true" />
-              )}
+            <span className="file-tree-item-icon">
+              <FolderGlyph aria-hidden="true" />
             </span>
           </>
-        )}
+        ) : null}
         <span className="min-w-0 flex-1 truncate">{node.name}</span>
-        {isWorkspaceRoot && chevron}
+        {isRoot && chevron}
       </div>
 
       {!isCollapsed && (isExpandable || isCreatingInside) && (
@@ -307,18 +263,12 @@ export function FileTreeNodeView({
               onRowKeyDown={onRowKeyDown}
             />
           ))}
-          {isCreatingInside && (
-            <div className="px-2.5">
-              <InlineInput
-                defaultValue={editing.defaultName}
-                paddingLeft={entryPadding(depth + 1) + CHEVRON_SLOT_OFFSET_PX}
-                action={editing.kind === "markdown" ? "newFile" : "newFolder"}
-                canAutoFocus={() => canFocusEdit?.(editing) ?? true}
-                onCommit={(name, source) => onCommitEdit(editing, name, source)}
-                onCancel={() => onCancelEdit(editing)}
-              />
-            </div>
-          )}
+          {isCreatingInside &&
+            renderInlineInput(
+              editing,
+              editing.defaultName,
+              entryPadding(depth + 1) + CHEVRON_SLOT_OFFSET_PX,
+            )}
         </div>
       )}
     </div>

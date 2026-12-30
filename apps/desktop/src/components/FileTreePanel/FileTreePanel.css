@@ -41,6 +41,41 @@
   outline-offset: -2px;
 }
 
+.file-tree-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: calc(var(--spacing) * 8);
+  height: calc(var(--spacing) * 8);
+  margin-inline: calc(var(--spacing) * 2.5);
+  padding-right: calc(var(--spacing) * 2);
+  cursor: pointer;
+  user-select: none;
+  border-radius: var(--radius-lg);
+  background-color: transparent;
+  color: var(--theme-muted);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  text-align: left;
+  transition:
+    color 120ms var(--ease-out),
+    background-color 120ms var(--ease-out),
+    outline-color 120ms var(--ease-out);
+}
+
+/* ＋是独立的 Tab 停靠点，标题行预留其命中区。 */
+.file-tree-row[data-file-tree-root-row] {
+  margin-inline-end: 42px;
+  font-weight: var(--font-weight-semibold);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-tree-row,
+  .file-tree-chevron {
+    transition: none;
+  }
+}
+
 .file-tree-icon svg {
   width: 14px;
   height: 14px;
@@ -49,6 +84,16 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.6;
+}
+
+.file-tree-item-icon {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
 }
 
 .file-tree-item-icon svg {
@@ -69,9 +114,50 @@
   );
 }
 
-.file-tree-current {
+.file-tree-treeitem[aria-selected="true"] > .file-tree-row:not([data-file-tree-kind="directory"]) {
   background-color: color-mix(in srgb, var(--theme-primary) 10%, transparent);
   color: var(--file-tree-accent-ink);
+  font-weight: var(--font-weight-semibold);
+}
+
+.file-tree-row[data-file-tree-root-row],
+.file-tree-row:hover {
+  color: var(--theme-title);
+}
+
+.file-tree-row:hover {
+  background-color: var(--theme-control-hover);
+}
+
+.file-tree-row[data-drag-state] {
+  opacity: 0.45;
+}
+
+.file-tree-row[data-drop-target="active"] {
+  box-shadow: 0 0 0 1px var(--theme-primary);
+}
+
+.file-tree-row[data-drop-target="invalid"] {
+  box-shadow: 0 0 0 1px var(--theme-danger-text);
+}
+
+.file-tree-row[data-file-tree-kind="directory"][data-drop-target="active"] {
+  background-color: var(--theme-primary-soft);
+  color: var(--theme-title);
+}
+
+.file-tree-chevron {
+  rotate: 0deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .file-tree-chevron {
+    transition: rotate 150ms var(--ease-out);
+  }
+}
+
+.file-tree-treeitem[aria-expanded="true"] > [data-file-tree-node] .file-tree-chevron {
+  rotate: 90deg;
 }
 
 .file-tree-treeitem[aria-expanded="true"] > [data-file-tree-root-row] .file-tree-root-chevron {

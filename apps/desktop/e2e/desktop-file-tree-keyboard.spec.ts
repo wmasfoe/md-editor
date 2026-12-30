@@ -151,20 +151,6 @@ async function resolveBackgroundColor(page: Page, color: string): Promise<string
   }, color);
 }
 
-async function rowComputedStyle(page: Page, path: string) {
-  return treeRow(page, path).evaluate((element) => {
-    const style = getComputedStyle(element);
-    return {
-      backgroundColor: style.backgroundColor,
-      color: style.color,
-      outlineStyle: style.outlineStyle,
-      outlineWidth: style.outlineWidth,
-      outlineColor: style.outlineColor,
-      outlineOffset: style.outlineOffset,
-    };
-  });
-}
-
 async function resizeSidebarTo(page: Page, width: number): Promise<void> {
   const handle = page.getByRole("separator", { name: "调整侧栏宽度" });
   const box = await handle.boundingBox();
@@ -296,13 +282,13 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
 
     // 当前文件柔底 + 2px 内环同时存在；颜色来自主题 token（浅/深一致）。
-    const style = await rowComputedStyle(page, ACTIVE);
-    expect(style.backgroundColor).toBe(selectedFill);
-    expect(style.color).toBe(selectedInk);
-    expect(style.outlineStyle).toBe("solid");
-    expect(style.outlineWidth).toBe("2px");
-    await expect(treeRow(page, ACTIVE)).toHaveCSS("outline-color", primary);
-    expect(style.outlineOffset).toBe("-2px");
+    const activeRow = treeRow(page, ACTIVE);
+    await expect(activeRow).toHaveCSS("background-color", selectedFill);
+    await expect(activeRow).toHaveCSS("color", selectedInk);
+    await expect(activeRow).toHaveCSS("outline-style", "solid");
+    await expect(activeRow).toHaveCSS("outline-width", "2px");
+    await expect(activeRow).toHaveCSS("outline-color", primary);
+    await expect(activeRow).toHaveCSS("outline-offset", "-2px");
 
     // ＋ 是独立 28px 按钮、图标约 13px，位于根行右端但不遮挡根名；焦点环可见。
     const plusBox = await newFileButton(page).boundingBox();
