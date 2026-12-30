@@ -3,7 +3,7 @@
 > 用途：记录对竞品 VMark（vmark.app / `xiaolai/vmark`）的功能调研结论、可借鉴项、应拒绝项，以及落地时的架构边界归属，作为需求优先级调整的输入。
 >
 > 调研日期：2026-09-22
-> 本项目实现状态复核：2026-11-18，基于本次工作区代码；§3 和 §7.1 区分已实现能力与剩余缺口。竞品信息仍以原调研日期为准。
+> 本项目实现状态复核：2026-11-18（2026-12-30 补记 PR #419 桌面端编辑锁状态），基于本次工作区代码；§3 和 §7.1 区分已实现能力与剩余缺口。竞品信息仍以原调研日期为准。
 > **决策记录（opt-in 补记）**：本文档属 spec §12 列出的 opt-in 项（当时标注「未自动执行」），后经属主**显式批准执行**并落盘 —— 系主动选择性产出，非流程自动触发。
 > 信息来源：`https://vmark.app/`、`https://github.com/xiaolai/vmark`（ISC License，已 shallow clone 通读 `website/guide/*.md` 全量产品文档 8853 行）与仓库 `src/` 结构
 > 对照基线：[`markdown_editor_requirements.md`](./markdown_editor_requirements.md)、[`markdown_editor_task_priorities.md`](./markdown_editor_task_priorities.md)、[`markdown_editor_ai_feature_requirements.md`](./markdown_editor_ai_feature_requirements.md)、[`codemirror_renderer_migration_status.md`](../status/codemirror_renderer_migration_status.md)
@@ -274,7 +274,7 @@ VMark 的定位已从「Markdown 编辑器」漂移成「通用纯文本工作�
 
 ---
 
-### 7.1 剩余缺口与实现状态（2026-11-18 核对）
+### 7.1 剩余缺口与实现状态（2026-11-18 核对；2026-12-30 补记桌面端编辑锁）
 
 本清单只记录**事实与证据**，不排优先级；优先级以 [`markdown_editor_task_priorities.md`](./markdown_editor_task_priorities.md) 为准，由属主决定。每一项的“证据”是核实时在源码中的搜索结果，不是推测。
 
@@ -286,11 +286,12 @@ VMark 的定位已从「Markdown 编辑器」漂移成「通用纯文本工作�
 | 大纲过滤框 | `app-ui/src/components/OutlinePanel.tsx` 没有输入框 | 竞品要求保留祖先链 |
 | 内联 `[TOC]` | 桌面 Chromium 测试页面与静态 HTML 渲染均保留字面量；侧栏大纲、手写标题锚点跳转和 macOS PDF 书签已存在 | 仍缺正文自动目录及导出行为；未验证第三方插件和原生 Tauri 窗口 |
 | 大文件阈值（1MB 进源码模式 / 5MB 二次确认 / 50MB 拒绝） | 桌面打开路径未见分级阈值；[静态编译器](../../../packages/compiler/src/parser/tokenizer.ts)默认超过 2 MiB 截取并在内容中附提示，桌面 HTML/PDF 导出使用该编译路径 | 打开阈值及导出截取的适用范围需确认 |
-| 桌面全文只读模式 | ✅ **已有会话级文档编辑锁（PR #419，2026-12-29）**：[document-lock-commands.ts](../../../apps/desktop/src/app/runtime/document-lock-commands.ts) 注册 `file.lockEditing` / `file.unlockEditing` 命令（命令面板可调，keywords 含 `read-only` / `锁定` / `只读`）；[EditorTitleBarControls.tsx](../../../apps/desktop/src/components/EditorTitleBarControls.tsx) 提供标题栏解锁按钮与「更多操作」菜单入口；锁定时经 [document-protocol.ts](../../../packages/editor/src/renderer/controller/document-protocol.ts) 的 `documentReadOnly` compartment 启用 `EditorState.readOnly` 与 `EditorView.editable`，并由 [document-state.ts](../../../packages/core/src/document-state.ts) 阻止本地/外部编辑；[移动端](../../../apps/mobile/core/src/App.tsx)已有可切换的阅读态 | 会话级、不持久化为跨会话设置；不是持久化的全文只读模式设置；旧勘误“推迟到 1.5 批”已被后续实现取代 |
 | 文本清理（尾随空格 / 大小写 / 行排序） | [批量 lint 修复](../../../packages/editor/tests/lint/commands.test.ts)已覆盖多余连续空行，也会修复其他启用的规则；尾随空格规则默认关闭 | 独立清理命令仍待评估 |
 | 孤儿图片清理 | 无 assets 引用扫描 | 必须走 `file-system` 能力边界 |
 | 表格 Fit-to-width | `table` 相关代码无此概念（搜到的 `computeFitWidthScale` 属图片查看器） | M3 已有基础 |
 | 多光标的**代码围栏感知** | `Mod-D` / `Mod-Shift-L` 已由 `searchKeymap` 提供，但围栏内外不区分 | CM6 已提供纵向加光标；默认键与桌面块移动冲突，需评估快捷键 |
+
+> **已关闭缺口（不再列入缺口清单）**：桌面全文只读模式已由 PR #419 的会话级文档编辑锁覆盖（2026-12-29）：[document-lock-commands.ts](../../../apps/desktop/src/app/runtime/document-lock-commands.ts) 注册 `file.lockEditing` / `file.unlockEditing` 命令（命令面板可调，keywords 含 `read-only` / `锁定` / `只读`）；[EditorTitleBarControls.tsx](../../../apps/desktop/src/components/EditorTitleBarControls.tsx) 提供标题栏解锁按钮与「更多操作」菜单入口；锁定时经 [document-protocol.ts](../../../packages/editor/src/renderer/controller/document-protocol.ts) 的 `documentReadOnly` compartment 启用 `EditorState.readOnly` 与 `EditorView.editable`，并由 [document-state.ts](../../../packages/core/src/document-state.ts) 阻止本地/外部编辑；[移动端](../../../apps/mobile/core/src/App.tsx)已有可切换的阅读态。会话级、不持久化为跨会话设置，不是持久化的全文只读模式设置；旧勘误“推迟到 1.5 批”已被后续实现取代。
 
 **二、路线图上的大项**
 
