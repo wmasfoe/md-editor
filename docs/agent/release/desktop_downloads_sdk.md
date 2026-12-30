@@ -7,8 +7,8 @@
 | 位置 | 名称 | 约定 |
 | --- | --- | --- |
 | 仓库变量 | `DESKTOP_DOWNLOAD_PUBLISH_MODE` | 留空或设置 `legacy` 使用现网 R2 直写。切换时明确设置 `sdk`。其他值使 workflow 失败。 |
-| 仓库变量 | `DOWNLOAD_CENTER_URL` | SDK 生产入口固定为 `https://downloads.jiaqi.im`。 |
-| 仓库 Secret | `DOWNLOAD_CENTER_TOKEN` | 只签发给生产 `inkpoint`。SDK 步骤只有下载中心发布凭据。 |
+| 仓库变量 | `DOWNLOAD_CENTER_URL` | 生产必须为 `https://downloads.jiaqi.im`，用于校验公共下载域与目录；它不是 SDK 写入入口。生产 SDK 经独立发布服务 `https://downloads-publish.lijq1103.workers.dev` 写入。 |
+| 仓库 Secret | `DOWNLOAD_CENTER_TOKEN` | 只签发给生产 `inkpoint`，且只发送给独立发布服务 `https://downloads-publish.lijq1103.workers.dev`。SDK 步骤只有下载中心发布凭据。 |
 | 发布环境 | `REQUIRED_UPDATER_PLATFORMS` | 新版 SDK、legacy R2 和 tap 生成步骤在已有必备键中加入 `windows-aarch64,windows-aarch64-nsis`。 |
 | `downloads-staging` 环境变量 | `DOWNLOAD_CENTER_STAGING_URL` | 固定为 `https://downloads-staging.lijq1103.workers.dev`。 |
 | `downloads-staging` 环境 Secret | `DOWNLOAD_CENTER_STAGING_TOKEN` | 只签发给隔离应用 `inkpoint-staging`。保护环境并按需限制所允许运行的分支。 |
@@ -21,7 +21,7 @@ SDK 写入按 `inkpoint/desktop/{version}` 登记。正式版本用 `stable`，�
 
 1. 保持 `legacy`，先在独立 staging workflow 验证新服务的登记、预签名上传、提交和按渠道读取。分别演练 stable 与 beta，核实 beta 提交后 staging 的 stable updater 和安装脚本仍指向上一稳定版。
 2. 与下载中心维护者确认生产账号、桶和 `inkpoint` 命名空间，核对旧域兼容交接。重点验证历史版本与移动端条目、`download.jiaqi.im` 和 `download.justdev.cn` 两旧域、新双架构版本的十二个 updater 键、版本化文件的 Range 下载、稳定安装脚本、缓存失效及 AI 文件。确认两个下载中心环境都已部署只读预检接口，服务端可在登记时原子拦截现网上已经存在的版本，并具备已演练的撤回能力。
-3. 选择尚未写入下载中心的新版本。在所有本次远端写入前，SDK 步骤校验 tag 与三处版本、新双架构版本的七组包和对应签名、两个 AppImage 的 zsync、DMG 与两种安装脚本。随后凭应用发布 token 请求 `GET /api/publish/<app>/preflight`，携带类别、版本和渠道，仅接受元数据一致的 `available` 或 `draft`。旧域 updater 已是该版、任何查询请求异常或响应结构错误都会停止。两域 `/api/inkpoint/releases` 与旧域候选 DMG、安装器和 updater payload 直链用于识别已经可见的版本。在公开端看到同版时，还须从 GitHub Release API 核实同 tag 和对应文件 SHA-256。仅 GitHub 回源的同一批资产可以继续，下载中心 token 只用于下载中心。预检通过后以一次 SDK `publish` 执行登记、直传和提交，登记仍由服务端原子校验。
+3. 选择尚未写入下载中心的新版本。在所有本次远端写入前，SDK 步骤校验 tag 与三处版本、新双架构版本的七组包和对应签名、两个 AppImage 的 zsync、DMG 与两种安装脚本。随后凭应用发布 token 向独立发布服务发起生产预检：`POST /api/publish/<app>/desktop-preflight`，请求体为 `{ version, channel, probes }`，其中 `probes` 为 DMG、x64 安装器和已签名 updater payload 的原始文件名，按首次出现去重并保留字面 `+`。发布服务通过内部 downloads binding 读取两域目录、旧域 updater 清单，并对候选公开文件发起 HEAD（仅 HTTP 200 的文件进入 `visibleFiles`，404 表示不存在，其他状态使预检失败），响应包含应用、类别、版本、渠道、状态及 `catalog`、`legacyCatalog`、`updater`、`visibleFiles`，仅接受元数据一致的 `available` 或 `draft`。staging 分支仍使用原 `GET /api/publish/<app>/preflight` 契约，携带类别、版本和渠道并只读取 staging 目录。旧域 updater 已是该版、任何查询请求异常或响应结构错误都会停止。两域 `/api/inkpoint/releases` 与旧域候选 DMG、安装器和 updater payload 直链用于识别已经可见的版本。在公开端看到同版时，还须从 GitHub Release API 核实同 tag 和对应文件 SHA-256。仅 GitHub 回源的同一批资产可以继续，下载中心 token 只用于下载中心。预检通过后以一次 SDK `publish` 执行登记、直传和提交，登记仍由服务端原子校验。
 4. 交接和预检条件全部满足后，才将 `DESKTOP_DOWNLOAD_PUBLISH_MODE` 设为 `sdk` 并走正常的桌面发版流程。发布完成后核对两个下载域的稳定 updater 清单及签名产物，从旧域验证两个安装脚本和各平台二进制，并核对公开历史、GitHub Release 和稳定版 tap 的更新结果。
 
 历史十个键来自 Darwin ARM64、Windows x64 与 Linux 双架构。新版本的 `windows-aarch64` 和 `windows-aarch64-nsis` 同时指向独立的 `Inkpoint_<version>_arm64-setup.exe`，其旁置签名为 `Inkpoint_<version>_arm64-setup.exe.sig`。SDK 分别将 x64 与 ARM64 安装包登记为 `windows-x64`、`windows-arm64`，安装脚本使用对应的 URL 与 SHA-256。x64 仍兼容旧 NSIS ZIP。每个架构的 Linux 裸键和 `-appimage` 指向对应 AppImage，`-deb` 指向对应 deb。SDK 模式要求 Linux ARM64 产物齐全，即使平台构建 job 按 legacy 策略标记为允许失败。SDK 会用桌面 Tauri 公钥验证签名包，原样上传 `.sig`，只在将签名写入 updater JSON 时去掉首尾空白。
