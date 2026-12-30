@@ -55,7 +55,6 @@ import { collectSearchResults } from "../FileTreePanel/utils";
 import { searchRelativePath, shortestSearchPaths } from "../WorkspaceSearch/search-display-path";
 import { canHandOffSidebarFocus, SIDEBAR_FOCUS_VACATES_ATTRS } from "./sidebar-focus";
 import { captureSidebarFocusOwner } from "./sidebar-focus-ownership";
-import "./AppSidebar.css";
 
 export interface AppSidebarProps {
   readonly fileService: RuntimeFileService;
@@ -67,16 +66,13 @@ export interface AppSidebarProps {
 }
 
 const sidebarIconButtonBaseClassName =
-  "grid h-7 shrink-0 place-items-center rounded-lg border-0 transition-[background-color,color,transform] duration-120 ease-out active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-[15px] [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
-
-// 26px hit targets with a 1px gap keep the 27px rhythm and leave the drag region clear.
-const sidebarTopButtonClassName = cx(sidebarIconButtonBaseClassName, "w-[26px]");
+  "grid size-7 shrink-0 place-items-center rounded-lg border-0 transition-[background-color,color,transform] duration-120 ease-out active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--theme-primary)] motion-reduce:transition-none [&_svg]:size-[15px] [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]";
 
 const sidebarIconButtonInactiveClassName =
   "bg-transparent text-[var(--theme-muted)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)]";
 
-const sidebarModeButtonActiveClassName =
-  "bg-transparent text-[var(--theme-title)] hover:bg-[var(--theme-control-hover)]";
+const sidebarIconButtonActiveClassName =
+  "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)] hover:bg-[var(--theme-primary-soft)] hover:text-[var(--theme-primary)]";
 
 const sidebarSearchButtonActiveClassName =
   "bg-[var(--theme-control-active)] text-[var(--theme-title)] hover:bg-[var(--theme-control-active)] hover:text-[var(--theme-title)]";
@@ -85,7 +81,7 @@ const sidebarSearchButtonActiveClassName =
  * 桌面端主界面通顶侧边栏组件。
  *
  * 职责：
- * 1. 展现移动端遮罩 Backdrop 与桌面端分栏 Aside 布局，纸色随当前主题；
+ * 1. 展现移动端遮罩 Backdrop 与桌面端分栏 Aside 布局（右缘 1px 发丝分隔用独立覆盖层实现，无厚重边框）；
  * 2. 单行 40px 顶栏（与主顶栏同步）：左侧预留 macOS 交通灯安全区与可拖拽空白，右侧稳定保留「文件 / 大纲」与「搜索」无边框原生图标按钮；
  * 3. 实时文件检索输入栏与匹配数量统计（搜索状态完全内聚在侧栏内部，避免输入影响主工作区）；
  * 4. 列表区零横向滚动条 + 底部独立渐隐遮罩 + 底部对称悬浮双无边框图标按钮（DocumentBar dock）。
@@ -106,7 +102,6 @@ export function AppSidebar({
   const { outline, activeOutlineId } = useEditorUiState();
   const { jumpToTocItem } = useEditorUiActions();
   const { dispatchCommand, workspaceNavigation } = useDesktopEditorActions();
-  const { bindRevealTreeMember } = workspaceNavigation;
 
   const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
   const search = useWorkspaceSearch(isFileSearchOpen && sidebarMode === "files");
@@ -131,33 +126,37 @@ export function AppSidebar({
   const { revealTreeMember, pendingTreeReveal } = useSidebarTreeReveal(showTreeForReveal);
   useEffect(
     () =>
-      bindRevealTreeMember(revealTreeMember, t("sidebar.workspaceRevealInTree"), (isCurrent) => {
-        const lease = captureSidebarFocusOwner();
-        const lifetime = new AbortController();
-        let userTookOver = false;
-        const cancel = (event: Event) => {
-          if (event.isTrusted) userTookOver = true;
-        };
-        for (const type of ["keydown", "wheel", "touchstart", "compositionstart"])
-          window.addEventListener(type, cancel, { capture: true, signal: lifetime.signal });
-        requestAnimationFrame(() => {
-          try {
-            const input = searchInputRef.current;
-            if (
-              !userTookOver &&
-              isCurrent() &&
-              lease.ownsFocus() &&
-              showSearchRef.current &&
-              input?.isConnected
-            )
-              input.focus();
-          } finally {
-            lifetime.abort();
-            lease.release();
-          }
-        });
-      }),
-    [revealTreeMember, t, bindRevealTreeMember],
+      workspaceNavigation.bindRevealTreeMember(
+        revealTreeMember,
+        t("sidebar.workspaceRevealInTree"),
+        (isCurrent) => {
+          const lease = captureSidebarFocusOwner();
+          const lifetime = new AbortController();
+          let userTookOver = false;
+          const cancel = (event: Event) => {
+            if (event.isTrusted) userTookOver = true;
+          };
+          for (const type of ["keydown", "wheel", "touchstart", "compositionstart"])
+            window.addEventListener(type, cancel, { capture: true, signal: lifetime.signal });
+          requestAnimationFrame(() => {
+            try {
+              const input = searchInputRef.current;
+              if (
+                !userTookOver &&
+                isCurrent() &&
+                lease.ownsFocus() &&
+                showSearchRef.current &&
+                input?.isConnected
+              )
+                input.focus();
+            } finally {
+              lifetime.abort();
+              lease.release();
+            }
+          });
+        },
+      ),
+    [revealTreeMember, t, workspaceNavigation.bindRevealTreeMember],
   );
   const fileTreeFocusMemory = useRef<FileTreeFocusMemory | null>(null);
   const {
@@ -283,7 +282,7 @@ export function AppSidebar({
         className={cx(
           // 宽度 / flex-basis **不再做过渡**（§4.3 红线：布局属性不做动画）：折叠与展开的整段
           // 运动由 `sidebarPanelMotion` 用 transform 编排，DOM 这里只负责两个静态终态。
-          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--sidebar-paper)] text-[var(--theme-control-text)] transition-none max-[960px]:fixed max-[960px]:inset-y-0 max-[960px]:left-0 max-[960px]:z-30 max-[960px]:shadow-[var(--theme-shadow)]",
+          "relative flex min-h-0 w-0 min-w-0 flex-[0_0_0] select-none flex-col overflow-hidden bg-[var(--theme-chrome)] text-[var(--theme-control-text)] transition-none max-[960px]:fixed max-[960px]:inset-y-0 max-[960px]:left-0 max-[960px]:z-30 max-[960px]:shadow-[var(--theme-shadow)]",
           isPanelAnimating && "pointer-events-none",
           isSidebarVisible &&
             "w-[var(--app-sidebar-width,272px)] min-w-[220px] max-w-[420px] flex-[0_0_var(--app-sidebar-width,272px)] max-[960px]:w-[min(var(--app-sidebar-width,272px),calc(100vw_-_64px))] max-[960px]:min-w-[min(220px,calc(100vw_-_64px))] max-[960px]:max-w-[calc(100vw_-_64px)] max-[960px]:flex-[0_0_min(var(--app-sidebar-width,272px),calc(100vw_-_64px))]",
@@ -296,17 +295,26 @@ export function AppSidebar({
         style={
           {
             "--app-sidebar-width": `${sidebarWidth}px`,
-            "--sidebar-paper": "color-mix(in srgb, var(--theme-surface) 94%, var(--theme-title))",
-            "--sidebar-current-fill": "color-mix(in srgb, var(--theme-primary) 10%, transparent)",
-            // Tint the accent toward theme ink for legibility over both paper and selection fills.
-            "--sidebar-accent-ink":
-              "light-dark(color-mix(in srgb, var(--theme-primary) 84%, var(--theme-title)), color-mix(in srgb, var(--theme-primary) 58%, var(--theme-title)))",
           } as CSSProperties
         }
         aria-label={sidebarMode === "files" ? t("sidebar.fileTreeAria") : t("sidebar.outlineAria")}
         aria-hidden={!isSidebarVisible}
         inert={!isSidebarVisible || isPanelAnimating}
       >
+        {/*
+          右缘 1px 发丝分隔线：独立覆盖层，而非 aside 的 inset box-shadow。
+          inset box-shadow 绘制在子元素背景之下，会被 40px 顶栏（`--theme-chrome`）与底部
+          渐隐层/`DocumentBar` dock 整段遮住，视觉上变成断开的分段线；改为 `inset-y-0`
+          贯穿整高的实体覆盖层后，该线在顶栏行与底部 dock 区连续完整。
+          `z-[5]` 高于底部渐隐层（`z-[4]`）与顶栏，低于 `SidebarResizer` 拖拽预览线/把手
+          （`z-20`），保证拖拽时的朱砂虚线仍在发丝线之上；`pointer-events-none` 不拦截拖拽与点击。
+        */}
+        <span
+          aria-hidden="true"
+          data-testid="sidebar-hairline"
+          className="pointer-events-none absolute inset-y-0 right-0 z-[5] w-px bg-[var(--theme-hairline)]"
+        />
+
         {/* 内容容器：展开时整块 `translateX(-8px) → 0` + 淡入（§4.3，不逐行 stagger）。
             故意不加 `relative`：底部 `DocumentBar` 的 dock 仍以 aside 为定位参照。 */}
         <div data-sidebar-panel-content className="flex min-h-0 flex-1 flex-col">
@@ -315,7 +323,7 @@ export function AppSidebar({
             data-tauri-drag-region
             data-testid="sidebar-top-bar"
             className={cx(
-              "flex shrink-0 items-center justify-end bg-[var(--sidebar-paper)] pr-[10.5px]",
+              "flex shrink-0 items-center justify-end gap-1.5 bg-[var(--theme-chrome)] pr-2.5",
               MAIN_EDITOR_TITLE_BAR_HEIGHT_CLASS,
               shouldShowOverlayTitleBar ? "pl-[76px]" : "pl-3",
             )}
@@ -323,7 +331,7 @@ export function AppSidebar({
           >
             <div
               data-testid="sidebar-top-tools"
-              className="flex shrink-0 items-center gap-px"
+              className="flex shrink-0 items-center gap-1"
               onMouseDown={(event) => event.stopPropagation()}
               onDoubleClick={(event) => event.stopPropagation()}
             >
@@ -331,10 +339,10 @@ export function AppSidebar({
                 ref={filesButtonRef}
                 type="button"
                 className={cx(
-                  sidebarTopButtonClassName,
+                  sidebarIconButtonBaseClassName,
                   "data-[keyboard-handoff]:focus:outline-2 data-[keyboard-handoff]:focus:outline-offset-1 data-[keyboard-handoff]:focus:outline-[var(--theme-primary)]",
                   sidebarMode === "files"
-                    ? sidebarModeButtonActiveClassName
+                    ? sidebarIconButtonActiveClassName
                     : sidebarIconButtonInactiveClassName,
                 )}
                 data-active={sidebarMode === "files" ? "true" : undefined}
@@ -349,9 +357,9 @@ export function AppSidebar({
               <button
                 type="button"
                 className={cx(
-                  sidebarTopButtonClassName,
+                  sidebarIconButtonBaseClassName,
                   sidebarMode === "outline"
-                    ? sidebarModeButtonActiveClassName
+                    ? sidebarIconButtonActiveClassName
                     : sidebarIconButtonInactiveClassName,
                 )}
                 data-active={sidebarMode === "outline" ? "true" : undefined}
@@ -362,12 +370,16 @@ export function AppSidebar({
               >
                 <Bars3BottomLeftIcon aria-hidden="true" />
               </button>
+              <span
+                className="mx-0.5 h-[13px] w-px shrink-0 bg-[var(--theme-hairline)]"
+                aria-hidden="true"
+              />
               <button
                 ref={searchButtonRef}
                 type="button"
                 onKeyDown={protectButtonEditing}
                 className={cx(
-                  sidebarTopButtonClassName,
+                  sidebarIconButtonBaseClassName,
                   isFileSearchOpen
                     ? sidebarSearchButtonActiveClassName
                     : sidebarIconButtonInactiveClassName,
@@ -402,11 +414,7 @@ export function AppSidebar({
                   onBlur={() => {
                     returnFocused.current = false;
                   }}
-                  className={cx(
-                    sidebarIconButtonBaseClassName,
-                    "w-7",
-                    sidebarIconButtonInactiveClassName,
-                  )}
+                  className={cx(sidebarIconButtonBaseClassName, sidebarIconButtonInactiveClassName)}
                   onClick={() => void workspaceNavigation.returnToOrigin()}
                 >
                   <ArrowLeftIcon aria-hidden="true" />
@@ -452,9 +460,8 @@ export function AppSidebar({
                 onClick={() => search.setCaseSensitive(!search.caseSensitive)}
                 className={cx(
                   sidebarIconButtonBaseClassName,
-                  "w-7",
                   search.caseSensitive
-                    ? "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]"
+                    ? sidebarIconButtonActiveClassName
                     : sidebarIconButtonInactiveClassName,
                 )}
               >
@@ -527,7 +534,7 @@ export function AppSidebar({
                         const orderedPaths = [
                           node.path,
                           ...sourcePaths.slice(sourceIndex + 1),
-                          ...sourcePaths.slice(0, sourceIndex).toReversed(),
+                          ...sourcePaths.slice(0, sourceIndex).reverse(),
                         ];
                         const path = orderedPaths.find((candidate) => rowsByPath.has(candidate));
                         const destination =
@@ -625,7 +632,7 @@ export function AppSidebar({
             ) : null}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-[52px] bg-[linear-gradient(to_bottom,transparent_0%,var(--sidebar-paper)_86%)]"
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-[52px] bg-[linear-gradient(to_bottom,transparent_0%,var(--theme-chrome)_86%)]"
             />
           </div>
 

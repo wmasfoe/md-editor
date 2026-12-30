@@ -182,6 +182,8 @@ export function CollapsedSidebarReveal({
   const handleButtonRef = useRef<HTMLButtonElement>(null);
   /** 最后一次已知指针坐标（window 级追踪；页面加载后指针没动过时为 null） */
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const isPointerInsideRef = useRef(false);
+  isPointerInsideRef.current = isPointerInside;
 
   /**
    * 收起时没有编辑器可接手（欢迎页）→ 焦点回落到这把手上（§9）。
@@ -242,7 +244,7 @@ export function CollapsedSidebarReveal({
     if (!pointer) {
       return;
     }
-    const inside = handleButtonRef.current !== null && isPointInsideTrigger(pointer.x, pointer.y);
+    const inside = isPointInsideTrigger(pointer.x, pointer.y);
     setIsPointerInside((previous) => (previous === inside ? previous : inside));
   }, [isPointInsideTrigger]);
 
@@ -418,7 +420,7 @@ export function CollapsedSidebarReveal({
   };
 
   /**
-   * 侧栏正在滑出时点左缘 = 再次展开。
+   * 侧栏**正在滑出 / 滑入**（`isPanelAnimating`）时点左缘 = 再次展开。
    *
    * 热区本身**不参与命中测试**（`pointer-events: none`）—— 它是一条 32px 宽的透明层，
    * 若接收指针事件就会把正文最左侧的点击 / 选词全部吞掉（静息时它没有任何处理函数）。
@@ -427,11 +429,11 @@ export function CollapsedSidebarReveal({
    * - 其余落在 `32 × min(240px, 50%)` 热区里的点击，才在这里拦下并反向展开；
    * - 动画之外一律不拦：静息态点左缘必须落到正文（放光标 / 选词）。
    */
+  const panelAnimatingRef = useRef(isPanelAnimating);
+  panelAnimatingRef.current = isPanelAnimating;
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
-      // Read the request at input time, including the gap before React mounts the hint.
-      const { active, request } = useSidebarMotionStore.getState();
-      if (event.button !== 0 || !active || request?.direction !== "collapse") {
+      if (event.button !== 0 || !panelAnimatingRef.current) {
         return;
       }
       const target = event.target;
@@ -465,6 +467,10 @@ export function CollapsedSidebarReveal({
       ? exitClassName(reducedMotion)
       : phaseClassName(resolvedPhase, reducedMotion);
 
+  if (!isMounted) {
+    return null;
+  }
+
   const label = t("sidebar.showSidebar");
   const tooltip = shortcut ? t("sidebar.withShortcut", { label, shortcut }) : label;
 
@@ -479,7 +485,7 @@ export function CollapsedSidebarReveal({
       )}
     >
       {/*
-        感应热区常驻，与把手分开挂载。它只有几何形状，不参与命中测试（`pointer-events: none`）。
+        感应热区：**只有几何形状，不参与命中测试**（`pointer-events: none`）。
         它是 32px 宽的透明区，若接收事件就会把正文最左侧的点击 / 选词全吞掉；
         hover 判定走 window 级坐标追踪 + 这里的矩形，不靠 `pointerenter`（§5.2.1）。
         子层的视觉把手可以自己把 `pointer-events` 重新打开，所以窄窗常驻把手仍然可点。
@@ -490,83 +496,81 @@ export function CollapsedSidebarReveal({
         className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2"
         style={{ width: REVEAL_TRIGGER_WIDTH, height: `min(${REVEAL_TRIGGER_MAX_HEIGHT}px, 50%)` }}
       >
-        {isMounted && (
-          <div className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2">
-            <button
-              ref={handleButtonRef}
-              type="button"
-              {...SIDEBAR_FOCUS_VACATES_ATTRS}
-              data-testid="sidebar-reveal-handle"
-              data-reveal-phase={resolvedPhase}
-              // 视觉盒子 32 × 60、距窗口左缘 0.5px。**没有底板**：背景透明、无边框、无投影，
-              // 只剩一条 currentColor 的填充箭头（§3.3 常驻控件按纸面处理）。
-              style={{
-                width: REVEAL_HANDLE_WIDTH,
-                height: REVEAL_HANDLE_HEIGHT,
-                marginLeft: REVEAL_HANDLE_INSET_X,
-              }}
-              className={cx(
-                "group/handle relative block cursor-pointer touch-none select-none border-0 bg-transparent p-0",
-                REVEAL_ARROW_REST_CLASS,
-                REVEAL_ARROW_INTERACTIVE_CLASS,
-                // 透明可点击面积 32×96：宽度跟随视觉盒，上下各外扩 18px（REVEAL_HIT_INSET_Y，
-                // 单测会拿常量拼出这个类名比对，改常量必须同步改这里）。
-                "after:absolute after:-top-[18px] after:-bottom-[18px] after:inset-x-0 after:content-['']",
-                // 焦点环不用 button 自己的 outline：WKWebView 把父级 outline 画在子元素背景之下，
-                // 会被子层盖住、只剩圆角弧（原生验收实测）。改由内部叠层画环。
-                "outline-none",
-                handleMotionClass,
-              )}
-              aria-label={label}
-              title={tooltip}
-              onPointerDown={handleActivate}
-              onClick={() => {
-                // 保留给键盘 Enter / Space（键盘没有 pointerdown）。
-                if (!isSuppressed) {
-                  setIsSuppressed(true);
-                }
-                onReveal();
-              }}
-              onFocus={(event) => setIsKeyboardFocused(isKeyboardFocusVisible(event.currentTarget))}
-              // 浏览器只在**键盘操作**那一刻才把 `:focus-visible` 打开（Chrome 是 keydown），
-              // 而 `onFocus` 早已跑过：鼠标收起把焦点落到把手上后，用户改用 Enter / 空格 /
-              // Tab 接着操作时，焦点环会亮但箭头还隐着。这里把键盘焦态补上，
-              // 保证「焦点环出现时箭头一定也在」；不重算 `:focus-visible`，所以
-              // `isKeyboardFocusVisible` 的兼容兜底不受影响。
-              //
-              // 带 ⌘ / Ctrl / Alt 的组合键例外：那是**全局快捷键**（⌘⇧B 收起 / 展开等），
-              // 不是「在用键盘操作这颗按钮」，浏览器对它也不按键盘焦态处理；
-              // 否则快捷键恰好落在持焦的把手上时，箭头会被一直点亮。
-              onKeyDown={(event) => {
-                if (event.metaKey || event.ctrlKey || event.altKey) {
-                  return;
-                }
-                setIsKeyboardFocused(true);
-              }}
-              onBlur={() => setIsKeyboardFocused(false)}
-            >
-              {/* 焦点环叠层：定稿的短环 32 × 60、右侧 12px 圆角、2px 内收 `--theme-primary`，
+        <div className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2">
+          <button
+            ref={handleButtonRef}
+            type="button"
+            {...SIDEBAR_FOCUS_VACATES_ATTRS}
+            data-testid="sidebar-reveal-handle"
+            data-reveal-phase={resolvedPhase}
+            // 视觉盒子 32 × 60、距窗口左缘 0.5px。**没有底板**：背景透明、无边框、无投影，
+            // 只剩一条 currentColor 的填充箭头（§3.3 常驻控件按纸面处理）。
+            style={{
+              width: REVEAL_HANDLE_WIDTH,
+              height: REVEAL_HANDLE_HEIGHT,
+              marginLeft: REVEAL_HANDLE_INSET_X,
+            }}
+            className={cx(
+              "group/handle relative block cursor-pointer touch-none select-none border-0 bg-transparent p-0",
+              REVEAL_ARROW_REST_CLASS,
+              REVEAL_ARROW_INTERACTIVE_CLASS,
+              // 透明可点击面积 32×96：宽度跟随视觉盒，上下各外扩 18px（REVEAL_HIT_INSET_Y，
+              // 单测会拿常量拼出这个类名比对，改常量必须同步改这里）。
+              "after:absolute after:-top-[18px] after:-bottom-[18px] after:inset-x-0 after:content-['']",
+              // 焦点环不用 button 自己的 outline：WKWebView 把父级 outline 画在子元素背景之下，
+              // 会被子层盖住、只剩圆角弧（原生验收实测）。改由内部叠层画环。
+              "outline-none",
+              handleMotionClass,
+            )}
+            aria-label={label}
+            title={tooltip}
+            onPointerDown={handleActivate}
+            onClick={() => {
+              // 保留给键盘 Enter / Space（键盘没有 pointerdown）。
+              if (!isSuppressed) {
+                setIsSuppressed(true);
+              }
+              onReveal();
+            }}
+            onFocus={(event) => setIsKeyboardFocused(isKeyboardFocusVisible(event.currentTarget))}
+            // 浏览器只在**键盘操作**那一刻才把 `:focus-visible` 打开（Chrome 是 keydown），
+            // 而 `onFocus` 早已跑过：鼠标收起把焦点落到把手上后，用户改用 Enter / 空格 /
+            // Tab 接着操作时，焦点环会亮但箭头还隐着。这里把键盘焦态补上，
+            // 保证「焦点环出现时箭头一定也在」；不重算 `:focus-visible`，所以
+            // `isKeyboardFocusVisible` 的兼容兜底不受影响。
+            //
+            // 带 ⌘ / Ctrl / Alt 的组合键例外：那是**全局快捷键**（⌘⇧B 收起 / 展开等），
+            // 不是「在用键盘操作这颗按钮」，浏览器对它也不按键盘焦态处理；
+            // 否则快捷键恰好落在持焦的把手上时，箭头会被一直点亮。
+            onKeyDown={(event) => {
+              if (event.metaKey || event.ctrlKey || event.altKey) {
+                return;
+              }
+              setIsKeyboardFocused(true);
+            }}
+            onBlur={() => setIsKeyboardFocused(false)}
+          >
+            {/* 焦点环叠层：定稿的短环 32 × 60、右侧 12px 圆角、2px 内收 `--theme-primary`，
                 贴窗口左缘那一侧也是完整直边（不被窗口边裁切、不被子层覆盖）。
                 pointer-events-none 不拦指针；aria-hidden 不进 AX 树（可访问名由按钮提供）。 */}
-              <span
-                aria-hidden="true"
-                data-testid="sidebar-reveal-focus-ring"
-                className={cx(
-                  "pointer-events-none absolute inset-0 rounded-r-[12px] border-2 border-[var(--theme-primary)] opacity-0",
-                  // 键盘焦点才显现（鼠标点击不显示），失焦即回到透明。
-                  "group-focus-visible/handle:opacity-100",
-                  // forced-colors：自定义色会被系统强制覆盖，用系统焦点色兜底，
-                  // 保证高对比模式下仍有焦点提示。
-                  "forced-colors:border-[CanvasText]",
-                )}
-              />
-              {/* 箭头墨迹：盒子 32×40，在 32×60 的视觉盒子里垂直居中（上下各 10px 呼吸） */}
-              <span className="pointer-events-none absolute inset-0 grid place-items-center">
-                <SidebarRevealArrow direction="right" />
-              </span>
-            </button>
-          </div>
-        )}
+            <span
+              aria-hidden="true"
+              data-testid="sidebar-reveal-focus-ring"
+              className={cx(
+                "pointer-events-none absolute inset-0 rounded-r-[12px] border-2 border-[var(--theme-primary)] opacity-0",
+                // 键盘焦点才显现（鼠标点击不显示），失焦即回到透明。
+                "group-focus-visible/handle:opacity-100",
+                // forced-colors：自定义色会被系统强制覆盖，用系统焦点色兜底，
+                // 保证高对比模式下仍有焦点提示。
+                "forced-colors:border-[CanvasText]",
+              )}
+            />
+            {/* 箭头墨迹：盒子 32×40，在 32×60 的视觉盒子里垂直居中（上下各 10px 呼吸） */}
+            <span className="pointer-events-none absolute inset-0 grid place-items-center">
+              <SidebarRevealArrow direction="right" />
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   );

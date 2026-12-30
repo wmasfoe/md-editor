@@ -1,12 +1,32 @@
 // @vitest-environment jsdom
-/** 侧栏顶行、纸色边界、三种模式与焦点交还的回归契约。 */
+/**
+ * @file app-sidebar-modes.test.ts
+ * @description 侧栏单行 40px 顶栏（文件 / 大纲无边框图标按钮 + 搜索）与底部对称悬浮 dock 回归契约。
+ *
+ * 锁住六件事：
+ * 1. 单行 40px 顶栏（无旧版双叠顶栏与居中 `<strong>` 标题）右侧稳定保留 3 个无边框原生图标按钮：
+ *    文件（默认激活，`border-0 rounded-lg size-7` + `--theme-primary-soft` + `data-active="true"` + `aria-pressed="true"`）、
+ *    大纲（未激活态透明无框）与搜索按钮；
+ * 2. 点击「大纲」与「文件」图标钮可无缝切换模式，`data-active`、`aria-pressed`、`aside` 的
+ *    `aria-label` 与主体面板同步更新并还原；
+ * 3. 在大纲模式下点击搜索入口会切回文件模式并展开搜索输入栏；
+ * 4. 侧栏底部渲染悬浮 dock（`DocumentBar`）：无活动文档仅保留右下角无边框偏好设置按钮，
+ *    有活动文档时左下角同步显示无边框模式切换按钮；
+ * 5. 侧栏外框不带硬实线 `border-r`，滚动画布底部具备 `pointer-events-none` 独立渐隐层；
+ * 6. 右缘 1px 发丝分隔线由独立覆盖层（`[data-testid="sidebar-hairline"]`）实现，
+ *    `absolute inset-y-0 right-0 z-[5] w-px` 贯穿整个侧栏高度（含 40px 顶栏与底部 dock 区），
+ *    且 `aside` 不再使用 inset `box-shadow`（会绘制在子元素背景之下而被顶栏/渐隐层遮断）；
+ * 7. 拖拽进入折叠预提示态（`isPendingCollapse`）时施加 `data-pending-collapse="true"` 与轻淡左移样式；
+ * 8. 窄窗抽屉遮罩带统一的「切换后卸载」焦点标记，点击关闭后焦点有去处（不留在 body）；
+ * 9. 展开时焦点请求（`revealFocusRequest`）交给侧栏顶行「文件」按钮 —— 收起 / 展开都不留焦点黑洞。
+ */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-  Bars3BottomLeftIcon,
   FolderOpenIcon,
   MagnifyingGlassIcon,
+  Bars3BottomLeftIcon,
 } from "@heroicons/react/24/outline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@md-editor/i18n";
@@ -140,6 +160,12 @@ function getSidebarElement(dom: HTMLDivElement): HTMLElement {
   return sidebar;
 }
 
+function getHairlineElement(sidebar: HTMLElement): HTMLElement {
+  const hairline = sidebar.querySelector<HTMLElement>('[data-testid="sidebar-hairline"]');
+  if (!hairline) throw new Error("missing sidebar hairline overlay");
+  return hairline;
+}
+
 /** 文件模式下侧栏主体应是文件树面板，且不残留大纲面板的空态提示。 */
 function expectFileTreeBody(sidebar: HTMLElement): void {
   expect(sidebar.querySelector('[data-testid="file-tree-panel"]')).not.toBeNull();
@@ -167,13 +193,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(sidebar.querySelector("strong")).toBeNull();
 
     // 右侧固定 3 颗按钮：文件、大纲、搜索（且不存在关系按钮）
-    expect([...tools.children]).toEqual(buttons);
     expect(buttons).toHaveLength(3);
-    expect(tools.className).toContain("gap-px");
-    for (const button of buttons) {
-      expect(button.className).toContain("h-7");
-      expect(button.className).toContain("w-[26px]");
-    }
     expect(dom.querySelector('button[aria-label="切换到关系"]')).toBeNull();
 
     const filesBtn = buttonByLabel(t("sidebar.files"));
@@ -183,8 +203,9 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(filesBtn.className).not.toContain("ink-glass-orb");
     expect(filesBtn.className).toContain("border-0");
     expect(filesBtn.className).toContain("rounded-lg");
-    expect(filesBtn.className).toContain("bg-transparent");
-    expect(filesBtn.className).toContain("text-[var(--theme-title)]");
+    expect(filesBtn.className).toContain("size-7");
+    expect(filesBtn.className).toContain("bg-[var(--theme-primary-soft)]");
+    expect(filesBtn.className).toContain("text-[var(--theme-primary)]");
     expect(filesBtn.getAttribute("data-active")).toBe("true");
     expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
     expect(getIconPaths(filesBtn.querySelector("svg"))).toEqual(
@@ -194,6 +215,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(outlineBtn.className).not.toContain("ink-glass-orb");
     expect(outlineBtn.className).toContain("border-0");
     expect(outlineBtn.className).toContain("rounded-lg");
+    expect(outlineBtn.className).toContain("size-7");
     expect(outlineBtn.className).toContain("bg-transparent");
     expect(outlineBtn.getAttribute("data-active")).toBeNull();
     expect(outlineBtn.getAttribute("aria-pressed")).toBe("false");
@@ -204,6 +226,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(searchBtn.className).not.toContain("ink-glass-orb");
     expect(searchBtn.className).toContain("border-0");
     expect(searchBtn.className).toContain("rounded-lg");
+    expect(searchBtn.className).toContain("size-7");
     expect(searchBtn.getAttribute("aria-pressed")).toBe("false");
     expect(getIconPaths(searchBtn.querySelector("svg"))).toEqual(
       renderExpectedIconPaths(MagnifyingGlassIcon),
@@ -222,8 +245,8 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     await act(async () => outlineBtn.click());
     expect(useSidebarStore.getState().sidebarMode).toBe("outline");
     expect(outlineBtn.className).not.toContain("ink-glass-orb");
-    expect(outlineBtn.className).toContain("bg-transparent");
-    expect(outlineBtn.className).toContain("text-[var(--theme-title)]");
+    expect(outlineBtn.className).toContain("bg-[var(--theme-primary-soft)]");
+    expect(outlineBtn.className).toContain("text-[var(--theme-primary)]");
     expect(outlineBtn.getAttribute("data-active")).toBe("true");
     expect(outlineBtn.getAttribute("aria-pressed")).toBe("true");
     expect(filesBtn.className).not.toContain("ink-glass-orb");
@@ -236,7 +259,7 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     await act(async () => filesBtn.click());
     expect(useSidebarStore.getState().sidebarMode).toBe("files");
     expect(filesBtn.className).not.toContain("ink-glass-orb");
-    expect(filesBtn.className).toContain("bg-transparent");
+    expect(filesBtn.className).toContain("bg-[var(--theme-primary-soft)]");
     expect(filesBtn.getAttribute("data-active")).toBe("true");
     expect(filesBtn.getAttribute("aria-pressed")).toBe("true");
     expect(outlineBtn.className).not.toContain("ink-glass-orb");
@@ -301,20 +324,52 @@ describe("AppSidebar 单行 40px 顶栏与无边框原生图标", () => {
     expect(sidebar.className).toContain("-translate-x-1.5");
     expect(sidebar.className).not.toContain("opacity-100");
     expect(sidebar.style.getPropertyValue("--app-sidebar-width")).toBe("272px");
+
+    // 预提示态只是平移/淡出，发丝线覆盖层仍在，不被拖拽预提示逻辑移除
+    const hairline = getHairlineElement(sidebar);
+    expect(hairline.className).toContain("inset-y-0");
+    expect(hairline.className).toContain("right-0");
   });
 
-  it("让纸色贯通顶行、侧栏和底部渐隐，去掉常驻右缘分隔", async () => {
+  it("右缘发丝线由贯穿整高的独立覆盖层实现，aside 不再用会被子层遮断的 inset box-shadow", async () => {
     const dom = await renderSidebar();
     const sidebar = getSidebarElement(dom);
-    const topBar = dom.querySelector<HTMLElement>('[data-testid="sidebar-top-bar"]')!;
+    const hairline = getHairlineElement(sidebar);
 
-    expect(sidebar.querySelector('[data-testid="sidebar-hairline"]')).toBeNull();
-    expect(sidebar.className).toContain("bg-[var(--sidebar-paper)]");
-    expect(topBar.className).toContain("bg-[var(--sidebar-paper)]");
-    const fade = [...sidebar.querySelectorAll("div")].find((el) =>
-      el.className.includes("var(--sidebar-paper)_86%"),
+    // aside 本身不能再携带 inset 发丝阴影（它绘制在顶栏/渐隐层背景之下而断开）
+    expect(sidebar.className).not.toContain("inset_-1px");
+    expect(sidebar.className).not.toContain("shadow-[inset_");
+
+    // 覆盖层几何：绝对定位贯穿整个侧栏高度（含 40px 顶栏行与底部 52px 渐隐层），贴右缘 1px
+    expect(hairline.tagName).toBe("SPAN");
+    expect(hairline.getAttribute("aria-hidden")).toBe("true");
+    expect(hairline.className).toContain("absolute");
+    expect(hairline.className).toContain("inset-y-0");
+    expect(hairline.className).toContain("right-0");
+    expect(hairline.className).toContain("w-px");
+
+    // 层级：高于底部渐隐层 z-[4] 与顶栏，低于 SidebarResizer 的 z-20 拖拽预览线
+    expect(hairline.className).toContain("z-[5]");
+    const fadeLayer = [...sidebar.querySelectorAll<HTMLElement>("div")].find(
+      (el) => el.className.includes("z-[4]") && el.className.includes("pointer-events-none"),
     );
-    expect(fade?.className).toContain("pointer-events-none");
+    expect(fadeLayer).toBeDefined();
+
+    // 不拦截拖拽与点击
+    expect(hairline.className).toContain("pointer-events-none");
+
+    // 背景色沿用主题发丝线令牌（与顶栏内竖分隔线同一 token 表达式，不新增/不改名令牌）
+    const hairlineBgClass = hairline.className
+      .split(/\s+/)
+      .find((token) => token.startsWith("bg-[var("));
+    expect(hairlineBgClass).toBeDefined();
+    const dividerSpan = sidebar.querySelector<HTMLElement>(
+      '[data-testid="sidebar-top-tools"] > span[aria-hidden="true"]',
+    );
+    expect(dividerSpan?.className).toContain(hairlineBgClass!);
+
+    // 覆盖层是 aside 的直接子元素，因此随 aside 的宽度过渡与折叠淡出一起移动
+    expect(hairline.parentElement).toBe(sidebar);
   });
 });
 

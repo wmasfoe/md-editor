@@ -15,7 +15,6 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { MAIN_EDITOR_TITLE_BAR_HEIGHT_PX } from "../src/app/window-chrome-metrics";
-import { REVEAL_HIT_INSET_Y } from "../src/components/AppSidebar/sidebar-reveal-geometry";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { inflateSync } from "node:zlib";
@@ -713,7 +712,7 @@ test.describe("显现 / 消失时序与命中", () => {
 });
 
 test.describe("顶行按钮家族", () => {
-  test("四颗按钮同基线（中心差 ≤0.5px）、各按钮命中区未被裁、收起后顶栏不再渲染展开图标", async ({
+  test("四颗按钮同基线（中心差 ≤0.5px）、28×28 槽位未被裁、收起后顶栏不再渲染展开图标", async ({
     page,
   }) => {
     await openApp(page, { width: 1280, height: 720, theme: "light" });
@@ -757,8 +756,7 @@ test.describe("顶行按钮家族", () => {
     const collapseCenterY = metrics.collapse.y + metrics.collapse.height / 2;
     expect(metrics.siblings).toHaveLength(3);
     for (const sibling of metrics.siblings) {
-      expect(sibling.width).toBe(26);
-      expect(sibling.height).toBe(28);
+      expect(sibling.width).toBe(28);
       expect(Math.abs(sibling.centerY - collapseCenterY)).toBeLessThanOrEqual(0.5);
     }
 
@@ -785,7 +783,7 @@ test.describe("顶行按钮家族", () => {
       };
     }, COLLAPSE_BUTTON);
     expect(narrowRow.asideWidth).toBe(220);
-    // 无横向溢出。
+    // 无横向溢出（发丝线/渐隐层都在 overflow-hidden 内）
     expect(narrowRow.scrollWidth).toBeLessThanOrEqual(narrowRow.clientWidth);
     // 侧栏内最后一颗工具按钮不出侧栏右缘，且与顶栏收起按钮不重叠
     expect(narrowRow.lastToolRight).toBeLessThanOrEqual(narrowRow.asideRight);
@@ -1214,7 +1212,15 @@ test.describe("热区不参与命中", () => {
     // 热区上部：在 32×96 的把手命中区之外，过去由 trigger 的 onClick 接住，
     // 现在必须由 window 级 pointerdown + 热区矩形命中接住。
     const y = hotZoneY(720, 0.12);
-    expect(y).toBeLessThan(hotZoneY(720) - HANDLE_HEIGHT / 2 - REVEAL_HIT_INSET_Y);
+    const outsideHandle = await page.evaluate(
+      ({ probeY }) => {
+        const handle = document.querySelector('[data-testid="sidebar-reveal-handle"]')!;
+        const rect = handle.getBoundingClientRect();
+        return probeY < rect.y - 18 || probeY > rect.y + rect.height + 18;
+      },
+      { probeY: y },
+    );
+    expect(outsideHandle).toBe(true);
 
     await page.mouse.move(16, y);
     await page.mouse.down();
@@ -1224,41 +1230,6 @@ test.describe("热区不参与命中", () => {
     await expect(page.locator("aside")).toHaveAttribute("data-panel-motion", "idle", {
       timeout: 3000,
     });
-  });
-
-  test("收起快捷键后无需等待视觉把手即可点击左缘打断", async ({ page }) => {
-    const x = 16;
-    const y = Math.round(hotZoneY(720, 0.12));
-    await page.addInitScript(
-      ({ probeX, probeY }) => {
-        window.addEventListener(
-          "pointerdown",
-          (event) => {
-            if (event.clientX !== probeX || event.clientY !== probeY || !event.isTrusted) return;
-            // Keep the event's result even when the sidebar reverses before the next screenshot.
-            window.setTimeout(() => {
-              document.documentElement.dataset.sidebarEarlyPointer = String(event.defaultPrevented);
-            }, 0);
-          },
-          { capture: true },
-        );
-      },
-      { probeX: x, probeY: y },
-    );
-    await openApp(page, { width: 1280, height: 720, theme: "dark" });
-    const aside = page.locator("aside");
-    await expect(aside).toHaveAttribute("aria-hidden", "false");
-    await expect(page.locator(HANDLE)).toHaveCount(0);
-    await expect(page.locator(TRIGGER)).toHaveCSS("pointer-events", "none");
-    await page.mouse.move(x, y);
-    await page.keyboard.press("Meta+Shift+B");
-    await page.mouse.down();
-    await page.mouse.up();
-
-    await expect(page.locator("html")).toHaveAttribute("data-sidebar-early-pointer", "true");
-    await expect(aside).toHaveAttribute("aria-hidden", "false");
-    await expect(aside).toHaveAttribute("data-panel-motion", "idle");
-    await expect(page.locator(HANDLE)).toHaveCount(0);
   });
 
   test("窄窗 <960px：常驻 0.32 的把手仍然可点击展开", async ({ page }) => {

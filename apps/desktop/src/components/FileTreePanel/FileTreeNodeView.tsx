@@ -3,7 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent
 import { ChevronRightIcon, FolderIcon, FolderOpenIcon } from "@heroicons/react/24/outline";
 import type { MarkdownFileTreeNode } from "@md-editor/file-system";
 import { cx } from "../../lib/cx";
-import { FileKindIcon } from "./FileKindIcon";
+import { FileTreeItemIcon } from "./FileTreeItemIcon";
 import { InlineInput, type InlineInputCommitSource } from "./InlineInput";
 import type { EditingState } from "./types";
 import type { FileTreeDragState } from "./useFileTreeDrag";
@@ -214,7 +214,7 @@ export function FileTreeNodeView({
           style={{ paddingInlineStart: iconPadding }}
           title={node.path}
         >
-          <FileKindIcon kind={node.kind} name={node.name} isActive={isCurrent} />
+          <FileTreeItemIcon kind={node.kind} name={node.name} isActive={isCurrent} />
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
         </div>
       </div>
@@ -233,7 +233,7 @@ export function FileTreeNodeView({
     <span
       aria-hidden="true"
       className={cx(
-        "file-tree-icon flex size-[15px] flex-none items-center justify-center",
+        "file-tree-item-icon flex size-[15px] flex-none items-center justify-center",
         isWorkspaceRoot && "file-tree-root-chevron",
       )}
     >
@@ -271,7 +271,7 @@ export function FileTreeNodeView({
         {!isWorkspaceRoot && (
           <>
             {chevron}
-            <span className="file-tree-icon flex size-[15px] flex-none">
+            <span className="file-tree-item-icon flex size-[15px] flex-none">
               {isExpandable && !isCollapsed ? (
                 <FolderOpenIcon aria-hidden="true" />
               ) : (

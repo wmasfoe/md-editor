@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { MOD_KEY } from "./editor-e2e-helpers";
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 test.setTimeout(120_000);
 
@@ -29,83 +29,14 @@ test("search without a workspace does not open a dialog and Escape restores the 
   await expect(page.getByText("尚未打开文件夹")).toHaveCount(0);
 });
 
-async function textContrast(locator: Locator) {
-  return locator.evaluate((element) => {
-    // Let the browser resolve colors such as color(srgb ...) and composite the sidebar layers.
-    const context = document.createElement("canvas").getContext("2d")!;
-    const backgrounds: string[] = [];
-    for (let node: Element | null = element; node; node = node.parentElement) {
-      backgrounds.push(getComputedStyle(node).backgroundColor);
-    }
-    const readPixel = () => Array.from(context.getImageData(0, 0, 1, 1).data);
-    for (const color of backgrounds.toReversed()) {
-      context.fillStyle = color;
-      context.fillRect(0, 0, 1, 1);
-    }
-    const background = readPixel();
-    context.fillStyle = getComputedStyle(element).color;
-    context.fillRect(0, 0, 1, 1);
-    const foreground = readPixel();
-    // oxlint-disable-next-line unicorn/consistent-function-scoping -- Playwright serializes only the evaluate callback.
-    const luminance = (color: number[]) =>
-      [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
-        const channel = color[index]! / 255;
-        return (
-          sum + weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
-        );
-      }, 0);
-    const a = luminance(foreground);
-    const b = luminance(background);
-    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  });
-}
-
-async function expectSearchContrast(sidebar: Locator, input: Locator, scene: string) {
-  const selected = sidebar.locator('button[data-search-path][aria-current="page"]');
-  const match = sidebar.locator('button[aria-current="location"] mark').first();
-  await expect(selected).toHaveCount(1);
-  for (const state of ["resting", "focused"] as const) {
-    if (state === "focused") {
-      await input.press("ArrowDown");
-      await selected.focus();
-      await expect(selected).toBeFocused();
-      await expect(selected).toHaveCSS("outline-width", "2px");
-    }
-    const contrast = await textContrast(selected);
-    const matchContrast = await textContrast(match);
-    console.log(
-      `SEARCH_CONTRAST ${scene} ${state} ${contrast.toFixed(2)} / ${matchContrast.toFixed(2)}`,
-    );
-    expect(contrast).toBeGreaterThanOrEqual(4.5);
-    expect(matchContrast).toBeGreaterThanOrEqual(4.5);
-  }
-  await input.focus();
-}
-
-for (const [theme, builtinTheme] of [
-  ["light", "paper-light"],
-  ["dark", "charcoal-dark"],
-  ["light", "github-light"],
-  ["light", "gothic-light"],
-  ["light", "kami-light"],
-  ["dark", "kami-dark"],
-  ["dark", "night-dark"],
-] as const) {
-  test(`synthetic search contrast in ${builtinTheme} at 1280×720 and 760×520`, async ({
-    page,
-  }, testInfo) => {
+for (const theme of ["light", "dark"] as const) {
+  test(`synthetic search at 760×520 in ${theme}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.addInitScript(
-      ({ mode, builtin }) => {
-        localStorage.setItem(
-          "md-editor-settings",
-          JSON.stringify({ theme: { mode, [mode]: { source: "builtin", builtinTheme: builtin } } }),
-        );
-      },
-      { mode: theme, builtin: builtinTheme },
+      (mode) => localStorage.setItem("md-editor-settings", JSON.stringify({ theme: { mode } })),
+      theme,
     );
     await openSyntheticApp(page);
-    await expect(page.locator("html")).toHaveAttribute("data-theme-builtin", builtinTheme);
     await page.evaluate(async () => {
       window.__MD_EDITOR_E2E__!.setWorkspaceFiles({
         "/fixtures/needle.md": "中😀 needle\r\nneedle",
@@ -113,7 +44,6 @@ for (const [theme, builtinTheme] of [
         "/fixtures/other.md": "needle",
       });
       await window.__MD_EDITOR_E2E__!.openFolder();
-      await window.__MD_EDITOR_E2E__!.openFixture("/fixtures/needle.md");
     });
     const resizer = page.getByRole("separator", { name: "调整侧栏宽度" });
     const bounds = await resizer.boundingBox();
@@ -133,10 +63,7 @@ for (const [theme, builtinTheme] of [
     await expect(page.getByRole("button", { name: /正文.*2 个文件.*3 处/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /文件名 2/ })).toBeVisible();
     const sidebar = page.locator("[data-sidebar-surface]");
-    await expectSearchContrast(sidebar, input, `1280x720 ${builtinTheme}`);
-    await page.screenshot({
-      path: testInfo.outputPath(`workspace-search-1280-${builtinTheme}.png`),
-    });
+    await page.screenshot({ path: testInfo.outputPath(`workspace-search-1280-${theme}.png`) });
     await page.setViewportSize({ width: 760, height: 520 });
     await expect(sidebar).toHaveAttribute("aria-hidden", "true");
     await page.keyboard.press(`${MOD_KEY}+Shift+F`);
@@ -146,8 +73,45 @@ for (const [theme, builtinTheme] of [
       true,
     );
     expect(await sidebar.evaluate((element) => element.getBoundingClientRect().width)).toBe(220);
-    await expectSearchContrast(sidebar, input, `760x520 ${builtinTheme}`);
-    await page.screenshot({ path: testInfo.outputPath(`workspace-search-${builtinTheme}.png`) });
+    const contrast = await sidebar
+      .locator('button[data-search-row][aria-current="page"]')
+      .first()
+      .evaluate((element) => {
+        // oxlint-disable-next-line unicorn/consistent-function-scoping -- Playwright serializes only the evaluate callback.
+        const parse = (value: string) => {
+          const parts = value.match(/[\d.]+/g)?.map(Number) ?? [];
+          return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 1];
+        };
+        const foreground = parse(getComputedStyle(element).color);
+        let background = [0, 0, 0, 0];
+        for (let node: Element | null = element; node; node = node.parentElement) {
+          const under = parse(getComputedStyle(node).backgroundColor);
+          const opacity = background[3]! + under[3]! * (1 - background[3]!);
+          if (opacity > 0)
+            background = [0, 1, 2]
+              .map(
+                (i) =>
+                  (background[i]! * background[3]! + under[i]! * under[3]! * (1 - background[3]!)) /
+                  opacity,
+              )
+              .concat(opacity);
+          if (opacity >= 1) break;
+        }
+        // oxlint-disable-next-line unicorn/consistent-function-scoping -- Playwright serializes only the evaluate callback.
+        const luminance = (color: number[]) =>
+          [0.2126, 0.7152, 0.0722].reduce((sum, weight, index) => {
+            const channel = color[index]! / 255;
+            return (
+              sum +
+              weight * (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+            );
+          }, 0);
+        const a = luminance(foreground);
+        const b = luminance(background);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      });
+    expect(contrast).toBeGreaterThanOrEqual(4.5);
+    await page.screenshot({ path: testInfo.outputPath(`workspace-search-${theme}.png`) });
     await page.keyboard.press("ArrowDown");
     await expect(sidebar.locator("button[data-search-row]").first()).toBeFocused();
     await page.keyboard.press("Escape");

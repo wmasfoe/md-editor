@@ -265,9 +265,13 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator('[role="treeitem"][tabindex="0"]')).toHaveCount(1);
     await expect(activeItem).toHaveAttribute("tabindex", "0");
 
-    const primarySoft = await resolveBackgroundColor(
+    const selectedFill = await resolveBackgroundColor(
       page,
-      "color-mix(in srgb, var(--theme-primary-soft) 85%, transparent)",
+      "color-mix(in srgb, var(--theme-primary) 10%, transparent)",
+    );
+    const selectedInk = await resolveBackgroundColor(
+      page,
+      `color-mix(in srgb, var(--theme-primary) ${theme === "light" ? 84 : 58}%, var(--theme-title))`,
     );
     const primary = await resolveBackgroundColor(page, "var(--theme-primary)");
     await page.locator('[data-testid="sidebar-top-tools"] button').last().focus();
@@ -292,11 +296,11 @@ for (const theme of ["light", "dark"] as const) {
 
     // 当前文件柔底 + 2px 内环同时存在；颜色来自主题 token（浅/深一致）。
     const style = await rowComputedStyle(page, ACTIVE);
-    expect(style.backgroundColor).toBe(primarySoft);
-    expect(style.color).toBe(primary);
+    expect(style.backgroundColor).toBe(selectedFill);
+    expect(style.color).toBe(selectedInk);
     expect(style.outlineStyle).toBe("solid");
     expect(style.outlineWidth).toBe("2px");
-    expect(style.outlineColor).toBe(primary);
+    await expect(treeRow(page, ACTIVE)).toHaveCSS("outline-color", primary);
     expect(style.outlineOffset).toBe("-2px");
 
     // ＋ 是独立 28px 按钮、图标约 13px，位于根行右端但不遮挡根名；焦点环可见。

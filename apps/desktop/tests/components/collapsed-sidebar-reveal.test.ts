@@ -27,7 +27,6 @@ import { CollapsedSidebarReveal } from "../../src/components/AppSidebar/Collapse
 import { MAIN_EDITOR_TITLE_BAR_TOP_CLASS } from "../../src/app/window-chrome-metrics";
 import { useSidebarChromeStore } from "../../src/app/stores/sidebar-chrome-store";
 import { useSidebarMotionStore } from "../../src/app/stores/sidebar-motion-store";
-import { capturePanelSnapshot } from "../../src/components/AppSidebar/sidebar-panel-motion";
 import {
   REVEAL_HANDLE_RADIUS,
   REVEAL_HIT_INSET_Y,
@@ -131,13 +130,9 @@ function startHold(durationMs = 900): void {
   useSidebarChromeStore.setState({ hold: { id: 1, from: now, until: now + durationMs } });
 }
 
-/** 侧栏动画开始的同步请求，React 此时可能尚未提交。 */
-function startPanelMotion(direction: "collapse" | "expand" = "collapse"): void {
-  useSidebarMotionStore.getState().requestMotion({
-    direction,
-    reducedMotion: false,
-    snapshot: capturePanelSnapshot(),
-  });
+/** 侧栏折叠 / 展开动画进行中（`isPanelAnimating`） */
+function startPanelMotion(): void {
+  useSidebarMotionStore.setState({ active: true, request: null });
 }
 
 beforeEach(() => {
@@ -182,11 +177,9 @@ describe("几何与挂载", () => {
     expect(ui.phase()).toBe("reveal");
   });
 
-  it("展开态只保留不接收指针事件的热区几何", async () => {
+  it("展开态不挂载 DOM", async () => {
     const ui = await render({ isCollapsed: false });
     expect(ui.handle()).toBeNull();
-    expect(ui.trigger()).not.toBeNull();
-    expect(ui.trigger()!.classList.contains("pointer-events-none")).toBe(true);
   });
 
   it("折叠态：容器贴窗口左缘、有标题栏从 40px 起，视觉盒 32×60", async () => {
@@ -332,32 +325,6 @@ describe("显现 / 消失时序", () => {
 });
 
 describe("命中与交互", () => {
-  it("只在收起请求开始后拦截左缘，即使 React 尚未挂载把手", async () => {
-    const onReveal = vi.fn();
-    const ui = await render({ isCollapsed: false, onReveal });
-    const dispatchEdgePointerDown = () => {
-      const event = new MouseEvent("pointerdown", {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-        clientX: INSIDE.x,
-        clientY: INSIDE.y,
-      });
-      document.body.dispatchEvent(event);
-      return event.defaultPrevented;
-    };
-
-    await act(async () => {
-      expect(dispatchEdgePointerDown()).toBe(false);
-      startPanelMotion("expand");
-      expect(dispatchEdgePointerDown()).toBe(false);
-      startPanelMotion("collapse");
-      expect(ui.handle()).toBeNull();
-      expect(dispatchEdgePointerDown()).toBe(true);
-    });
-    expect(onReveal).toHaveBeenCalledTimes(1);
-  });
-
   it("点击左键触发展开，并在指针离开热区前不再闪回", async () => {
     const onReveal = vi.fn();
     const ui = await render({ onReveal });

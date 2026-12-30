@@ -42,6 +42,16 @@
 }
 
 .file-tree-icon svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.file-tree-item-icon svg {
   width: 15px;
   height: 15px;
   fill: none;
@@ -51,12 +61,17 @@
   stroke-width: 1.5;
 }
 
-.file-tree-current {
-  background-color: var(
-    --sidebar-current-fill,
-    color-mix(in srgb, var(--theme-primary) 10%, transparent)
+[data-file-tree-root] {
+  /* Mix toward the theme ink so the accent stays legible over the chrome and row fill. */
+  --file-tree-accent-ink: light-dark(
+    color-mix(in srgb, var(--theme-primary) 84%, var(--theme-title)),
+    color-mix(in srgb, var(--theme-primary) 58%, var(--theme-title))
   );
-  color: var(--sidebar-accent-ink, var(--theme-primary));
+}
+
+.file-tree-current {
+  background-color: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+  color: var(--file-tree-accent-ink);
 }
 
 .file-tree-treeitem[aria-expanded="true"] > [data-file-tree-root-row] .file-tree-root-chevron {

@@ -289,7 +289,8 @@ export function WorkspaceSearchResults(props: Props) {
                     type="button"
                     className={cx(
                       row,
-                      node.path === activePath && "bg-[var(--theme-primary-soft)]",
+                      node.path === activePath &&
+                        "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]",
                     )}
                     title={node.path}
                     aria-current={node.path === activePath ? "page" : undefined}
@@ -354,7 +355,8 @@ export function WorkspaceSearchResults(props: Props) {
                           className={cx(
                             row,
                             "pl-6",
-                            group.path === activePath && "bg-[var(--theme-primary-soft)]",
+                            group.path === activePath &&
+                              "bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]",
                           )}
                           onClick={() => onOpenMatch(group, match)}
                         >
@@ -362,7 +364,7 @@ export function WorkspaceSearchResults(props: Props) {
                           <span className="min-w-0 truncate">
                             {match.context.leadingClipped ? "…" : ""}
                             {match.context.text.slice(0, start)}
-                            <mark className="bg-[var(--theme-primary-soft)] text-[var(--theme-title)]">
+                            <mark className="bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]">
                               {match.context.text.slice(start, end)}
                             </mark>
                             {match.context.text.slice(end)}

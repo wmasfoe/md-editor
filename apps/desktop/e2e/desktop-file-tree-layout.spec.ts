@@ -78,60 +78,6 @@ async function openWorkspace(
   await expect(item(page, ACTIVE)).toHaveAttribute("aria-selected", "true");
 }
 
-for (const [theme, mode] of [
-  ["paper-light", "light"],
-  ["kami-light", "light"],
-  ["github-light", "light"],
-  ["gothic-light", "light"],
-  ["charcoal-dark", "dark"],
-  ["kami-dark", "dark"],
-  ["night-dark", "dark"],
-] as const) {
-  for (const [layout, width, height] of [
-    ["wide", 1280, 720],
-    ["drawer", 760, 520],
-  ] as const) {
-    test(`当前大纲文字对比度 ${theme} ${layout} ≥ 4.5:1`, async ({ page, browserName }) => {
-      await page.setViewportSize({ width, height });
-      await openWorkspace(page, mode, { builtinTheme: theme });
-      const tools = page.getByTestId("sidebar-top-tools");
-      await tools.getByRole("button", { name: "大纲", exact: true }).click();
-      const current = page.locator("aside nav").getByRole("button", { name: "Workspace note" });
-      await current.click();
-      await page.mouse.move(width - 2, 2);
-      await expect(current).toHaveAttribute("aria-current", "location");
-      const title = current.getByText("Workspace note", { exact: true });
-      await expect(title).toBeVisible();
-      await expect(current).toHaveCSS("outline-style", "none");
-      async function measure() {
-        await current.evaluate(async (button) => {
-          // Read the composed colors after the row's CSS transitions have finished.
-          await Promise.all(button.getAnimations().map((animation) => animation.finished));
-        });
-        return textContrast(title, "--theme-surface", ["[data-sidebar-surface]", "button"]);
-      }
-      const resting = await measure();
-
-      await title.hover();
-      expect(await current.evaluate((button) => button.matches(":hover"))).toBe(true);
-      await expect(current).toHaveCSS("outline-style", "none");
-      const hovered = await measure();
-
-      await page.mouse.move(width - 2, 2);
-      await tools.getByRole("button").last().focus();
-      await page.keyboard.press(tabKeys(browserName).tab);
-      await expect(current).toBeFocused();
-      await expect(current).toHaveCSS("outline-width", "2px");
-      await expect(current).toHaveCSS("outline-style", "solid");
-      const focused = await measure();
-
-      console.log(`OUTLINE_CONTRAST ${theme} ${layout} ${[resting, hovered, focused].join(" ")}`);
-      for (const ratio of [resting, hovered, focused]) expect(ratio).toBeGreaterThanOrEqual(4.5);
-      if (theme === "charcoal-dark") await capture(page, `outline-current-${theme}-${layout}`);
-    });
-  }
-}
-
 async function capture(page: Page, name: string) {
   await mkdir(OUTPUT, { recursive: true });
   await page.screenshot({ path: resolve(OUTPUT, `${name}.png`), animations: "disabled" });
@@ -187,6 +133,42 @@ async function textContrast(text: Locator, surfaceToken: string, overlays: reado
     },
     { surface: surfaceToken, layers: overlays },
   );
+}
+
+for (const [builtinTheme, mode] of [
+  ["paper-light", "light"],
+  ["kami-light", "light"],
+  ["github-light", "light"],
+  ["gothic-light", "light"],
+  ["charcoal-dark", "dark"],
+  ["kami-dark", "dark"],
+  ["night-dark", "dark"],
+] as const) {
+  test(`原主题边栏底色与新版树选中文字 ${builtinTheme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openWorkspace(page, mode, { builtinTheme });
+    const sidebar = page.locator("[data-sidebar-surface]");
+    const colors = await sidebar.evaluate((aside) => {
+      const marker = document.createElement("span");
+      marker.style.backgroundColor = "var(--theme-chrome)";
+      aside.append(marker);
+      const chrome = getComputedStyle(marker).backgroundColor;
+      marker.remove();
+      return {
+        chrome,
+        surface: getComputedStyle(aside).backgroundColor,
+        toolbar: getComputedStyle(aside.querySelector('[data-testid="sidebar-top-bar"]')!)
+          .backgroundColor,
+      };
+    });
+    expect(colors.surface).toBe(colors.chrome);
+    expect(colors.toolbar).toBe(colors.chrome);
+    const current = row(page, ACTIVE);
+    await expect(current).toHaveCSS("font-weight", "600");
+    const ratio = await textContrast(current, "--theme-chrome", ["[data-file-tree-node]"]);
+    console.log(`TREE_CURRENT_CHROME ${builtinTheme} ${ratio.toFixed(2)}`);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+  });
 }
 
 async function dragSidebarTo(page: Page, width: number) {
@@ -254,7 +236,7 @@ for (const scale of [1, 2]) {
   });
 }
 
-test("长工作区标题保持独立的折叠箭头和新建入口，侧栏顶行与文件树按参考对齐", async ({ page }) => {
+test("长工作区标题保持独立的折叠箭头和新建入口，文件树按参考对齐", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await openWorkspace(page, "light");
 
@@ -264,7 +246,6 @@ test("长工作区标题保持独立的折叠箭头和新建入口，侧栏顶�
   const arrowSlot = header.locator(":scope > span").last();
   const newFile = plus(page);
   const current = row(page, ACTIVE);
-  const tools = page.getByTestId("sidebar-top-tools").getByRole("button");
 
   for (const width of [272, 220]) {
     if (width === 220) await dragSidebarTo(page, width);
@@ -275,16 +256,6 @@ test("长工作区标题保持独立的折叠箭头和新建入口，侧栏顶�
       (await arrowSlot.boundingBox())!,
       (await newFile.boundingBox())!,
     ];
-    const boxes = await Promise.all(
-      (await tools.all()).map(async (tool) => (await tool.boundingBox())!),
-    );
-    const centers = boxes.map((box) => box.x + box.width / 2 - sidebarBox.x);
-    expect(centers).toEqual([width - 77.5, width - 50.5, width - 23.5]);
-    expect(boxes.map((box) => [box.width, box.height])).toEqual([
-      [26, 28],
-      [26, 28],
-      [26, 28],
-    ]);
     expect(roots[0].x - sidebarBox.x).toBe(18);
     expect(roots[0].y + roots[0].height / 2 - sidebarBox.y).toBeCloseTo(65, 0);
     expect(roots[0].x + roots[0].width).toBeLessThan(roots[1].x);
@@ -354,10 +325,7 @@ for (const theme of ["light", "dark"] as const) {
     expect(currentAndFocus.currentBackground).not.toBe(currentAndFocus.focusedBackground);
     for (const path of [ACTIVE, OTHER, EMPTY]) {
       const name = row(page, path).locator(":scope > span").last();
-      const contrast = await textContrast(name, "--theme-surface", [
-        "[data-sidebar-surface]",
-        "[data-file-tree-node]",
-      ]);
+      const contrast = await textContrast(name, "--theme-chrome", ["[data-file-tree-node]"]);
       console.log(`TREE_CONTRAST ${theme} ${path} ${contrast.toFixed(2)}`);
       expect(contrast).toBeGreaterThanOrEqual(4.5);
     }
