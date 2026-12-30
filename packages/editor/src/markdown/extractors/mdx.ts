@@ -96,8 +96,7 @@ function findTagEnd(source: string, angle: number): number {
  * 的 `matchLineBreakHtmlTagPrefix` 识别完整标签（含 `<Br/>`、`<BR />`、带属性的
  * `<br title="a>b">`），扫描到合法标签后整段跳过，避免其内部文本被误判为组件。
  */
-export function collectMdxScanState(source: string, ranges?: readonly SourceRange[]): MdxScanState {
-  const candidates: SourceRange[] = [];
+function scanMdxTags(source: string, ranges?: readonly SourceRange[]): MdxTagRange[] {
   const tags: MdxTagRange[] = [];
   const scan = (from: number, to: number): void => {
     let cursor = from;
@@ -125,7 +124,6 @@ export function collectMdxScanState(source: string, ranges?: readonly SourceRang
         }
       }
       tags.push({ from: angle, to: findTagEnd(source, angle), kind: "candidate" });
-      candidates.push({ from: angle, to: angle + 1 });
       cursor = angle + 1;
     }
   };
@@ -135,6 +133,21 @@ export function collectMdxScanState(source: string, ranges?: readonly SourceRang
     }
   } else {
     scan(0, source.length);
+  }
+  return tags;
+}
+
+export function collectMdxScanState(source: string, ranges?: readonly SourceRange[]): MdxScanState {
+  return scanState(scanMdxTags(source, ranges));
+}
+
+/** Candidate starts are the first character of the mapped or rescanned tags. */
+function scanState(tags: readonly MdxTagRange[]): MdxScanState {
+  const candidates: SourceRange[] = [];
+  for (const { kind, from } of tags) {
+    if (kind === "candidate" && candidates.at(-1)?.from !== from) {
+      candidates.push({ from, to: from + 1 });
+    }
   }
   return { candidates, tags };
 }
@@ -147,14 +160,6 @@ export function collectMdxCandidateRanges(
   ranges?: readonly SourceRange[],
 ): SourceRange[] {
   return [...collectMdxScanState(source, ranges).candidates];
-}
-
-function dedupeSortedCandidates(ranges: readonly SourceRange[]): SourceRange[] {
-  const byKey = new Map<string, SourceRange>();
-  for (const range of ranges) {
-    byKey.set(`${range.from}:${range.to}`, range);
-  }
-  return [...byKey.values()].toSorted((left, right) => left.from - right.from);
 }
 
 function dedupeSortedTags(ranges: readonly MdxTagRange[]): MdxTagRange[] {
@@ -220,14 +225,6 @@ export function updateMdxScanState(
         (position < range.to || (range.from === range.to && position === range.from)),
     );
 
-  const carriedCandidates: SourceRange[] = [];
-  for (const candidate of previous.candidates) {
-    const mapped = mapRange(candidate, changes);
-    if (!mapped || coveredByScan(mapped.from)) {
-      continue;
-    }
-    carriedCandidates.push(mapped);
-  }
   const carriedTags: MdxTagRange[] = [];
   for (const tag of previous.tags) {
     const mapped = mapRange(tag, changes);
@@ -237,68 +234,13 @@ export function updateMdxScanState(
     carriedTags.push({ ...mapped, kind: tag.kind });
   }
 
-  const fresh = collectMdxScanState(source, scanRanges);
-  const state: MdxScanState = {
-    candidates: dedupeSortedCandidates([...carriedCandidates, ...fresh.candidates]),
-    tags: dedupeSortedTags([...carriedTags, ...fresh.tags]),
-  };
+  const tags = dedupeSortedTags(carriedTags.concat(scanMdxTags(source, scanRanges)));
+  const state = scanState(tags);
   let scannedChars = 0;
   for (const range of scanRanges) {
     scannedChars += Math.max(0, range.to - range.from);
   }
   return { state, scannedChars, fullScan: false };
-}
-
-/**
- * 兼容旧内部入口：无标签状态时退回全文扫描，否则复用增量状态更新。
- * 索引热路径使用 {@link updateMdxScanState} 并持久化标签范围。
- */
-export function updateMdxCandidateRanges(
-  previous: readonly SourceRange[] | null,
-  changes: ChangeDesc,
-  source: string,
-  dirtyRanges: readonly SourceRange[],
-): SourceRange[] {
-  if (previous === null) {
-    return collectMdxCandidateRanges(source);
-  }
-  // 兼容入口没有上一轮标签状态：以新文档的行范围为本，再局部回找跨行标签起点。
-  const lineRanges = mergeRanges(dirtyRanges.map((range) => lineRangeForScan(source, range)));
-  const scanRanges: SourceRange[] = [];
-  for (const lineRange of lineRanges) {
-    let from = lineRange.from;
-    let to = lineRange.to;
-    let search = lineRange.from - 1;
-    while (search >= 0) {
-      const angle = source.lastIndexOf("<", search);
-      if (angle < 0) break;
-      let nameStart = angle + 1;
-      if (source.charCodeAt(nameStart) === 47) nameStart += 1;
-      if (isAsciiUppercase(source.charCodeAt(nameStart))) {
-        const rawTag =
-          source.charCodeAt(angle + 1) === 66
-            ? matchLineBreakHtmlTagPrefix(source.slice(angle))
-            : null;
-        const end = rawTag !== null ? angle + rawTag.length : findTagEnd(source, angle);
-        if (end >= lineRange.from) {
-          from = Math.min(from, angle);
-          to = Math.max(to, end);
-          break;
-        }
-      }
-      search = angle - 1;
-    }
-    insertMergedRange(scanRanges, { from, to });
-  }
-  return [
-    ...updateMdxScanState(
-      { candidates: previous, tags: [] },
-      changes,
-      dirtyRanges,
-      source,
-      scanRanges,
-    ).state.candidates,
-  ];
 }
 
 /**
@@ -309,10 +251,19 @@ export function collectMdxProjection(
   candidates: readonly SourceRange[] | null,
   effectiveCandidates: readonly SourceRange[] | null,
   tagRanges: readonly MdxTagRange[] | null,
+  explicitMode: boolean,
 ): MdxDocumentProjection {
-  if (!candidates?.length) return { elements: [], sourceOnlyCallouts: [] };
+  if (!candidates?.length) return { elements: [], sourceOnlyCallouts: [], codeRanges: [] };
   const parsed = parseMdxDocument(source);
-  if (parsed) return { ...parsed, sourceOnlyCallouts: mergeRanges(parsed.sourceOnlyCallouts) };
+  if (parsed) {
+    return {
+      elements: explicitMode
+        ? parsed.elements
+        : filterMdxElementsByCandidates(parsed.elements, effectiveCandidates ?? []),
+      codeRanges: mergeRanges(parsed.codeRanges),
+      sourceOnlyCallouts: mergeRanges(parsed.sourceOnlyCallouts),
+    };
+  }
 
   // A missing or failed AST gives no element boundaries. Keep the known opening/closing
   // tokens visible, including isolated closing tags in their own Lezer HTML block.
@@ -328,11 +279,11 @@ export function collectMdxProjection(
       (raw.endsWith("/>") ? rejected : open).push(tag);
     }
   }
-  return { elements: [], sourceOnlyCallouts: mergeRanges([...rejected, ...open]) };
+  return { elements: [], sourceOnlyCallouts: mergeRanges([...rejected, ...open]), codeRanges: [] };
 }
 
 /** 只保留起点属于指定候选集合的 MDX 元素（自动模式排除代码内的解析产物）。 */
-export function filterMdxElementsByCandidates(
+function filterMdxElementsByCandidates(
   elements: readonly MdxJsxElement[],
   candidates: readonly SourceRange[],
 ): readonly MdxJsxElement[] {

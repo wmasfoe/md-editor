@@ -5,6 +5,7 @@ import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { createDocumentState } from "@md-editor/core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createCodeMirrorEditorBridge } from "../../src/bridge.ts";
+import type { MdxComponentsLookup } from "../../src/index.ts";
 import { preloadOptionalModules } from "../../src/module-loader.ts";
 import {
   refreshWysiwygProjectionEffect,
@@ -29,7 +30,22 @@ afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
 });
 
-function setup(markdown = SOURCE) {
+const declaredComponents: MdxComponentsLookup = {
+  getByComponentName: (name) =>
+    name === "Callout"
+      ? {
+          component: {
+            displayName: name,
+            props: [
+              { name: "title", type: "string" },
+              { name: "type", type: "enum", values: ["info", "warning", "success", "danger"] },
+            ],
+          },
+        }
+      : undefined,
+};
+
+function setup(markdown = SOURCE, mdxComponents = declaredComponents) {
   const state = createDocumentState({ markdown, mode: "wysiwyg" });
   const parent = document.body.appendChild(document.createElement("div"));
   const onSyncError = vi.fn();
@@ -37,20 +53,7 @@ function setup(markdown = SOURCE) {
     parent,
     document: state,
     mdxMode: true,
-    mdxComponents: {
-      getByComponentName: (name) =>
-        name === "Callout"
-          ? {
-              component: {
-                displayName: name,
-                props: [
-                  { name: "title", type: "string" },
-                  { name: "type", type: "enum", values: ["info", "warning", "success", "danger"] },
-                ],
-              },
-            }
-          : undefined,
-    },
+    mdxComponents,
     onSyncError,
     onQueuedExternalEditResult() {},
   });
@@ -82,6 +85,34 @@ function key(input: HTMLElement, pressed: string, options?: KeyboardEventInit): 
 }
 
 describe("Callout property controls", () => {
+  it("renders literal properties as ordinary text for a host descriptor without props", () => {
+    const legacyLookup: MdxComponentsLookup = {
+      getByComponentName: (name) =>
+        name === "Callout" ? { component: { displayName: "Legacy note" } } : undefined,
+    };
+    const { parent, state, view } = setup(SOURCE, legacyLookup);
+    const widget = parent.querySelector(".cm-md-mdx-widget")!;
+    expect(widget.querySelector("strong")?.textContent).toBe("Legacy note");
+    expect([...widget.querySelectorAll("dt, dd")].map((node) => node.textContent)).toEqual([
+      "data-x",
+      "fixed",
+      "title",
+      "First & foremost",
+      "type",
+      "info",
+    ]);
+    expect(widget.querySelector("button, input, select")).toBeNull();
+    view.dispatch({ selection: { anchor: SOURCE.indexOf("<Callout") } });
+    expect(
+      runScopeHandlers(
+        view,
+        new KeyboardEvent("keydown", { key: "Enter", altKey: true }),
+        "editor",
+      ),
+    ).toBe(false);
+    expect(state.getSnapshot().markdown).toBe(SOURCE);
+  });
+
   it("supports explicit keyboard entry without adding document Tab stops", () => {
     const { parent, view, state } = setup();
     const from = SOURCE.indexOf("<Callout");
