@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.33.0 - 2026-12-30 (#417, #418, #419, #420, #421, #422, #423, #424, #426, #427, #428, #429, #431, #432, #434, #443)
+
+- Pin frequently used commands in the command palette: toggle a pushpin with mouse or keyboard, show pinned commands once in a Pinned group in pin order for empty queries, and persist stable command IDs with settings.
+- Added workspace full-text search in the sidebar: search file names and content across the open workspace (including unsaved drafts), with a case-sensitive toggle, keyboard navigation, in-result rename, return-to-origin navigation, and Cmd/Ctrl+Shift+F; results and focus stay stable across the first save and file changes.
+- Full keyboard navigation for the sidebar file tree: arrow/Home/End focus movement, folder expand/collapse, inline create and rename, keyboard navigation for the in-page context menu, and focus restoration after mutations; refreshed tree indentation, MD/MDX icons, and selection styling.
+- Added a session-scoped document edit lock: set the active document read-only from the title-bar More actions menu while preserving selection, scroll position, and undo history; blocks input, paste, task toggles, undo/redo, and in-flight async edits, and restores editing when unlocked.
+- Edit simple scalar YAML frontmatter properties (string, number, boolean, null) inline in WYSIWYG while preserving quotes, comments, key order, and surrounding source; complex YAML stays in raw source editing.
+- Edit static MDX Callout title/type literal properties in WYSIWYG while preserving source and quoting; dynamic expressions and module boundaries stay source-only, with faster incremental Callout projection validation.
+- Added footnote previews and navigation: hover or select a footnote reference to preview its definition, jump to the definition and return to the reference while preserving selection direction and undo history; warn on missing or conflicting definitions and arbitrate Tab/Esc in lists, quotes, and tables.
+- Refined the Tab/Esc hints on inline AI completions and suggestions with frameless micro-keycaps and light action labels, unified out-of-viewport hint material, eliminated line-height shifts, and supported Paper/Charcoal themes plus reduced-motion and reduced-transparency settings.
+- Reduced startup cost by lazy-loading workspace search, link repair, settings, AI/style learning, and Sentry modules; fixed file-tree/search focus ownership, IME composition, first-save, and deletion/rename receipt races.
+
 ## 0.32.3 - 2026-12-27 (#414)
 
 - Added a native Windows ARM64 installer with automatic updates. The native build avoids the overhead of x64 emulation.
