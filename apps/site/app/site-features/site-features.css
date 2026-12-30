@@ -226,7 +226,7 @@
 
 /* Reserve the same local runway before the editor loads. Small viewports keep the
    canvas in normal flow so both the mode control and the content can be reached. */
-@media (min-width: 768px) and (min-height: 620px) and (prefers-reduced-motion: no-preference) {
+@media (min-width: 768px) and (min-height: 620px) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .sf-mdx {
     display: flex;
     min-height: 200svh;
@@ -246,10 +246,6 @@
     position: sticky;
     top: var(--sf-mdx-pin-top);
     min-height: calc(100svh - var(--sf-mdx-pin-top) - 1rem);
-  }
-
-  .sf-editor-demo__stage[data-mdx] .site-live-editor-cm {
-    opacity: var(--sf-mdx-ink-opacity, 1);
   }
 }
 

@@ -6,13 +6,19 @@ import type { SiteFeaturesCopy } from "./copy";
 import { NearViewport } from "./near-viewport";
 import { SegmentedControl } from "./segmented-control";
 import { getSampleFilename, MDX_SHOWCASE_SAMPLE } from "./showcase-samples";
-import type { SiteLiveEditorModeController } from "./site-live-editor";
-import { useLocalScrollMode, type LocalScrollMode, type MdxScrollTrack } from "./use-local-scroll";
-import { useWritingScroll } from "./use-writing-scroll";
+import type { LocalScrollMode, MdxScrollTrack } from "./use-local-scroll";
+import {
+  MDX_WIPE_END,
+  MDX_WIPE_START,
+  useWipeScroll,
+  WRITING_WIPE_END,
+  WRITING_WIPE_START,
+  type WipeController,
+} from "./use-wipe-scroll";
 import "./writing-scroll.css";
 
 const MDX_SAMPLES = [MDX_SHOWCASE_SAMPLE] as const;
-const SiteLiveEditor = dynamic(() => import("./site-live-editor").then((m) => m.SiteLiveEditor), {
+const WipeLiveEditor = dynamic(() => import("./wipe-live-editor").then((m) => m.WipeLiveEditor), {
   ssr: false,
 });
 
@@ -20,7 +26,15 @@ export function WritingFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }
   const track = useRef<HTMLDivElement>(null);
   const pin = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const { mode, selectManual, registerModeController } = useWritingScroll(track, pin, rootRef);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const { mode, selectManual, controller } = useWipeScroll({
+    trackRef: track,
+    pinRef: pin,
+    rootRef,
+    stageRef,
+    startSplit: WRITING_WIPE_START,
+    endSplit: WRITING_WIPE_END,
+  });
 
   return (
     <div className="sf-writing__track" ref={track}>
@@ -28,9 +42,10 @@ export function WritingFeatureDemo({ copy }: { readonly copy: SiteFeaturesCopy }
         <EditorDemo
           copy={copy}
           rootRef={rootRef}
+          stageRef={stageRef}
           mode={mode}
           selectManual={selectManual}
-          onModeControllerChange={registerModeController}
+          controller={controller}
         />
       </div>
     </div>
@@ -45,23 +60,43 @@ export function MdxFeatureDemo({
   readonly mdxScroll: MdxScrollTrack;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const { mode, selectManual } = useLocalScrollMode({ rootRef, mdxScroll });
-  return <EditorDemo copy={copy} rootRef={rootRef} mode={mode} selectManual={selectManual} mdx />;
+  const stageRef = useRef<HTMLDivElement>(null);
+  const { mode, selectManual, controller } = useWipeScroll({
+    trackRef: mdxScroll.track,
+    pinRef: mdxScroll.pin,
+    rootRef,
+    stageRef,
+    startSplit: MDX_WIPE_START,
+    endSplit: MDX_WIPE_END,
+  });
+  return (
+    <EditorDemo
+      copy={copy}
+      rootRef={rootRef}
+      stageRef={stageRef}
+      mode={mode}
+      selectManual={selectManual}
+      controller={controller}
+      mdx
+    />
+  );
 }
 
 function EditorDemo({
   copy,
   rootRef,
+  stageRef,
   mode,
   selectManual,
-  onModeControllerChange,
+  controller,
   mdx = false,
 }: {
   readonly copy: SiteFeaturesCopy;
   readonly rootRef: RefObject<HTMLDivElement | null>;
+  readonly stageRef: RefObject<HTMLDivElement | null>;
   readonly mode: LocalScrollMode;
   readonly selectManual: (mode: LocalScrollMode) => void;
-  readonly onModeControllerChange?: (controller: SiteLiveEditorModeController | null) => void;
+  readonly controller: WipeController;
   readonly mdx?: boolean;
 }) {
   const section = mdx ? copy.sections.mdx : copy.sections.features;
@@ -85,22 +120,25 @@ function EditorDemo({
           ]}
         />
       </div>
-      {/* MDX 仍复用单画布：stage 暴露真实容器位置，由引擎只读解析段落与组件矩形。 */}
+      {/* stage 承载 --sf-wipe-x 与 data-wipe-* 契约，并保留 MDX 绘制投影标记。 */}
       <div
+        ref={stageRef}
         className="sf-editor-demo__stage"
         data-mdx={mdx || undefined}
         data-draw={mdx ? "frame" : undefined}
         data-draw-mdx-stage={mdx ? "true" : undefined}
+        data-wipe-split="100"
+        data-wipe-state="preview"
       >
         <NearViewport className="sf-editor-demo__body">
-          <SiteLiveEditor
+          <WipeLiveEditor
             locale={copy.locale}
             layout={mdx ? "document" : "workspace"}
             mdxMode={mdx}
             samples={mdx ? MDX_SAMPLES : undefined}
-            requestedMode={mdx && mode === "preview" ? "wysiwyg" : "source"}
-            onModeControllerChange={onModeControllerChange}
+            controller={controller}
             ariaLabel={mdx ? copy.sections.mdx.ariaLabel : copy.sections.features.workspaceLabel}
+            handleAriaLabel={section.wipeHandleAria}
           />
         </NearViewport>
       </div>

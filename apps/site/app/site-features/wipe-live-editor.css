@@ -1,0 +1,193 @@
+/* 双真实编辑器 CSS clip-path 零重排幕布（遵循 DESIGN.md 纸墨风与色阶分层） */
+
+.sf-live-editor__canvas--wipe,
+.sf-live-editor__doc-body--wipe {
+  padding: 0;
+}
+
+.sf-wipe {
+  --sf-wipe-source-bg: color-mix(in srgb, var(--sf-ink) 3%, var(--sf-surface));
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--sf-surface);
+}
+
+.sf-wipe__layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sf-wipe--workspace .sf-wipe__layer {
+  padding: 8px 14px 12px;
+}
+
+.sf-wipe--document .sf-wipe__layer {
+  padding: 4px 12px 10px;
+}
+
+.sf-wipe__layer > .code-mirror-editor-host {
+  flex: 1;
+  min-height: 0;
+  background: transparent;
+}
+
+.sf-wipe__layer--preview {
+  z-index: 0;
+  background: var(--sf-surface);
+}
+
+.sf-wipe__layer--source {
+  z-index: 1;
+  background: var(--sf-wipe-source-bg);
+  --theme-surface: var(--sf-wipe-source-bg);
+  clip-path: inset(0 0 0 var(--sf-wipe-x, 100%));
+  transition: clip-path 0s linear;
+}
+
+/* 终态隐藏不可见层指针，配合 inert 与 aria-hidden 保持焦点卫生。 */
+.sf-editor-demo__stage[data-wipe-state="preview"] .sf-wipe__layer--source {
+  pointer-events: none;
+}
+
+.sf-editor-demo__stage[data-wipe-state="source"] .sf-wipe__layer--preview {
+  pointer-events: none;
+}
+
+/* 分割线与把手以 transform 与 clip-path 同步定位，仅合成层位移，零布局重排。 */
+.sf-wipe__divider {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 1;
+  transform: translateX(var(--sf-wipe-x, 100%));
+  transition:
+    transform 0s linear,
+    opacity 180ms ease-out;
+}
+
+.sf-editor-demo__stage[data-wipe-state="preview"] .sf-wipe__divider:not([data-dragging="true"]),
+.sf-editor-demo__stage[data-wipe-state="source"] .sf-wipe__divider:not([data-dragging="true"]) {
+  opacity: 0;
+}
+
+/* 仅点击顶栏分段按钮时启用 260ms 平滑滑切，滚动与拖拽保持 0s 零延迟跟手。 */
+.sf-editor-demo__stage[data-wipe-animated="true"] .sf-wipe__layer--source {
+  transition: clip-path 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sf-editor-demo__stage[data-wipe-animated="true"] .sf-wipe__divider {
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out;
+}
+
+.sf-wipe__handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 36px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.sf-editor-demo__stage[data-wipe-state="preview"]
+  .sf-wipe__divider:not([data-dragging="true"])
+  .sf-wipe__handle,
+.sf-editor-demo__stage[data-wipe-state="source"]
+  .sf-wipe__divider:not([data-dragging="true"])
+  .sf-wipe__handle {
+  pointer-events: none;
+}
+
+.sf-wipe__line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--theme-border-strong);
+  transition: background-color 140ms ease-out;
+}
+
+.sf-wipe__pill {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 12px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--theme-border-strong);
+  background: var(--theme-surface);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--sf-ink) 10%, transparent);
+  transition:
+    border-color 140ms ease-out,
+    box-shadow 140ms ease-out;
+}
+
+.sf-wipe__grip {
+  width: 1px;
+  height: 12px;
+  border-radius: 1px;
+  background: var(--theme-border-strong);
+  transition: background-color 140ms ease-out;
+}
+
+.sf-wipe__handle:hover .sf-wipe__line,
+.sf-wipe__divider[data-dragging="true"] .sf-wipe__line,
+.sf-wipe__handle:focus-visible .sf-wipe__line {
+  background: var(--theme-primary);
+}
+
+.sf-wipe__handle:hover .sf-wipe__pill,
+.sf-wipe__divider[data-dragging="true"] .sf-wipe__pill,
+.sf-wipe__handle:focus-visible .sf-wipe__pill {
+  border-color: var(--theme-primary);
+}
+
+.sf-wipe__handle:hover .sf-wipe__grip,
+.sf-wipe__divider[data-dragging="true"] .sf-wipe__grip,
+.sf-wipe__handle:focus-visible .sf-wipe__grip {
+  background: var(--theme-primary);
+}
+
+.sf-wipe__handle:focus-visible {
+  outline: none;
+}
+
+.sf-wipe__handle:focus-visible .sf-wipe__pill {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-wipe__layer--source,
+  .sf-wipe__divider,
+  .sf-wipe__line,
+  .sf-wipe__pill,
+  .sf-wipe__grip,
+  .sf-editor-demo__stage[data-wipe-animated="true"] .sf-wipe__layer--source,
+  .sf-editor-demo__stage[data-wipe-animated="true"] .sf-wipe__divider {
+    transition: none;
+  }
+}

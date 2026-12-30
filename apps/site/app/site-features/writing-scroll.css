@@ -1,9 +1,9 @@
-/* The spacer keeps the writing handoff to half a screen of ordinary page scroll. */
+/* The spacer keeps the writing wipe to a smooth 90svh desktop scroll runway. */
 @media (min-width: 768px) and (min-height: 620px) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .sf-writing__track::after {
     content: "";
     display: block;
-    height: 50svh;
+    height: 90svh;
   }
 
   .sf-writing__pin {

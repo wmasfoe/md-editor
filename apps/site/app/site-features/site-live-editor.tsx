@@ -33,15 +33,10 @@ interface SiteLiveEditorProps {
   readonly ariaLabel: string;
   readonly palette?: "site" | "inherited";
   readonly onPortsChange?: (ports: CodeMirrorEditorPorts | null) => void;
-  readonly onModeControllerChange?: (controller: SiteLiveEditorModeController | null) => void;
-}
-
-export interface SiteLiveEditorModeController {
-  switchMode(mode: EditorMode): boolean;
 }
 
 /** 官网真实编辑器挂载的官方语法扩展插件。 */
-const SITE_SYNTAX_PLUGINS: readonly MarkdownSyntaxPlugin[] = Object.freeze([
+export const SITE_SYNTAX_PLUGINS: readonly MarkdownSyntaxPlugin[] = Object.freeze([
   highlightPlugin,
   containerDirectivePlugin,
   mathPlugin,
@@ -49,9 +44,9 @@ const SITE_SYNTAX_PLUGINS: readonly MarkdownSyntaxPlugin[] = Object.freeze([
 ]);
 
 /** 官方 MDX 内置组件注册表（支持 Callout 等组件在画布中以排版渲染）。 */
-const SITE_MDX_REGISTRY = createBuiltInMdxRegistry(officialMdxPlugins);
+export const SITE_MDX_REGISTRY = createBuiltInMdxRegistry(officialMdxPlugins);
 
-function ShowcaseIcon({
+export function ShowcaseIcon({
   iconKey,
   className,
 }: {
@@ -68,9 +63,9 @@ function ShowcaseIcon({
   }
 }
 
-const noopToast = () => {};
+export const noopToast = () => {};
 
-function openLinkTarget(url: string) {
+export function openLinkTarget(url: string) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
@@ -84,7 +79,6 @@ export function SiteLiveEditor({
   ariaLabel,
   palette = "site",
   onPortsChange,
-  onModeControllerChange,
 }: SiteLiveEditorProps) {
   const copy = getSiteFeaturesCopy(locale).liveEditor;
   const [activeId, setActiveId] = useState(samples[0]?.id);
@@ -100,28 +94,27 @@ export function SiteLiveEditor({
   const switchMode = useCallback(
     (nextMode: EditorMode) => {
       const ports = portsRef.current;
-      if (!ports || (onModeControllerChange && ports.isComposing())) return false;
+      if (!ports) return false;
       if (nextMode === documentState.getSnapshot().mode) return true;
       // The renderer carries the selection, history and viewport through its mode transaction.
       const result = switchEditorModeSafely(documentState, nextMode, { renderer: ports.mode });
       if (result.ok) setLiveMode(result.snapshot.mode);
       return result.ok;
     },
-    [documentState, onModeControllerChange],
+    [documentState],
   );
 
   const handlePortsChange = useCallback(
     (ports: CodeMirrorEditorPorts | null) => {
       portsRef.current = ports;
       onPortsChange?.(ports);
-      onModeControllerChange?.(ports ? { switchMode } : null);
     },
-    [onModeControllerChange, onPortsChange, switchMode],
+    [onPortsChange],
   );
 
   useEffect(() => {
-    if (!onModeControllerChange) switchMode(requestedMode);
-  }, [onModeControllerChange, requestedMode, switchMode]);
+    switchMode(requestedMode);
+  }, [requestedMode, switchMode]);
 
   function selectSample(sample: ShowcaseSample) {
     if (activeId === sample.id) return;

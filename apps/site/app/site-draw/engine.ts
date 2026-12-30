@@ -1,7 +1,6 @@
 import { fitPoint, phase, visibleHeight, type Point, type Viewport } from "./geometry";
 import { makeCursor } from "./overlay";
 import { createPlayback, isAction, type Action, type Playback, type Target } from "./timeline";
-import { createWritingCursors } from "./writing-cursors";
 
 const mediaQuery =
   "(min-width: 768px) and (pointer: fine) and (prefers-reduced-motion: no-preference)";
@@ -151,8 +150,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   const scenes = new Map<HTMLElement, Scene>();
   const near = new Set<HTMLElement>();
   const active = new Map<Scene, { playback: Playback; targets: Target[] }>();
-  const writingCursors = createWritingCursors(layer);
-  let writing: HTMLElement | null = null;
   let heroPlayed = false;
   let heroCompleted = false;
   let frame = 0;
@@ -200,7 +197,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   }
 
   function register() {
-    writing = root.querySelector('[data-draw-scene="writing"]');
     for (const [element, scene] of scenes) {
       if (root.contains(element)) continue;
       finish(scene);
@@ -312,7 +308,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
       finish(scene);
     }
     dirty = false;
-    writingCursors.paint(writing, view);
     const following = drawBonus(now, view);
     if (hadPlayback || waiting || following) request();
   }
@@ -336,27 +331,16 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
   const structure = new MutationObserver((mutations) => {
     // Ignore editor row churn. Lazy mounts replace or populate an annotated stage outside CM.
     if (
-      mutations.some(
-        ({ target, attributeName }) =>
-          attributeName !== "data-writing-progress" &&
-          (!(target instanceof Element) || !target.closest(".cm-editor")),
-      )
+      mutations.some(({ target }) => !(target instanceof Element) || !target.closest(".cm-editor"))
     ) {
       register();
-    } else if (mutations.some(({ attributeName }) => attributeName === "data-writing-progress")) {
-      request();
     }
   });
   structure.observe(root, {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: [
-      "data-draw",
-      "data-draw-mdx-stage",
-      "data-draw-scene",
-      "data-writing-progress",
-    ],
+    attributeFilter: ["data-draw", "data-draw-mdx-stage", "data-draw-scene"],
   });
   let theme = document.documentElement.dataset.theme;
   const watchTheme = new MutationObserver(() => {
@@ -364,7 +348,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     if (next === theme) return;
     theme = next;
     finishAll();
-    writingCursors.finish();
     stopBonus();
     refresh();
   });
@@ -377,7 +360,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
     cancelAnimationFrame(frame);
     frame = 0;
     finishAll();
-    writingCursors.finish();
     stopBonus();
     for (const scene of scenes.values()) scene.enteredAt = undefined;
   }
@@ -419,7 +401,6 @@ export function mountDrawing(root: HTMLElement, layer: SVGSVGElement) {
 
   function stopForInteraction(event: Event) {
     finishAll();
-    writingCursors.finish();
     stopBonus();
     if (event.target instanceof Element) {
       const element = event.target.closest<HTMLElement>(sceneSelector);

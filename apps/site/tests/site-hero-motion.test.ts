@@ -252,7 +252,7 @@ describe("MDX drawing projection", () => {
     expect(scene.dataset.drawState).toBe("complete");
 
     stage.innerHTML =
-      '<div class="cm-editor cm-md-editor--wysiwyg"><div class="cm-scroller"><div class="cm-line cm-md-heading">Title</div><div class="cm-line">Paragraph</div><div class="cm-md-mdx-widget--callout">Callout</div></div></div>';
+      '<div class="sf-wipe__layer sf-wipe__layer--preview"><div class="cm-editor cm-md-editor--wysiwyg"><div class="cm-scroller"><div class="cm-line cm-md-heading">Title</div><div class="cm-line">Paragraph</div><div class="cm-md-mdx-widget--callout">Callout</div></div></div></div><div class="sf-wipe__layer sf-wipe__layer--source"><div class="cm-editor cm-md-editor--source"><div class="cm-scroller"><div class="cm-line"># Title</div></div></div></div>';
     const scroller = stage.querySelector(".cm-scroller")!;
     const paragraph = scroller.children[1];
     const callout = scroller.children[2];

@@ -29,7 +29,15 @@ import {
   localScrollProgress,
   stickyScrollProgress,
 } from "../app/site-features/use-local-scroll";
-import { nextWritingMode, writingHintProgress } from "../app/site-features/use-writing-scroll";
+import {
+  MDX_WIPE_END,
+  MDX_WIPE_START,
+  resolveWipeDominantMode,
+  resolveWipeState,
+  wipeSplitFromProgress,
+  WRITING_WIPE_END,
+  WRITING_WIPE_START,
+} from "../app/site-features/use-wipe-scroll";
 import {
   findLineMatches,
   getDocLines,
@@ -41,6 +49,7 @@ const moduleDir = new URL("../app/site-features/", import.meta.url);
 const indexSource = readFileSync(new URL("index.tsx", moduleDir), "utf8");
 const cssSource = readFileSync(new URL("site-features.css", moduleDir), "utf8");
 const writingCss = readFileSync(new URL("writing-scroll.css", moduleDir), "utf8");
+const wipeCss = readFileSync(new URL("wipe-live-editor.css", moduleDir), "utf8");
 const moduleFiles = readdirSync(moduleDir).filter((name) => /\.(ts|tsx)$/.test(name));
 const moduleSources = moduleFiles.map((name) => ({
   name,
@@ -145,12 +154,17 @@ describe("restored editor samples", () => {
   });
 
   it.each([
-    ["zh", "架构手记", "写在文中", "文档与组件都留在磁盘上，源码始终可还原。"],
+    [
+      "zh",
+      "架构手记",
+      "写在文中",
+      "正文、标题与组件都以纯文本形式留在磁盘里，切回源码时标签与属性依然完整可还原，换任何工具都能直接阅读。",
+    ],
     [
       "en",
       "Architecture Notes",
       "Write in place",
-      "Documents and components stay on disk. Source is always recoverable.",
+      "Documents and components stay on disk as plain text, so every tag and prop stays recoverable.",
     ],
   ] as const)(
     "feeds the same localized %s Callout source to the registered renderer",
@@ -169,8 +183,12 @@ describe("restored editor samples", () => {
         ]),
       );
       const liveEditor = moduleSources.find(({ name }) => name === "site-live-editor.tsx");
+      const wipeEditor = moduleSources.find(({ name }) => name === "wipe-live-editor.tsx");
       expect(liveEditor?.source).toContain("createBuiltInMdxRegistry(officialMdxPlugins)");
       expect(liveEditor?.source).toContain(
+        "mdxComponents={mdxMode ? SITE_MDX_REGISTRY : undefined}",
+      );
+      expect(wipeEditor?.source).toContain(
         "mdxComponents={mdxMode ? SITE_MDX_REGISTRY : undefined}",
       );
     },
@@ -426,16 +444,39 @@ describe("local scroll math", () => {
     expect(stickyScrollProgress({ top: -128, height: 800 }, pin)).toBe(0);
   });
 
-  it("hands off writing from source to typeset even when a wheel pass skips the hint", () => {
-    expect(nextWritingMode("source", 0.35)).toBe("source");
-    expect(nextWritingMode("source", 0.49)).toBe("source");
-    expect(nextWritingMode("source", 0.5)).toBe("preview");
-    expect(nextWritingMode("source", 0.9)).toBe("preview");
-    expect(nextWritingMode("preview", 0.47)).toBe("preview");
-    expect(nextWritingMode("preview", 0.44)).toBe("source");
-    expect(writingHintProgress(0.35)).toBeUndefined();
-    expect(writingHintProgress(0.475)).toBeCloseTo(0.5);
-    expect(writingHintProgress(0.6)).toBeUndefined();
+  it("maps scroll progress onto continuous left-to-right and right-to-left wipe splits", () => {
+    // #features: left -> right from WRITING_WIPE_START to 100
+    expect(wipeSplitFromProgress(0, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(WRITING_WIPE_START);
+    expect(wipeSplitFromProgress(0.08, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(
+      WRITING_WIPE_START,
+    );
+    expect(wipeSplitFromProgress(0.47, WRITING_WIPE_START, WRITING_WIPE_END)).toBeCloseTo(
+      (WRITING_WIPE_START + WRITING_WIPE_END) / 2,
+      4,
+    );
+    expect(wipeSplitFromProgress(0.86, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(100);
+    expect(wipeSplitFromProgress(1, WRITING_WIPE_START, WRITING_WIPE_END)).toBe(100);
+
+    // #mdx: right -> left from MDX_WIPE_START to 0
+    expect(wipeSplitFromProgress(0, MDX_WIPE_START, MDX_WIPE_END)).toBe(MDX_WIPE_START);
+    expect(wipeSplitFromProgress(0.08, MDX_WIPE_START, MDX_WIPE_END)).toBe(MDX_WIPE_START);
+    expect(wipeSplitFromProgress(0.47, MDX_WIPE_START, MDX_WIPE_END)).toBeCloseTo(
+      MDX_WIPE_START / 2,
+      4,
+    );
+    expect(wipeSplitFromProgress(0.86, MDX_WIPE_START, MDX_WIPE_END)).toBe(0);
+    expect(wipeSplitFromProgress(1, MDX_WIPE_START, MDX_WIPE_END)).toBe(0);
+
+    expect(resolveWipeState(100)).toBe("preview");
+    expect(resolveWipeState(99.5)).toBe("preview");
+    expect(resolveWipeState(99.4)).toBe("split");
+    expect(resolveWipeState(50)).toBe("split");
+    expect(resolveWipeState(0.6)).toBe("split");
+    expect(resolveWipeState(0.5)).toBe("source");
+    expect(resolveWipeState(0)).toBe("source");
+
+    expect(resolveWipeDominantMode(50)).toBe("preview");
+    expect(resolveWipeDominantMode(49.9)).toBe("source");
   });
 });
 
@@ -471,7 +512,11 @@ describe("site-features module guardrails", () => {
     expect(liveEditor?.source).toContain("switchEditorModeSafely");
     const editorDemo = moduleSources.find((file) => file.name === "editor-feature-demo.tsx");
     expect(editorDemo?.source).toContain("mdxMode={mdx}");
-    expect(editorDemo?.source.match(/<SiteLiveEditor/g)).toHaveLength(1);
+    expect(editorDemo?.source.match(/<WipeLiveEditor/g)).toHaveLength(1);
+    const wipeEditor = moduleSources.find((file) => file.name === "wipe-live-editor.tsx");
+    expect(wipeEditor?.source).toContain("subscribeTransitions");
+    expect(wipeEditor?.source).toContain('replaceIntent: "same"');
+    expect(wipeEditor?.source).toContain('role="separator"');
   });
 
   it("keeps the writing pin local, short and independent of the MDX pin", () => {
@@ -490,9 +535,14 @@ describe("site-features module guardrails", () => {
     expect(cssSource).toMatch(/\.sf-mdx__pin\s*\{[^}]+position:\s*sticky/);
     expect(cssSource).not.toContain(".sf-writing__");
     expect(writingCss).toMatch(/\.sf-writing__pin\s*\{[^}]+position:\s*sticky/);
-    expect(writingCss).toMatch(/\.sf-writing__track::after\s*\{[^}]+height:\s*50svh/);
+    expect(writingCss).toMatch(/\.sf-writing__track::after\s*\{[^}]+height:\s*90svh/);
     expect(writingCss).toMatch(/pointer: fine.*prefers-reduced-motion: no-preference/);
     expect(writingCss).not.toMatch(/\.sf-mdx|scroll-snap|position:\s*fixed/);
+    expect(wipeCss).toContain("clip-path: inset(0 0 0 var(--sf-wipe-x");
+    expect(wipeCss).toContain("transform: translateX(var(--sf-wipe-x");
+    expect(wipeCss).toContain("prefers-reduced-motion: reduce");
+    expect(wipeCss).not.toMatch(/transition:\s*all/);
+    expect(wipeCss).not.toMatch(/position:\s*fixed/);
     expect(cssSource).not.toMatch(/position:\s*fixed/);
     expect(cssSource).not.toMatch(/scroll-snap/);
     expect(cssSource).not.toMatch(/transition:\s*all/);
@@ -521,6 +571,7 @@ describe("site-features draw scene contract", () => {
     expect(editor).toContain('data-draw={mdx ? "frame" : undefined}');
     expect(editor).toContain('data-draw-mdx-stage={mdx ? "true" : undefined}');
     expect(sourceOf("site-live-editor.tsx")).not.toContain("data-draw");
+    expect(sourceOf("wipe-live-editor.tsx")).not.toContain("data-draw");
   });
 
   it("marks all four detail cards, the theme frame, and the AI frame and static hint", () => {
@@ -553,6 +604,7 @@ describe("site-features draw scene contract", () => {
       "search-detail-demo.tsx",
       "focus-detail-editor.tsx",
       "site-live-editor.tsx",
+      "wipe-live-editor.tsx",
     ]) {
       const source = sourceOf(name);
       expect(source, `${name} must not own resize targets`).not.toContain('data-draw="resize"');

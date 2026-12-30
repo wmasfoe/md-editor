@@ -89,7 +89,7 @@ test("chromium draws multiple targets along a continuous pass through the page",
 
     // Sample before any pause near the footer can trigger additional drawings.
     const evidence = await page.evaluate(() => window.drawScrollSamples);
-    for (const scene of ["writing", "details", "theme", "mdx", "ai"]) {
+    for (const scene of ["details", "theme", "mdx", "ai"]) {
       assert.ok(
         evidence.drawing[scene],
         `no visible cursor in ${scene}: ${JSON.stringify(evidence.drawing)}`,
@@ -237,7 +237,7 @@ for (const browserType of [chromium, firefox, webkit]) {
 
       await page.goto(new URL("#features", home).href);
       const writingTrack = page.locator("#features .sf-writing__track");
-      const writingMode = writingTrack.locator(".cm-editor");
+      const writingStage = writingTrack.locator(".sf-editor-demo__stage");
       const placeWritingDemo = (progress) =>
         writingTrack.evaluate((node, fraction) => {
           const track = node.getBoundingClientRect();
@@ -246,18 +246,21 @@ for (const browserType of [chromium, firefox, webkit]) {
           const inset = parseFloat(getComputedStyle(pin).top);
           window.scrollBy({ top: track.top - inset + distance * fraction, behavior: "instant" });
         }, progress);
-      await placeWritingDemo(0.32);
-      await expect(writingMode).toHaveAttribute("data-editor-mode", "source");
-      await placeWritingDemo(0.72);
-      await expect(writingMode).toHaveAttribute("data-editor-mode", "wysiwyg");
+      await placeWritingDemo(0.04);
+      await expect(writingStage).toHaveAttribute("data-wipe-split", "26");
+      await expect(writingStage).toHaveAttribute("data-wipe-state", "split");
+      await placeWritingDemo(0.92);
+      await expect(writingStage).toHaveAttribute("data-wipe-split", "100");
+      await expect(writingStage).toHaveAttribute("data-wipe-state", "preview");
       const modes = page.locator("#features [role=radio]");
       await modes.first().focus();
       await page.keyboard.press("ArrowRight");
       await expect(modes.last()).toBeFocused();
       await expect(modes.last()).toHaveAttribute("aria-checked", "true");
-      await expect(writingMode).toHaveAttribute("data-editor-mode", "source");
-      const writing = page.locator("#features .cm-content");
-      const scroller = page.locator("#features .cm-scroller");
+      await expect(writingStage).toHaveAttribute("data-wipe-split", "0");
+      await expect(writingStage).toHaveAttribute("data-wipe-state", "source");
+      const writing = page.locator('#features [data-wipe-layer="source"] .cm-content');
+      const scroller = page.locator('#features [data-wipe-layer="source"] .cm-scroller');
       await writing.click();
       await page.keyboard.insertText(
         Array.from({ length: 40 }, (_, line) => `Line ${line + 1}\n`).join(""),
