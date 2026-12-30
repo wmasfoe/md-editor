@@ -219,7 +219,12 @@ export function readSelectionClientRect(view: RendererViewAdapter): SelectionCli
  * 设置编辑器选区(编辑器标准能力,供宿主定位/测试)。
  * from === to 时为光标;范围按文档长度钳制。
  */
-export function setViewSelection(view: RendererViewAdapter, from: number, to: number): void {
+export function setViewSelection(
+  view: RendererViewAdapter,
+  from: number,
+  to: number,
+  scrollIntoView = true,
+): void {
   const length = view.state.doc.length;
   const clampedFrom = Math.max(0, Math.min(from, length));
   const clampedTo = Math.max(0, Math.min(to, length));
@@ -229,7 +234,7 @@ export function setViewSelection(view: RendererViewAdapter, from: number, to: nu
         ? [EditorSelection.cursor(clampedFrom)]
         : [EditorSelection.range(clampedFrom, clampedTo)],
     ),
-    scrollIntoView: true,
+    scrollIntoView,
     annotations: Transaction.addToHistory.of(false),
     userEvent: "select",
   });

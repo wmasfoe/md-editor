@@ -300,7 +300,7 @@ export interface CodeMirrorRenderer {
   undo(): boolean;
   redo(): boolean;
   focus(): void;
-  setSelection(from: number, to: number): void;
+  setSelection(from: number, to: number, options?: { readonly scrollIntoView?: boolean }): void;
   scrollToLine(
     line: number,
     options?: { readonly select?: boolean; readonly focus?: boolean },
