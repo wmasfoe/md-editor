@@ -3,7 +3,7 @@
 import { useCallback } from "react";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import type { SiteFeaturesCopy } from "./copy";
-import { FOCUS_DETAIL_SAMPLE, getSampleFilename, getSampleMarkdown } from "./showcase-samples";
+import { FOCUS_DETAIL_SAMPLE, getSampleFilename } from "./showcase-samples";
 import { SiteLiveEditor } from "./site-live-editor";
 
 const FOCUS_SAMPLES = [FOCUS_DETAIL_SAMPLE] as const;
@@ -14,25 +14,18 @@ export interface FocusDetailEditorProps {
 
 /**
  * 专注细节：嵌入无文件树的真实小编辑器，并开启编辑器自带的专注模式。
- * 光标落在中间段落上以形成真实的明暗对比；不自动聚焦，不抢走页面焦点。
+ * 保留编辑器初始选区，首次点击或键盘进入后由用户决定焦点段落。
  */
 export function FocusDetailEditor({ copy }: FocusDetailEditorProps) {
   const locale = copy.locale;
   const visual = copy.sections.details.visuals.focus;
   const sample = FOCUS_DETAIL_SAMPLE;
 
-  const handlePortsChange = useCallback(
-    (ports: CodeMirrorEditorPorts | null) => {
-      if (!ports) return;
-      if (!ports.getViewModeState().focus) ports.toggleFocusMode();
-      const markdown = getSampleMarkdown(sample, locale);
-      const marker =
-        locale === "zh" ? "只留下正在编辑的段落" : "Only the paragraph you are editing";
-      const position = markdown.indexOf(marker);
-      if (position >= 0) ports.setSelection(position, position);
-    },
-    [locale, sample],
-  );
+  const handlePortsChange = useCallback((ports: CodeMirrorEditorPorts | null) => {
+    // Setting a selection requests scrollIntoView, which can scroll the page
+    // back to this editor if its lazy mount finishes after the visitor leaves.
+    if (ports && !ports.getViewModeState().focus) ports.toggleFocusMode();
+  }, []);
 
   return (
     <div
