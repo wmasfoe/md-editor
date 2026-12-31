@@ -1,4 +1,5 @@
 import { Facet, type EditorState, type Extension } from "@codemirror/state";
+import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
 import {
   Decoration,
   EditorView,
@@ -9,7 +10,7 @@ import {
 } from "@codemirror/view";
 import { readEditorMessageTranslator } from "../../plugins/editor-messages.ts";
 import { readBlockRanges, type BlockRange } from "./block-move.ts";
-import { blockWidgetCoveredRanges, projectionStateChanged } from "../state/projection-field.ts";
+import { blockWidgetCoveredRanges } from "../state/projection-field.ts";
 import {
   foldToggleTheme,
   foldableToggleAt,
@@ -82,12 +83,18 @@ class FoldToggleWidget extends WidgetType {
   eq(other: FoldToggleWidget): boolean {
     return (
       other instanceof FoldToggleWidget &&
-      other.blockFrom === this.blockFrom &&
-      other.fold.lineFrom === this.fold.lineFrom &&
-      other.fold.kind === this.fold.kind &&
-      other.foldCollapsed === this.foldCollapsed &&
-      other.labels.expand === this.labels.expand &&
-      other.labels.collapse === this.labels.collapse
+      this.matches(other.blockFrom, other.fold, other.foldCollapsed, other.labels)
+    );
+  }
+
+  matches(blockFrom: number, fold: FoldToggleRange, collapsed: boolean, labels: FoldToggleLabels) {
+    return (
+      this.blockFrom === blockFrom &&
+      this.fold.lineFrom === fold.lineFrom &&
+      this.fold.kind === fold.kind &&
+      this.foldCollapsed === collapsed &&
+      this.labels.expand === labels.expand &&
+      this.labels.collapse === labels.collapse
     );
   }
 
@@ -132,6 +139,14 @@ export function blockDecorationsFromRanges(
   state: EditorState,
   blocks: readonly BlockRange[],
 ): DecorationSet {
+  return buildBlockDecorations(state, blocks, Decoration.none);
+}
+
+function buildBlockDecorations(
+  state: EditorState,
+  blocks: readonly BlockRange[],
+  mapped: DecorationSet,
+): DecorationSet {
   // 块 widget 覆盖的源范围 —— 判据来自**投影层拥有的渲染契约**（`spec.block === true` 且跨文本），
   // 不再用块工具栏自己的 kind 名单（该名单已随本次迁移删除）。
   // 真实缺陷：旧名单只含 4 个 kind，漏掉 setext 标题 / 引用定义 / 脚注定义（三者同为
@@ -152,71 +167,167 @@ export function blockDecorationsFromRanges(
     return range !== undefined && range.from <= pos;
   };
 
-  const decorations = blocks.flatMap((block) => {
-    // 整块 widget 渲染的块不挂行装饰（行级 line 装饰与整块 replace 装饰冲突）
+  const cursor = mapped.iter();
+  const retained = new Set<Decoration>();
+  const additions = [];
+  for (const block of blocks) {
     if (isWidgetCovered(block.from)) {
-      return [];
+      continue;
     }
 
-    const lineDeco = Decoration.line({
-      attributes: {
-        "data-block-from": String(block.from),
-        ...(block.depth !== undefined ? { "data-list-depth": String(block.depth) } : {}),
-      },
-    }).range(block.from);
+    let mappedLine: Decoration | undefined;
+    let mappedToggle: Decoration | undefined;
+    while (cursor.value && cursor.from <= block.from) {
+      if (cursor.from === block.from) {
+        if (cursor.value.spec.widget instanceof FoldToggleWidget) {
+          mappedToggle = cursor.value;
+        } else {
+          mappedLine = cursor.value;
+        }
+      }
+      cursor.next();
+    }
 
-    // 仅可折叠行(标题/有子项列表)挂载折叠按钮，普通段落彻底零 DOM 挂件
+    const from = String(block.from);
+    const depth = block.depth === undefined ? undefined : String(block.depth);
+    const attributes = mappedLine?.spec.attributes;
+    // RangeSet.map moves the range, but the DOM attribute still contains the old offset.
+    if (
+      mappedLine &&
+      attributes?.["data-block-from"] === from &&
+      attributes["data-list-depth"] === depth
+    ) {
+      retained.add(mappedLine);
+    } else {
+      additions.push(
+        Decoration.line({
+          attributes: {
+            "data-block-from": from,
+            ...(depth !== undefined ? { "data-list-depth": depth } : {}),
+          },
+        }).range(block.from),
+      );
+    }
+
+    // A heading's fold can end at a distant heading. Re-read foldability even for a
+    // mapped line whose own text and block range are unchanged.
     const fold = foldableToggleAt(state, block.from);
     if (!fold) {
-      return [lineDeco];
+      continue;
     }
+    const folded = rangeIsFolded(state, fold);
+    const labels = resolveFoldToggleLabels(state);
+    const widget = mappedToggle?.spec.widget;
+    if (
+      mappedToggle &&
+      widget instanceof FoldToggleWidget &&
+      widget.matches(block.from, fold, folded, labels)
+    ) {
+      retained.add(mappedToggle);
+    } else {
+      additions.push(
+        Decoration.widget({
+          side: -1,
+          widget: new FoldToggleWidget(block.from, fold, folded, labels),
+        }).range(block.from),
+      );
+    }
+  }
 
-    return [
-      lineDeco,
-      Decoration.widget({
-        side: -1,
-        widget: new FoldToggleWidget(
-          block.from,
-          fold,
-          rangeIsFolded(state, fold),
-          resolveFoldToggleLabels(state),
-        ),
-      }).range(block.from),
-    ];
+  if (retained.size === mapped.size && additions.length === 0) {
+    return mapped;
+  }
+  return mapped.update({
+    filter: (_from, _to, value) => retained.has(value),
+    add: additions,
+    sort: true,
   });
-  return Decoration.set(decorations, true);
+}
+
+function firstBlockAtOrAfter(blocks: readonly BlockRange[], from: number): number {
+  let low = 0;
+  let high = blocks.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (blocks[middle].from < from) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function blocksInView(view: EditorView, blocks: readonly BlockRange[]): BlockRange[] {
+  const { doc, selection } = view.state;
+  const ranges: SourceRange[] = view.visibleRanges.map(({ from, to }) => ({
+    from: doc.lineAt(from).from,
+    to,
+  }));
+  // CodeMirror also draws the main selection's endpoint lines outside the viewport.
+  for (const pos of [selection.main.anchor, selection.main.head]) {
+    if (pos < view.viewport.from || pos > view.viewport.to) {
+      const { from, to } = view.lineBlockAt(pos);
+      ranges.push({ from: doc.lineAt(from).from, to });
+    }
+  }
+
+  ranges.sort((a, b) => a.from - b.from);
+  const result: BlockRange[] = [];
+  let index = 0;
+  for (const { from, to } of ranges) {
+    index = Math.max(index, firstBlockAtOrAfter(blocks, from));
+    while (index < blocks.length && blocks[index].from <= to) {
+      result.push(blocks[index]);
+      index += 1;
+    }
+  }
+  return result;
 }
 
 class BlockToolbarViewPlugin {
-  decorations: DecorationSet;
+  decorations = Decoration.none;
+  private blocks: readonly BlockRange[] | undefined;
+  private ordered = true;
 
   constructor(view: EditorView) {
-    this.decorations = blockDecorationsFromRanges(view.state, readBlockRanges(view.state));
+    this.refresh(view, Decoration.none);
+  }
+
+  private refresh(view: EditorView, mapped: DecorationSet): void {
+    // Use complete range-index-derived blocks, so paragraph joins, container depth
+    // and adjacent boundaries have the same semantics as block commands.
+    const blocks = readBlockRanges(view.state);
+    if (this.blocks !== blocks) {
+      this.ordered = blocks.every((block, i) => i === 0 || blocks[i - 1].from < block.from);
+      this.blocks = blocks;
+    }
+    this.decorations = this.ordered
+      ? buildBlockDecorations(view.state, blocksInView(view, blocks), mapped)
+      : blockDecorationsFromRanges(view.state, blocks);
   }
 
   update(update: ViewUpdate): void {
-    // 失效契约与专注模式**同一份**：投影派生值（块 widget 覆盖范围）必须随投影变化重算，
-    // 否则解析覆盖率刷新这类「无 doc/selection/viewport 变化」的投影重建会留下陈旧装饰集，
-    // 使行装饰与块 widget 同位置共存（幻影行回归）。
-    if (
-      update.docChanged ||
-      update.selectionSet ||
-      update.viewportChanged ||
-      projectionStateChanged(update)
-    ) {
-      this.decorations = blockDecorationsFromRanges(update.state, readBlockRanges(update.state));
+    // Parse completion, folding, projection and host-language changes arrive as
+    // transactions, including those without document or selection changes.
+    if (update.transactions.length > 0 || update.viewportChanged) {
+      this.refresh(update.view, this.decorations.map(update.changes));
     }
   }
 }
+
+/** @internal Exported for differential tests against the full-document builder. */
+export const blockToolbarViewPlugin = ViewPlugin.define(
+  (view) => new BlockToolbarViewPlugin(view),
+  { decorations: (plugin) => plugin.decorations },
+);
 
 /** 块工具栏主题(保留空对象保障外部兼容) */
 export const blockToolbarTheme = EditorView.baseTheme({});
 
 /** 块工具栏/折叠扩展(挂渲染层) */
 export const blockToolbarExtension: Extension[] = [
-  ViewPlugin.define<BlockToolbarViewPlugin>((view) => new BlockToolbarViewPlugin(view), {
-    decorations: (plugin) => plugin.decorations,
-  }),
+  blockToolbarViewPlugin,
   blockToolbarTheme,
   foldToggleTheme,
 ];
