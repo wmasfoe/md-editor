@@ -90,6 +90,6 @@ USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES 
 
 ## Codex 原生角色
 
-仓内技能位于 `.agents/skills/`，原生角色位于 `.codex/agents/`。角色指令遵循本文件。主代理使用 `gpt-6-luna` 和 high 推理强度，角色的模型与推理强度以各自 TOML 为准。
+仓内技能位于 `.agents/skills/`，原生角色位于 `.codex/agents/`。角色指令遵循本文件。模型与推理强度由实际会话和运行环境决定。
 
-适合并行时，由主代理派发边界明确的独立工作并整合验证结果。仓内事实由 `explore` 核查，官方文档及版本行为由 `researcher` 核查，依赖选型由 `dependency-expert` 比较，实施由 `executor` 负责，完成证据由 `verifier` 复核。子代理在所分配范围内工作，将阻塞、范围变化和文件冲突交由主代理处理。
+适合并行时，由主代理派发边界明确的独立工作并整合验证结果。根据任务性质和运行环境提供的角色选择委派对象。子代理在所分配范围内工作，将阻塞、范围变化和文件冲突交由主代理处理。
