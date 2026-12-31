@@ -529,6 +529,13 @@ jobs:
       - build-windows-arm64
     runs-on: ubuntu-latest
     steps:
+      # 该 job 运行仓库内脚本，runner 必须先从仓库检出脚本文件；
+      # persist-credentials: false 避免把仓库凭据写入本地 git config。
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Evaluate status
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}

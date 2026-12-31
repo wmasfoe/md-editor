@@ -127,6 +127,62 @@ test("build-desktop 保留原有 paths-ignore 与 PR 作业名，docs-only 仅�
   }
 });
 
+function checkoutStepFixture(credentials = "false") {
+  return `      - name: Checkout\n        uses: actions/checkout@v4\n        with:\n          persist-credentials: ${credentials}\n`;
+}
+
+function hasCheckoutBeforeRepoScript(jobSource, scriptPath) {
+  const scriptIndex = jobSource.indexOf(`run: node ${scriptPath}`);
+  if (scriptIndex === -1) return false;
+  const checkoutIndex = jobSource.indexOf("uses: actions/checkout@v4");
+  if (checkoutIndex === -1 || checkoutIndex > scriptIndex) return false;
+  const checkoutStepStart = jobSource.lastIndexOf("- name:", checkoutIndex);
+  const nextStepIndex = jobSource.indexOf("- name:", scriptIndex);
+  const checkoutStep = jobSource.slice(
+    checkoutStepStart,
+    nextStepIndex === -1 ? scriptIndex : nextStepIndex,
+  );
+  return /persist-credentials:\s*false/u.test(checkoutStep);
+}
+
+test("build-desktop 的 ci-status 先 checkout（不持久化凭据）再执行仓库脚本", () => {
+  const ciStatus = extractJob(buildDesktop, "ci-status");
+  const scriptPath = "scripts/ci/evaluate-ci-status.mjs";
+  const checkoutIndex = ciStatus.indexOf("uses: actions/checkout@v4");
+  const scriptIndex = ciStatus.indexOf(`run: node ${scriptPath}`);
+  assert.ok(checkoutIndex >= 0, "ci-status must checkout the repo before running its script");
+  assert.ok(scriptIndex >= 0, "ci-status must run the status evaluator");
+  assert.ok(checkoutIndex < scriptIndex, "checkout must precede the status evaluator step");
+  assert.match(
+    ciStatus.slice(checkoutIndex, scriptIndex),
+    /persist-credentials: false/u,
+    "checkout must disable credential persistence",
+  );
+  assert.equal(hasCheckoutBeforeRepoScript(ciStatus, scriptPath), true);
+});
+
+test("仓库脚本 checkout 顺序校验的负例：缺失、顺序颠倒或未关闭凭据持久化都会失败", () => {
+  const scriptPath = "scripts/ci/evaluate-ci-status.mjs";
+  const scriptStep = `      - name: Evaluate status\n        run: node ${scriptPath}\n`;
+
+  assert.equal(hasCheckoutBeforeRepoScript(scriptStep, scriptPath), false);
+  assert.equal(
+    hasCheckoutBeforeRepoScript(`    steps:\n${scriptStep}${checkoutStepFixture()}`, scriptPath),
+    false,
+  );
+  assert.equal(
+    hasCheckoutBeforeRepoScript(
+      `    steps:\n${checkoutStepFixture("true")}${scriptStep}`,
+      scriptPath,
+    ),
+    false,
+  );
+  assert.equal(
+    hasCheckoutBeforeRepoScript(`    steps:\n${checkoutStepFixture()}${scriptStep}`, scriptPath),
+    true,
+  );
+});
+
 test("build-desktop 的 ci-status 使用显式 needs/always 判定并放行 docs-only skipped", () => {
   const ciStatus = extractJob(buildDesktop, "ci-status");
   assert.match(ciStatus, /name: All Checks Passed/u);
