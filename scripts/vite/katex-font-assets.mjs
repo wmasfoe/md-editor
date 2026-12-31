@@ -30,7 +30,7 @@ export function katexFontAssets() {
                       const trueType = fonts
                         .at(-1)
                         ?.match(
-                          /url\(["']?[^)]*\b(KaTeX_[\w-]+)\.ttf["']?\)\s+format\(["']truetype["']\)/,
+                          /url\(["']?[^)]*\b(KaTeX_[\w-]+)\.ttf["']?\)\s*format\(["']?truetype["']?\)/,
                         );
                       if (
                         trueType &&
