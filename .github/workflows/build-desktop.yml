@@ -16,8 +16,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 仅 PR 需要轻量分类；非 PR / 分类失败时下游 job 会用完整检查兜底。
+  # fetch-depth: 0 保证 base/head 的 merge-base 与完整历史可用；分类脚本从 PR base SHA 提取执行，
+  # base 尚无脚本、提取/执行失败或输出无效都会回退 full。
+  classify:
+    name: Classify PR changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Checkout PR history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/run-base-pr-classifier.mjs
+
   lint:
     name: Lint & Format
+    needs: classify
+    # classify 在非 PR 会被跳过；always() + !cancelled() 让本 job 仍按原规则运行。
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -39,6 +72,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # 纯文档 PR 也保留必要依赖构建与文档示例验证；完整 CI 的 test-unit 已包含
+      # `pnpm test`（其中含 test:docs），这里只在 docs-only 时补跑以免重复。
+      - name: Build workspace packages (docs-only PR)
+        if: needs.classify.result == 'success' && needs.classify.outputs.docs_only == 'true'
+        run: pnpm build:packages
+
+      - name: Verify docs examples (docs-only PR)
+        if: needs.classify.result == 'success' && needs.classify.outputs.docs_only == 'true'
+        run: pnpm test:docs
+
       - name: Lint (Oxlint)
         run: pnpm lint:oxlint
 
@@ -58,8 +101,12 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main'
         run: node scripts/packages/check-changeset.mjs --strict
 
+  # 以下重型 job 仅在“非 PR / 分类失败 / 非纯文档 PR”时执行；分类失败或 classify
+  # 被跳过（workflow_dispatch）时用 always()+!cancelled() 明确回退到原有完整检查。
   typecheck:
     name: Typecheck
+    needs: classify
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -84,6 +131,8 @@ jobs:
 
   test-unit:
     name: Unit Tests
+    needs: classify
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -142,6 +191,8 @@ jobs:
   # runner 缺 zh-CN 资源时明确 SKIP，不下载模型、不录麦克风）。
   test-release-scripts:
     name: Release Script Tests (macOS)
+    needs: classify
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -167,6 +218,8 @@ jobs:
   # `strategy.job-total` 会自动跟上）。
   test-e2e-desktop:
     name: Browser E2E (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: classify
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -236,6 +289,8 @@ jobs:
   # （截图只做产物），留在 ubuntu 既快又不占 macOS 并发槽位（桌面端 E2E 也已迁到 ubuntu，见上）。
   test-e2e-web-diagram:
     name: Web Diagram E2E
+    needs: classify
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -289,6 +344,8 @@ jobs:
   # 不改既有 Chromium 全量 3 分片（playwright.config.ts 仍只含 chromium）。
   test-e2e-desktop-webkit:
     name: Browser E2E WebKit (cross-engine)
+    needs: classify
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -332,6 +389,8 @@ jobs:
 
   test-rust:
     name: Rust Validation (${{ matrix.platform.name }})
+    needs: classify
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
@@ -386,7 +445,8 @@ jobs:
   # 都不是打包产物。它也是 PR 当前的临界路径（~5–7m），这是有意付费的。
   build-linux-appimage:
     name: Build Linux AppImage
-    if: github.event_name == 'pull_request'
+    needs: classify
+    if: github.event_name == 'pull_request' && !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true')
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -441,7 +501,8 @@ jobs:
 
   build-windows-arm64:
     name: Build Windows ARM64 NSIS
-    if: github.event_name == 'pull_request'
+    needs: classify
+    if: github.event_name == 'pull_request' && !cancelled() && (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true')
     permissions:
       contents: read
     uses: ./.github/workflows/build-windows.yml
@@ -452,9 +513,11 @@ jobs:
   ci-status:
     name: All Checks Passed
     if: always()
-    # 新增上游 job 只需加到这个列表：状态判断在下面的脚本里遍历 `needs` 完成，
+    # 新增上游 job 只需加到这个列表：状态判断在脚本里遍历 `needs` 完成，
     # 不需要再手写一遍表达式（旧实现漏加 job 就会静默放行）。
+    # classify 仅在 PR 运行；docs-only 跳过的重型 job 由脚本按显式白名单放行。
     needs:
+      - classify
       - lint
       - typecheck
       - test-unit
@@ -467,37 +530,20 @@ jobs:
       - build-windows-arm64
     runs-on: ubuntu-latest
     steps:
+      # 该 job 运行仓库内脚本，runner 必须先从仓库检出脚本文件；
+      # persist-credentials: false 避免把仓库凭据写入本地 git config。
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Evaluate status
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
-        run: |
-          node <<'NODE'
-          const results = JSON.parse(process.env.NEEDS_JSON);
-
-          // 原生打包验证只在 pull_request 上运行；手动 dispatch 时它们必然 skipped。
-          // 其余任何 skipped / cancelled / failure 都属于真实问题。
-          const maySkipOutsidePullRequest = new Set(["build-linux-appimage", "build-windows-arm64"]);
-
-          let failed = false;
-          for (const [job, { result }] of Object.entries(results)) {
-            const toleratedSkip =
-              result === "skipped" &&
-              process.env.EVENT_NAME !== "pull_request" &&
-              maySkipOutsidePullRequest.has(job);
-            const ok = result === "success" || toleratedSkip;
-            console.log(`${ok ? "✅" : "❌"} ${job}: ${result}`);
-            if (!ok) {
-              failed = true;
-            }
-          }
-
-          if (failed) {
-            console.error("❌ One or more CI jobs did not succeed.");
-            process.exit(1);
-          }
-          console.log("✅ All CI jobs succeeded!");
-          NODE
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
+        run: node scripts/ci/evaluate-ci-status.mjs
 
   build-desktop:
     name: Build Desktop (${{ matrix.platform.name }})
