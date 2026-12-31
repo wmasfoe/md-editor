@@ -1,5 +1,23 @@
 # @md-editor/editor
 
+## 0.15.0
+
+### Minor Changes
+
+- b4269fd: Add accessible footnote previews and in-document navigation to the WYSIWYG editor.
+- 8203b9d: Edit static MDX Callout titles and types in WYSIWYG while preserving the surrounding source.
+- c51a8ff: Add an optional host-owned document edit signal. The editor can make the current draft read-only without replacing its selection or history, settle pending widget edits before applying protection, and invalidate prepared edits (including selection snapshots and replacement requests carrying a serializable `editAccessToken`) across changes in edit access.
+- 1bd1566: Allow editor hosts to set a selection without scrolling by passing `scrollIntoView: false` to `setSelection`.
+- 29d07be: Edit simple YAML frontmatter properties in WYSIWYG while preserving the surrounding Markdown and YAML source.
+
+### Patch Changes
+
+- f477a7d: Refine the inline AI suggestion experience in WYSIWYG: render borderless monospace `Tab`/`Esc` micro keycaps with muted action labels, keep suggestion metadata and hints outside ghost-text opacity and replacement highlights, normalize queued step labels (`1/2`), and align the offscreen viewport cue with the paper-ink glass surface plus reduced-motion and reduced-transparency contracts.
+- 54bdfc9: Keep static MDX Callout properties editable after JavaScript expressions and compact module declarations, and refresh Callout projection after frontmatter delimiter edits.
+  Revalidate ordinary edits in bounded JavaScript expressions locally and preserve independent Callouts after incomplete named imports.
+- Updated dependencies [c51a8ff]
+  - @md-editor/core@0.13.0
+
 ## 0.14.0
 
 ### Minor Changes
