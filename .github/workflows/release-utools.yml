@@ -26,8 +26,41 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  # 仅 PR 需要分类；docs-only PR 跳过 uTools 构建。tag / workflow_dispatch 下该 job
+  # 会被跳过，build job 的 always()+!cancelled() 条件保证原有完整构建继续执行。
+  # 分类脚本从 PR base SHA 提取执行，base 尚无脚本/提取/执行/输出异常都回退 full。
+  classify:
+    name: Classify PR changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Checkout PR history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/run-base-pr-classifier.mjs
+
   build:
     name: Validate and package uTools plugin
+    needs: classify
+    # 分类失败、非 PR 或非纯文档 PR 都走原有完整构建；只有成功确认 docs-only 才跳过。
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
