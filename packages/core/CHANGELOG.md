@@ -1,5 +1,11 @@
 # @md-editor/core
 
+## 0.13.0
+
+### Minor Changes
+
+- c51a8ff: Add an optional host-owned document edit signal. The editor can make the current draft read-only without replacing its selection or history, settle pending widget edits before applying protection, and invalidate prepared edits (including selection snapshots and replacement requests carrying a serializable `editAccessToken`) across changes in edit access.
+
 ## 0.12.0
 
 ### Minor Changes
