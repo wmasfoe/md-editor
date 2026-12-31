@@ -1,8 +1,8 @@
 /**
  * @file zoom-pan.ts
  * @description 媒体查看器缩放/平移的**纯函数**数学层（不接触 DOM，故可在 node 环境直测）。
+ * 契约见[AC6 与 AC7 映射](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#交互与验收映射)。
  *
- * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §4.4.5 与 AC6/AC7。
  * 约定：
  * - 内容元素使用 `transform: translate(x, y) scale(s)` 且 `transform-origin: 0 0`；
  *   内容点 `(cx, cy)` 映射到视口点 `(x + cx*s, y + cy*s)`；

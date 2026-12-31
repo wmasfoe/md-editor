@@ -6,8 +6,9 @@
  * - 纯函数数学（`zoom-pan`）、id 隔离（`svg-id`）、自持样式（`styles`）可在 node 直测；
  * - 会话逻辑（`session`）与 DOM 解耦，浏览器适配在 `browser`。
  *
- * 设计约束见 `.omx/plans/prd-mermaid-diagram-viewer.md` §4.4：样式的载体、生命周期所有权、
+ * 样式的载体、生命周期所有权、
  * 键盘归属（Escape 只关浮层 / `Mod+K` 互斥）都在此模块内闭环，调用方只注入内容与回调。
+ * 契约见[查看器交互与验收映射](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#交互与验收映射)。
  */
 export { closeMediaViewerFor, openMediaViewer } from "./browser.ts";
 export {

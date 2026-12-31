@@ -45,7 +45,6 @@ const SKIP_DIRS = new Set([
   "dist",
   "build",
   ".git",
-  ".omx",
   ".pi",
   "test-results",
   "playwright-report",

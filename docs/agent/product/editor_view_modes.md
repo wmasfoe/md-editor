@@ -61,6 +61,5 @@
 - **生产当前是全文构建**：G006 视口过滤（`visibleRanges`）处于**休眠能力态**（生产不派发注入
   effect，因为 CM 规范禁止在 update 周期 dispatch）；这是方案 (b) 的明说约定，不是遗漏。
 - 专注模式在**源码模式**下同样生效（与打字机模式一致），当前未按模式收敛；若需收敛应在模式层加门控。
-- 打字机的「阈值 / 校正到 50%」模型已在 S6 被**常驻居中**取代（历史 W1/W2 条款的改写
-  登记在 `.omx/plans/test-spec-batch1-editor-feel.md` §4）；`CENTER_EPSILON_PX` 现在只用于
+- 打字机的「阈值 / 校正到 50%」模型已在 S6 被**常驻居中**取代，见 [Batch 1 的 S6 替代与延期](../specs/editor_feel_batch1_acceptance.md#后续替代与延期)。`CENTER_EPSILON_PX` 现在只用于
   「是否已居中」的判定，不再是「超过阈值才滚动」的触发阀。

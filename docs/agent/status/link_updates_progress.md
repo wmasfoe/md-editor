@@ -1,8 +1,6 @@
 # 移动/改名后的链接修复（二期）实现状态
 
-- 需求：`.omx/specs/deep-interview-doc-link-updates.md`
-- 规划：`.omx/plans/prd-doc-link-updates.md`、`.omx/plans/test-spec-doc-link-updates.md`
-- 设计契约：[DESIGN.md](../../../DESIGN.md)（第 8.3 节「移动 / 改名后的链接修复」）
+- 设计契约：[移动 / 改名后的链接修复](../../../DESIGN.md#83-移动--改名后的链接修复)
 - 分支：`feature/link-updates-on-move`（PR #333）
 
 ## 已完成

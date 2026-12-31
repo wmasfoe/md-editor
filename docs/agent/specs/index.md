@@ -22,6 +22,10 @@
 - 桌面端系统文件打开契约（文件关联与对话框扩展名、macOS 冷/热启动队列、Windows/Linux 新进程限制、未保存保护与安装包验收）： [desktop_system_file_open_spec.md](./desktop_system_file_open_spec.md)
 - 块级前缀空白门控与分割线离开行渲染规范（列表/裸 `>`/`#` 占位门控、既有 `>123` 等无空格引用按 CommonMark 只读投影与新建 Enter 同事务补空格、ATX `#` 需空格、`---` 光标离开行后才成 `<hr>`、已渲染 marker 的退格兜底）： [block_prefix_whitespace_gate_spec.md](./block_prefix_whitespace_gate_spec.md)
 
+- Mermaid 与共享媒体查看器的 R1–R22、AC1–AC19 与替代行为：[查看器验收契约](./mermaid_media_viewer_acceptance.md)
+- M4 HTML 与官方 MDX 的 D1–D11、C1–C7、安全配置和删除证据：[M4 验收契约](./html_mdx_m4_acceptance.md)
+- 编辑器 Tab、块操作与视图模式的编号、降级和延期：[Batch 1 验收记录](./editor_feel_batch1_acceptance.md)
+
 ## 历史归档 (Archive)
 
 - 历史规范归档（早期 Milkdown / ProseMirror 架构废弃规范）： [archive/index.md](./archive/index.md)

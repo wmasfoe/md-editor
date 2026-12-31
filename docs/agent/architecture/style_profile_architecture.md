@@ -2,7 +2,7 @@
 
 用途：说明写作偏好的数据模型、分层边界、学习时机、画像闸门与注入契约。改动风格学习、续写或纠错的画像注入、风格学习存储或排除规则之前先读本文。
 
-需求与决策来源：`.omx/specs/deep-interview-user-style-learning.md`、`.omx/plans/prd-user-style-learning.md`。产品层面的说明见 [AI 功能需求 §8](../product/markdown_editor_ai_feature_requirements.md)。
+产品需求见 [AI 功能需求 §8](../product/markdown_editor_ai_feature_requirements.md)，v3 的编号、评测方案与发布门禁见[验收映射](#v3-验收映射)。
 
 ## 1. 分层
 
@@ -17,7 +17,7 @@
 
 ## 2. 数据
 
-应用数据目录 `style-learning/` 下两份版本化 JSON（`version: 1`）：
+v3 草案设想单一 `store.json`。现行应用数据目录 `style-learning/` 下有两份版本化 JSON（`version: 1`），各自保存独立生命周期的数据：
 
 - `profile.json`（`StyleProfileDocument`）：工作区画像（样本 hash 与派生特征、规则、编辑特征）、全局画像、自定义规则、采纳 AI 句子的 hash。**不保存任何原文或 AI 文本。**“清除风格学习数据”删除它。
 - `exclusions.json`（`StyleExclusionsDocument`）：工作区根路径 → 工作区相对路径列表。清除学习数据时保留，可单独清空。
@@ -64,6 +64,40 @@
 - 桌面：`apps/desktop/tests/app/ai/**`、`apps/desktop/tests/components/style-learning-settings.test.ts`、`apps/desktop/tests/components/file-tree-style-learning-menu.test.ts`。
 - Rust：`style_learning::tests`、`local_ai_runtime` 与 `local_ai_completion` 中的风格学习用例。
 - 验收评测：`scripts/style-eval/`（`pnpm test:style-eval` 覆盖纯函数；`run.mjs` 生成盲评表，见文件头说明）。用户偏好有画像版本过半且采纳后修改量下降，才扩大自动化范围。
+
+## v3 验收映射
+
+编号延续 v3 规格。U、I、R、E 分别对应单元、集成、Rust 和浏览器层，EV 对应离线评测。编辑器侧 U-RC 用例移至 `packages/editor/tests/wysiwyg/suggestion-accepted.test.ts`，桌面徽标和采纳映射见 `apps/desktop/tests/app/ai/grammar-suggestion-items.test.ts`。
+
+| 规格 | 验收范围 | 原用例编号 |
+| --- | --- | --- |
+| AC1 | 开关与写作路径 | U-SET-1、I-1、I-2 |
+| AC2 | 排除、不写工作区、右键入口 | R-SC-1/2/4、R-SP-1、R-ST-3、I-17 |
+| AC3 | 正文抽取 | U-EX-1/2、I-7 |
+| AC4 | 本地 Standard 路由 | U-EN-3、R-RT-1、I-3 |
+| AC5 | 前台请求抢占与资源隔离 | U-SC-1/4、U-EN-4/6、R-RT-3、I-13 |
+| AC6 | 草稿晋升与退场 | U-LC-1–4、U-EN-8 |
+| AC7 | 画像合并、优先级与提示注入 | U-MG-1–4、U-RD-1–3 |
+| AC8 | 画像身份、改绑及撤销 | U-ID-1–6、I-6、I-16 |
+| AC9 | 保守纠错、建议徽标与采纳注解 | U-GEC-1–4、U-RC-2、E-3 |
+| AC10 | 云端同意与续写 | U-GT-3、U-WS-1、I-5 |
+| AC11 | Lite 禁止画像注入 | U-GT-2、U-WS-2、I-10 |
+| AC12 | 清除画像并保留独立排除列表 | R-ST-2、I-8 |
+| AC13 | 离线评测与人工盲评 | EV-1–3 和人工协议 |
+| AC14 | 每个风格学习 PR 的工程门禁 | v3 门禁 |
+
+### AC13 离线评测和人工盲评
+
+- EV-1：固定种子下顺序可复现，盲评表与独立答案表一一对应。
+- EV-2：检出 Markdown 标题、列表、代码块的数量或顺序变化。
+- EV-3：检出纠错对数字与专有名词的异常修改。
+- 人工使用至少 10 篇留出文章，对比有画像和无画像的续写，盲评后有画像版本获得过半选择，且采纳后修改量下降，才扩大自动化范围。
+
+`pnpm test:style-eval` 随 `pnpm test` 执行自动评测单测。当前迁移证据只有评测脚本和用例；未取得符合该协议的人工结果。
+
+### AC14 工程门禁
+
+风格学习的每个 PR 执行 `pnpm lint`、`pnpm test`、`pnpm typecheck`，涉及 Rust 加 `pnpm test:rust`。结构检查不得新增豁免。当时约束为三处高负荷入口 `suggestion.ts`、`AiSettingsPanel.tsx`、`useDesktopEditorController.ts` 行数不得增长，核对应按该批次修改前后的同一入口进行。普通套件结果与历史 v3 门禁执行记录应各自举证。
 
 ## 6. 下一版本
 

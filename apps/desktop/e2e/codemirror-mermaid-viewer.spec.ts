@@ -29,8 +29,8 @@ test("desktop command palette opens and cancels the two graphical creation comma
 /**
  * Mermaid 图表「查看 / 编辑」解耦的浏览器验收（AC1–AC4、AC8–AC12、AC17–AC19）。
  *
- * 契约来源：`.omx/plans/test-spec-mermaid-diagram-viewer.md` v7 与
- * `.omx/plans/prd-mermaid-diagram-viewer.md` §4.4。
+ * 交互契约见 DESIGN.md §8.1，实现边界见 docs/agent/architecture/markdown_syntax_plugin_architecture.md §6。
+ * 契约见[查看器编号与替代行为](../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#交互与验收映射)。
  *
  * 为什么必须浏览器：mermaid 渲染需要真实 DOM；浮层的**计算样式**（`position:fixed` / 覆盖视口 /
  * `z-index`）与**焦点接管**也只有真实浏览器能给证据。

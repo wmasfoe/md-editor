@@ -29,7 +29,7 @@ import { runTabArbiter } from "../../src/wysiwyg/input/tab-arbiter-command.ts";
  *   - I2d IME 组合期：`acceptSuggestion` 缺 composing 门控 → 期望 🔴 红（D-1b 真实缺陷）
  *
  * 铁律：本文件在「未修复代码」上必须呈现上表的红绿分布。若红绿与预期不符，
- * 说明共识评审的机制判断有误，必须回退到 ralplan 重新定案，不得直接编码。
+ * 说明共识评审的机制判断有误，必须重新评审方案，不得直接编码。
  */
 
 const PROJECTION_KINDS = [

@@ -2,6 +2,8 @@
 
 > 历史方案：本文保留官方 MDX 组件的设计背景。包边界已由 [GitHub 外部插件](./github_external_plugins.md) 更新：公共 MDX 契约现位于 `@md-editor/shared/mdx`（原 `@md-editor/plugin-sdk/mdx`，为让 `core` 保持无头而迁至 shared），注册表位于 `@md-editor/plugin-host/mdx`，原 `mdx-component-registry` 包已在提交 `aa781d1`（分支 `feature/github-external-plugins`）中删除。下文的旧包名和“仅内置插件”描述不再代表当前整体插件能力；第三方 MDX 组件执行仍未开放。
 >
+> M4 基础 Callout 的原生 DOM 投影和 registry 边界，以及 D11/C6 的删除要求和实测差距，见 [M4 验收契约](../specs/html_mdx_m4_acceptance.md)。下文的 React Widget 接线属于历史方案。
+>
 > 历史交互说明：本文关于“修改 props 或 children 只通过全局源码模式”“不做 props 表单”的描述属于首版设计的历史状态。当前实现已支持静态 `Callout` 的 `title`（`string`）与 `type`（`enum`）字面量属性在 WYSIWYG 内联编辑并回写 MDX 源码；children、动态表达式及其他 props 仍走源码模式，详见 [`custom_markdown_renderer_architecture.md`](./custom_markdown_renderer_architecture.md)。
 
 ## 1. 文档用途

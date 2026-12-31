@@ -33,6 +33,7 @@
   - 唯一入口为 `pnpm release:site`（`scripts/site/deploy-site.mjs`）；
   - `apps/site/vercel.json` 显式设置 `"git": { "deploymentEnabled": false }`；
   - 承载主站首页、Next.js ISR 全平台版本分发中心（`/releases`）、更新日志（`/changelog`）等；
+  - 首页功能演示位于 [`apps/site/app/site-features`](../../../apps/site/app/site-features)，AI 交互演示、样本文字和建议跟踪已从旧的 `apps/site/components` 移到这里。演示所用的编辑器和样本属于官网范围，产品 Web 编辑器的发版入口仍是上文的 `pnpm release:web`；
   - 对应主域名：`editor.jiaqi.im`（历史域名 `editor.justdev.cn` 自动重定向至此）。
 - **全球边缘分发与 R2 存储**：
   - [downloads 服务](https://github.com/wmasfoe/downloads)接管 `download.jiaqi.im` 与 `downloads.jiaqi.im`，提供安装包直链、版本清单和目录。历史域 `download.justdev.cn` 按原路径重定向到 `download.jiaqi.im`。

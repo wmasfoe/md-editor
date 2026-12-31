@@ -1,7 +1,6 @@
 # M4 HTML / MDX 安全评审记录（G003 阶段 0 交付物，C7）
 
-> 用途：G003（M4 基础 HTML / 官方 MDX）的依赖评审记录。验收锚点 C7（`test-spec-g003-html-mdx.md` §1）。评审结论先行：**方案获批**，锁定依赖版本与白名单形态；升级触发器与纵深补位方案一并记录。
-> 配套决策：`.omx/plans/prd-g003-html-mdx.md`（D1-D11）、`.omx/plans/test-spec-g003-html-mdx.md`（C1-C7 + 攻击向量表 #1-17）。
+> 用途：G003（M4 基础 HTML / 官方 MDX）的依赖评审记录。配套[决策和验收映射](../specs/html_mdx_m4_acceptance.md#验收-c1c7)中的 C7 覆盖依赖选型与安全边界。评审结论先行：**方案获批**，锁定依赖版本与白名单形态；升级触发器与纵深补位方案一并记录。
 
 ## 1. 结论摘要
 
@@ -10,7 +9,7 @@
 | HTML 清洗方案 | **sanitize-html@≥2.17.6**（Node 无 DOM 可运行，满足 L1 无 DOM 约束） |
 | 渲染方案 | CM6 原生 DOM widget 重建（禁 innerHTML 装载用户内容），双层纵深（字符串层 sanitize + 渲染层 DOM 重建） |
 | MDX 解析方案 | micromark granular 系（`micromark-extension-mdx-jsx` 无 acorn 模式），registry 白名单求值，禁止任意 JSX 执行 |
-| CSP | prod/dev 双形态，`connect-src` 放行 AI 端点（盘点结果见 §4），`style-src 'self'` 严格优先 |
+| CSP | 评审方案为 prod/dev 双形态，`connect-src` 放行 AI 端点，`style-src 'self'` 严格优先。[D6 记录实施缺口](../specs/html_mdx_m4_acceptance.md#决策-d1d11)。 |
 | 升级触发器 | 再出影响本白名单的 sanitize-html 公告 → DOMPurify + jsdom 重审（纵深补位）；MDX 面出新 XSS 类公告 → 同流程 |
 
 ## 2. sanitize-html 选型记录
@@ -34,7 +33,7 @@
 ### 2.3 mXSS 分析结论
 
 - sanitize-html 基于 htmlparser2（tokenizer 级字符串处理），对"DOM 树外残片在浏览器 parser 中复活"（mXSS）的理论面弱于浏览器 parser 型 sanitizer（DOMPurify）。
-- 缓解（三层）：①白名单收窄（无 svg/math/form/iframe/style/xmp）——2026 在野类恰好都依赖这些标签；②渲染层禁 innerHTML（走私 payload 在 widget 层被 textContent 降级为纯文本）；③向量表 #8/#9/#17（mXSS/parser differential + xmp 走私）在 L1 + L3 双跑实测。
+- 缓解（三层）：①白名单收窄（无 svg/math/form/iframe/style/xmp）——2026 在野类恰好都依赖这些标签；②渲染层禁 innerHTML（走私 payload 在 widget 层被 textContent 降级为纯文本）；③原验收要求向量 #8/#9/#17 做 L1 + L3 双层验证。L1 和浏览器子集证据分别见[验收 C2](../specs/html_mdx_m4_acceptance.md#验收-c1c7)。
 - **备选 DOMPurify 为何不选**：DOMPurify 强依赖浏览器 DOM（或 jsdom 补环境）——与本里程碑"L1 Node 无 DOM 直接可测"（`vitest.config.ts:5` `environment: "node"`）冲突；且引入 jsdom 会扩大测试依赖面。保留为升级触发器的纵深补位。
 
 ### 2.4 实证验证（2026-08-03，sanitize-html@2.17.6，Node 24 直接运行）
@@ -87,6 +86,8 @@
 
 ## 6. CSP 形态（D6）
 
+本节记载评审采纳的设计。Tauri 基线配置的 `csp` 仍为 `null`，release 覆盖未提供安全策略，测试和双环境资源回归证据待补。
+
 - prod：`default-src 'self'; script-src 'self'; style-src 'self'`（严格优先，回归破才退 `'unsafe-inline'` 并记录）；`img-src 'self' asset: data:`；`connect-src` 见 §4。
 - dev：独立 dev 覆盖放行 Vite HMR（`ws://` + `http://localhost:7273`）。
 - 双环境回归清单：图片/字体/asset protocol/HTML widget/HMR/**AI 续写请求**（dev 与 prod 各一行记录）。
@@ -99,6 +100,6 @@
 
 ## 8. 升级触发器
 
-1. sanitize-html 再出**影响本白名单**的安全公告 → DOMPurify + jsdom 重审（选型变更需回 ralplan/用户确认）。
+1. sanitize-html 再出**影响本白名单**的安全公告 → DOMPurify + jsdom 重审（选型变更需重新评审并由用户确认）。
 2. micromark-extension-mdx-jsx 出 XSS 类公告 → 同流程。
 3. 白名单任何标签/属性调整 → U-SANITIZE 清单断言同步更新（禁止只改常量不改测试）。

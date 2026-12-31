@@ -83,7 +83,6 @@ temp/
 scratch/
 dist-desktop/
 dist-mobile/
-.omx/
 .omc/
 .pi/
 .agents/*
@@ -92,8 +91,6 @@ dist-mobile/
 .codex/*
 !.codex/agents/
 !.codex/agents/**
-!.codex/prompts/
-!.codex/prompts/**
 *.bkup
 **/src-tauri/binaries/*.so
 **/src-tauri/binaries/*.dll

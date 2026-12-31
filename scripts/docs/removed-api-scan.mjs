@@ -76,26 +76,26 @@ export const REMOVED_API = [
     id: "renderer.use",
     pattern: "renderer.use(",
     replacement: "syntax plugins 数组 / ports.setSyntaxPlugins / ports.addSyntaxPlugin",
-    allow: ["packages/editor/tests/", "apps/desktop/e2e/", ".omx/"],
+    allow: ["packages/editor/tests/", "apps/desktop/e2e/"],
   },
   {
     id: "renderer.setPlugins",
     pattern: "renderer.setPlugins(",
     replacement:
       "ports.setSyntaxPlugins(plugins)（声明式）或 ports.addSyntaxPlugin(plugin)（命令式）",
-    allow: ["packages/editor/tests/", ".omx/"],
+    allow: ["packages/editor/tests/"],
   },
   {
     id: "core/createAiWritingFeature",
     pattern: "createAiWritingFeature",
     replacement: "应用层注册 AI 写作命令（@md-editor/app-ui 的 commands/host-commands）",
-    allow: [".omx/", ".changeset/", "packages/core/CHANGELOG.md"],
+    allow: [".changeset/", "packages/core/CHANGELOG.md"],
   },
   {
     id: "plugin-sdk/mdx",
     pattern: "@md-editor/plugin-sdk/mdx",
     replacement: "@md-editor/shared/mdx",
-    allow: [".omx/", "docs/agent/architecture/github_external_plugins.md"],
+    allow: ["docs/agent/architecture/github_external_plugins.md"],
   },
 ];
 

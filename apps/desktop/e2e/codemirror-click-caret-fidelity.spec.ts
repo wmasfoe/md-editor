@@ -126,7 +126,7 @@ test.describe("点击落点保真（CM6 高度图契约）", () => {
     // 每个 MDX 块会给高度图漏算 8px。4 个以上 MDX 块（≥32px > 行高 28px）会重现「点击偏一行」。
     // 符号型块（用户实际报告的那一类）已修复为 padding；MDX 因卡片自带 border/background，
     // 改成 padding 会让间距被边框与背景包进去（视觉变化），需按「外层行容器 + 内层卡片」
-    // 结构改造，属独立任务：`.omx/investigations/click-caret-offset-after-scroll.md`。
+    // 结构改造，详见 docs/agent/specs/codemirror_height_map_and_click_fidelity_spec.md 的已知残项。
     const KNOWN_RESIDUAL = [{ className: "cm-md-mdx-widget", marginTop: 4, marginBottom: 4 }];
     const unexpected = offenders.filter(
       (row) => !KNOWN_RESIDUAL.some((known) => row.className.startsWith(known.className)),

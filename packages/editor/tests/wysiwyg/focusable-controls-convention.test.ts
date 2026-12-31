@@ -20,7 +20,8 @@ import { describe, expect, it } from "vitest";
  * 本测试改从**源码**枚举「创建可聚焦元素」的位置，把约束前移到**编写路径**：
  * 新增 widget 若创建 button/select/input 或可编辑元素却未声明 `tabIndex = -1`，立即变红。
  *
- * v7 修订（ralplan 第 5–6 轮评审结论）：
+ * v7 修订（第 5–6 轮评审结论）：
+ * 契约见[焦点护栏 AC12](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#焦点护栏-ac12)。
  * - 扫描根由**单根常量**改为 `SCAN_ROOTS` **两个根都扫**。此前只有
  *   `packages/editor/src/wysiwyg`，把常量改指他处即可**静默丢掉二十余文件的覆盖**
  *   而本测试仍全绿；

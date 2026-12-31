@@ -495,7 +495,7 @@ main bootstrap ──registration──> RuntimeFileService ──adapter──>
 
 ### 7.1 React Widget 生命周期
 
-官方 MDX 和可视化表格需要 React Widget。实现必须遵守 CM6 `WidgetType` 生命周期：
+M4 HTML 与基础 Callout 预览采用原生 DOM，见 [D2 和 D8](../specs/html_mdx_m4_acceptance.md#决策-d1d11)。如果其他部件挂载 React Widget，实现必须遵守 CM6 `WidgetType` 生命周期：
 
 - `toDOM()` 创建稳定容器并挂载 React root。
 - `destroy()` 无条件卸载对应 root。
@@ -507,6 +507,8 @@ main bootstrap ──registration──> RuntimeFileService ──adapter──>
 React 组件内部状态不是文档事实源。表格选择等需要跨重建保留的状态放入 renderer StateField 或独立受控模型。
 
 ### 7.2 原子范围不是展开触发器
+
+Mermaid 图体单击直接打开只读查看器，具体替代规则和保留的键盘源码路径见[查看器验收映射](../specs/mermaid_media_viewer_acceptance.md#交互与验收映射)。
 
 `EditorView.atomicRanges` 只用于让光标移动和删除命令把隐藏范围视为整体，不能阻止程序化 selection 进入范围，也不会自动实现“点击后展开源码”。
 
@@ -544,7 +546,7 @@ renderer StateField 至少保存：
 6. original 不匹配、跨块、code block、rich inline 或几何信息不足时 fail closed。
 7. 接受操作通过一个 CM6 transaction 修改文档并进入 undo history。
 
-验收以 [`ai_edit_replacement_preview_spec.md`](../specs/ai_edit_replacement_preview_spec.md) 为准；迁移时更新其中 ProseMirror 专用措辞，但不得删除行为契约。
+旧版 ProseMirror 行为见[替换预览归档](../specs/archive/ai_edit_replacement_preview_spec.md)，现行建议显示与交互见 [AI 建议呈现规范](../design/ai_suggestion_ambient_style_spec.md)。
 
 AI provider 仍只返回纯 suggestion 数据，不接触 CM6 selection 或 decoration。
 
@@ -666,9 +668,9 @@ M0 通过后可以发布功能体验 beta。Beta 允许后续里程碑尚未完�
 - M1-FM / S5-FM-only：Frontmatter panel、YAML highlight/error、range-only edit、source copy、undo 与原生 N08 已通过，标记为已验证。该结论不包括 HTML/MDX。
 - M2 / S3：代码块实现和当前 renderer 184/184、app-ui 20/20、desktop 103/103、完整 Chromium 45/45 已通过；2026-07-24 空 fenced body 修复后的原生 N13 增量复验也已通过，因此标记为“已验证”。
 - M3 / S4 表格：M3-A 元数据基座 + 可编辑可视化表格已完成（2026-08-02，renderer 20 files / 230 tests 全绿）；S4 引擎评估无成熟方案触发 No-Go，以"始终网格 + contenteditable 单元格就地编辑 + 受保护 transaction 回写 GFM 源码 + Notion 式手柄菜单增删行列/切换对齐 + 整表原子选中/删除"落地，不再回显源码；多单元格拖选、列宽调整、末端 Tab 退出/循环语义和 cell 内 image/link 结构化编辑继续留待后续。
-- M4 / S5：基础 HTML 白名单渲染、最内层标签展开、官方 MDX 真实渲染、原子选择和错误占位尚未实现；MDX 命令当前明确返回 typed unsupported。
-- M5：AI suggestion、图片粘贴/拖放、链接打开、搜索 parity、完整大纲/主题/可访问性仍未迁移；AI 命令当前明确返回 typed unsupported。
-- S6：删除旧引擎前没有留下可复现的同环境量化基线；CM6 大文件、输入延迟、滚动、内存和 Widget 生命周期数据仍待建立。
+- M4 / S5：基础 HTML、官方 MDX 投影和组件菜单已有回归证据。[M4 验收契约](../specs/html_mdx_m4_acceptance.md)记录协议范围、CSP 与邻接退格差距。
+- M5：迁移进度、验证范围与 M6 遗留项以[现行迁移状态](../status/codemirror_renderer_migration_status.md)为准。
+- S6：删除旧引擎前没有留下可复现的同环境量化基线，CM6 已有首轮[性能度量与复测规程](../status/editor_performance_metrics.md)。
 - 原生验收：2026-07-18 在 macOS 26.5（build 25F71）、系统 WebKit 21624、`tauri-cli 2.11.2` 环境完成；系统中文 IME、Save/Save As、settings 原生窗口隔离、asset preview、文档边界和真实文件 LF 均由产品验收确认无问题。
 - 发布状态：G008 全量 typecheck/test/lint/build/Rust/browser、changed-file cleaner、初轮复核修复后的全量重验、非交互 Tauri 启动冒烟、清洁独立复核和必需原生人工证据均已通过；S1/M0 标记为 beta 可用。后续缺口仍阻止 M6 和稳定迁移完成声明。
 
@@ -768,7 +770,7 @@ pnpm build
 - 图片、链接、分割线或 MDX 的 selection 行为破坏跨块拖选或 IME：停止进入下一里程碑。
 - 可视化表格没有符合要求的成熟方案：回报并重新裁剪表格范围，不自行实现大型表格引擎。
   - **2026-08-01 S4 评估已触发本条款并完成裁剪**：CM6 生态无成熟可复用引擎（`codemirror-markdown-tables` 0 stars/单维护者、`codemirror-live-markdown` alpha、Joplin/Zettlr/Nexus-Editor 为项目内部实现；CM6 作者 marijn 明确 WYSIWYG 表格需 "block widget + 每 cell 嵌套内层编辑器"，与 CM6 单列行模型冲突）。因此不引入嵌套编辑器、不自研大型表格引擎；**2026-08-02 落地为始终显示的可编辑网格**：整表 `Decoration.replace` 为 `TableGridWidget`（语义化 table DOM、对齐映射），单元格 contenteditable 就地编辑并经受保护 transaction 整行回写 GFM 源码（`serializeTableRow` 统一转义、Enter/Tab/Escape/blur 导航与提交）、Notion 式手柄菜单增删行列并切换对齐（末列在列数大于 1 时可删）、点击空白原子选中整表、Backspace/Delete 整表删除；整表恒 atomic + protected，不再有 Arrow 回显源码模式。多单元格拖选、列宽调整、末端 Tab 退出/循环语义继续留待后续。
-- MDX parser 或 React Widget 生命周期不稳定：官方组件暂时降级为原子占位块，但源码保真和删除行为必须可用。
+- MDX 解析或组件挂件生命周期不稳定：官方组件暂时降级为原子占位块，但源码保真和删除行为必须可用。
 - HTML 可编辑 children 与安全白名单无法同时成立：HTML 降级为安全 raw block，不放宽脚本或事件权限。
 - 大文件基线明显劣于已固化的 Milkdown 基准：beta 中如实记录并限制稳定发布，修复增量索引和 Widget 策略后重新评估。
 

@@ -1,9 +1,6 @@
 /**
  * AC10 / INV-1..INV-4 契约测试（**测试先行**）。
- *
- * 契约来源：
- * - `.omx/plans/prd-mermaid-diagram-viewer.md` §4.4.3（建映射 + 限定范围全域替换、标识符边界、豁免集）
- * - `.omx/plans/test-spec-mermaid-diagram-viewer.md` AC10（INV-1..4 + 无空格根选择器 + 值内 url + 最长键优先）
+ * 契约见[SVG ID 隔离 AC10](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#svg-id-隔离-ac10)。
  *
  * 本文件在只读审计后发现并补齐的覆盖（见提交说明）：
  * - 文本节点内容 **恰好等于某个已声明 id**（否则 INV-4 是空断言）；

@@ -10,7 +10,7 @@
  * - 因此这里用 `MediaViewerOverlayPort` 抽象出少量语义动作，生产端用真实 DOM 实现（`browser.ts`），
  *   测试端用记录型 fake（`tests/media-viewer/support/recording-overlay.ts`），两边共用同一套逻辑。
  *
- * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §0.1/§4.4.4 与 test-spec 的 AC5/AC6/AC16/AC18。
+ * 契约见[查看器交互与验收映射](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#交互与验收映射)。
  */
 import type { MediaViewerZoomPan } from "@md-editor/plugin-sdk/syntax";
 import {

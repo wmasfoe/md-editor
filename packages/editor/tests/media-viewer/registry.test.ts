@@ -1,8 +1,8 @@
 /**
  * AC16 生命周期契约测试（**测试先行**）：宿主键控登记表。
+ * 契约见[生命周期 AC16](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#视口与生命周期-ac16)。
  *
- * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §0.1/§4.4.4 与
- * `.omx/plans/test-spec-mermaid-diagram-viewer.md` AC16：
+ * 覆盖：
  * - 同 host 重复 `open` ⇒ **先关旧句柄**（防幽灵浮层 + `document` 级监听泄漏）；
  * - `closeMediaViewerFor(hostA)` **不影响** hostB；
  * - 未登记的 host 调用为**幂等 no-op**；
