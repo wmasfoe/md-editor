@@ -11,8 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createAiSuggestionRequestController } from "@md-editor/app-ui";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
-import { shouldSkipAutoGec } from "@md-editor/ai";
-import { utoolsAiService } from "./ai-service";
+import { getAiCompletionReadiness, shouldSkipAutoGec } from "@md-editor/ai";
 import { acceptAiDisclaimer, hasAcceptedAiDisclaimer } from "./ai-disclaimer";
 import type { UtoolsSettings } from "./db-storage";
 
@@ -74,7 +73,7 @@ export function useUtoolsAi({
       return;
     }
 
-    const readiness = utoolsAiService.checkReadiness(settings.ai, "continuation");
+    const readiness = getAiCompletionReadiness(settings.ai, "continuation", { allowLocal: false });
     if (readiness) {
       showToast(readiness);
       onOpenSettings();
@@ -104,6 +103,8 @@ export function useUtoolsAi({
     showToast("AI 续写思考中...");
 
     try {
+      const { utoolsAiService } = await import("./ai-service");
+      if (!isCurrent()) return;
       const result = await utoolsAiService.continueWriting(
         settings.ai,
         {
@@ -150,7 +151,7 @@ export function useUtoolsAi({
       return;
     }
 
-    const readiness = utoolsAiService.checkReadiness(settings.ai, "editing");
+    const readiness = getAiCompletionReadiness(settings.ai, "editing", { allowLocal: false });
     if (readiness) {
       showToast(readiness);
       onOpenSettings();
@@ -202,6 +203,8 @@ export function useUtoolsAi({
     showToast("AI 语法修复分析中...");
 
     try {
+      const { utoolsAiService } = await import("./ai-service");
+      if (!isCurrent()) return;
       const result = await utoolsAiService.fixGrammar(
         settings.ai,
         {

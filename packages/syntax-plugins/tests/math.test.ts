@@ -407,13 +407,15 @@ describe("mathPlugin (@md-editor/syntax-plugins)", () => {
 
     it("triggers requestMeasure on widget mount (toDOM) and permits CM6 events", async () => {
       const { MathInlineWidget } = await import("../src/math/math-projection.ts");
+      const { loadKatex } = await import("../src/math/math-loader.ts");
+      await loadKatex();
       const widget = new MathInlineWidget("test-rec", "E=mc^2", 10);
 
       let measureRequested = false;
       const fakeElement = {
         className: "",
         setAttribute: () => {},
-        classList: { add: () => {}, remove: () => {} },
+        classList: { toggle: () => {} },
         addEventListener: () => {},
         innerHTML: "",
       };

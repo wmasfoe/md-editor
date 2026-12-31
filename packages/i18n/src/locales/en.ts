@@ -715,6 +715,9 @@ export const en: TranslationSchema = {
       mountFailed:
         "The diagram editor failed to start. Close this dialog and keep your document unchanged.",
     },
+    math: {
+      previewUnavailable: "Math preview unavailable",
+    },
     mermaid: {
       subgraphUnsupported: "Subgraphs require source editing.",
       duplicateNode: "This diagram declares a node more than once.",

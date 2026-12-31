@@ -692,6 +692,9 @@ export const zhHant: TranslationSchema = {
       copyManually: "請選取並複製下方的草稿。",
       mountFailed: "無法啟動圖表編輯器。",
     },
+    math: {
+      previewUnavailable: "公式預覽無法使用",
+    },
     mermaid: {
       subgraphUnsupported: "子圖需使用原始碼編輯。",
       duplicateNode: "節點有多個宣告，請使用原始碼編輯。",

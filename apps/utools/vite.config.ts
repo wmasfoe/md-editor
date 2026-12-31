@@ -4,6 +4,7 @@ import unicodeSetsRegex from "@babel/plugin-transform-unicode-sets-regex";
 import { defineConfig, type Plugin, type UserConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { katexFontAssets } from "../../scripts/vite/katex-font-assets.mjs";
 
 import fs from "node:fs";
 import path from "node:path";
@@ -110,7 +111,13 @@ function utoolsDistBundlePlugin() {
  */
 export default defineConfig({
   base: "./",
-  plugins: [utoolsUnicodeRegexPlugin(), react(), tailwindcss(), utoolsDistBundlePlugin()],
+  plugins: [
+    utoolsUnicodeRegexPlugin(),
+    react(),
+    tailwindcss(),
+    katexFontAssets(),
+    utoolsDistBundlePlugin(),
+  ],
   server: {
     host: "0.0.0.0",
     port: 5174,

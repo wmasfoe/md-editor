@@ -6,7 +6,7 @@
  * 它们不能 `await`，所以这里只回答两件事：现在能用吗 / 能用了通知我。
  *
  * 设计要点：
- * - **预加载**：渲染器创建时统一 `preloadOptionalModules()`，通常在用户产生交互前已就绪；
+ * - **加载时机**：MDX 解析与 HTML 清洗由内容触发；粘贴转换在视图创建时预热。
  * - **同步就绪判定**：未就绪时调用方走各自的既有降级路径（HTML 块 → 占位 widget；
  *   MDX 块 → parserCoverage=partial），就绪后由订阅者触发一次重算；
  * - **每模块只加载一次**；失败不永久缓存（允许下次重试）。
@@ -98,39 +98,47 @@ function notifyReady(key: OptionalModuleKey): void {
   }
 }
 
-/** 预加载全部门槛模块。渲染器创建时调用一次。 */
+export function loadHtmlSanitizer(): Promise<void> {
+  return preloadOptionalModule(OPTIONAL_MODULE_KEYS.sanitizeHtml, async () => {
+    const mod = await import("sanitize-html");
+    return (mod as { default?: unknown }).default ?? mod;
+  });
+}
+
+export function loadMdxParser(): Promise<void> {
+  return preloadOptionalModule(OPTIONAL_MODULE_KEYS.mdxParser, async () => {
+    const [fromMarkdownMod, mdxJsxMod, mdxJsxMicromarkMod, mdxMdMod, javascriptMod] =
+      await Promise.all([
+        import("mdast-util-from-markdown"),
+        import("mdast-util-mdx-jsx"),
+        import("micromark-extension-mdx-jsx"),
+        import("micromark-extension-mdx-md"),
+        import("@codemirror/lang-javascript"),
+      ]);
+    return {
+      fromMarkdown: fromMarkdownMod.fromMarkdown,
+      mdxJsxFromMarkdown: mdxJsxMod.mdxJsxFromMarkdown,
+      mdxJsxMicromark: mdxJsxMicromarkMod.mdxJsx,
+      mdxMd: mdxMdMod.mdxMd,
+      jsxParser: javascriptMod.jsxLanguage.parser,
+    };
+  });
+}
+
+/** The native paste event needs its converter synchronously. Warm it before user input. */
+export function preloadPasteConverter(): Promise<void> {
+  return preloadOptionalModule(OPTIONAL_MODULE_KEYS.turndown, async () => {
+    const turndownMod = await import("turndown");
+    // @ts-expect-error -- turndown-plugin-gfm does not ship official TypeScript definitions on npm
+    const gfmMod = await import("turndown-plugin-gfm");
+    const TurndownCtor = (turndownMod as { default?: unknown }).default ?? turndownMod;
+    return { TurndownService: TurndownCtor, gfm: gfmMod.gfm };
+  });
+}
+
+/** Allow tests to prepare all optional modules before synchronous assertions. */
 export async function preloadOptionalModules(): Promise<void> {
-  await Promise.all([
-    // CJS 包经 ESM interop 后真实值挂在 `default` 上（没有则回退命名空间本身）。
-    preloadOptionalModule("sanitize-html", async () => {
-      const mod = await import("sanitize-html");
-      return (mod as { default?: unknown }).default ?? mod;
-    }),
-    preloadOptionalModule("mdx-parser", async () => {
-      const [fromMarkdownMod, mdxJsxMod, mdxJsxMicromarkMod, mdxMdMod, javascriptMod] =
-        await Promise.all([
-          import("mdast-util-from-markdown"),
-          import("mdast-util-mdx-jsx"),
-          import("micromark-extension-mdx-jsx"),
-          import("micromark-extension-mdx-md"),
-          import("@codemirror/lang-javascript"),
-        ]);
-      return {
-        fromMarkdown: fromMarkdownMod.fromMarkdown,
-        mdxJsxFromMarkdown: mdxJsxMod.mdxJsxFromMarkdown,
-        mdxJsxMicromark: mdxJsxMicromarkMod.mdxJsx,
-        mdxMd: mdxMdMod.mdxMd,
-        jsxParser: javascriptMod.jsxLanguage.parser,
-      };
-    }),
-    preloadOptionalModule("turndown", async () => {
-      const turndownMod = await import("turndown");
-      // @ts-expect-error -- turndown-plugin-gfm does not ship official TypeScript definitions on npm
-      const gfmMod = await import("turndown-plugin-gfm");
-      const TurndownCtor = (turndownMod as { default?: unknown }).default ?? turndownMod;
-      return { TurndownService: TurndownCtor, gfm: gfmMod.gfm };
-    }),
-  ]);
+  await Promise.all([loadHtmlSanitizer(), loadMdxParser(), preloadPasteConverter()]);
 }
 
 /** 测试用：重置加载状态。 */

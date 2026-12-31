@@ -8,7 +8,7 @@ import type { mdxJsx as MdxJsxMicromarkFn } from "micromark-extension-mdx-jsx";
 import { findFrontmatterSourceRange } from "@md-editor/markdown-fidelity";
 import { isLineBreakHtmlTag } from "@md-editor/shared/internals";
 import type { SourceRange } from "@md-editor/plugin-sdk/syntax";
-import { getOptionalModule } from "../module-loader.ts";
+import { getOptionalModule, loadMdxParser } from "../module-loader.ts";
 import { findMdxExpressionEnd, quotedMdxSource } from "./mdx-expression-ranges.ts";
 import { findMdxModuleEnd, hasMdxModuleStart } from "./mdx-module-ranges.ts";
 import { collectVoidLineBreakRanges, neutralizeVoidLineBreaks } from "./mdx-void-break.ts";
@@ -227,7 +227,10 @@ export function parseMdxJsxElements(source: string): readonly MdxJsxElement[] {
 export function parseMdxDocument(source: string): MdxDocumentProjection | null {
   const parser = getOptionalModule<MdxParserBundle>(MDX_PARSER_KEY);
   // 解析器按需加载中：该块保持 partial（源码可见），就绪后重解析。
-  if (!parser) return null;
+  if (!parser) {
+    void loadMdxParser();
+    return null;
+  }
   let root = parseMdxRoot(parser, source);
   const hasCode = source.includes("{") || hasMdxModuleStart(source, true);
   // The provisional JSX parse can fail on an unmatched tag in JavaScript.
