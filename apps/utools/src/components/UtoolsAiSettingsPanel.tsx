@@ -36,7 +36,6 @@ import {
   settingsSectionTitleClassName,
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
-import { utoolsAiService } from "../utools/ai-service";
 import { openOfficialSite } from "../utools/referral";
 import { ExternalLinkIcon, InfoIcon } from "./Icons";
 
@@ -84,6 +83,7 @@ export function UtoolsAiSettingsPanel({
   const handleTestConnection = useCallback(async () => {
     setTestState({ status: "testing", message: "正在测试连接..." });
     try {
+      const { utoolsAiService } = await import("../utools/ai-service");
       const result: AiConnectionTestResult = await utoolsAiService.testConnection(aiSettings, {
         targetOverride: "cloud",
       });

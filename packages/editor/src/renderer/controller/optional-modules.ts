@@ -26,7 +26,7 @@ import {
 } from "../../markdown/range-index.ts";
 import {
   onOptionalModuleReady,
-  preloadOptionalModules,
+  preloadPasteConverter,
   type OptionalModuleKey,
 } from "../../module-loader.ts";
 import { refreshWysiwygProjectionEffect } from "../../wysiwyg/state/types.ts";
@@ -88,9 +88,7 @@ function hasPendingMdxBlocks(view: RendererViewAdapter): boolean {
 /**
  * 按模块名刷新某个视图的投影（纯路由，不含订阅与预加载）。
  *
- * 抽成独立函数是为了可测：订阅器里内联这段路由的话，测试只能连带触发
- * `preloadOptionalModules()` 的全量预加载，"Turndown 不该派发事务"这类
- * 断言会被其它模块的就绪通知污染，从而失去判别力。
+ * 可独立验证模块就绪与投影刷新的对应关系。
  *
  * @returns 是否派发了事务。
  */
@@ -117,7 +115,7 @@ export function refreshOptionalModuleProjection(
 }
 
 /**
- * 启动预加载并订阅就绪事件（**每个渲染器各调一次**）。
+ * 预热粘贴转换器，并为本渲染器订阅内容模块的就绪事件。
  *
  * @param getView 惰性取视图（控制器字段初始化早于视图构建，故用 getter）。
  * @returns 退订函数。
@@ -125,7 +123,7 @@ export function refreshOptionalModuleProjection(
 export function attachOptionalModuleRefresh(
   getView: () => RendererViewAdapter | null | undefined,
 ): () => void {
-  void preloadOptionalModules().catch(() => undefined);
+  void preloadPasteConverter();
   return onOptionalModuleReady((key) => {
     const view = getView();
     if (!view) return;

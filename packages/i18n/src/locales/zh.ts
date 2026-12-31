@@ -691,6 +691,9 @@ export const zh = {
       copyManually: "请选择并复制下方的草稿。",
       mountFailed: "图表编辑器无法启动。",
     },
+    math: {
+      previewUnavailable: "公式预览不可用",
+    },
     mermaid: {
       subgraphUnsupported: "子图尚不支持图形编辑",
       duplicateNode: "节点存在重复主声明，请使用源码编辑",

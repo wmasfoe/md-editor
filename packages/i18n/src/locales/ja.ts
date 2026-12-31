@@ -720,6 +720,9 @@ export const ja: TranslationSchema = {
       copyManually: "以下の下書きを選択してコピーしてください。",
       mountFailed: "図のエディターを起動できませんでした。",
     },
+    math: {
+      previewUnavailable: "数式のプレビューを表示できません",
+    },
     mermaid: {
       subgraphUnsupported: "サブグラフはソースで編集してください。",
       duplicateNode: "同じノードが複数回宣言されています。",

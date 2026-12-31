@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as AppUi from "@md-editor/app-ui";
 import type * as Core from "@md-editor/core";
+import type * as Ai from "@md-editor/ai";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import type { WebShortcutHandlers } from "../src/lib/keyboard-shortcuts";
 import type * as I18n from "@md-editor/i18n";
@@ -20,9 +21,12 @@ const mocks = vi.hoisted(() => ({
   documentState: null as null | Core.DocumentState,
 }));
 
+vi.mock("@md-editor/ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof Ai>()),
+  getAiCompletionReadiness: mocks.checkReadiness,
+}));
 vi.mock("../src/lib/web-ai-service", () => ({
   webAiService: {
-    checkReadiness: mocks.checkReadiness,
     continueWriting: mocks.continueWriting,
   },
 }));
@@ -232,6 +236,7 @@ describe("web AI suggestion request freshness", () => {
     await act(async () => {
       mocks.headerProps?.onTriggerAi?.();
     });
+    await vi.dynamicImportSettled();
     await act(async () => {
       mocks.headerProps?.onTriggerAi?.();
     });

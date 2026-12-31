@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as Ai from "@md-editor/ai";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
 import type { UseUtoolsAiOptions } from "../../src/utools/use-utools-ai";
 import type { UtoolsSettings } from "../../src/utools/db-storage";
@@ -12,9 +13,12 @@ const mocks = vi.hoisted(() => ({
   fixGrammar: vi.fn(),
 }));
 
+vi.mock("@md-editor/ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof Ai>()),
+  getAiCompletionReadiness: mocks.checkReadiness,
+}));
 vi.mock("../../src/utools/ai-service", () => ({
   utoolsAiService: {
-    checkReadiness: mocks.checkReadiness,
     continueWriting: mocks.continueWriting,
     fixGrammar: mocks.fixGrammar,
   },
@@ -110,11 +114,13 @@ describe("uTools AI suggestion request freshness", () => {
 
     let firstRun!: Promise<void>;
     let secondRun!: Promise<void>;
-    act(() => {
+    await act(async () => {
       firstRun = hook.triggerContinuation();
+      await vi.dynamicImportSettled();
     });
-    act(() => {
+    await act(async () => {
       secondRun = hook.triggerContinuation();
+      await vi.dynamicImportSettled();
     });
 
     const firstSignal = mocks.continueWriting.mock.calls[0]?.[2]?.signal as AbortSignal;
@@ -143,8 +149,9 @@ describe("uTools AI suggestion request freshness", () => {
     const pending = deferred<{ continuation: string }>();
     mocks.continueWriting.mockReturnValueOnce(pending.promise);
     let run!: Promise<void>;
-    act(() => {
+    await act(async () => {
       run = hook.triggerContinuation();
+      await vi.dynamicImportSettled();
     });
 
     currentDocument = { documentGeneration: 2, contentRevision: 0 };
@@ -175,8 +182,9 @@ describe("uTools AI suggestion request freshness", () => {
     }>();
     mocks.fixGrammar.mockReturnValueOnce(pending.promise);
     let run!: Promise<void>;
-    act(() => {
+    await act(async () => {
       run = hook.triggerGrammarFix();
+      await vi.dynamicImportSettled();
     });
 
     currentDocument = { documentGeneration: 1, contentRevision: 1 };
@@ -201,8 +209,9 @@ describe("uTools AI suggestion request freshness", () => {
     const pending = deferred<{ continuation: string }>();
     mocks.continueWriting.mockReturnValueOnce(pending.promise);
     let run!: Promise<void>;
-    act(() => {
+    await act(async () => {
       run = hook.triggerContinuation();
+      await vi.dynamicImportSettled();
     });
     const signal = mocks.continueWriting.mock.calls[0]?.[2]?.signal as AbortSignal;
     expect(signal.aborted).toBe(false);

@@ -5,13 +5,15 @@
  * （语法解析没问题），但**消毒器**缺失时投影层渲染的是 "Loading HTML preview…"
  * 占位 —— 只看 coverage 会漏掉它，导致 HTML 块永久停在占位（e2e 实测复现）。
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDocumentState } from "@md-editor/core";
 
+import { sanitizeHtmlBlockDetailed } from "../src/markdown/html-sanitize.ts";
 import { createRendererTestHarness } from "../src/testing.ts";
 import {
+  getOptionalModule,
   onOptionalModuleReady,
-  preloadOptionalModules,
+  preloadPasteConverter,
   resetOptionalModuleCache,
 } from "../src/module-loader";
 
@@ -28,30 +30,31 @@ function createHarness(markdown: string) {
 }
 
 describe("可选模块就绪后的重算判定", () => {
-  it("纯文本视图不需要重算（避免凭空多派事务）", () => {
+  it("keeps the HTML sanitizer and MDX parser cold in an ordinary document", async () => {
+    resetOptionalModuleCache();
     const harness = createHarness("alpha\n\nbeta\n");
-    // 没有 HTML/MDX 记录 ⇒ 就绪时不该产生额外事务。
-    const before = harness.probe().stateRevision;
-    expect(typeof before).toBe("number");
-    harness.renderer.destroy();
+    try {
+      const before = harness.probe().stateRevision;
+      await preloadPasteConverter();
+      expect(getOptionalModule("turndown")).toBeDefined();
+      expect(getOptionalModule("sanitize-html")).toBeUndefined();
+      expect(getOptionalModule("mdx-parser")).toBeUndefined();
+      expect(harness.probe().stateRevision).toBe(before);
+    } finally {
+      harness.renderer.destroy();
+    }
   });
 
-  it("含 HTML 块的视图在消毒器就绪后能从占位升级为渲染结果", async () => {
+  it("starts the sanitizer on first use and keeps unsafe attributes out", async () => {
     resetOptionalModuleCache();
-    const harness = createHarness('<div id="probe">hello</div>\n');
-
-    // 首次渲染时消毒器未就绪 → 占位。
-    const pending = harness.probe();
-    expect(pending).toBeDefined();
-
-    // 等模块就绪（监听器会触发重算）。
-    await preloadOptionalModules();
-    // 给监听器一个微任务机会。
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    // 就绪后不应再抛错，且文档内容保持原样（重算只影响投影）。
-    expect(harness.probe().mode).toBeDefined();
-    harness.renderer.destroy();
+    const html = '<div id="probe" onclick="alert(1)">hello</div>';
+    expect(sanitizeHtmlBlockDetailed(html)).toBeNull();
+    await vi.waitFor(() => {
+      const sanitized = sanitizeHtmlBlockDetailed(html);
+      expect(sanitized?.html).toContain("hello");
+      expect(sanitized?.html).not.toContain("onclick");
+    });
+    expect(getOptionalModule("mdx-parser")).toBeUndefined();
   });
 
   it("onOptionalModuleReady 返回可退订函数", () => {
