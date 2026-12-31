@@ -15,6 +15,13 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: mockSave,
 }));
 
+vi.mock("katex/dist/katex.min.css?inline", () => ({
+  default:
+    '@font-face{font-family:KaTeX_Main;src:url(/assets/KaTeX_Main-Regular-test.woff2) format("woff2"),url(/assets/KaTeX_Main-Regular-test.woff) format("woff")}.katex{line-height:1.2}',
+}));
+
+vi.mock("katex/LICENSE?raw", () => ({ default: "KaTeX test notice" }));
+
 describe("export-controller", () => {
   it("copies rich text html to clipboard using ClipboardItem", async () => {
     let writtenItems: unknown[] = [];
@@ -93,6 +100,52 @@ describe("export-controller", () => {
       pageSize: "A4",
       orientation: "portrait",
     });
+  });
+
+  it("passes self-contained KaTeX CSS and fonts to native PDF capture", async () => {
+    const fontFetch = vi.fn(async () => new Response("wOF2"));
+    vi.stubGlobal("fetch", fontFetch);
+    vi.stubGlobal("window", { location: { href: "http://tauri.localhost/" } });
+    mockSave.mockResolvedValueOnce("/Users/test/Documents/math.pdf");
+    mockInvoke.mockResolvedValueOnce(undefined);
+
+    try {
+      const { exportDocumentAsPdf } = await import("../src/app/controller/export-controller");
+      const result = await exportDocumentAsPdf(null, "$x^2$");
+      expect(result.success).toBe(true);
+      expect(fontFetch).toHaveBeenCalledOnce();
+      expect(fontFetch).toHaveBeenCalledWith(
+        new URL("http://tauri.localhost/assets/KaTeX_Main-Regular-test.woff2"),
+        expect.objectContaining({ redirect: "error" }),
+      );
+      const html = mockInvoke.mock.lastCall?.[1].html;
+      expect(html).toContain('<style id="inkpoint-export-katex">');
+      expect(html).toContain('url("data:font/woff2;base64,d09GMg==")');
+      expect(html).toContain("KaTeX test notice");
+      expect(html).not.toContain("/assets/");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("fails visibly if an export font asset is missing", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 404 })),
+    );
+    vi.stubGlobal("window", { location: { href: "http://tauri.localhost/" } });
+    mockSave.mockResolvedValueOnce("/Users/test/Documents/missing-font.pdf");
+    const invokeCount = mockInvoke.mock.calls.length;
+
+    try {
+      const { exportDocumentAsPdf } = await import("../src/app/controller/export-controller");
+      const result = await exportDocumentAsPdf(null, "$x^2$");
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("404");
+      expect(mockInvoke.mock.calls).toHaveLength(invokeCount);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("falls back to print preview when backend PDF export fails", async () => {

@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { katexFontAssets } from "../../scripts/vite/katex-font-assets.mjs";
 
 /**
  * 工作区包（`@md-editor/*`）不在此声明 Vite alias：
@@ -11,7 +12,7 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   // Web 应用作为子路由挂载在官网的 /playground 路径下
   base: process.env.VITE_BASE_PATH || "/playground/",
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), katexFontAssets()],
   server: {
     port: 5174,
     strictPort: true,

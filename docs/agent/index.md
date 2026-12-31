@@ -13,6 +13,7 @@
 - 高风险行为规范（编辑器交互、macOS 桌面全选、桌面系统文件打开及平台限制契约）： [specs/index.md](./specs/index.md)
 - 发布与仓库流程： [release/index.md](./release/index.md)
 - 评审、体验与问题审查记录（含 PR #290 公开 API 的修复建议、复现结果与验收条件）： [review/index.md](./review/index.md)
+- [KaTeX 本地资源和离线导出验收](./review/local-font-assets/README.md)记录三端生产构建和独立 HTML/PDF 的复现用例。
 
 ## 文档分类判据
 
