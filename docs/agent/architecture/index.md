@@ -11,7 +11,7 @@
 - 能力边界设计原则： [capability_boundary_design_principles.md](./capability_boundary_design_principles.md)
 - 仓库优化与加固方案（体积/首屏、配置单源、巨型文件拆分、工程门禁、依赖卫生五项方案与验收标准）： [repo_optimization_plan.md](./repo_optimization_plan.md)
   记录 KaTeX 运行时收敛（双版本 + 启动预加载）、Vite 工作区别名单源化、旧分发网关拆分的历史实施记录、CI 门禁与包体预算护栏、依赖卫生（幽灵依赖与 catalog）的现状证据、分步实施与风险。
-- 公开 API 自定义能力矩阵（三条通道、`/internals` 白名单与晋级规则、错误契约临时约定、跨表面变量差异）： [public_api_extensibility_matrix.md](./public_api_extensibility_matrix.md)
+- 公开 API 自定义能力矩阵（三条通道、`/internals` 白名单与晋级规则、错误契约临时约定、跨表面变量差异、公开入口预算和快照）： [public_api_extensibility_matrix.md](./public_api_extensibility_matrix.md)，公开接口举证见 [REVIEW.md](../../../REVIEW.md)
   机器约束在 `scripts/packages/public-surface.test.mjs`（导出面快照 + 身份棘轮 + 白名单双向交叉）。
 - 仓库结构与命名规范（目录职责/命名后缀/测试位置/导入规则/体量阈值与豁免/规则分批上线）： [repo_structure_and_naming_conventions.md](./repo_structure_and_naming_conventions.md)
   唯一事实来源的机器可读部分在 `scripts/structure/check.mjs`；改动结构、移动文件、调整阈值或登记豁免前必读。
@@ -28,8 +28,7 @@
 - 本地推理运行时按需组件（清单验签、HTTPS 白名单、纯 Rust 安全解压、目录布局、结构化错误码、前后端交互与测试入口）： [local_ai_runtime_on_demand.md](./local_ai_runtime_on_demand.md)
 - 端侧专属小模型 (SLM) 紧凑协议与客户端对接规范： [slm_compact_protocol_and_client_integration.md](./slm_compact_protocol_and_client_integration.md)
 - Desktop Editor Actions Context（Provider 依赖型动作的组织规范）： [desktop_editor_actions_context.md](./desktop_editor_actions_context.md)
-- WYSIWYG 内联可删除语法标记（Milkdown 路线 D 历史实现）+ 编辑器视觉优化记录： [inline_syntax_markers_and_visual_refresh.md](./inline_syntax_markers_and_visual_refresh.md)
-- CodeMirror 6 Markdown 可视化编辑器架构方案（权威目标；S1/M0 beta 可用，M1/S2、M1-FM/S5-FM-only、M2/S3、M3 表格、M4 HTML/MDX 与 M5 均已验证，M6 收口进行中）： [custom_markdown_renderer_architecture.md](./custom_markdown_renderer_architecture.md)
+- CodeMirror 6 Markdown 可视化编辑器架构方案（权威目标；S1/M0 beta 可用，M1/S2、M1-FM/S5-FM-only、M2/S3、M3 表格与 M5 已验证，M4 主链路完成阶段验证，M6 收口进行中）： [custom_markdown_renderer_architecture.md](./custom_markdown_renderer_architecture.md)
 - Linux 与 Windows 平台支持、ARM 架构与终端一键安装方案： [cross_platform_support_plan.md](./cross_platform_support_plan.md)
 - Web 端（Playground 体验版）架构方案： [web_app_architecture_plan.md](./web_app_architecture_plan.md)
 - Markdown 语法插件架构（文本高亮、容器指令、LaTeX 数学公式与 Mermaid 图表方案）： [markdown_syntax_plugin_architecture.md](./markdown_syntax_plugin_architecture.md)

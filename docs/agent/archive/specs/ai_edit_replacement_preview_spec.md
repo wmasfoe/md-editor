@@ -1,4 +1,8 @@
+<!-- docs-archive: historical -->
+
 # AI edit replacement preview spec
+
+> 状态：旧编辑器规范已失效。仅用于追溯 Milkdown / ProseMirror 的行为决策。
 
 ## 用途
 

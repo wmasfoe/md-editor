@@ -9,12 +9,12 @@
  * 这里改成"**单一登记表 + 全量扫描**"：
  * - 每删一个对外标识符，就往 REMOVED_API 里加一条（名字 + 替代写法 + 允许出现的上下文）；
  * - 扫描 README、docs 目录、公开包的 src 注释，命中即失败；
- * - 历史归档目录（`docs/agent/status`、带"历史方案"标记的文档）通过 `allow` 显式豁免，
- *   豁免必须写明理由，不允许静默跳过。
+ * - 仅统一归档目录中首行明确标记为历史的 Markdown 可以保留已删除 API 示例。
+ *   具体 API 的迁移说明和已有路径豁免仍按各登记项判定。
  */
 
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -106,7 +106,7 @@ export const REMOVED_API = [
  * 必须能写"公共 MDX 契约原位于 `@md-editor/plugin-sdk/mdx`，现迁至 shared"，
  * 否则迁移记录本身就成了违规。判据要求**同时**出现替代写法或迁移词，避免误放行。
  */
-const MIGRATION_MARKERS = ["原位于", "原为", "原名", "已迁移", "已删除", "已改", "迁至", "历史"];
+const MIGRATION_MARKERS = ["原位于", "原为", "原名", "已迁移", "已删除", "已改", "迁至"];
 
 /** 命中点前后窗口内是否属于迁移备注。 */
 function isMigrationNote(source, index, replacement) {
@@ -122,7 +122,8 @@ export function scanTargets() {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full, out);
-      else if (/\.(md|ts|tsx)$/u.test(entry.name)) out.push(relative(REPO_ROOT, full));
+      else if (/\.(md|ts|tsx)$/u.test(entry.name))
+        out.push(relative(REPO_ROOT, full).split(sep).join("/"));
     }
   };
   walk(join(REPO_ROOT, "docs/agent"), targets);
@@ -140,33 +141,45 @@ export function scanTargets() {
   return targets;
 }
 
-/**
- * 扫描并返回违规项。
- * @returns `[{ file, id, replacement, line }]`
- */
-export function findRemovedApiReferences() {
+/** 仅豁免归档中标记为历史的 Markdown。归档的脚本、现行导航和未标记文档照常检查。 */
+function isHistoricalMarkdown(file, source) {
+  return (
+    file.startsWith("docs/agent/archive/") &&
+    file.endsWith(".md") &&
+    basename(file) !== "index.md" &&
+    /^\uFEFF?<!-- docs-archive: historical -->(?:\r?\n|$)/u.test(source)
+  );
+}
+
+/** 扫描单份文档或源码，保留首个违规行便于定位。 */
+export function findRemovedApiReferencesInFile(file, source) {
+  if (isHistoricalMarkdown(file, source)) return [];
   const violations = [];
-  for (const file of scanTargets()) {
+  for (const entry of REMOVED_API) {
+    if (entry.allow.some((prefix) => file.startsWith(prefix))) continue;
+    let cursor = source.indexOf(entry.pattern);
+    while (cursor !== -1) {
+      if (!isMigrationNote(source, cursor, entry.replacement)) {
+        const line = source.slice(0, cursor).split("\n").length;
+        violations.push({ file, id: entry.id, replacement: entry.replacement, line });
+        break;
+      }
+      cursor = source.indexOf(entry.pattern, cursor + entry.pattern.length);
+    }
+  }
+  return violations;
+}
+
+export function findRemovedApiReferences() {
+  return scanTargets().flatMap((file) => {
     let source;
     try {
       source = readFileSync(join(REPO_ROOT, file), "utf8");
     } catch {
-      continue;
+      return [];
     }
-    for (const entry of REMOVED_API) {
-      if (entry.allow.some((prefix) => file.startsWith(prefix))) continue;
-      let cursor = source.indexOf(entry.pattern);
-      while (cursor !== -1) {
-        if (!isMigrationNote(source, cursor, entry.replacement)) {
-          const line = source.slice(0, cursor).split("\n").length;
-          violations.push({ file, id: entry.id, replacement: entry.replacement, line });
-          break;
-        }
-        cursor = source.indexOf(entry.pattern, cursor + entry.pattern.length);
-      }
-    }
-  }
-  return violations;
+    return findRemovedApiReferencesInFile(file, source);
+  });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

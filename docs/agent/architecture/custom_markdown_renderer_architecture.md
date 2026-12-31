@@ -4,7 +4,7 @@
 
 > 用途：定义从 Milkdown 迁移到 CodeMirror 6 后的产品行为、领域边界、状态模型、实现顺序和验收契约。
 >
-> 状态：**产品行为已确认；S1/M0 为 CM6-only beta 可用，M1/S2 核心、独立 M1-FM/S5-FM-only、M2/S3 代码块与 M3 可编辑可视化表格均已验证；M3 表格以"始终网格 + 就地单元格编辑"落地（S4 引擎评估触发 No-Go 后不引入嵌套编辑器，contenteditable 单元格 + 受保护 transaction 回写 GFM 源码）。M4（基础 HTML + 官方 MDX 全链路）与 M5（现有能力迁移）已于 2026-08-07 验证通过，M6 稳定发布收口进行中。**
+> 状态：**产品行为已确认；S1/M0 为 CM6-only beta 可用，M1/S2 核心、独立 M1-FM/S5-FM-only、M2/S3 代码块与 M3 可编辑可视化表格均已验证；M3 表格以"始终网格 + 就地单元格编辑"落地（S4 引擎评估触发 No-Go 后不引入嵌套编辑器，contenteditable 单元格 + 受保护 transaction 回写 GFM 源码）。M4（基础 HTML 与官方 MDX）主链路已完成阶段验证，剩余缺口见 [M4 验收记录](../specs/html_mdx_m4_acceptance.md)。M5（现有能力迁移）已于 2026-08-07 验证通过，M6 稳定发布收口进行中。**
 >
 > 进度事实只在 [迁移状态文档](../status/codemirror_renderer_migration_status.md) 维护，本文不重复记录测试数量与里程碑勾选状态，避免两处漂移。
 >
@@ -546,7 +546,7 @@ renderer StateField 至少保存：
 6. original 不匹配、跨块、code block、rich inline 或几何信息不足时 fail closed。
 7. 接受操作通过一个 CM6 transaction 修改文档并进入 undo history。
 
-旧版 ProseMirror 行为见[替换预览归档](../specs/archive/ai_edit_replacement_preview_spec.md)，现行建议显示与交互见 [AI 建议呈现规范](../design/ai_suggestion_ambient_style_spec.md)。
+旧版 ProseMirror 行为见[替换预览归档](../archive/specs/ai_edit_replacement_preview_spec.md)，现行建议显示与交互见 [AI 建议呈现规范](../design/ai_suggestion_ambient_style_spec.md)。
 
 AI provider 仍只返回纯 suggestion 数据，不接触 CM6 selection 或 decoration。
 

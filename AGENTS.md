@@ -70,7 +70,7 @@ USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES 
 
 你可以**按需阅读** [agent/index](./docs/agent/index.md) 这篇文档，来获得相应的信息，**注意是按需阅读目录下的文件**，不可一下加载所有的文档。
 
-如果你有文档需要记录，除仓库根目录全局设计契约 `./DESIGN.md` 外，其余文档只可以记录在 `./docs/agent/` 目录下，并且更新 `./docs/agent/index.md` 这篇目录文档，在记录时说清楚文档的用途，以便将来更好的查询。
+如果你有文档需要记录，除仓库根目录全局设计契约 `./DESIGN.md` 外，其余文档只可以记录在 `./docs/agent/` 目录下。新增文档时更新所在目录索引并说明用途，新增文档集合时更新 `./docs/agent/index.md`。现行规范优先。需要追溯已失效决策或阶段结果时，按需查看 [历史档案](./docs/agent/archive/index.md)。
 
 ## 本地开发命令
 

@@ -62,7 +62,7 @@
 - **alias 清单实际是 4 份**：`apps/web` 12 条、`apps/desktop` 10 条、`apps/utools` 7 条、`apps/mobile/core` 8 条；另有 `apps/site/next.config.ts` 的 7 条 `transpilePackages` 与 `packages/app-ui/tsconfig.json` 的 4 条 `paths`。
 - **CI 覆盖矩阵**：main 上 PR 触发的工作流只跑 `lint:oxlint` + `format:prettier:check`（**不含 `lint:structure`**）、`typecheck`、`pnpm test`、e2e、rust 校验；**web 应用生产构建在 PR 上从不运行**（`release-web.yml` 仅 `web-v*` tag 触发），桌面 Vite 产物只在 `workflow_dispatch` 构建；utools/site/mobile 有 PR 构建门禁。
 - **在途分支会改变 O4 落点**：`origin/ci/split-validation-and-macos-build` 新增 `.github/workflows/ci.yml`（单 job `validate`，跑完整 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm test:rust`），并把 `build-desktop.yml`/`release-desktop.yml` 重命名为 `build-macos.yml`/`release-macos.yml`（原 lint/typecheck/test 职责迁入 `ci.yml`）。该分支一旦落地，**"CI 不跑结构守卫"这一缺口自动消失**。
-- **性能护栏基础设施已存在但未成体系**：`packages/editor/src/diagnostics.ts` 提供 20+ 计数器（`fullIndexBuildCount`、`projectionMapSkipCount`、`languageLoadAttemptCount` 等），已被 `tests/wysiwyg/code-block-performance.test.ts`、`tests/markdown/m1-baseline.test.ts` 与 e2e `codemirror-m2-code-block-performance.spec.ts` 消费；但 `docs/agent/status/codemirror_renderer_migration_status.md` 明确记录 **S6 性能基线「未开始」**。
+- **性能护栏基础设施已存在但未成体系**：`packages/editor/src/diagnostics.ts` 提供 20+ 计数器（`fullIndexBuildCount`、`projectionMapSkipCount`、`languageLoadAttemptCount` 等），已被 `tests/wysiwyg/code-block-performance.test.ts`、`tests/markdown/m1-baseline.test.ts` 与 e2e `codemirror-m2-code-block-performance.spec.ts` 消费；本文初稿写成时 S6 尚未开始，后续已建立[首轮 CM6 实测](../status/codemirror_renderer_migration_status.md)，跨环境重复及旧引擎同环境对照仍缺。
 - 仓库卫生：远程堆积多批已合并未删除的分支（`refactor/*`、`fix/*` 各 1–2 ahead），违反 AGENTS.md 第 11 条预期。
 
 ---
@@ -229,7 +229,7 @@ infra/distribution-worker/src/
 
 **C. S6 性能基线（最小闭环）**
 
-`docs/agent/status/codemirror_renderer_migration_status.md` 记录 S6「未开始」。已有 `diagnostics.ts` 计数器 + `code-block-performance` 单测/e2e 先例，建议先固化"编辑器打开 + 首次投影 + 单字符输入"三个 fixture 的计数与耗时门槛，再逐步扩展，不新造观测设施。
+初稿提出下列观测方案；S6 当前进度以[迁移状态](../status/codemirror_renderer_migration_status.md)为准。已有 `diagnostics.ts` 计数器 + `code-block-performance` 单测/e2e 先例，建议先固化"编辑器打开 + 首次投影 + 单字符输入"三个 fixture 的计数与耗时门槛，再逐步扩展，不新造观测设施。
 
 **O4b 实施记录（已合并，分支 `ci/structure-guard-and-web-build` / PR #169，squash `af82475`）**
 
@@ -354,4 +354,4 @@ pnpm typecheck
 - 配置：`apps/web/vite.config.ts:17-62`、`apps/desktop/vite.config.ts:19-56`、`apps/utools/vite.config.ts:61-86`、`apps/mobile/core/vite.config.ts`、`apps/site/next.config.ts:15-23`、`packages/app-ui/tsconfig.json`。
 - 结构守卫：`scripts/structure/check.mjs:24-33,74-93,257-279,320-329,480-502`、`structure-exceptions.json`、`scripts/structure/exceptions.baseline.json`、`docs/agent/architecture/repo_structure_and_naming_conventions.md:57-70,90-99,108-131`。
 - CI：`.github/workflows/build-desktop.yml`（job/step 结构）、`release-web.yml`（仅 tag）、`release-utools.yml:63`、`build-site.yml`、`mobile-ci.yml`、`origin/ci/split-validation-and-macos-build:.github/workflows/ci.yml`。
-- 性能基础设施：`packages/editor/src/diagnostics.ts`、`tests/wysiwyg/code-block-performance.test.ts`、`apps/desktop/e2e/codemirror-m2-code-block-performance.spec.ts`、`apps/tui/tests/perf-guard.test.ts`（在途分支）、`docs/agent/status/codemirror_renderer_migration_status.md`（S6 未开始）。
+- 性能基础设施：`packages/editor/src/diagnostics.ts`、`tests/wysiwyg/code-block-performance.test.ts`、`apps/desktop/e2e/codemirror-m2-code-block-performance.spec.ts`、`apps/tui/tests/perf-guard.test.ts`（在途分支）、[迁移状态](../status/codemirror_renderer_migration_status.md)（S6 首轮数据及缺口）。
