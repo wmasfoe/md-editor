@@ -14,6 +14,7 @@
 - 移动/改名后的链接修复（二期）实现状态与边界：[link_updates_progress.md](./link_updates_progress.md)
 - 文档引用关系一期（主编辑区图谱、工作区总览与局部图）的契约落地进度： [reference_graph_progress.md](./reference_graph_progress.md)
 - 桌面工作区正文搜索 A2 的合成基准、平台覆盖和复验命令见 [workspace_text_search_verification.md](./workspace_text_search_verification.md)。
+- 可复用的编辑器性能指标采样工具（静态启动 JS、冷启动到可编辑与去重请求、全量资源/字体 CSS、三档文档真实输入 p50/p95 与慢帧、冷/暖/延迟注入、原生安装包/目录大小与上游差值）及实测记录：[editor_performance_metrics.md](./editor_performance_metrics.md)
 
 ## 使用规则
 
