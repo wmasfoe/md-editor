@@ -1,5 +1,6 @@
 /**
  * AC16 生命周期契约测试（**测试先行**）：宿主键控登记表。
+ * 契约见[生命周期 AC16](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#视口与生命周期-ac16)。
  *
  * 覆盖：
  * - 同 host 重复 `open` ⇒ **先关旧句柄**（防幽灵浮层 + `document` 级监听泄漏）；

@@ -1,5 +1,6 @@
 /**
  * AC10 / INV-1..INV-4 契约测试（**测试先行**）。
+ * 契约见[SVG ID 隔离 AC10](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#svg-id-隔离-ac10)。
  *
  * 本文件在只读审计后发现并补齐的覆盖（见提交说明）：
  * - 文本节点内容 **恰好等于某个已声明 id**（否则 INV-4 是空断言）；

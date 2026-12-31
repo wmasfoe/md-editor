@@ -99,6 +99,7 @@ export const endWysiwygCompositionGuardEffect = StateEffect.define<null>();
  * 周期禁 dispatch 的 CM 规范约束），生产不派发本 effect，G006 视口过滤处于休眠能力态；
  * dispatcher 侧 feed（scroll/RAF 回调派发 + rangesEqual diff + scroll-jank 基准）
  * = 方案 (a)，是启用视口过滤的前置条件。F6/OB2 测试改写到 effect 注入路径。
+ * 契约见[Batch 1 后续替代与延期](../../../../../docs/agent/specs/editor_feel_batch1_acceptance.md#后续替代与延期)。
  * 全量重建时过滤 layoutDecorations(原子/保护范围保持全文)。
  */
 export const setWysiwygVisibleRangesEffect = StateEffect.define<readonly SourceRange[]>();

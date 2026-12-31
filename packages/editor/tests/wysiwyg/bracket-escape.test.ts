@@ -6,9 +6,8 @@ import {
 } from "../../src/wysiwyg/input/bracket-escape.ts";
 
 /**
- * U-ESC —— `detectBracketUnit(text, offset)` 纯函数的单元测试（test-spec §1）。
- *
- * 用 `|` 标记光标位置的写法构造入参，便于逐条对应 已确认的行为契约。
+ * U-ESC —— `detectBracketUnit(text, offset)` 纯函数的单元测试。
+ * 用 `|` 标记光标位置，对应[Batch 1 分层验收](../../../../docs/agent/specs/editor_feel_batch1_acceptance.md#分层验收)。
  */
 function at(text: string): { text: string; offset: number } {
   const offset = text.indexOf("|");

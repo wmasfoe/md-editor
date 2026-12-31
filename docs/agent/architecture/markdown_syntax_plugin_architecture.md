@@ -198,6 +198,8 @@ export function diagramLabel(state: EditorState): string {
 - **错误卡片隔离**：捕获 Mermaid 解析与渲染过程中的所有语法异常，就地渲染友好的错误诊断卡片（包含错误行号与提示），严禁未捕获异常冒泡至全局。
 
 ### 6.3 所见即所得交互与未来架构兼容性
+
+查看交互、SVG 隔离、视口和浏览器门禁的编号见[查看器验收契约](../specs/mermaid_media_viewer_acceptance.md)。
 - **鼠标/键盘有意分离（v7 契约）**：
   - **鼠标单击块体 = 只读查看**：打开共享媒体查看器（默认整图可见 + 滚轮缩放 + 拖拽平移 + 双击复位），**不修改选区、不展开源码**；打开动作在 `click` 阶段判定（`detail === 1` 且指针位移 < 4px 且目标非工具栏按钮）；
   - **鼠标拖拽**不触发打开（位移阈值），避免“想拖选区却弹出浮层”；
@@ -218,7 +220,7 @@ export function diagramLabel(state: EditorState): string {
 - **浮层控件的可键盘达性 vs 文档内控件约定（不得混淆）**：
   - 浮层是**宿主级 UI**：挂在 `document.body` 上、不在 `.cm-content` 内，因此**不适用**“文档内可聚焦控件必须 `tabIndex=-1`”的约定（那个约定是为了不让文档内容参与浏览器 Tab 链）；
   - 恰恰相反：一个声称 `aria-modal="true"` 的 dialog 内**必须有可 Tab 达的控件**（关闭 / 编辑源码），否则键盘用户无法抵达入口，`aria-modal` 就只是断言而非事实；
-  - 因此 `focusable-controls-convention` 的扫描根**只含** `src/wysiwyg` 与 `packages/syntax-plugins/src`，**不包含** `src/media-viewer`——把后者纳入会反向逼着模态按钮取 `tabIndex=-1`（历史上曾误这么做过，详见 PRD r5 D1 纠偏）。
+  - 因此 `focusable-controls-convention` 的扫描根**只含** `src/wysiwyg` 与 `packages/syntax-plugins/src`，**不包含** `src/media-viewer`——把后者纳入会反向逼着模态按钮取 `tabIndex=-1`（历史上曾误这么做过，见[焦点护栏 AC12](../specs/mermaid_media_viewer_acceptance.md#焦点护栏-ac12)）。
 - **几何不变量（e2e 才能守）**：
   1. `--zoom-pan` 下舞台必须与浮层根**重合**（`position:absolute; inset:0`）：媒体盒的绝对定位包含块必须是 `position:fixed; inset:0` 的根，其 padding-box 原点即视口 (0,0)；若舞台保持 `position:relative`，媒体移出流后舞台收缩为 0×0、被根居中 ⇒ 包含块原点变成视口中心，图形被整体偏移半个视口（曾实测 `left=500, top=250` @1000×500）。
   2. mermaid 的 SVG 根带 `width="100%"` 与内联 `max-width`，其**布局盒 ≠ `viewBox`**；注入时必须归一化宽高到 `viewBox` 并清掉内联上限，否则 `fit:"width"` 数值上算对、视觉上不铺开（曾实测只到视口宽 19.7%）。

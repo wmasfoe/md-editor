@@ -470,6 +470,7 @@ export class TableGridWidget extends WidgetType {
         // 这是共识评审 pass-1/pass-2 定位的**唯一真实 AI-Tab 缺陷点**。
         //
         // 仲裁顺序（D2）：AI 接受 → 单元格内括号/link 跳出 → 跳下一格。
+        // 契约见[Tab 仲裁及 IME 验收](../../../../../../docs/agent/specs/editor_feel_batch1_acceptance.md#分层验收)。
         //
         // 🔴 PM-4 / T20-cell 硬契约：**括号跳出必须先于 `flushCellCommit`**。
         // `flushCellCommit` 会产生**文档变更**（`table-editing.ts:249-278` 的

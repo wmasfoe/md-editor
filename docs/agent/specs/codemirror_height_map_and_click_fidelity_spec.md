@@ -199,6 +199,12 @@ CM6 度量不一致。历史事故 `2ccc80e`（块工具栏 `marginInlineStart: 
 护栏已把该残项的数值钉死（`codemirror-click-caret-fidelity.spec.ts` 的 `KNOWN_RESIDUAL`），
 任何放大（如 4px → 12px）或新增同类违规都会让测试失败。
 
+## Chromium 历史复现
+
+滚动后的逐行扫描显示，在页面上方两个分割线之前映射完全对齐，之后稳定偏一行。每个分割线上下各 8 px 的 margin 共漏算 16 px，累计 32 px 超过 28 px 行高。改为 content-box 加内边距后，实测光标 y=366 落入目标段落行盒 363–391，分割线的 46 px 视觉足迹得以保留。移除 Mermaid、比较异步渲染前后以及截断长行三种对照均排除了对应假设。图片是用行内替换装饰创建的 `inline-flex` 盒，其 margin 已计入所在行的高度。
+
+该记录是原调查的 Chromium 实测。MDX 残项按上表的 margin 基线与独立浏览器回归跟踪。
+
 ## 变更记录
 
 - 2026-10：从「符号型块间距用 margin」改为 padding，修复用户报告的点击偏行；

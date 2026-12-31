@@ -1,5 +1,5 @@
 /**
- * U-SANITIZE：白名单常量精确匹配 D5 清单、
+ * U-SANITIZE（[D3、D5 与 C2](../../../../docs/agent/specs/html_mdx_m4_acceptance.md#验收-c1c7)）：白名单常量精确匹配 D5 清单、
  * 双轨拒绝语义、攻击向量表 #1-17 字符串层清洗、空判定、协议纯函数。
  * Node 无 DOM 直接运行（C7 验证点：无 jsdom，import 即用）。
  */

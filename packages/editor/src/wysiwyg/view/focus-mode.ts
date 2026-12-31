@@ -44,6 +44,7 @@
  * `setWysiwygVisibleRangesEffect`，G006 视口过滤处于休眠能力态；dispatcher 侧
  * 合法 feed（scroll/RAF 回调派发 + rangesEqual diff + scroll-jank 基准）= 方案 (a)，
  * 是启用视口过滤的前置条件。**不得把专注模式性能故事押在休眠行为上**。
+ * 契约见[Batch 1 后续替代与延期](../../../../../docs/agent/specs/editor_feel_batch1_acceptance.md#后续替代与延期)。
  */
 
 import {

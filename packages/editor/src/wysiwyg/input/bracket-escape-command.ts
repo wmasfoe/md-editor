@@ -3,6 +3,7 @@
  * @description Tab 跳出括号/link 的 **CM6 适配器**（D-1；D-MB 后由统一 Tab arbiter 调度）。
  *
  * ## 位置分流（用户选定的方案）
+ * 契约见[Batch 1 分层验收](../../../../../docs/agent/specs/editor_feel_batch1_acceptance.md#分层验收)。
  *
  * > 行首 / 缩进区（或整行选中）→ 归**结构操作**（列表层级等尾动作）
  * > 正文中间 → 归**括号/link 跳出**

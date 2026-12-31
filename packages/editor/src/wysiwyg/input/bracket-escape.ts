@@ -12,6 +12,7 @@
  * 投影层最危险的错误：用视觉坐标代替文档坐标（PM-2）。
  *
  * ## 统一规则（用户逐态确认）
+ * 契约见[Batch 1 分层验收](../../../../../docs/agent/specs/editor_feel_batch1_acceptance.md#分层验收)。
  *
  * 判据：`from <= offset < to`（`to` = 单元右边界之后一格）→ 光标移到 `to`。
  *

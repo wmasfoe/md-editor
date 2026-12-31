@@ -1,5 +1,6 @@
 /**
  * AC6 / AC7 契约测试（**测试先行**）：缩放与平移的纯函数。
+ * 契约见[AC6 与 AC7 映射](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#交互与验收映射)。
  *
  * 覆盖：
  * - 默认 `fit = "width"`（适应宽度），双击复位到同一值；

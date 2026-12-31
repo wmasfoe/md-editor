@@ -9,7 +9,8 @@
  * - 若把这段逻辑写在真实 DOM 代码里，node 环境无法直测，只能靠 e2e 盲测；
  * - 因此这里用 `MediaViewerOverlayPort` 抽象出少量语义动作，生产端用真实 DOM 实现（`browser.ts`），
  *   测试端用记录型 fake（`tests/media-viewer/support/recording-overlay.ts`），两边共用同一套逻辑。
-
+ *
+ * 契约见[查看器交互与验收映射](../../../../docs/agent/specs/mermaid_media_viewer_acceptance.md#交互与验收映射)。
  */
 import type { MediaViewerZoomPan } from "@md-editor/plugin-sdk/syntax";
 import {
