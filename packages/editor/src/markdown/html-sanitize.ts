@@ -11,7 +11,7 @@
  */
 import type sanitizeHtmlFn from "sanitize-html";
 
-import { getOptionalModule } from "../module-loader.ts";
+import { getOptionalModule, loadHtmlSanitizer } from "../module-loader.ts";
 
 import {
   ALLOWED_HTML_ATTRS,
@@ -75,7 +75,7 @@ export interface SanitizedHtmlBlock {
 
 /** 清洗 HTML 块源码 → 安全字符串；调用方以 isEmptySanitizedHtml 判定空结果（→ 占位） */
 export function sanitizeHtmlBlock(html: string): string | null {
-  const sanitizeHtml = getOptionalModule<Sanitizer>("sanitize-html");
+  const sanitizeHtml = getHtmlSanitizer();
   return sanitizeHtml ? sanitizeHtml(html, SANITIZE_OPTIONS) : null;
 }
 
@@ -91,7 +91,7 @@ type SanitizeOptions = NonNullable<Parameters<Sanitizer>[1]>;
  * 不得把未消毒内容交给渲染层（安全不变量）。
  */
 export function sanitizeHtmlBlockDetailed(html: string): SanitizedHtmlBlock | null {
-  const sanitizeHtml = getOptionalModule<Sanitizer>("sanitize-html");
+  const sanitizeHtml = getHtmlSanitizer();
   if (!sanitizeHtml) return null;
   let hasUnsupportedBlockTag = false;
   const sanitized = sanitizeHtml(html, {
@@ -103,6 +103,12 @@ export function sanitizeHtmlBlockDetailed(html: string): SanitizedHtmlBlock | nu
     },
   });
   return Object.freeze({ html: sanitized, hasUnsupportedBlockTag });
+}
+
+function getHtmlSanitizer(): Sanitizer | undefined {
+  const sanitizer = getOptionalModule<Sanitizer>("sanitize-html");
+  if (!sanitizer) void loadHtmlSanitizer();
+  return sanitizer;
 }
 
 /** 清洗结果为空判定（sanitize 为空 → 整块错误占位，fail-closed） */

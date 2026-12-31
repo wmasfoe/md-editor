@@ -27,13 +27,6 @@ export async function loadKatex(): Promise<typeof KatexType> {
   return katexPromise;
 }
 
-// 浏览器/客户端环境下尽早预加载 KaTeX，避免文档加载时异步排版跳变
-if (typeof window !== "undefined" && typeof document !== "undefined") {
-  void loadKatex().catch(() => {
-    // 静默处理预加载失败，由后续实际渲染环节安全兜底
-  });
-}
-
 /**
  * 同步尝试获取已加载的 KaTeX 实例。
  */
@@ -60,7 +53,7 @@ export function renderMathHtml(
   const katex = getLoadedKatex();
   if (!katex) {
     // 异步拉取，等待后续重绘
-    void loadKatex();
+    void loadKatex().catch(() => undefined);
     return {
       html: `<span class="cm-md-math-loading" aria-label="Loading math...">${escapeHtml(expression)}</span>`,
     };

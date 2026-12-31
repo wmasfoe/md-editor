@@ -1,6 +1,9 @@
 import type { EditorState, Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
-import type { MarkdownRangeRecord } from "@md-editor/plugin-sdk/syntax";
+import {
+  syntaxPluginTranslatorFacet,
+  type MarkdownRangeRecord,
+} from "@md-editor/plugin-sdk/syntax";
 import { getLoadedKatex, loadKatex, renderMathHtml } from "./math-loader.ts";
 import { MATH_NODES, type MathMetadata } from "./math-types.ts";
 
@@ -14,6 +17,49 @@ function scheduleHeightMeasure(view: EditorView, key: string): void {
     },
     key,
   });
+}
+
+function mountMath(
+  dom: HTMLElement,
+  view: EditorView,
+  expression: string,
+  displayMode: boolean,
+  measureKey: string,
+): void {
+  const paint = () => {
+    const { html, error } = renderMathHtml(expression, displayMode);
+    dom.innerHTML = html;
+    dom.classList.toggle("cm-md-math--has-error", Boolean(error));
+  };
+
+  if (getLoadedKatex()) {
+    paint();
+    scheduleHeightMeasure(view, measureKey);
+    return;
+  }
+
+  // Render readable source on the first paint. All visible formulas share one pending import.
+  paint();
+  void loadKatex().then(
+    () => {
+      paint();
+      if (view.dom.contains(dom)) scheduleHeightMeasure(view, measureKey);
+    },
+    () => {
+      const message =
+        view.state.facet(syntaxPluginTranslatorFacet)?.(
+          "editor.math.previewUnavailable",
+          "Math preview unavailable",
+        ) ?? "Math preview unavailable";
+      // The source stays editable. A later mount can make a fresh load attempt.
+      dom.textContent = expression;
+      dom.classList.add("cm-md-math--has-error");
+      dom.title = message;
+      const label = dom.getAttribute("aria-label");
+      dom.setAttribute("aria-label", `${label}. ${message}`);
+      if (view.dom.contains(dom)) scheduleHeightMeasure(view, measureKey);
+    },
+  );
 }
 
 /**
@@ -39,29 +85,7 @@ export class MathInlineWidget extends WidgetType {
     span.setAttribute("aria-label", `Math: ${this.expression}`);
     span.setAttribute("data-record-id", this.recordId);
 
-    const { html, error } = renderMathHtml(this.expression, false);
-    span.innerHTML = html;
-
-    if (error) {
-      span.classList.add("cm-md-math--has-error");
-    }
-
-    // 无论 KaTeX 是否已预加载，渲染完成后均通过 mustMeasureContent 调度 HeightMap 重测，
-    // 杜绝公式挂载引起的视口垂直坐标脱节
-    if (!getLoadedKatex()) {
-      void loadKatex().then(() => {
-        const rendered = renderMathHtml(this.expression, false);
-        span.innerHTML = rendered.html;
-        if (rendered.error) {
-          span.classList.add("cm-md-math--has-error");
-        } else {
-          span.classList.remove("cm-md-math--has-error");
-        }
-        scheduleHeightMeasure(view, `math-inline-${this.recordId}`);
-      });
-    } else {
-      scheduleHeightMeasure(view, `math-inline-${this.recordId}`);
-    }
+    mountMath(span, view, this.expression, false, `math-inline-${this.recordId}`);
 
     // 点击原位激活编辑模式：光标移入 $ 标记之后，立即展开源码
     span.addEventListener("mousedown", (e) => {
@@ -122,27 +146,7 @@ export class MathBlockWidget extends WidgetType {
     div.setAttribute("aria-label", `Display Math: ${this.expression}`);
     div.setAttribute("data-record-id", this.recordId);
 
-    const { html, error } = renderMathHtml(this.expression, true);
-    div.innerHTML = html;
-
-    if (error) {
-      div.classList.add("cm-md-math--has-error");
-    }
-
-    if (!getLoadedKatex()) {
-      void loadKatex().then(() => {
-        const rendered = renderMathHtml(this.expression, true);
-        div.innerHTML = rendered.html;
-        if (rendered.error) {
-          div.classList.add("cm-md-math--has-error");
-        } else {
-          div.classList.remove("cm-md-math--has-error");
-        }
-        scheduleHeightMeasure(view, `math-block-${this.recordId}`);
-      });
-    } else {
-      scheduleHeightMeasure(view, `math-block-${this.recordId}`);
-    }
+    mountMath(div, view, this.expression, true, `math-block-${this.recordId}`);
 
     // 点击进入块级公式编辑态：光标定位在公式正文开头
     div.addEventListener("mousedown", (e) => {

@@ -12,6 +12,7 @@ import {
   useEditorUiState,
   useEditorUiActions,
 } from "@md-editor/app-ui";
+import { getAiCompletionReadiness } from "@md-editor/ai";
 import { type CodeMirrorEditorPorts } from "@md-editor/editor";
 import { createMermaidGraphicalEditorRequest } from "@md-editor/syntax-plugins";
 import { configureI18n, useTranslation, changeLanguage } from "@md-editor/i18n";
@@ -34,7 +35,6 @@ import {
   type WebSettings,
   type WebTheme,
 } from "./lib/web-settings";
-import { webAiService } from "./lib/web-ai-service";
 import { applyDesktopTheme } from "./lib/theme-manager";
 import { bindWebKeyboardShortcuts } from "./lib/keyboard-shortcuts";
 import { WebDocumentSession } from "./lib/web-document-session";
@@ -362,7 +362,7 @@ function MainWebEditorApp({
 
   // 触发 AI 智能续写
   const handleTriggerAi = async () => {
-    const readiness = webAiService.checkReadiness(settings.ai, "continuation");
+    const readiness = getAiCompletionReadiness(settings.ai, "continuation", { allowLocal: false });
     if (readiness) {
       showToast(readiness);
       setIsSettingsOpen(true);
@@ -385,6 +385,8 @@ function MainWebEditorApp({
     showToast(t("toasts.aiThinking"));
 
     try {
+      const { webAiService } = await import("./lib/web-ai-service");
+      if (!isCurrent()) return;
       const result = await webAiService.continueWriting(
         settings.ai,
         {

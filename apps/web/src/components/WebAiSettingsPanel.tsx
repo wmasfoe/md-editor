@@ -40,7 +40,6 @@ import {
   settingsSmallButtonClassName,
 } from "@md-editor/app-ui/settings";
 import { useTranslation } from "@md-editor/i18n";
-import { webAiService } from "../lib/web-ai-service";
 
 export interface WebAiSettingsPanelProps {
   readonly ai: AiSettings;
@@ -93,6 +92,7 @@ export function WebAiSettingsPanel({
     setTestResult(null);
     try {
       // 显式指定 cloud：即使云端总开关尚未开启也直接探测当前云端协议端点。
+      const { webAiService } = await import("../lib/web-ai-service");
       const result = await webAiService.testConnection(ai, { targetOverride: "cloud" });
       setTestResult(result);
     } catch (err: unknown) {
