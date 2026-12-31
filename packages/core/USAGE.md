@@ -14,6 +14,7 @@ webview, in Node, or in a test.
   - [Register commands and shortcuts](#register-commands-and-shortcuts)
   - [Let users remap shortcuts](#let-users-remap-shortcuts)
   - [Apply an external edit (AI, formatter)](#apply-an-external-edit-ai-formatter)
+  - [Protect edits with a host edit signal](#protect-edits-with-a-host-edit-signal)
   - [Inject content into a renderer](#inject-content-into-a-renderer)
 - [API map](#api-map)
 
@@ -68,6 +69,7 @@ unsubscribe();
 | `markdown` | `string` | Optional; defaults to `""`. Normalized to `\n` line endings. |
 | `mode` | `"wysiwyg" \| "source"` | Defaults to `"wysiwyg"`. |
 | `filePath` | `string \| null` | Only metadata; core never touches the filesystem. |
+| `getEditSignal` | `(snapshot: DocumentSnapshot) => AbortSignal` | Optional host-owned edit lifetime. Return one stable signal per access cycle; abort it to lock and return a fresh signal after unlock. |
 
 Keep the `DocumentState` instance stable for the lifetime of the editor. It is the single source
 of truth; renderers read snapshots from it and push user input back into it.
@@ -357,6 +359,68 @@ If you use the editor bridge, `ports.applyExternalEdit(request)` wraps all three
 If it returns `queued-composition`, await its `settled` promise for the final outcome.
 The final result carries the same `operationId` for success, refusal or cancellation.
 
+### Protect edits with a host edit signal
+
+`getEditSignal` is optional. Without it, `document.getEditSignal?.()` returns `undefined`, the editor
+bridge omits `editAccessToken`, and edit operations keep their existing behavior. When supplied to
+`createDocumentState`, the callback owns the current access cycle:
+
+- Return the **same** `AbortSignal` object for every call in one access cycle. Abort it to make the
+  draft read-only. To unlock, replace the `AbortController` and return its new signal. Do not
+  allocate a new controller inside the callback: core and the editor bridge bind prepared edits and
+  serializable `editAccessToken` values to signal identity.
+- While the signal is aborted, `applyEditorChange` and `reserveExternalEdit` return
+  `{ status: "busy", activeOperationId: "document-read-only" }`, taking precedence over stale
+  revision checks. `replaceDocument`, `reconcileExternalContent` and save settlement remain available
+  while locked.
+- Aborting or replacing the controller is host state, not a `DocumentState` transition. Refresh the
+  renderer explicitly after changing the signal: with the editor bridge, call
+  `ports.refreshDocumentEditPolicy?.()`. The bridge updates the read-only policy in place (selection
+  and undo history survive), dismisses active suggestions on lock, and cancels a queued external edit.
+  See [Lock editing with a host edit signal](../editor/USAGE.md#lock-editing-with-a-host-edit-signal)
+  for the IME, settle and failure-handling sequence.
+- Prepared editor edits are invalidated across access changes. An old `editAccessToken` (or a
+  missing token while `getEditSignal` is enabled) fails closed as
+  `{ status: "stale", reason: "document" }` even when `documentGeneration` and `contentRevision` did
+  not change. Capture a fresh editor selection snapshot after unlock.
+- `DocumentState.getEditSignal?()` and `isMutationBusy?()` are optional on the interface; custom
+  implementations may omit them. Call them with optional chaining, and treat an unavailable lock or
+  refresh capability as a failed lock attempt instead of assuming protection was applied.
+
+<!-- readme-check -->
+```ts
+import { createDocumentState } from "@md-editor/core";
+
+let access = new AbortController();
+const document = createDocumentState({
+  markdown: "# Draft",
+  getEditSignal: () => access.signal,
+});
+
+function setLocked(locked: boolean): void {
+  if (locked) {
+    access.abort(); // core immediately refuses local changes and reservations
+  } else {
+    access = new AbortController(); // a fresh signal starts the next access cycle
+  }
+}
+
+const beforeLock = document.getEditSignal?.();
+setLocked(true);
+const locked = document.reserveExternalEdit({
+  operationId: "formatter:1",
+  expectedGeneration: document.getSnapshot().documentGeneration,
+  expectedContentRevision: document.getSnapshot().contentRevision,
+});
+if (locked.status === "busy") {
+  console.log(locked.activeOperationId); // "document-read-only"
+}
+
+setLocked(false);
+const afterUnlock = document.getEditSignal?.();
+console.log(Boolean(beforeLock && afterUnlock && beforeLock !== afterUnlock)); // true
+```
+
 ### Inject content into a renderer
 
 `synchronizeRendererEvent()` is what the bridge calls for every transition. You only need it when
@@ -385,8 +449,8 @@ Everything below is exported from `@md-editor/core`.
 
 | Export | Purpose |
 | --- | --- |
-| `createDocumentState(input)` | Create the state machine (`markdown`, `mode?`, `filePath?`). |
-| `DocumentState` (type) | `getSnapshot`, `subscribeSnapshot`, `subscribeTransitions`, `applyEditorChange`, `replaceDocument`, `reconcileExternalContent`, `setDocumentPath`, `commitMode`, `reserveExternalEdit`, `finalizeExternalEdit`, `releaseExternalEdit`, `beginSave`, `settleSave`, `isMutationBusy?`. |
+| `createDocumentState(input)` | Create the state machine (`markdown`, `mode?`, `filePath?`, `getEditSignal?`). |
+| `DocumentState` (type) | `getSnapshot`, `getEditSignal?`, `subscribeSnapshot`, `subscribeTransitions`, `applyEditorChange`, `replaceDocument`, `reconcileExternalContent`, `setDocumentPath`, `commitMode`, `reserveExternalEdit`, `finalizeExternalEdit`, `releaseExternalEdit`, `beginSave`, `settleSave`, `isMutationBusy?`. |
 | `DocumentSnapshot` (type) | Immutable view: `markdown`, `mode`, `filePath`, `documentGeneration`, `stateRevision`, `contentRevision`, dirty flags. |
 | `switchEditorModeSafely(document, mode, options)` | Two-phase mode switch with automatic rollback. |
 | `synchronizeRendererEvent(document, renderer, event)` | Reconcile a renderer with a core transition. |
