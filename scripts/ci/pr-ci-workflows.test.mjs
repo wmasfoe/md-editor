@@ -49,13 +49,14 @@ test("两个 workflow YAML 均可被 Prettier 的 YAML 解析器解析", async (
   }
 });
 
-test("两边 workflow 复用同一个无依赖分类脚本并只拉取完整历史", () => {
+test("两边 workflow 复用同一个 base 分类器 runner 并只拉取完整历史", () => {
   for (const source of [buildDesktop, releaseUtools]) {
     const classify = extractJob(source, "classify");
     assert.match(classify, /name: Classify PR changes/u);
     assert.match(classify, /if: github\.event_name == 'pull_request'/u);
     assert.match(classify, /fetch-depth: 0/u);
-    assert.match(classify, /run: node scripts\/ci\/classify-pr-changes\.mjs/u);
+    assert.match(classify, /run: node scripts\/ci\/run-base-pr-classifier\.mjs/u);
+    assert.doesNotMatch(classify, /run: node scripts\/ci\/classify-pr-changes\.mjs/u);
     assert.match(classify, /permissions:\n\s+contents: read/u);
     assert.doesNotMatch(classify, /secrets\.|contents: write|pull-requests: write/u);
   }
@@ -251,6 +252,7 @@ test("本 PR 修改 workflow/分类脚本本身会按完整 CI 处理，而非 d
     ".github/workflows/build-desktop.yml",
     ".github/workflows/release-utools.yml",
     "scripts/ci/classify-pr-changes.mjs",
+    "scripts/ci/run-base-pr-classifier.mjs",
     "package.json",
   ]) {
     const result = classifyChangedPaths([path]);

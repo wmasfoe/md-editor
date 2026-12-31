@@ -17,7 +17,8 @@ concurrency:
 
 jobs:
   # 仅 PR 需要轻量分类；非 PR / 分类失败时下游 job 会用完整检查兜底。
-  # fetch-depth: 0 保证 base/head 的 merge-base 与完整历史可用；浅克隆会被脚本判为 full。
+  # fetch-depth: 0 保证 base/head 的 merge-base 与完整历史可用；分类脚本从 PR base SHA 提取执行，
+  # base 尚无脚本、提取/执行失败或输出无效都会回退 full。
   classify:
     name: Classify PR changes
     if: github.event_name == 'pull_request'
@@ -43,7 +44,7 @@ jobs:
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci/classify-pr-changes.mjs
+        run: node scripts/ci/run-base-pr-classifier.mjs
 
   lint:
     name: Lint & Format

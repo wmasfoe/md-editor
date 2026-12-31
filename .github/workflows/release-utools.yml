@@ -28,6 +28,7 @@ concurrency:
 jobs:
   # 仅 PR 需要分类；docs-only PR 跳过 uTools 构建。tag / workflow_dispatch 下该 job
   # 会被跳过，build job 的 always()+!cancelled() 条件保证原有完整构建继续执行。
+  # 分类脚本从 PR base SHA 提取执行，base 尚无脚本/提取/执行/输出异常都回退 full。
   classify:
     name: Classify PR changes
     if: github.event_name == 'pull_request'
@@ -53,7 +54,7 @@ jobs:
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci/classify-pr-changes.mjs
+        run: node scripts/ci/run-base-pr-classifier.mjs
 
   build:
     name: Validate and package uTools plugin
