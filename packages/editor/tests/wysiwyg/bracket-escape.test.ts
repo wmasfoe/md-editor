@@ -8,7 +8,7 @@ import {
 /**
  * U-ESC —— `detectBracketUnit(text, offset)` 纯函数的单元测试（test-spec §1）。
  *
- * 用 `|` 标记光标位置的写法构造入参，便于逐条对应 deep-interview 确认的行为契约。
+ * 用 `|` 标记光标位置的写法构造入参，便于逐条对应 已确认的行为契约。
  */
 function at(text: string): { text: string; offset: number } {
   const offset = text.indexOf("|");
@@ -18,7 +18,7 @@ function at(text: string): { text: string; offset: number } {
   return { text: text.slice(0, offset) + text.slice(offset + 1), offset };
 }
 
-describe("U-ESC 三态（deep-interview 逐态确认的统一规则）", () => {
+describe("U-ESC 三态（逐态确认的统一规则）", () => {
   it("U1a foo(|) → foo()|", () => {
     const { text, offset } = at("foo(|)");
     expect(detectBracketUnit(text, offset)).toEqual({ kind: "bracket", from: 3, to: 5 });

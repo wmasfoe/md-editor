@@ -469,7 +469,7 @@ export class TableGridWidget extends WidgetType {
         // **任何 keymap `Prec` 都够不着**（`ignoreEvent` 已把 cell 事件排除在 CM6 之外）。
         // 这是共识评审 pass-1/pass-2 定位的**唯一真实 AI-Tab 缺陷点**。
         //
-        // 仲裁顺序（deep-interview D2）：AI 接受 → 单元格内括号/link 跳出 → 跳下一格。
+        // 仲裁顺序（D2）：AI 接受 → 单元格内括号/link 跳出 → 跳下一格。
         //
         // 🔴 PM-4 / T20-cell 硬契约：**括号跳出必须先于 `flushCellCommit`**。
         // `flushCellCommit` 会产生**文档变更**（`table-editing.ts:249-278` 的

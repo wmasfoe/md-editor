@@ -2,9 +2,6 @@
  * @file svg-id.ts
  * @description Mermaid SVG 的 id 隔离纯字符串改写器（AC10 / INV-1..INV-4 的唯一实现点）。
  *
- * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §4.4.3 与
- * `.omx/plans/test-spec-mermaid-diagram-viewer.md` AC10。
- *
  * 为什么是「建映射 + 限定范围全域替换」而不是「枚举引用语法」：
  * mermaid@11.17.2 的引用面是多维的（`url(#X)`、内联 `<style>` 里的 `#X{…}` 无空格根选择器、
  * `style` 值内 `url(...)`、`aria-labelledby/describedby` token、`onclick` 内嵌

@@ -3,7 +3,6 @@
  * @description 媒体查看器的**浏览器适配层**：真实 DOM 构建、样式注入、键盘/指针接线、
  * 手柄登记与销毁。会话逻辑在 `session.ts`（node 可测），本文件只做"把语义端口接到真实 DOM"。
  *
- * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §0.1/§4.4.4。
  * 关键实现约束（每条都对应一次评审结论）：
  * - 浮层挂在 `document.body` ⇒ 样式必须**无祖先前缀**且由模块自持注入（宿主样式表前缀永不命中）；
  * - SVG 内容必须**先经 `rewriteSvgIds` 隔离 id** 再注入（否则浮层 `<style>` 为文档级作用域，

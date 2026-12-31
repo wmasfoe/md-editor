@@ -1,8 +1,7 @@
 /**
  * AC6 / AC7 契约测试（**测试先行**）：缩放与平移的纯函数。
  *
- * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §4.4.5 与
- * `.omx/plans/test-spec-mermaid-diagram-viewer.md` AC6/AC7：
+ * 覆盖：
  * - 默认 `fit = "width"`（适应宽度），双击复位到同一值；
  * - 滚轮缩放以**光标为中心**（光标下的内容点保持不动）；
  * - 缩放范围下限 = contain 比例（整图可见）、上限 = 800%（以 SVG 1:1 为 100%）；

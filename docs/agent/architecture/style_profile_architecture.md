@@ -2,7 +2,7 @@
 
 用途：说明写作偏好的数据模型、分层边界、学习时机、画像闸门与注入契约。改动风格学习、续写或纠错的画像注入、风格学习存储或排除规则之前先读本文。
 
-需求与决策来源：`.omx/specs/deep-interview-user-style-learning.md`、`.omx/plans/prd-user-style-learning.md`。产品层面的说明见 [AI 功能需求 §8](../product/markdown_editor_ai_feature_requirements.md)。
+产品需求见 [AI 功能需求 §8](../product/markdown_editor_ai_feature_requirements.md)。
 
 ## 1. 分层
 

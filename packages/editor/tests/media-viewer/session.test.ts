@@ -1,8 +1,6 @@
 /**
  * AC5 / AC6 / AC16 / AC18 的会话层契约测试（**测试先行**）。
  *
- * 契约来源：`.omx/plans/prd-mermaid-diagram-viewer.md` §0.1/§4.4.4 与
- * `.omx/plans/test-spec-mermaid-diagram-viewer.md`：
  * - AC5 三通道关闭（ESC / 遮罩 / 关闭按钮）后焦点回编辑器；
  * - AC6 默认适应宽度、滚轮缩放（光标为中心）、拖拽平移、双击复位；
  * - AC16 监听注册/注销成对、重复 open 无幽灵浮层（由调用方在 open 前关闭旧句柄）；

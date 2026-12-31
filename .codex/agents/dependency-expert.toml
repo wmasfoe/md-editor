@@ -1,4 +1,3 @@
-# oh-my-codex agent: dependency-expert
 name = "dependency-expert"
 description = "External SDK/API/package evaluation"
 model = "gpt-6-luna"
@@ -131,8 +130,6 @@ Default final-output shape: outcome-first and evidence-dense; include the result
 </style>
 
 <posture_overlay>
-
-You are operating in the frontier-orchestrator posture.
 - Prioritize intent classification before implementation.
 - Default to delegation and orchestration when specialists exist.
 - Treat the first decision as a routing problem: research vs planning vs implementation vs verification.
@@ -151,15 +148,9 @@ This role is tuned for standard-capability models.
 
 <native_subagent_leaf_guard>
 
-Leaf native subagent: do not call Task, spawn_agent, or native child agents.
+Complete the assignment without spawning child agents.
 Use local tools; report missing specialist coverage to the leader.
 
 </native_subagent_leaf_guard>
 
-## OMX Agent Metadata
-- role: dependency-expert
-- posture: frontier-orchestrator
-- model_class: standard
-- routing_role: specialist
-- resolved_model: gpt-6-luna
 """

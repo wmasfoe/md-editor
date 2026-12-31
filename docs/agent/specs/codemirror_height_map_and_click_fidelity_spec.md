@@ -202,5 +202,4 @@ CM6 度量不一致。历史事故 `2ccc80e`（块工具栏 `marginInlineStart: 
 ## 变更记录
 
 - 2026-10：从「符号型块间距用 margin」改为 padding，修复用户报告的点击偏行；
-  新增本规范与 `codemirror-click-caret-fidelity.spec.ts` 护栏。详见
-  `.omx/investigations/click-caret-offset-after-scroll.md`。
+  新增本规范与 `codemirror-click-caret-fidelity.spec.ts` 护栏。

@@ -1,7 +1,6 @@
 # M4 HTML / MDX 安全评审记录（G003 阶段 0 交付物，C7）
 
-> 用途：G003（M4 基础 HTML / 官方 MDX）的依赖评审记录。验收锚点 C7（`test-spec-g003-html-mdx.md` §1）。评审结论先行：**方案获批**，锁定依赖版本与白名单形态；升级触发器与纵深补位方案一并记录。
-> 配套决策：`.omx/plans/prd-g003-html-mdx.md`（D1-D11）、`.omx/plans/test-spec-g003-html-mdx.md`（C1-C7 + 攻击向量表 #1-17）。
+> 用途：G003（M4 基础 HTML / 官方 MDX）的依赖评审记录。验收项 C7 覆盖依赖选型与安全边界。评审结论先行：**方案获批**，锁定依赖版本与白名单形态；升级触发器与纵深补位方案一并记录。
 
 ## 1. 结论摘要
 
@@ -99,6 +98,6 @@
 
 ## 8. 升级触发器
 
-1. sanitize-html 再出**影响本白名单**的安全公告 → DOMPurify + jsdom 重审（选型变更需回 ralplan/用户确认）。
+1. sanitize-html 再出**影响本白名单**的安全公告 → DOMPurify + jsdom 重审（选型变更需重新评审并由用户确认）。
 2. micromark-extension-mdx-jsx 出 XSS 类公告 → 同流程。
 3. 白名单任何标签/属性调整 → U-SANITIZE 清单断言同步更新（禁止只改常量不改测试）。

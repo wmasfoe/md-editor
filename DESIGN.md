@@ -12,7 +12,7 @@
 - **规则优先级与演进说明**：
   - 本文件是 Inkpoint 所有界面重构、新增页面与新增功能的**最高视觉契约**；
   - 本文件正式确立 **「macOS 原生纸墨风（无边框静默控件 + 克制磨砂浮层）」** 设计体系，并**取代**历史整理记录 [unslop_desktop_ui_pass.md](./docs/agent/design/unslop_desktop_ui_pass.md) 中「桌面端一刀切禁用 `backdrop-blur`」的旧约束；其他去 AI 味规范（禁用 emoji 图标、句首大写、4px 栅格、禁用 `transition-all` 等）继续有效并已吸收进本文件。
-  - 项目级设计技能（`.agents/skills/`，以仓库实际存在为准）：`impeccable`、`apple-design`、`emil-design-eng`、`review-animations`、`design`。任何 agent 修改或新增界面前，必须以本文件为首要契约，并以这些技能作为执行与审查准绳。
+  - 项目级设计技能（`.agents/skills/`，以仓库实际存在为准）：`impeccable`、`apple-design`、`emil-design-eng`、`review-animations`。任何 agent 修改或新增界面前，必须以本文件为首要契约，按第 7 节选择施工模式并完成视觉自检，结合这些技能执行与审查。
   - **旧玻璃控件做法已下线**：折射位移 / 镜面高光弧 / 悬浮水滴玻璃圆泡这套做法（`.agents/skills/liquid-glass-ui-design`）已不属于必守技能清单；外观设置里的 `liquidGlassEnabled` 开关与 `data-liquid-glass="off"` 属性也已一并移除。浮层材质一律以本文件 §3.3 为准，透明度降级统一走系统 `prefers-reduced-transparency`。
 
 ---

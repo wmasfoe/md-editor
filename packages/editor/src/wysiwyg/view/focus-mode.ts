@@ -43,7 +43,7 @@
  * 有意 no-op（update 周期禁 dispatch 的 CM 规范约束），生产**不派发**
  * `setWysiwygVisibleRangesEffect`，G006 视口过滤处于休眠能力态；dispatcher 侧
  * 合法 feed（scroll/RAF 回调派发 + rangesEqual diff + scroll-jank 基准）= 方案 (a)，
- * 为后续 `$performance-goal` 的两个硬前置。**不得把专注模式性能故事押在休眠行为上**。
+ * 是启用视口过滤的前置条件。**不得把专注模式性能故事押在休眠行为上**。
  */
 
 import {
