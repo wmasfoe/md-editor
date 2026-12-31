@@ -52,7 +52,12 @@ export const DEFAULT_FOLD_TOGGLE_LABELS: FoldToggleLabels = Object.freeze({
   collapse: "Collapse",
 });
 
-/** 读取编辑器文案 translator；未注入时退回英文。 */
+/**
+ * 读取编辑器文案 translator；未注入时退回英文。
+ *
+ * 这里只解析无插值参数的固定折叠按钮文案。动态参数文案必须按各自参数单独解析，
+ * 不能复用本函数的返回值（否则不同参数会串用同一条译文）。
+ */
 function resolveFoldToggleLabels(state: EditorState): FoldToggleLabels {
   const translate = readEditorMessageTranslator(state);
   if (!translate) return DEFAULT_FOLD_TOGGLE_LABELS;
@@ -152,6 +157,16 @@ export function blockDecorationsFromRanges(
     return range !== undefined && range.from <= pos;
   };
 
+  // 折叠按钮是固定文案，且同一次装饰构建里所有可折叠块共用同一份译文：
+  // 首次需要时按需解析一次，避免逐块重复调用 translator/i18next（长文档每键 O(blocks) 文案查找）。
+  // 刻意不跨构建缓存：不同编辑器拥有独立构建，语言切换、translator 版本变化或
+  // 稳定闭包读取最新 locale 时都会在下一次装饰构建重新解析，不会串用旧译文。
+  let foldToggleLabels: FoldToggleLabels | undefined;
+  const readFoldToggleLabels = (): FoldToggleLabels => {
+    foldToggleLabels ??= resolveFoldToggleLabels(state);
+    return foldToggleLabels;
+  };
+
   const decorations = blocks.flatMap((block) => {
     // 整块 widget 渲染的块不挂行装饰（行级 line 装饰与整块 replace 装饰冲突）
     if (isWidgetCovered(block.from)) {
@@ -179,7 +194,7 @@ export function blockDecorationsFromRanges(
           block.from,
           fold,
           rangeIsFolded(state, fold),
-          resolveFoldToggleLabels(state),
+          readFoldToggleLabels(),
         ),
       }).range(block.from),
     ];
