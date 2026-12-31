@@ -11,9 +11,12 @@ complete export map. For the reference list, jump to [API map](#api-map).
   - [Handle images, links and clipboard](#handle-images-links-and-clipboard)
   - [Turn on Markdown lint](#turn-on-markdown-lint)
   - [Show inline suggestions](#show-inline-suggestions)
+  - [Replace a captured selection or submit an external edit](#replace-a-captured-selection-or-submit-an-external-edit)
+  - [Lock editing with a host edit signal](#lock-editing-with-a-host-edit-signal)
   - [Handle read-only edits](#handle-read-only-edits)
   - [Register a host command without React](#register-a-host-command-without-react)
   - [Add syntax plugins](#add-syntax-plugins)
+  - [Edit static Callout properties in WYSIWYG](#edit-static-callout-properties-in-wysiwyg)
   - [Remap shortcuts](#remap-shortcuts)
   - [Build a toolbar](#build-a-toolbar)
 - [What you get for free](#what-you-get-for-free)
@@ -300,20 +303,190 @@ committed replacement into one undo step. An unchanged replacement returns `noop
 
 When the host supplies `getEditSignal` on `DocumentState`, `ports.getSelectionSnapshot()`
 includes an opaque, serializable `editAccessToken?: string` that survives `structuredClone`,
-`postMessage`, and IPC boundaries. Spread the captured snapshot (or explicitly forward
+`postMessage`, and IPC boundaries. The token is stable while the host returns the same signal and
+changes when unlock replaces it. Spread the captured snapshot (or explicitly forward
 `editAccessToken`) into `applySelectionReplacement` and `insertBlock`: while `getEditSignal`
 is enabled, a missing or mismatched `editAccessToken` (including across lock/unlock
-transitions) fails closed with `{ status: "stale", reason: "document" }`.
+transitions) fails closed with `{ status: "stale", reason: "document" }`. A token captured before
+lock stays stale after unlock even if `documentGeneration` and `contentRevision` are unchanged;
+capture a fresh snapshot after unlocking instead of retrying an old request. When the host omits
+`getEditSignal`, the token is omitted and requests without one still work.
 
 Give each `applyExternalEdit` submission a unique `operationId`. If it returns
 `queued-composition`, await `result.settled` before treating the edit as applied. The
 bridge also calls `onQueuedExternalEditResult` once with the same final result and ID.
+
+### Lock editing with a host edit signal
+
+`DocumentState.getEditSignal?.()` is an optional host-owned edit lifetime. When omitted,
+`getEditSignal?.()` is `undefined`, selection snapshots contain no `editAccessToken`, and all
+operations keep their non-lock behavior. To lock editing, supply `getEditSignal` to
+`createDocumentState` and coordinate it with the editor ports:
+
+- Return the same `AbortSignal` object for every call in one access cycle. Abort it to lock the
+  draft; to unlock, replace its `AbortController` and return the fresh signal. Creating a new
+  controller inside `getEditSignal` breaks token stability and invalidates prepared edits.
+- Core rejects `applyEditorChange` and `reserveExternalEdit` with
+  `{ status: "busy", activeOperationId: "document-read-only" }` as soon as the signal is aborted,
+  before stale version checks. `replaceDocument`, `reconcileExternalContent` and save settlement
+  remain available while locked.
+- Before locking, call `ports.cancelPendingExternalEdit?.()` so an external edit queued behind IME
+  is cancelled, then wait while `ports.isComposing()` is true; do not abort the browser's
+  composition. Lock only when no mutation is in flight (`!document.isMutationBusy?.()`) and widget
+  drafts handled by `ports.settlePendingEdits?.()` settle successfully (`=== true`).
+  `settlePendingEdits` currently flushes active table-cell drafts only; it does not commit an open
+  Callout property input. Locking hides property controls and invalidates uncommitted Callout drafts,
+  so commit or close them first. If `settlePendingEdits` is missing or returns false, or the view
+  changed meanwhile, leave the draft editable and report the failure.
+- Changing the signal does not emit a `DocumentState` transition. After aborting or replacing it,
+  call `ports.refreshDocumentEditPolicy?.()` explicitly. The bridge reconfigures CodeMirror's
+  read-only policy in place, preserving selection and undo history; on lock it also cancels a
+  queued external edit and dismisses active suggestions. `ports.isReadOnly?.()` reports the effective
+  `EditorState.readOnly` state after the refresh, including restrictions other extensions apply
+  through that facet; it does not report `EditorView.editable.of(false)` alone.
+- `ports.refreshDocumentEditPolicy` is required to complete a transition. If it is unavailable, fail
+  the lock action instead of assuming the view is protected. If it throws, restore the previous
+  host signal state, call it again to recover the opposite view policy, and report failure; if the
+  recovery refresh also fails, remount or recreate the editor. Hosts should also refuse locking
+  while a native save or write is in flight.
+- `applySelectionReplacement` and `insertBlock` return `{ status: "stale", reason: "document" }`
+  for expired or missing `editAccessToken` values while `getEditSignal` is enabled.
+  `applyCjkTypographyPlan` likewise rejects a plan captured before that signal changed.
+
+<!-- readme-check -->
+```ts
+import { createDocumentState } from "@md-editor/core";
+import { createCodeMirrorEditorBridge } from "@md-editor/editor";
+
+export function createLockableEditor(parent: HTMLElement) {
+  // One controller per access cycle: abort it to lock, replace it to unlock.
+  let access = new AbortController();
+  let destroyed = false;
+  const document = createDocumentState({
+    markdown: "# Draft",
+    getEditSignal: () => access.signal,
+  });
+  const bridge = createCodeMirrorEditorBridge({
+    parent,
+    document,
+    onSyncError: () => {},
+    onQueuedExternalEditResult: () => {},
+  });
+  const { ports } = bridge;
+
+  async function setLocked(locked: boolean): Promise<boolean> {
+    const refresh = ports.refreshDocumentEditPolicy?.bind(ports);
+    if (destroyed || !refresh) return false;
+    // Keep repeated unlock calls idempotent so they do not rotate the access token.
+    if (!locked && !access.signal.aborted) return true;
+    const snapshot = document.getSnapshot();
+    const sameView = () =>
+      !destroyed &&
+      document.getSnapshot().documentGeneration === snapshot.documentGeneration &&
+      document.getSnapshot().filePath === snapshot.filePath;
+
+    if (locked) {
+      // Cancel queued external writes, but leave the browser's IME composition running.
+      ports.cancelPendingExternalEdit?.();
+      while (ports.isComposing() && sameView()) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      // Require a successful settle before changing either the signal or the view.
+      if (
+        !sameView() ||
+        document.isMutationBusy?.() ||
+        ports.settlePendingEdits?.() !== true
+      ) {
+        return false;
+      }
+    } else if (!sameView()) {
+      return false;
+    }
+
+    const previous = access;
+    if (locked) access.abort();
+    else access = new AbortController();
+
+    try {
+      // Changing the signal emits no DocumentState transition; refresh the view now.
+      refresh();
+    } catch {
+      // Restore the previous lock state and try to recover the opposite policy.
+      if (locked) access = new AbortController();
+      else access = previous;
+      try {
+        refresh();
+      } catch {
+        // Remount or recreate the editor if its view policy cannot be refreshed.
+      }
+      return false;
+    }
+    return true;
+  }
+
+  return {
+    document,
+    ports,
+    setLocked,
+    destroy() {
+      destroyed = true;
+      bridge.destroy();
+      parent.remove();
+    },
+  };
+}
+
+const parent = globalThis.document.createElement("div");
+globalThis.document.body.append(parent);
+const editor = createLockableEditor(parent);
+const beforeLock = editor.ports.getSelectionSnapshot();
+
+if (await editor.setLocked(true)) {
+  console.log(editor.ports.isReadOnly?.()); // true while locked
+  console.log(
+    editor.ports.applySelectionReplacement({
+      ...beforeLock,
+      originalText: beforeLock.text,
+      replacement: "Ignored",
+    }),
+  ); // { status: "stale", reason: "document" }
+}
+
+if (await editor.setLocked(false)) {
+  console.log(editor.ports.isReadOnly?.()); // false when no other restriction applies
+  const fresh = editor.ports.getSelectionSnapshot();
+  console.log(fresh.editAccessToken !== beforeLock.editAccessToken); // true
+  console.log(
+    editor.ports.applySelectionReplacement({
+      ...beforeLock,
+      originalText: beforeLock.text,
+      replacement: "Ignored",
+    }),
+  ); // still stale: capture a fresh target after unlock
+  console.log(
+    editor.ports.applySelectionReplacement({
+      ...fresh,
+      originalText: fresh.text,
+      replacement: "Updated",
+    }).status,
+  ); // "applied"
+}
+editor.destroy();
+```
 
 ### Handle read-only edits
 
 The editor checks CodeMirror’s `EditorState.readOnly` when committing a confirmed edit in
 both source and WYSIWYG modes. `EditorView.editable.of(false)` alone controls DOM input
 and still permits programmatic commands.
+
+The host signal and view state are separate checks. `document.getEditSignal?.()?.aborted` becomes
+true as soon as the host aborts the signal, and core rejects writes immediately. The view only
+becomes read-only after `ports.refreshDocumentEditPolicy?.()` applies the policy; read
+`ports.isReadOnly?.()` for the effective view state after that refresh (it can also be true because
+of another extension). Both `getEditSignal?` and `isReadOnly?` are optional on custom
+implementations; guard them and fail safe before a guarded write. See
+[Lock editing with a host edit signal](#lock-editing-with-a-host-edit-signal) for the full sequence.
 
 - If the document becomes read-only before confirmation, an otherwise valid `insertBlock`,
   `applySelectionReplacement` or `applyCjkTypographyPlan` write returns `{ status: "rejected" }`
@@ -426,12 +599,69 @@ export function WithPlugins() {
 }
 ```
 
+### Edit static Callout properties in WYSIWYG
+
+`mdxMode` enables MDX projection and `mdxComponents` provides the component lookup. The built-in
+`Callout` gets inline editors for **static literal** `title` (`string`) and `type` (`enum`) attributes
+when the host lookup exposes matching `props` metadata. For example, a `MdxComponentsLookup`
+implementation can describe them directly:
+
+<!-- readme-check -->
+```tsx
+import { useState } from "react";
+import { createDocumentState } from "@md-editor/core";
+import type { MdxComponentsLookup } from "@md-editor/editor";
+import { CodeMirrorEditor } from "@md-editor/editor/react";
+
+const mdxComponents: MdxComponentsLookup = {
+  getByComponentName: (name) =>
+    name === "Callout"
+      ? {
+          component: {
+            displayName: "Callout",
+            props: [
+              { name: "title", type: "string" },
+              { name: "type", type: "enum", values: ["info", "warning", "success", "danger"] },
+            ],
+          },
+        }
+      : undefined,
+};
+
+export function EditableCallout() {
+  const [document] = useState(() =>
+    createDocumentState({
+      markdown: '<Callout type="info" title="Heads up">Body stays in source.</Callout>',
+    }),
+  );
+  return <CodeMirrorEditor document={document} mdxMode mdxComponents={mdxComponents} />;
+}
+```
+
+- Providing `props` is what enables the structured property controls. A `title` descriptor of type
+  `"string"` and a `type` descriptor of type `"enum"` with at least one declared value enable their
+  respective rows. With the Callout selected, `Alt+Enter` focuses a property control and `Tab` moves
+  between controls. Children, dynamic expression props and other props remain source-only, and an
+  accepted edit writes back to the MDX source range as one undo step.
+- An older lookup that returns only `{ component: { displayName } }` without `props` remains
+  supported: the Callout still renders, but its literal attributes are plain read-only text, no
+  property controls are created, and `Alt+Enter` has no action.
+- While CodeMirror is read-only (once `ports.isReadOnly?.()` reports true, including after a host
+  lock via `getEditSignal` plus `refreshDocumentEditPolicy`), the property controls are hidden.
+  Any uncommitted property draft opened before the lock is discarded rather than written across
+  lock/unlock; it is not flushed by `ports.settlePendingEdits`, which only settles table-cell drafts.
+  Property edits use the core reservation path, so a competing edit reservation rejects the write
+  without corrupting the document.
+
 ### Remap shortcuts
 
 Set `footnoteNavigationShortcut: false` when creating a bridge, or pass
 `footnoteNavigationShortcut={false}` to `CodeMirrorEditor`, to let the host handle
-`Mod+Enter`. By default the option is `true`, so `Mod+Enter` jumps to the definition
-or returns to the reference during footnote navigation. With the option off, use
+`Mod+Enter`. This option is read when the bridge is created, not applied on later prop updates:
+`CodeMirrorEditor` reads the React prop while creating its bridge on mount, so changing only this
+prop does not update an existing bridge; recreate it or remount to change the option. By default the
+option is `true`, so `Mod+Enter` jumps to the definition or returns to the reference during footnote
+navigation. With the option off, use
 `Tab` to focus the footnote button. In a list or quote where `Tab` indents, use
 `Esc` then `Tab` when the button shows that hint. Use `Enter` to activate the button.
 
@@ -591,11 +821,11 @@ Entry points:
 | `theme`, `injectStyles`, `styleNonce` | Theming and style injection. |
 | `style`, `className`, `ariaLabel`, `hidden` | Container. |
 | `codeBlockLineNumbers`, `showInlineStyleMarkers`, `focusDimOpacity` | View toggles. |
-| `footnoteNavigationShortcut` | Defaults to `true`. Set to `false` to let the host handle `Mod+Enter`. The footnote button remains keyboard accessible. |
+| `footnoteNavigationShortcut` | Defaults to `true`. Set to `false` to let the host handle `Mod+Enter`. Read at creation/mount time; changing the prop later does not update an existing bridge. The footnote button remains keyboard accessible. |
 | `language`, `translateEditorMessage` | Localization of lint messages, notices and replacement suggestion labels. |
 | `enableMarkdownLint`, `markdownlint` | Markdown lint (optional peer). |
 | `plugins`, `syntaxPluginHostPorts` | Syntax plugins and their host ports. |
-| `mdxMode`, `mdxComponents` | MDX documents and the component allow-list. |
+| `mdxMode`, `mdxComponents` | MDX documents and the component allow-list. Include `props` metadata to enable inline editing of static Callout `title`/`type`; see [Edit static Callout properties](#edit-static-callout-properties-in-wysiwyg). |
 | `resolveImageSrc`, `openLinkTarget`, `writeClipboardText` | Platform glue. |
 | `suggestionLabels`, `onSuggestionAccepted` | Host-provided suggestion chrome copy (including viewport cue text) and accepted-item callback. |
 | `onSyncError`, `onQueuedExternalEditResult` | Diagnostics: `renderer-sync`, `local-change-rejected`, `mode-switch`. |
@@ -618,6 +848,7 @@ Entry points:
 | External edits | `applyExternalEdit`, `prepareImageInsertion` |
 | Graphical code editor | `openGraphicalCodeBlockEditor` |
 | Meta | `clientId`, `setLanguage` |
+| Document edit protection | `isComposing`, `settlePendingEdits?`, `cancelPendingExternalEdit?`, `refreshDocumentEditPolicy?`, `isReadOnly?` — see [Lock editing with a host edit signal](#lock-editing-with-a-host-edit-signal). |
 
 ### Other exports
 

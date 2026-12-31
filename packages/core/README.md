@@ -37,6 +37,43 @@ doc.subscribeSnapshot(() => {
 
 A snapshot holds `markdown`, `savedMarkdown`, `filePath`, `mode`, `isDirty`, a document generation that increases whenever the document is replaced, and revision counters.
 
+`createDocumentState` also accepts an optional host-owned `getEditSignal(snapshot)` callback. Return
+the same `AbortSignal` for the whole access cycle: abort it to lock the draft, and return a fresh
+non-aborted signal from a new `AbortController` to unlock. While it is aborted,
+`applyEditorChange` and `reserveExternalEdit` return
+`{ status: "busy", activeOperationId: "document-read-only" }`; saves, document replacement and
+external reconciliation remain available. `DocumentState.getEditSignal?.()` is optional and returns
+`undefined` when no signal is configured. Aborting does not emit a snapshot transition, so a
+renderer must refresh its read-only policy explicitly.
+
+<!-- readme-check -->
+```ts
+import { createDocumentState } from "@md-editor/core";
+
+let access = new AbortController();
+const doc = createDocumentState({
+  markdown: "# Draft",
+  // Keep this identity stable for one access cycle; replace the controller to unlock.
+  getEditSignal: () => access.signal,
+});
+
+access.abort(); // lock: core rejects local changes and reservations with "busy"
+const snapshot = doc.getSnapshot();
+const reserve = doc.reserveExternalEdit({
+  operationId: "formatter:1",
+  expectedGeneration: snapshot.documentGeneration,
+  expectedContentRevision: snapshot.contentRevision,
+});
+console.log(reserve.status); // "busy"
+
+access = new AbortController(); // unlock: a new signal identity invalidates prepared edits
+console.log(doc.getEditSignal?.() === access.signal); // true
+```
+
+Hosts that omit `getEditSignal` keep the existing behavior and `doc.getEditSignal?.()` is
+`undefined`. See [Protect edits with a host edit signal](./USAGE.md#protect-edits-with-a-host-edit-signal)
+for the full lock sequence and renderer refresh contract.
+
 The state machine also handles:
 
 - editor changes, which carry an origin so a renderer ignores its own echo (`applyEditorChange`);
