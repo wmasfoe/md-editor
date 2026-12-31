@@ -109,6 +109,10 @@ function ownerIndex(file, docs) {
   }
 }
 
+function repositoryPath(root, file) {
+  return relative(root, file).split(sep).join("/");
+}
+
 function isWithin(root, candidate) {
   const path = relative(root, candidate);
   return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
@@ -131,7 +135,7 @@ export function checkNavigation(directory = REPO_ROOT) {
   };
   const rootIndex = join(docs, "index.md");
   const report = (file, line, message) =>
-    problems.push(`${relative(root, file)}:${line} ${message}`);
+    problems.push(`${repositoryPath(root, file)}:${line} ${message}`);
   if (targetType(rootIndex) !== "file") report(rootIndex, 1, "缺少文档根索引");
   for (const file of markdown) {
     const targets = new Set();
@@ -171,7 +175,7 @@ export function checkNavigation(directory = REPO_ROOT) {
     if (file === rootIndex) continue;
     const owner = ownerIndex(file, docs);
     if (!owner || !edges.get(owner)?.has(file)) {
-      report(owner ?? rootIndex, 1, `索引漏列 ${relative(root, file)}`);
+      report(owner ?? rootIndex, 1, `索引漏列 ${repositoryPath(root, file)}`);
     }
   }
 
@@ -190,7 +194,7 @@ export function checkNavigation(directory = REPO_ROOT) {
       report(
         ownerIndex(file, docs) ?? rootIndex,
         1,
-        `文档入口无法到达附件 ${relative(root, file)}`,
+        `文档入口无法到达附件 ${repositoryPath(root, file)}`,
       );
     }
   }
