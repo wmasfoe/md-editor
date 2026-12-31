@@ -1,5 +1,14 @@
 # @md-editor/editor
 
+## 0.15.1
+
+### Patch Changes
+
+- 5818c08: Update block-toolbar decorations incrementally, keeping visible block offsets and fold controls in sync during edits.
+- d35c983: Load the MDX parser and HTML sanitizer on first use while preserving source visibility and safe HTML projection during loading.
+- e513490: Reuse fixed fold-toggle translations once per block toolbar decoration build instead of resolving
+  them for every foldable block, avoiding per-block translator calls on large documents.
+
 ## 0.15.0
 
 ### Minor Changes
