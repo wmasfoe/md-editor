@@ -1,6 +1,8 @@
+<!-- docs-archive: historical -->
+
 # v0.1 打磨改进记录
 
-> 历史记录。当前最近文件能力位于 [file-system](../../../packages/file-system/src/recent-files.ts)，桌面菜单接线位于 [desktop](../../../apps/desktop/src/app/controller/recent-files-store.ts)。下文旧 Core 路径和命令名仅反映当时的实现。
+> 历史记录。当前最近文件能力位于 [file-system](../../../../packages/file-system/src/recent-files.ts)，桌面菜单接线位于 [desktop](../../../../apps/desktop/src/app/controller/recent-files-store.ts)。下文旧 Core 路径和命令名仅反映当时的实现。
 
 
 记录日期：2026-06-18

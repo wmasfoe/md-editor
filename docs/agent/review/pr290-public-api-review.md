@@ -1,8 +1,10 @@
 # PR #290 公开 API 合并后审查
 
-审查基准为 2026-11-22 合入 `main` 的 [PR #290](https://github.com/wmasfoe/md-editor/pull/290)，提交 `f9a6be16`。以下是基于该版本的修复建议，供后续实现和验收使用。
+审查基准为 2026-11-22 合入 `main` 的 [PR #290](https://github.com/wmasfoe/md-editor/pull/290)，提交 `f9a6be16`。下文保留当时的复现、修复建议和验收条件。
 
-建议保留这次拆包。主题变量由 editor 统一编译，React 写入单个编辑器，app-ui 复用同一映射生成应用主题。core 通过 shared 获取 MDX 契约，也消除了对插件 SDK 的依赖。**发版前优先修插件注册与 lint 配置**，这两处已经能让按公开接口接入的宿主进入错误状态。随后修复锚点定位和可选模块的刷新范围。[主题编译器](../../../packages/editor/src/theme/compile.ts) · [应用主题调用方](../../../packages/app-ui/src/themes/style-compiler.ts) · [core 入口](../../../packages/core/src/index.ts)
+处置结果见 [PR #292](https://github.com/wmasfoe/md-editor/pull/292)（合入提交 `474f4875`），共处理九项发现。插件注册批量校验并按注册身份释放句柄，`defineNodes` 纳入冲突预检。Markdown lint 同事务提交引擎与开关，公开类型与官方诊断对齐。可选模块按用途刷新并清理旧状态引用。标题锚点分配去重，大纲跳过代码围栏。公开接口变更、兼容性说明及后续测试随 #292 一并交付。[当次变更集](https://github.com/wmasfoe/md-editor/blob/474f4875fa257fae848529b37e1a6bacbbb47775/.changeset/pr290-review-followups.md) · [现行公开 API 矩阵](../architecture/public_api_extensibility_matrix.md)
+
+当时建议保留这次拆包。主题变量由 editor 统一编译，React 写入单个编辑器，app-ui 复用同一映射生成应用主题。core 通过 shared 获取 MDX 契约，也消除了对插件 SDK 的依赖。**发版前优先修插件注册与 lint 配置**，这两处已经能让按公开接口接入的宿主进入错误状态。随后修复锚点定位和可选模块的刷新范围。[主题编译器](../../../packages/editor/src/theme/compile.ts) · [应用主题调用方](../../../packages/app-ui/src/themes/style-compiler.ts) · [core 入口](../../../packages/core/src/index.ts)
 
 ## 1. 插件注册应整批生效，句柄应只释放当次注册
 

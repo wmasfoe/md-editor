@@ -7,7 +7,7 @@
 | [demo-00](./demo-00.md) | 保持源码模式直接导出 PDF，然后用离线阅读器打开 | 打印前字体就绪，中文、嵌套分式、上标、矩阵与两个图表可读。macOS 上另验原生对话框和 WKWebView/PDFKit 输出。 |
 | [demo-no-math](./demo-no-math.md) | 保持源码模式直接导出 HTML/PDF | 中文和代码围栏正常显示，代码样例里的美元符保持文字，不读取或嵌入 KaTeX 字体。 |
 
-比较前后生产构建时，分别为同一提交基线与候选版本构建 Desktop、Web、uTools，把三个 `dist` 目录保存在同一个父目录下，子目录命名为 `desktop`、`web`、`utools`。取当前标准 `pnpm --filter @md-editor/<app> build` 产物，用已有 Playwright Chromium 执行以下命令。
+比较前后生产构建时，分别为同一提交基线与候选版本构建 Desktop、Web、uTools，把三个 `dist` 目录保存在同一个父目录下，子目录命名为 `desktop`、`web`、`utools`。取当前标准 `pnpm --filter @md-editor/<app> build` 产物，用已有 Playwright Chromium 执行以下命令。复验入口为 [verify.mjs](./verify.mjs)。
 
 ```sh
 flock -w 7200 /tmp/inkpoint-perf-97644764.lock node docs/agent/review/local-font-assets/verify.mjs /path/to/baseline baseline

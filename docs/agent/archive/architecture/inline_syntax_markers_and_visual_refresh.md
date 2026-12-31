@@ -1,9 +1,11 @@
+<!-- docs-archive: historical -->
+
 # WYSIWYG 内联可删除语法标记（路线 D）+ 编辑器视觉优化 · 实施文档
 
-> 面向接手实施的 AI Agent。本文自包含：读完即可执行，无需依赖会话上下文或 `.omc/` 临时产物。
+> 状态：路线 D 已终止。正文保留当时的设计决策、执行清单与视觉观察。下列本地临时产物仅用于记录历史来源。
 > 关联规格：`.omc/specs/deep-interview-wysiwyg-ui.md`；共识计划：`.omc/plans/wysiwyg-ui-route-d.md`；spike 结论：`.omc/research/route-d-spike.md`。
 >
-> 当前状态：视觉主题结论和 Milkdown 现状记录仍有效；“保留 Milkdown 的路线 D”已被 [`custom_markdown_renderer_architecture.md`](./custom_markdown_renderer_architecture.md) 的 CM6 单编辑器路线替代。不要继续扩展或维护 Route D 兼容层，迁移回退使用 Git 历史而不是产品内双运行时。
+> 后续演进：桌面视觉以 [DESIGN.md](../../../../DESIGN.md) 为准。“保留 Milkdown 的路线 D”已被 [`custom_markdown_renderer_architecture.md`](../../architecture/custom_markdown_renderer_architecture.md) 的 CM6 单编辑器路线替代。不要继续扩展或维护 Route D 兼容层，迁移回退使用 Git 历史而不是产品内双运行时。
 
 ## 1. 目标（两个独立组件）
 

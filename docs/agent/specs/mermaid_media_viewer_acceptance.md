@@ -1,6 +1,6 @@
 # Mermaid 与共享媒体查看器验收契约
 
-用途：以查看器需求 R1–R22 和验收 AC1–AC19 定位行为、测试与历史修订。图形编辑 provider 和源码入口见[语法插件架构](../architecture/markdown_syntax_plugin_architecture.md#63-所见即所得交互与未来架构兼容性)，编辑器原子范围见[渲染器架构](../architecture/custom_markdown_renderer_architecture.md#72-原子范围不是展开触发器)。
+本页将原需求 R1–R22 与验收 AC1–AC19 映射到当前查看器行为和证据入口。标为「原提案」「旧」的条目保留设计演进依据，例如浮层内编辑源码、默认按宽度适配与 Enter 查看。Node 覆盖结构和纯函数，实际焦点、几何和手势以单独运行的浏览器用例为证。R8 下边界目前只有程序化光标覆盖。图形编辑 provider 和源码入口见[语法插件架构](../architecture/markdown_syntax_plugin_architecture.md#63-所见即所得交互与未来架构兼容性)，编辑器原子范围见[渲染器架构](../architecture/custom_markdown_renderer_architecture.md#72-原子范围不是展开触发器)。
 
 ## 交互与验收映射
 

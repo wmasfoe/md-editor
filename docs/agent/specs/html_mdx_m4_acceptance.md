@@ -1,6 +1,6 @@
 # M4 HTML 与官方 MDX 验收契约
 
-用途：保存 M4 的决策编号、验收条件和实测缺口。旧计划文件名使用 G003，里程碑编号以 M4 为准；另一份同编号的性能计划记录的是 GPUI 长文任务。选型依据见 [M4 安全评审](../design/m4_html_mdx_security_review.md)，HTML 就地展开见 [HTML 源码与预览规范](./html_block_source_reveal_and_preview_spec.md)。
+本页保留 M4 的原决策编号及验收条件，并标注已核实的实现和仍缺的证据。基础 HTML 投影与官方 MDX 主链路已有阶段证据。D6 的 Tauri CSP 双环境回归、C2 的完整浏览器向量双跑和 C6 的 Callout 邻接删除仍有缺口。旧计划文件名使用 G003，里程碑编号以 M4 为准；另一份同编号的性能计划记录的是 GPUI 长文任务。选型依据见 [M4 安全评审](../design/m4_html_mdx_security_review.md)，HTML 就地展开见 [HTML 源码与预览规范](./html_block_source_reveal_and_preview_spec.md)。
 
 ## 决策 D1–D11
 
@@ -11,7 +11,7 @@
 | D3   | 原方案允许链接 `http:`、`https:`、`mailto:`，图片允许 `http:`、`https:`、`asset:` 与 PNG/JPEG/GIF/WebP 的 data URL。源码允许无 scheme 的相对值；图片 data 判定接受所有非 `svg` 开头的 `data:image/` 子类型，比四种 MIME 的原要求宽。危险 scheme、SVG data，及 `style`、`srcdoc` 仍属拒绝项。落点为 [html-whitelist.ts](../../../packages/editor/src/markdown/html-whitelist.ts)。 |
 | D4   | HTML、MDX 与表格允许恰好等于受保护范围的选区有意替换或删除；局部相交仍拒绝，脚注、自动链接、引用等默认 atom 继续要求更宽范围。                                                                                                                                                                                                                                                    |
 | D5   | 逐标签登记标签与属性；已登记标签剥掉拒绝属性，漏登记或残留拒绝属性进入整标签剔除的兜底。含表单或表格结构的块整体显示错误占位，原文可在源码模式访问。                                                                                                                                                                                                                              |
-| D6   | 设计要求 Tauri prod/dev 各有 policy 和回归记录，覆盖图片、字体、asset、HTML widget、AI 续写与 dev HMR。基线 `tauri.conf.json` 的 `csp` 为 `null`，release 覆盖无 security 节，配置测试和双环境验收无实现证据。Vite 浏览器用例只覆盖渲染行为。                                                                                                                                     |
+| D6   | 设计要求 Tauri prod/dev 各有 policy 和回归记录，覆盖图片、字体、asset、HTML widget、AI 续写与 dev HMR。当前 [tauri.conf.json](../../../apps/desktop/src-tauri/tauri.conf.json) 的 `csp` 为 `null`，release 覆盖无 security 节，配置测试和双环境验收无实现证据。Vite 浏览器用例只覆盖渲染行为。                                                                                                                                     |
 | D7   | 用 micromark 粒度扩展解析 JSX 标签结构与精确范围，无 acorn 求值和 JSX 运行时。预筛只提供性能提示，micromark 给出权威范围，无法对齐时安全降级。                                                                                                                                                                                                                                    |
 | D8   | 仅解析注册的组件元数据，未知组件保留源码并投影错误占位；动态 import、任意 JSX 与 JS 求值均不在允许范围。普通 HTML 与 MDX 重叠时以 MDX 定位为准。                                                                                                                                                                                                                                  |
 | D9   | 组件菜单仅从 registry 的插入元数据生成，`mdx.openComponentMenu` 默认 Mod+Shift+M，确认插入 snippet 并选中 children 占位。现行桌面入口由宿主接线。                                                                                                                                                                                                                                 |

@@ -28,7 +28,7 @@
 
 ## 历史归档 (Archive)
 
-- 历史规范归档（早期 Milkdown / ProseMirror 架构废弃规范）： [archive/index.md](./archive/index.md)
+- 早期 Milkdown / ProseMirror 失效规范：[历史规范](../archive/specs/index.md)
 
 ## 使用规则
 
@@ -54,7 +54,7 @@
 - 涉及列表/引用前缀（`-` `+` `*` `1.` `1)` `>`）或 ATX 标题（`#`）的投影与门控、分割线（`---` / `***` / `___`）
   在光标离开行后才渲染 `<hr>`、或已渲染容器 marker 按 Backspace 删不掉/被变更保护拒绝时，
   先读块级前缀空白门控与分割线离开行渲染规范。
-- 涉及早期 Milkdown / ProseMirror 历史问题排查时，可按需进入 [archive/index.md](./archive/index.md) 查阅归档规范。
+- 涉及早期 Milkdown / ProseMirror 历史问题排查时，可按需进入 [历史规范](../archive/specs/index.md) 查阅归档规范。
 - 新增棘手问题时，优先放在本目录，并在本文件写清楚触发阅读的改动范围。
 
 

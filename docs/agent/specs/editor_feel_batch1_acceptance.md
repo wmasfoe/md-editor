@@ -1,6 +1,6 @@
 # 编辑器交互 Batch 1 验收与延期记录
 
-用途：说明 Batch 1 第二轮验收的编号映射、已确认替代规则与延期项。产品行为分别见[视图模式](../product/editor_view_modes.md)、[Tab 与链接契约](./editor_interaction_tab_and_links_spec.md)和[文档替换与模式切换](./editor_mode_switch_viewport_and_cursor_spec.md)。
+本页保留 Batch 1 第二轮验收的原编号、证据入口及后续替代规则。表中的用例体现覆盖范围，运行结果须按提交和环境另行记录。F3 的真实搜索视觉对比、W5 的大纲同步回路及 G006 的生产视口过滤仍缺相应证据。产品行为分别见[视图模式](../product/editor_view_modes.md)、[Tab 与链接契约](./editor_interaction_tab_and_links_spec.md)和[文档替换与模式切换](./editor_mode_switch_viewport_and_cursor_spec.md)。
 
 ## 分层验收
 

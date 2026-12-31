@@ -2,13 +2,17 @@
  * @file removed-api-scan.test.mjs
  * @description 已删 API 扫描门禁的自证测试。
  *
- * 门禁类测试必须证明"它真的会红"，否则只是摆设：这里用临时文件注入一条违规，
- * 断言扫描器能抓到；同时断言当前仓库是干净的。
+ * 用不同路径和标记的测试内容验证归档范围，同时检查当前仓库。
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { REMOVED_API, findRemovedApiReferences, scanTargets } from "./removed-api-scan.mjs";
+import {
+  REMOVED_API,
+  findRemovedApiReferences,
+  findRemovedApiReferencesInFile,
+  scanTargets,
+} from "./removed-api-scan.mjs";
 
 test("当前仓库没有已删 API 的残留引用", () => {
   const violations = findRemovedApiReferences();
@@ -45,5 +49,26 @@ test("扫描范围包含根 README 与 docs（此前的盲区）", () => {
 test("每条登记项都有替代写法（不允许只说“删了”而不给出路）", () => {
   for (const entry of REMOVED_API) {
     assert.ok(entry.replacement?.length > 0, `${entry.id} 缺少 replacement 指引`);
+  }
+});
+
+test("归档标记仅豁免明确标记的历史 Markdown，不影响现行文档与归档源码", () => {
+  const marker = "<!-- docs-archive: historical -->";
+  const content = "`renderer.use(example)`";
+  const archived = "docs/agent/archive/specs/old.md";
+
+  assert.deepEqual(findRemovedApiReferencesInFile(archived, `${marker}\n\n${content}`), []);
+  for (const [file, source] of [
+    [archived, content],
+    [archived, `# 标题\n${marker}\n${content}`],
+    ["docs/agent/archive/specs/index.md", `${marker}\n${content}`],
+    ["docs/agent/archive/specs/example.ts", `${marker}\n${content}`],
+    ["docs/agent/specs/current.md", `${marker}\n${content}`],
+    ["docs/agent/archive-other/old.md", `${marker}\n${content}`],
+    ["docs/agent/status/snapshot.md", `历史快照\n${content}`],
+  ]) {
+    const violations = findRemovedApiReferencesInFile(file, source);
+    assert.equal(violations.length, 1, file);
+    assert.equal(violations[0].id, "renderer.use");
   }
 });
