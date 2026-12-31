@@ -77,11 +77,12 @@ class PDFExportRunner: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // 等待字体就绪与排版渲染完成（字体加载、KaTeX 布局、Mermaid 尺寸计算），并提取锚点与标题大纲数据
         let js = """
-        if (document.fonts && document.fonts.ready) {
-            try {
-                await document.fonts.ready;
-            } catch (e) {}
+        if (document.getElementById("inkpoint-export-katex")) {
+            const faces = [...document.fonts].filter(face => face.family.startsWith("KaTeX_"));
+            if (!faces.length) throw new Error("Missing KaTeX fonts in print document");
+            await Promise.all(faces.map(face => face.load()));
         }
+        if (document.fonts) await document.fonts.ready;
         await new Promise(r => setTimeout(r, 200));
 
         // 1. 收集文档内部锚点链接及其目标元素坐标
@@ -175,7 +176,8 @@ class PDFExportRunner: NSObject, WKNavigationDelegate {
             case .success(let val):
                 result = val
             case .failure(let error):
-                fputs("Warning: JavaScript execution error: \(error.localizedDescription)\n", stderr)
+                fputs("Error: PDF layout or font loading failed: \(error.localizedDescription)\n", stderr)
+                exit(7)
             }
 
             var totalHeight = Double(self.pageHeight)

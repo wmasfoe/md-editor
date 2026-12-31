@@ -8,6 +8,7 @@ import type { LinkDiagnosticItem } from "@md-editor/editor";
 import { resolvePreviewImageSrc } from "../../lib/markdown-preview";
 import { useFileTreeStore } from "../stores/file-tree-store";
 import { type AppSettings, resolveThemeColorScheme } from "../settings";
+import { embedKaTeXExportAssets, KATEX_EXPORT_STYLE_ID } from "./export-katex-assets";
 
 export interface ExportDocumentStylingOptions {
   readonly proseFontFamily?: string;
@@ -184,7 +185,7 @@ export async function exportDocumentAsHtml(
       await invoke("write_exported_files", {
         directory,
         files: {
-          [fileName]: exportResult.standaloneHtml,
+          [fileName]: await embedKaTeXExportAssets(exportResult.standaloneHtml),
         },
       });
 
@@ -193,7 +194,8 @@ export async function exportDocumentAsHtml(
 
     // Web 浏览器环境直接下载单个独立的 HTML 文件
     if (typeof document !== "undefined") {
-      const blob = new Blob([exportResult.standaloneHtml], { type: "text/html;charset=utf-8" });
+      const html = await embedKaTeXExportAssets(exportResult.standaloneHtml);
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -255,9 +257,10 @@ export async function exportDocumentAsPdf(
         return { success: false, message: "已取消导出" };
       }
 
+      const html = await embedKaTeXExportAssets(exportResult.standaloneHtml);
       try {
         await invoke("export_html_to_pdf", {
-          html: exportResult.standaloneHtml,
+          html,
           outputPath: selected,
           pageSize,
           orientation,
@@ -266,7 +269,7 @@ export async function exportDocumentAsPdf(
         return { success: true, filePath: selected };
       } catch (backendError) {
         // 若底层直接落盘遇到系统环境阻碍，平滑降级调起系统打印/另存为 PDF 窗口，保障用户随时可用
-        const printOk = await triggerPrintFallback(exportResult.standaloneHtml);
+        const printOk = await triggerPrintFallback(html);
         if (printOk) {
           return {
             success: true,
@@ -279,7 +282,9 @@ export async function exportDocumentAsPdf(
     }
 
     // Web 浏览器环境通过 iframe 调起浏览器打印（支持“另存为 PDF”）
-    const ok = await triggerPrintFallback(exportResult.standaloneHtml);
+    const ok = await triggerPrintFallback(
+      await embedKaTeXExportAssets(exportResult.standaloneHtml),
+    );
     return { success: ok };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -287,8 +292,8 @@ export async function exportDocumentAsPdf(
   }
 }
 
-function triggerPrintFallback(html: string): Promise<boolean> {
-  if (typeof document === "undefined") return Promise.resolve(false);
+async function triggerPrintFallback(html: string): Promise<boolean> {
+  if (typeof document === "undefined") return false;
   const iframe = document.createElement("iframe");
   iframe.style.position = "fixed";
   iframe.style.right = "0";
@@ -300,29 +305,41 @@ function triggerPrintFallback(html: string): Promise<boolean> {
   iframe.style.zIndex = "-1";
   iframe.srcdoc = html;
 
-  document.body.appendChild(iframe);
-
-  // 在无真实打印窗口的测试/无头环境下直接完成清理并返回
-  if (!iframe.contentWindow || typeof iframe.contentWindow.print !== "function") {
-    if (typeof window !== "undefined" && typeof window.print === "function") {
-      window.print();
-    }
-    document.body.removeChild(iframe);
-    return Promise.resolve(true);
-  }
-
-  return new Promise((resolve) => {
-    iframe.addEventListener("load", () => {
-      setTimeout(() => {
-        iframe.contentWindow?.focus?.();
-        iframe.contentWindow?.print?.();
-        setTimeout(() => {
-          document.body.removeChild(iframe);
-          resolve(true);
-        }, 300);
-      }, 100);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const loaded = new Promise<void>((resolve, reject) => {
+      iframe.addEventListener("load", () => resolve(), { once: true });
+      timeout = setTimeout(() => reject(new Error("Print document fonts timed out")), 10_000);
     });
-  });
+    document.body.appendChild(iframe);
+    await loaded;
+
+    const printWindow = iframe.contentWindow;
+    if (typeof printWindow?.print !== "function") return false;
+
+    if (html.includes(`<style id="${KATEX_EXPORT_STYLE_ID}">`)) {
+      const fonts = iframe.contentDocument?.fonts;
+      if (!fonts) throw new Error("Missing font support in print document");
+      const katexFaces = [...fonts].filter(({ family }) => family.startsWith("KaTeX_"));
+      if (!katexFaces.length) throw new Error("Missing KaTeX fonts in print document");
+      // A font that failed to load still allows document.fonts.ready to resolve.
+      await new Promise<void>((resolve, reject) => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => reject(new Error("KaTeX print fonts timed out")), 10_000);
+        Promise.all(katexFaces.map((face) => face.load()))
+          .then(() => fonts.ready)
+          .then(() => resolve(), reject);
+      });
+    }
+
+    printWindow.focus();
+    printWindow.print();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return true;
+  } finally {
+    clearTimeout(timeout);
+    document.body.removeChild(iframe);
+  }
 }
 
 async function probeLinkTargets(
