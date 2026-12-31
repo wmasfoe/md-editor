@@ -332,15 +332,18 @@ operations keep their non-lock behavior. To lock editing, supply `getEditSignal`
   remain available while locked.
 - Before locking, call `ports.cancelPendingExternalEdit?.()` so an external edit queued behind IME
   is cancelled, then wait while `ports.isComposing()` is true; do not abort the browser's
-  composition. Lock only when no mutation is in flight (`!document.isMutationBusy?.()`) and pending
-  widget drafts settle successfully (`ports.settlePendingEdits?.() === true`). If `settlePendingEdits`
-  is missing or returns false, or the view changed meanwhile, leave the draft editable and report the
-  failure.
+  composition. Lock only when no mutation is in flight (`!document.isMutationBusy?.()`) and widget
+  drafts handled by `ports.settlePendingEdits?.()` settle successfully (`=== true`).
+  `settlePendingEdits` currently flushes active table-cell drafts only; it does not commit an open
+  Callout property input. Locking hides property controls and invalidates uncommitted Callout drafts,
+  so commit or close them first. If `settlePendingEdits` is missing or returns false, or the view
+  changed meanwhile, leave the draft editable and report the failure.
 - Changing the signal does not emit a `DocumentState` transition. After aborting or replacing it,
   call `ports.refreshDocumentEditPolicy?.()` explicitly. The bridge reconfigures CodeMirror's
   read-only policy in place, preserving selection and undo history; on lock it also cancels a
-  queued external edit and dismisses active suggestions. `ports.isReadOnly?.()` reports the view's
-  effective read-only state after the refresh, including restrictions from other extensions.
+  queued external edit and dismisses active suggestions. `ports.isReadOnly?.()` reports the effective
+  `EditorState.readOnly` state after the refresh, including restrictions other extensions apply
+  through that facet; it does not report `EditorView.editable.of(false)` alone.
 - `ports.refreshDocumentEditPolicy` is required to complete a transition. If it is unavailable, fail
   the lock action instead of assuming the view is protected. If it throws, restore the previous
   host signal state, call it again to recover the opposite view policy, and report failure; if the
@@ -374,6 +377,8 @@ export function createLockableEditor(parent: HTMLElement) {
   async function setLocked(locked: boolean): Promise<boolean> {
     const refresh = ports.refreshDocumentEditPolicy?.bind(ports);
     if (destroyed || !refresh) return false;
+    // Keep repeated unlock calls idempotent so they do not rotate the access token.
+    if (!locked && !access.signal.aborted) return true;
     const snapshot = document.getSnapshot();
     const sameView = () =>
       !destroyed &&
@@ -642,10 +647,11 @@ export function EditableCallout() {
   supported: the Callout still renders, but its literal attributes are plain read-only text, no
   property controls are created, and `Alt+Enter` has no action.
 - While CodeMirror is read-only (once `ports.isReadOnly?.()` reports true, including after a host
-  lock via `getEditSignal` plus `refreshDocumentEditPolicy`), the property controls are hidden and
-  pending drafts opened before the lock are not written across lock/unlock. Property edits use the
-  core reservation path, so a competing edit reservation rejects the write without corrupting the
-  document.
+  lock via `getEditSignal` plus `refreshDocumentEditPolicy`), the property controls are hidden.
+  Any uncommitted property draft opened before the lock is discarded rather than written across
+  lock/unlock; it is not flushed by `ports.settlePendingEdits`, which only settles table-cell drafts.
+  Property edits use the core reservation path, so a competing edit reservation rejects the write
+  without corrupting the document.
 
 ### Remap shortcuts
 
