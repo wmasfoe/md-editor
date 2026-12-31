@@ -10,6 +10,7 @@ import {
   resolveSentrySourcemapTarget,
   shouldUploadDesktopSourcemaps,
 } from "./src/app/error-reporting/sentry-release.ts";
+import { katexFontAssets } from "../../scripts/vite/katex-font-assets.mjs";
 
 /**
  * 工作区包（`@md-editor/*`）不在此声明 Vite alias：
@@ -39,6 +40,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    katexFontAssets(),
     highlightJsBrowserLanguages(),
     // 必须放在其它插件之后，Debug ID 才能打进最终产物。
     // 没有 token 时不挂载插件，上传整个跳过。
