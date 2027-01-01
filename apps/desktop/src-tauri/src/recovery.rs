@@ -21,6 +21,12 @@ use crate::{
 
 const VERSION: u8 = 2;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum DraftSource {
+    BeforeHistoryRestore,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Draft {
@@ -35,6 +41,8 @@ pub(crate) struct Draft {
     legacy: bool,
     #[serde(default)]
     history_snapshot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<DraftSource>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,6 +53,15 @@ struct DraftRecord {
     // Keep the lease identity with each immutable body even if its sidecar disappears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner_lease: Option<FileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_cursor_sequence: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DraftCursor {
+    sequence: u64,
+    offset: Option<u64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -53,6 +70,8 @@ struct DraftIndex {
     version: u8,
     published_revision: Option<u64>,
     retired_through: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<DraftCursor>,
 }
 
 #[derive(Default, Serialize)]
@@ -200,13 +219,14 @@ fn owns_recovery_lease(
 }
 
 fn checkpoint(root: &Path, draft: Draft) -> Result<bool, String> {
-    checkpoint_for(root, draft, None)
+    checkpoint_for(root, draft, None, None)
 }
 
 fn checkpoint_for(
     root: &Path,
-    draft: Draft,
+    mut draft: Draft,
     owner: Option<(&WindowLeases, &str)>,
+    cursor_sequence: Option<u64>,
 ) -> Result<bool, String> {
     if draft.version != VERSION {
         return Err(as_error("Invalid checkpoint format"));
@@ -214,6 +234,15 @@ fn checkpoint_for(
     let revision = draft.revision;
     let directory = recovery_directory(root, &draft.document_id)?;
     let _guard = lock(&directory).map_err(as_error)?;
+    if draft.source == Some(DraftSource::BeforeHistoryRestore)
+        && (revision != 1 || draft.baseline_version.is_some())
+    {
+        return Ok(false);
+    }
+    let incoming_cursor = cursor_sequence.map(|sequence| DraftCursor {
+        sequence,
+        offset: draft.cursor_offset,
+    });
     let mut index = read_index(&directory)?;
     if index.retired_through.is_some_and(|value| revision <= value) {
         return Ok(false);
@@ -240,8 +269,14 @@ fn checkpoint_for(
         None
     };
     let path = revision_path(&directory, revision);
+    let mut cursor = incoming_cursor;
     if path.try_exists().map_err(as_error)? {
         let existing = read_record(&directory, &draft.document_id, revision)?;
+        // Caret moves update only the index. The same revision must still identify
+        // the same immutable Markdown, baseline and lease.
+        if incoming_cursor.is_some() {
+            draft.cursor_offset = existing.draft.cursor_offset;
+        }
         if existing.draft != draft
             || existing.owner_lease.is_some() && existing.owner_lease != owner_lease
         {
@@ -249,15 +284,48 @@ fn checkpoint_for(
                 "Checkpoint revision already has different contents",
             ));
         }
+        if incoming_cursor.is_some() {
+            let persisted = if index.published_revision == Some(revision) {
+                index.cursor
+            } else {
+                None
+            }
+            .or(existing
+                .initial_cursor_sequence
+                .map(|sequence| DraftCursor {
+                    sequence,
+                    offset: existing.draft.cursor_offset,
+                }));
+            if let Some((incoming, persisted)) = incoming_cursor.zip(persisted) {
+                if incoming.sequence == persisted.sequence && incoming != persisted {
+                    return Err(as_error("Cursor sequence already has a different position"));
+                }
+                if incoming.sequence <= persisted.sequence {
+                    cursor = Some(persisted);
+                }
+            }
+        } else if index.published_revision == Some(revision) {
+            cursor = index.cursor;
+        }
         if index.published_revision == Some(revision) {
+            if index.cursor != cursor {
+                index.cursor = cursor;
+                publish_index(&directory, &index)?;
+            }
             return Ok(true);
         }
         sync_directory(&directory).map_err(as_error)?;
     } else {
-        let bytes = serde_json::to_vec(&DraftRecord { owner_lease, draft }).map_err(as_error)?;
+        let bytes = serde_json::to_vec(&DraftRecord {
+            owner_lease,
+            draft,
+            initial_cursor_sequence: cursor_sequence,
+        })
+        .map_err(as_error)?;
         atomic_write(&path, &bytes).map_err(as_error)?;
     }
     index.published_revision = Some(revision);
+    index.cursor = cursor;
     publish_index(&directory, &index)?;
     Ok(true)
 }
@@ -346,6 +414,12 @@ fn retire_for(
     };
     // Publish the fence before any unlink. Late writes at or below it cannot resurrect a draft.
     index.retired_through = Some(index.retired_through.unwrap_or(0).max(revision));
+    if index
+        .published_revision
+        .is_some_and(|published| published <= revision)
+    {
+        index.cursor = None;
+    }
     publish_index(&directory, &index)?;
     for recorded in affected {
         if read_record(&directory, id, recorded).is_ok() {
@@ -365,8 +439,13 @@ fn latest_readable(
     let mut unreadable = 0;
     for &revision in revisions {
         match read_record(directory, id, revision) {
-            Ok(record) if index.retired_through.map_or(true, |value| revision > value) => {
-                return (Some(record), unreadable)
+            Ok(mut record) if index.retired_through.map_or(true, |value| revision > value) => {
+                if index.published_revision == Some(revision) {
+                    if let Some(cursor) = index.cursor {
+                        record.draft.cursor_offset = cursor.offset;
+                    }
+                }
+                return (Some(record), unreadable);
             }
             Ok(_) => (),
             Err(_) => unreadable += 1,
@@ -638,6 +717,7 @@ fn import_legacy(root: &Path, legacy_root: &Path) -> Result<usize, String> {
                         .unwrap_or(0),
                     legacy: true,
                     history_snapshot: false,
+                    source: None,
                 },
             )?;
         }
@@ -671,6 +751,7 @@ fn import_detached_history(root: &Path, legacy_root: &Path) -> Result<usize, Str
                 modified_at: 0,
                 legacy: true,
                 history_snapshot: true,
+                source: None,
             },
         )?;
     }
@@ -689,6 +770,7 @@ fn window_owner(window: &WebviewWindow) -> Result<String, String> {
 pub(crate) async fn checkpoint_recovery_draft(
     window: WebviewWindow,
     draft: Draft,
+    cursor_sequence: Option<u64>,
 ) -> Result<bool, String> {
     let owner = window_owner(&window)?;
     run(move || {
@@ -696,6 +778,7 @@ pub(crate) async fn checkpoint_recovery_draft(
             &data_root()?.join("sessions/recovery-v2"),
             draft,
             Some((window_leases(), &owner)),
+            cursor_sequence,
         )
     })
     .await
@@ -787,7 +870,81 @@ mod tests {
             modified_at: revision,
             legacy: false,
             history_snapshot: false,
+            source: None,
         }
+    }
+
+    #[test]
+    fn same_revision_cursor_follows_request_order_without_rewriting_the_body() {
+        let fixture = crate::session_storage::test_directory("recovery-caret-order");
+        let root = &fixture.0;
+        let leases = WindowLeases::default();
+        let owner = Some((&leases, "main"));
+        let initial = draft(FIRST, 1, "still the same draft");
+        let directory = recovery_directory(root, FIRST).unwrap();
+        let path = revision_path(&directory, 1);
+        assert!(checkpoint_for(root, initial.clone(), owner, Some(1)).unwrap());
+        let body = fs::read(&path).unwrap();
+        let moved = |offset| Draft {
+            cursor_offset: Some(offset),
+            ..initial.clone()
+        };
+        assert!(checkpoint_for(root, moved(12), owner, Some(3)).unwrap());
+        assert!(checkpoint_for(root, moved(6), owner, Some(2)).unwrap());
+        assert!(checkpoint_for(root, moved(0), owner, Some(1)).unwrap());
+        assert!(checkpoint_for(root, moved(5), owner, Some(3)).is_err());
+        assert!(checkpoint_for(root, draft(FIRST, 1, "different bytes"), owner, Some(4)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), body);
+        assert!(verify_owned(root, FIRST, 1, &initial.markdown, &leases, "main").unwrap());
+        release_owner(root, FIRST, &leases, "main").unwrap();
+        assert_eq!(
+            list(root, &root.join("absent")).unwrap().drafts,
+            [moved(12)]
+        );
+
+        // The first body also retains its caret order if publication was interrupted.
+        let latest = Draft {
+            document_id: SECOND.into(),
+            ..moved(12)
+        };
+        assert!(checkpoint_for(root, latest.clone(), owner, Some(3)).unwrap());
+        fs::remove_file(recovery_directory(root, SECOND).unwrap().join("index.json")).unwrap();
+        let late = Draft {
+            cursor_offset: Some(6),
+            ..latest.clone()
+        };
+        assert!(checkpoint_for(root, late, owner, Some(2)).unwrap());
+        release_owner(root, SECOND, &leases, "main").unwrap();
+        assert!(list(root, &root.join("absent"))
+            .unwrap()
+            .drafts
+            .contains(&latest));
+    }
+
+    #[test]
+    fn verified_pre_restore_empty_draft_survives_current_document_retirement() {
+        let fixture = crate::session_storage::test_directory("recovery-pre-history-restore");
+        let root = &fixture.0;
+        let leases = WindowLeases::default();
+        let owner = Some((&leases, "main"));
+        let pre_restore = Draft {
+            baseline_version: None,
+            source: Some(DraftSource::BeforeHistoryRestore),
+            ..draft(SECOND, 1, "")
+        };
+        assert!(checkpoint_for(root, draft(FIRST, 1, "before"), owner, None).unwrap());
+        assert!(checkpoint_for(root, pre_restore.clone(), owner, None).unwrap());
+        assert!(verify_owned(root, SECOND, 1, "", &leases, "main").unwrap());
+        assert!(list(root, &root.join("absent")).unwrap().drafts.is_empty());
+        assert!(retire_for(root, FIRST, 1, false, owner).unwrap());
+        release_owner(root, SECOND, &leases, "main").unwrap();
+        drop(leases);
+
+        let next = WindowLeases::default();
+        let reopened = list(root, &root.join("absent")).unwrap().drafts;
+        assert_eq!(reopened, [pre_restore]);
+        assert!(retire_for(root, SECOND, 1, true, Some((&next, "main"))).unwrap());
+        assert!(list(root, &root.join("absent")).unwrap().drafts.is_empty());
     }
 
     #[test]
@@ -943,7 +1100,13 @@ mod tests {
         let first = WindowLeases::default();
         let second = WindowLeases::default();
         let legacy = root.join("absent");
-        assert!(checkpoint_for(root, draft(FIRST, 1, "online"), Some((&first, "main"))).unwrap());
+        assert!(checkpoint_for(
+            root,
+            draft(FIRST, 1, "online"),
+            Some((&first, "main")),
+            None
+        )
+        .unwrap());
         assert!(list(root, &legacy).unwrap().drafts.is_empty());
         assert!(!retire_for(root, FIRST, 1, true, Some((&second, "main"))).unwrap());
         assert!(!retire_for(root, FIRST, 1, false, Some((&second, "main"))).unwrap());
@@ -955,9 +1118,17 @@ mod tests {
         )
         .unwrap();
         assert!(!verify_owned(root, FIRST, 1, "online", &first, "main").unwrap());
-        assert!(checkpoint_for(root, draft(FIRST, 2, "longer"), Some((&first, "main"))).unwrap());
+        assert!(checkpoint_for(
+            root,
+            draft(FIRST, 2, "longer"),
+            Some((&first, "main")),
+            None
+        )
+        .unwrap());
         release_owner(root, FIRST, &first, "main").unwrap();
-        assert!(!checkpoint_for(root, draft(FIRST, 3, "late"), Some((&first, "main"))).unwrap());
+        assert!(
+            !checkpoint_for(root, draft(FIRST, 3, "late"), Some((&first, "main")), None).unwrap()
+        );
         assert_eq!(
             list(root, &legacy).unwrap().drafts,
             [draft(FIRST, 2, "longer")]
@@ -972,8 +1143,8 @@ mod tests {
         let active = WindowLeases::default();
         let owner = Some((&active, "main"));
         assert!(retire_for(root, FIRST, 1, false, owner).unwrap());
-        assert!(!checkpoint_for(root, draft(FIRST, 1, "delayed"), owner).unwrap());
-        assert!(checkpoint_for(root, draft(FIRST, 2, "newer"), owner).unwrap());
+        assert!(!checkpoint_for(root, draft(FIRST, 1, "delayed"), owner, None).unwrap());
+        assert!(checkpoint_for(root, draft(FIRST, 2, "newer"), owner, None).unwrap());
         assert!(retire_for(root, FIRST, 1, false, owner).unwrap());
         assert!(verify_owned(root, FIRST, 2, "newer", &active, "main").unwrap());
         assert!(retire_for(root, FIRST, 2, false, owner).unwrap());
@@ -983,7 +1154,7 @@ mod tests {
         fs::create_dir_all(&partial).unwrap();
         assert!(active.claim(&partial.join(".active"), "main").unwrap());
         assert!(retire_for(root, SECOND, 3, false, owner).unwrap());
-        assert!(!checkpoint_for(root, draft(SECOND, 3, "late"), owner).unwrap());
+        assert!(!checkpoint_for(root, draft(SECOND, 3, "late"), owner, None).unwrap());
         assert!(list(root, &root.join("absent")).unwrap().drafts.is_empty());
     }
 
@@ -993,7 +1164,7 @@ mod tests {
         let root = &fixture.0;
         let active = WindowLeases::default();
         let owner = Some((&active, "main"));
-        assert!(checkpoint_for(root, draft(FIRST, 1, "confirmed edit"), owner).unwrap());
+        assert!(checkpoint_for(root, draft(FIRST, 1, "confirmed edit"), owner, None).unwrap());
         let directory = recovery_directory(root, FIRST).unwrap();
         let payload = revision_path(&directory, 1);
         let original = fs::read(&payload).unwrap();
@@ -1054,7 +1225,9 @@ mod tests {
             let other = WindowLeases::default();
             let legacy = root.join("absent");
             let checkpoint = draft(FIRST, 1, "last live edit");
-            assert!(checkpoint_for(root, checkpoint.clone(), Some((&before, "main"))).unwrap());
+            assert!(
+                checkpoint_for(root, checkpoint.clone(), Some((&before, "main")), None).unwrap()
+            );
             if verify_first {
                 assert!(verify_owned(root, FIRST, 1, "last live edit", &before, "main").unwrap());
             }
@@ -1083,9 +1256,13 @@ mod tests {
             assert!(detached.file_path.is_none());
             assert!(!retire_for(root, FIRST, 1, true, Some((&other, "main"))).unwrap());
             assert!(!retire_for(root, FIRST, 1, false, Some((&before, "main"))).unwrap());
-            assert!(
-                !checkpoint_for(root, draft(FIRST, 2, "injected"), Some((&other, "main"))).unwrap()
-            );
+            assert!(!checkpoint_for(
+                root,
+                draft(FIRST, 2, "injected"),
+                Some((&other, "main")),
+                None
+            )
+            .unwrap());
             assert!(
                 retire_for(root, &detached.document_id, 1, true, Some((&other, "main"))).unwrap()
             );
@@ -1104,10 +1281,20 @@ mod tests {
         let root = &fixture.0;
         let legacy = root.join("absent");
         let owner = WindowLeases::default();
-        assert!(
-            checkpoint_for(root, draft(FIRST, 1, "normal exit"), Some((&owner, "main"))).unwrap()
-        );
-        assert!(checkpoint_for(root, draft(SECOND, 1, "crash"), Some((&owner, "main"))).unwrap());
+        assert!(checkpoint_for(
+            root,
+            draft(FIRST, 1, "normal exit"),
+            Some((&owner, "main")),
+            None
+        )
+        .unwrap());
+        assert!(checkpoint_for(
+            root,
+            draft(SECOND, 1, "crash"),
+            Some((&owner, "main")),
+            None
+        )
+        .unwrap());
         // The body still identifies the real lease if the separate proof file is lost.
         fs::remove_file(
             recovery_directory(root, SECOND)

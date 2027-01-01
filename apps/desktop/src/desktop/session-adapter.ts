@@ -20,6 +20,7 @@ export interface RecoveryDraft extends DraftRevision {
   readonly modifiedAt: number;
   readonly legacy: boolean;
   readonly historySnapshot?: boolean;
+  readonly source?: "before-history-restore";
 }
 
 export interface RecoveryList {
@@ -28,7 +29,7 @@ export interface RecoveryList {
 }
 
 export interface RecoveryStorage {
-  checkpoint(draft: RecoveryDraft): Promise<boolean>;
+  checkpoint(draft: RecoveryDraft, cursorSequence?: number): Promise<boolean>;
   list(): Promise<RecoveryList>;
   retire(draft: DraftRevision, exact: boolean): Promise<boolean>;
   verify(draft: DraftRevision, markdown: string): Promise<boolean>;
@@ -37,38 +38,61 @@ export interface RecoveryStorage {
 
 export function createDesktopRecoveryStorage(): RecoveryStorage {
   if (!isTauri()) {
-    const active = new Map<string, RecoveryDraft>();
+    const active = new Map<
+      string,
+      { draft: RecoveryDraft; cursorSequence: number; released: boolean }
+    >();
     const retired = new Map<string, number>();
     return {
-      async checkpoint(draft) {
+      async checkpoint(draft, cursorSequence = 0) {
         const existing = active.get(draft.documentId);
         if (draft.revision <= (retired.get(draft.documentId) ?? -1)) return false;
-        if (existing && draft.revision < existing.revision) return false;
-        active.set(draft.documentId, draft);
+        if (existing) {
+          if (draft.revision < existing.draft.revision) return false;
+          if (existing.draft.source === "before-history-restore" && existing.released) return false;
+          if (
+            draft.revision === existing.draft.revision &&
+            cursorSequence <= existing.cursorSequence
+          )
+            return true;
+        }
+        active.set(draft.documentId, { draft, cursorSequence, released: false });
         return true;
       },
       async list() {
         return {
-          drafts: [...active.values()].toSorted((a, b) => b.modifiedAt - a.modifiedAt),
+          drafts: [...active.values()]
+            .filter(({ draft, released }) => draft.source !== "before-history-restore" || released)
+            .map(({ draft }) => draft)
+            .toSorted((a, b) => b.modifiedAt - a.modifiedAt),
           preservedUnreadable: 0,
         };
       },
       async retire({ documentId, revision }, exact) {
-        const current = active.get(documentId);
+        const entry = active.get(documentId);
+        const current = entry?.draft;
+        if (entry?.draft.source === "before-history-restore" && exact !== entry.released)
+          return false;
         if (exact && current?.revision !== revision) return false;
         retired.set(documentId, Math.max(retired.get(documentId) ?? -1, revision));
         if (current && current.revision <= revision) active.delete(documentId);
         return true;
       },
       async verify({ documentId, revision }, markdown) {
-        const draft = active.get(documentId);
-        return draft?.revision === revision && draft.markdown === markdown;
+        const entry = active.get(documentId);
+        return (
+          entry?.draft.revision === revision && entry.draft.markdown === markdown && !entry.released
+        );
       },
-      async release() {},
+      async release(documentId) {
+        const entry = active.get(documentId);
+        if (entry?.draft.source === "before-history-restore") entry.released = true;
+      },
     };
   }
   return {
-    checkpoint: (draft) => invoke("checkpoint_recovery_draft", { draft }),
+    checkpoint: (draft, cursorSequence) =>
+      invoke("checkpoint_recovery_draft", { draft, cursorSequence }),
     list: () => invoke("list_recovery_drafts"),
     retire: ({ documentId, revision }, exact) =>
       invoke("retire_recovery_draft", { documentId, revision, exact }),

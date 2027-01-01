@@ -178,7 +178,7 @@ pub(super) fn set(
             .draft
             .as_ref()
             .zip(next.draft.as_ref())
-            .is_some_and(|(before, after)| before.route.same_name(&after.route));
+            .is_some_and(|(before, after)| before.route.same_entry(&after.route));
         if same_draft {
             registry.records[index] = next;
         } else {
@@ -254,26 +254,34 @@ pub(super) fn check_registry(
         })
         .collect();
     for target in targets {
-        let first = drafts.iter().find(|(_, draft, current)| {
+        let overlapping = drafts.iter().filter(|(_, draft, current)| {
             target.route.overlaps(&draft.route, target.descendants)
                 || target.route.overlaps_name(&draft.path, target.descendants)
                 || current
                     .as_ref()
                     .is_some_and(|current| target.route.overlaps(current, target.descendants))
         });
-        if let Some((record, draft, current)) = first {
-            // A verified first owner can save its own path. An unverifiable
-            // lease retains its protection without conferring write authority.
-            let own_save = leases.verified(record).is_some_and(|lease| lease.held)
-                && owned.as_ref().is_some_and(|(window, source, instance)| {
-                    *window == record.window
-                        && *instance == record.instance
-                        && target.route.same_name(source)
-                        && (source.same_name(&draft.route)
-                            || current
-                                .as_ref()
-                                .is_some_and(|current| source.same_name(current)))
-                });
+        let mut first_owner = None;
+        for (record, draft, current) in overlapping {
+            // Registration order grants priority only among live drafts on
+            // this exact entry. Alias overlaps and unverified leases always block.
+            if target.descendants
+                || !target.route.same_entry(&draft.route)
+                || current
+                    .as_ref()
+                    .is_some_and(|current| !target.route.same_entry(current))
+                || !leases.verified(record).is_some_and(|lease| lease.held)
+            {
+                return Err(protected_error());
+            }
+            first_owner.get_or_insert(record);
+        }
+        if let Some(record) = first_owner {
+            let own_save = owned.as_ref().is_some_and(|(window, source, instance)| {
+                *window == record.window
+                    && *instance == record.instance
+                    && target.route.same_entry(source)
+            });
             if !own_save {
                 return Err(protected_error());
             }

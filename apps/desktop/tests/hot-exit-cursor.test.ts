@@ -50,6 +50,20 @@ describe("desktop draft checkpoints", () => {
     expect(await findRecoverableRevision(blank!)).toMatchObject({ markdown: "", cursorOffset: 0 });
   });
 
+  it("updates the recoverable caret without changing the document revision", async () => {
+    const snapshot = open("draft text", "/caret.md");
+    const initial = await checkpointDraft(snapshot, 0, true);
+    expect(initial).not.toBeNull();
+    expect(await checkpointDraft(snapshot, 6, true)).toEqual(initial);
+    expect(await checkpointDraft(snapshot, null, true, true)).toEqual(initial);
+    expect(await findRecoverableRevision(initial!)).toMatchObject({
+      markdown: "draft text",
+      cursorOffset: 6,
+    });
+    expect(await checkpointDraft(snapshot, 0, true, true)).toEqual(initial);
+    expect(await findRecoverableRevision(initial!)).toMatchObject({ cursorOffset: 0 });
+  });
+
   it("retires only the captured document and revision after a save", async () => {
     const before = open("first draft", "/one.md");
     const instance = draftInstance(before);

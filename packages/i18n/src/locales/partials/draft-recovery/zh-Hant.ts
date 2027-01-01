@@ -1,6 +1,7 @@
 export const draftRecoveryZhHant = {
   open: "復原草稿",
   choose: "選擇草稿",
+  preview: "草稿預覽",
   untitled: "未命名",
   empty: "空白草稿",
   restore: "復原",
@@ -20,5 +21,12 @@ export const draftRecoveryZhHant = {
   hardLinkedSave: "此檔案有多個硬連結。請另存至新路徑，以保留現有連結檔案。",
   historyUncertain: "檔案已儲存。無法確認歷史快照是否已記錄。",
   historySnapshot: "歷史快照",
+  beforeHistoryRestore: "復原歷史前的草稿",
+  historyRestored: "已復原版本。你可以使用復原編輯返回上一個狀態。",
+  historyRestoredDraftKept: "已復原版本。先前的編輯可在「復原草稿」中找到。",
+  historyRestoredDraftPending:
+    "已復原版本。重新開啟 Inkpoint 後，可在「復原草稿」中找到先前的編輯。",
+  historyRestoreChanged: "文件已變更。請檢查文件後再復原歷史版本。",
+  historyRestoreDraftFailed: "無法保留目前的編輯。請檢查本機儲存空間後再試一次。",
   historyUnreadable: "無法讀取此文件的歷史索引。請關閉歷史面板，透過「復原草稿」查看保留的副本。",
 };

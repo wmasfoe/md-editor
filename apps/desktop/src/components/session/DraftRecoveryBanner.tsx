@@ -2,7 +2,8 @@ import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from "@headlessui/re
 import { dialogButtonClassName } from "@md-editor/app-ui";
 import { basename } from "@md-editor/file-system";
 import { useTranslation } from "@md-editor/i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { RECOVERY_OPEN_EVENT } from "../../app/controller/document-recovery";
 import type { DraftRevision, RecoveryList } from "../../desktop/session-adapter";
 
 export interface DraftRecoveryBannerProps {
@@ -22,6 +23,12 @@ export function DraftRecoveryBanner({ recovery, onRestore, onDiscard }: DraftRec
   const [selection, setSelection] = useState<string>();
   const [confirmDiscard, setConfirmDiscard] = useState<string>();
   const { drafts, preservedUnreadable } = recovery;
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(RECOVERY_OPEN_EVENT, show);
+    return () => window.removeEventListener(RECOVERY_OPEN_EVENT, show);
+  }, []);
+
   if (drafts.length === 0 && preservedUnreadable === 0) return null;
   const selected = drafts.find((draft) => revisionKey(draft) === selection) ?? drafts[0];
   const discardConfirmed = selected !== undefined && confirmDiscard === revisionKey(selected);
@@ -73,11 +80,13 @@ export function DraftRecoveryBanner({ recovery, onRestore, onDiscard }: DraftRec
             >
               {drafts.map((draft) => (
                 <option key={revisionKey(draft)} value={revisionKey(draft)}>
-                  {draft.historySnapshot
-                    ? t("draftRecovery.historySnapshot")
-                    : draft.filePath
-                      ? basename(draft.filePath)
-                      : t("draftRecovery.untitled")}
+                  {draft.source === "before-history-restore"
+                    ? t("draftRecovery.beforeHistoryRestore")
+                    : draft.historySnapshot
+                      ? t("draftRecovery.historySnapshot")
+                      : draft.filePath
+                        ? basename(draft.filePath)
+                        : t("draftRecovery.untitled")}
                   {draft.modifiedAt > 0 ? ` · ${new Date(draft.modifiedAt).toLocaleString()}` : ""}
                 </option>
               ))}
@@ -90,7 +99,12 @@ export function DraftRecoveryBanner({ recovery, onRestore, onDiscard }: DraftRec
                 {selected.filePath}
               </div>
             ) : null}
-            <pre className="min-h-12 overflow-y-auto whitespace-pre-wrap break-all rounded-lg bg-[var(--theme-surface)] p-3 text-xs text-[var(--theme-text)]">
+            <pre
+              role="region"
+              aria-label={t("draftRecovery.preview")}
+              tabIndex={0}
+              className="min-h-12 overflow-y-auto whitespace-pre-wrap break-all rounded-lg bg-[var(--theme-surface)] p-3 text-xs text-[var(--theme-text)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--theme-primary)]"
+            >
               {selected?.markdown || t("draftRecovery.empty")}
             </pre>
             <div className="flex flex-wrap justify-end gap-2">

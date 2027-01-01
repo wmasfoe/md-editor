@@ -156,13 +156,12 @@ impl Route {
         })
     }
 
-    pub(super) fn same_name(&self, other: &Self) -> bool {
-        self.names.iter().any(|name| {
-            other
-                .names
-                .iter()
-                .any(|other| name_key(name) == name_key(other))
-        })
+    /// The selected directory entry, excluding the referent of a symbolic link.
+    pub(super) fn same_entry(&self, other: &Self) -> bool {
+        self.names
+            .first()
+            .zip(other.names.first())
+            .is_some_and(|(left, right)| name_key(left) == name_key(right))
     }
 }
 

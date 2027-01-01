@@ -7,14 +7,25 @@ import {
 import { setDraftProtection } from "../../desktop/document-protection";
 import { expectedVersionFor } from "./document-disk-sync";
 
+type Checkpoint = {
+  readonly draft: RecoveryDraft;
+  readonly cursorSequence: number;
+  pending?: Promise<boolean>;
+};
+
+type HistoryBackup = {
+  readonly stateRevision: number;
+  readonly draft: RecoveryDraft;
+  pending?: Promise<void>;
+  releasing?: Promise<void>;
+};
+
 type Instance = {
   readonly generation: number;
   readonly id: string;
   readonly candidateId: string;
-  checkpoint?: {
-    readonly draft: RecoveryDraft;
-    pending?: Promise<boolean>;
-  };
+  checkpoint?: Checkpoint;
+  historyBackup?: HistoryBackup;
   readonly pendingWrites: Set<{ revision: number; result: Promise<boolean> }>;
   retirement?: Retirement;
   retiringThrough: number;
@@ -27,6 +38,7 @@ type Retirement = {
 };
 
 export const RECOVERY_REFRESH_EVENT = "inkpoint:refresh-recovery-drafts";
+export const RECOVERY_OPEN_EVENT = "inkpoint:open-recovery-drafts";
 
 const storage = createDesktopRecoveryStorage();
 let current: Instance | undefined;
@@ -52,6 +64,7 @@ export function draftInstance(snapshot: DocumentSnapshot): Instance {
             console.warn("Could not release the inactive recovery draft", error),
           );
       }
+      releaseOutdatedHistoryBackup(previous);
     }
   }
   return current;
@@ -61,13 +74,16 @@ export function trackDraftProtection(
   snapshot: DocumentSnapshot,
   previous?: DocumentSnapshot,
 ): void {
+  const instance = draftInstance(snapshot);
+  if (instance.historyBackup?.stateRevision !== snapshot.stateRevision) {
+    releaseOutdatedHistoryBackup(instance);
+  }
   if (
     previous?.documentGeneration === snapshot.documentGeneration &&
     previous.filePath === snapshot.filePath &&
     isDiscardProtectionRequired(previous) &&
     !isDiscardProtectionRequired(snapshot)
   ) {
-    const instance = draftInstance(snapshot);
     void releaseDraftProtection(snapshot);
     void confirmDraftRevision(instance, previous.stateRevision).catch((error: unknown) =>
       console.warn("Could not retire reverted draft edits", error),
@@ -109,8 +125,9 @@ function toReceipt(draft: RecoveryDraft): DraftRevision {
   return { documentId: draft.documentId, revision: draft.revision };
 }
 
-async function writeCheckpoint(instance: Instance, draft: RecoveryDraft): Promise<boolean> {
-  const pending = { revision: draft.revision, result: storage.checkpoint(draft) };
+async function writeCheckpoint(instance: Instance, checkpoint: Checkpoint): Promise<boolean> {
+  const { draft, cursorSequence } = checkpoint;
+  const pending = { revision: draft.revision, result: storage.checkpoint(draft, cursorSequence) };
   instance.pendingWrites.add(pending);
   try {
     return await pending.result;
@@ -119,7 +136,7 @@ async function writeCheckpoint(instance: Instance, draft: RecoveryDraft): Promis
   }
 }
 
-/** Capture the exact editor revision. Retries reuse its metadata and never publish late contents. */
+/** Capture the exact editor revision and sequence independent updates to its caret. */
 export async function checkpointDraft(
   snapshot: DocumentSnapshot,
   cursorOffset: number | null,
@@ -141,6 +158,7 @@ export async function checkpointDraft(
   let captured = previous;
   if (captured?.draft.revision !== revision) {
     captured = {
+      cursorSequence: 1,
       draft: {
         version: 2,
         documentId: instance.id,
@@ -157,15 +175,20 @@ export async function checkpointDraft(
         historySnapshot: false,
       },
     };
-    instance.checkpoint = captured;
+  } else if (cursorOffset !== null && cursorOffset !== captured.draft.cursorOffset) {
+    captured = {
+      cursorSequence: captured.cursorSequence + 1,
+      draft: { ...captured.draft, cursorOffset },
+    };
   }
+  instance.checkpoint = captured;
   const checkpoint = captured;
   try {
-    checkpoint.pending ??= writeCheckpoint(instance, checkpoint.draft);
+    checkpoint.pending ??= writeCheckpoint(instance, checkpoint);
     if (await checkpoint.pending) {
       if (
         instance.retiringThrough < revision &&
-        (!revalidate || (await writeCheckpoint(instance, checkpoint.draft)))
+        (!revalidate || (await writeCheckpoint(instance, checkpoint)))
       ) {
         return toReceipt(checkpoint.draft);
       }
@@ -174,6 +197,66 @@ export async function checkpointDraft(
   } catch (error) {
     delete checkpoint.pending;
     throw error;
+  }
+}
+
+/** Keep the pre-restore text under a separate durable identity, even when it is empty. */
+export async function preserveBeforeHistoryRestore(
+  snapshot: DocumentSnapshot,
+  cursorOffset: number | null,
+): Promise<() => Promise<void>> {
+  const instance = draftInstance(snapshot);
+  let backup = instance.historyBackup;
+  if (backup?.stateRevision !== snapshot.stateRevision) {
+    releaseOutdatedHistoryBackup(instance);
+    backup = {
+      stateRevision: snapshot.stateRevision,
+      draft: {
+        version: 2,
+        documentId: crypto.randomUUID(),
+        revision: 1,
+        filePath: snapshot.filePath,
+        baselineVersion: null,
+        markdown: snapshot.markdown,
+        cursorOffset,
+        modifiedAt: Date.now(),
+        legacy: false,
+        source: "before-history-restore",
+      },
+    };
+    instance.historyBackup = backup;
+  }
+  const { draft } = backup;
+  // Hold the independent lease until the edit settles. Other windows cannot
+  // consume the copy between verification and replacement.
+  const pending = (backup.pending ??= (async () => {
+    if (!(await storage.checkpoint(draft)) || !(await storage.verify(draft, draft.markdown))) {
+      throw new Error("Draft could not be verified");
+    }
+  })());
+  try {
+    await pending;
+  } finally {
+    if (backup.pending === pending) delete backup.pending;
+  }
+  const verified = backup;
+  return () => releaseHistoryBackup(instance, verified);
+}
+
+function releaseHistoryBackup(instance: Instance, backup: HistoryBackup): Promise<void> {
+  if (instance.historyBackup === backup) delete instance.historyBackup;
+  backup.releasing ??= (backup.pending ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => storage.release(backup.draft.documentId))
+    .finally(() => window.dispatchEvent(new Event(RECOVERY_REFRESH_EVENT)));
+  return backup.releasing;
+}
+
+function releaseOutdatedHistoryBackup(instance: Instance): void {
+  if (instance.historyBackup) {
+    void releaseHistoryBackup(instance, instance.historyBackup).catch((error: unknown) =>
+      console.warn("Could not release the pre-restore recovery draft", error),
+    );
   }
 }
 

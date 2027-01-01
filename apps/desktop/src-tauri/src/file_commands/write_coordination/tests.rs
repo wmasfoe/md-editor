@@ -103,6 +103,20 @@ fn coordination_worker() {
         wait_for(&root.join("register.exit"));
         return;
     }
+    if role.starts_with("draft-") {
+        protection::set("main", "child-draft", 1, Some(&target)).unwrap();
+        fs::write(marker, b"ready").unwrap();
+        for attempt in 1..=2 {
+            let request = root.join(format!("{role}.{attempt}"));
+            wait_for(&request);
+            protection::set("main", "child-draft", attempt + 1, Some(&target)).unwrap();
+            let staging = request.with_extension(format!("{attempt}.tmp"));
+            save_test_worker(&target, &role, || {}, &staging);
+            fs::rename(staging, request.with_extension(format!("{attempt}.result"))).unwrap();
+        }
+        wait_for(&root.join(format!("{role}.exit")));
+        return;
+    }
     let gated = role == "first-save";
     if !gated {
         fs::write(&marker, b"ready").unwrap();
@@ -118,6 +132,76 @@ fn coordination_worker() {
         },
         &root.join(format!("{role}.result")),
     );
+}
+
+fn request_draft_save(root: &Path, owner: &str, attempt: u8, expected: &[u8]) {
+    let request = root.join(format!("{owner}.{attempt}"));
+    let result = request.with_extension(format!("{attempt}.result"));
+    fs::write(request, b"save").unwrap();
+    wait_for(&result);
+    assert_eq!(fs::read(result).unwrap(), expected);
+}
+
+#[test]
+fn same_entry_first_registration_has_priority_in_both_orders() {
+    for (first, second) in [("draft-alpha", "draft-beta"), ("draft-beta", "draft-alpha")] {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let target = root.join("same.md");
+        let registry = root.join("registry");
+        fs::write(&target, b"baseline").unwrap();
+        let owner = Worker::start_in_registry(root, &registry, first, "same.md");
+        wait_for(&root.join(format!("{first}.ready")));
+        let _other = Worker::start_in_registry(root, &registry, second, "same.md");
+        wait_for(&root.join(format!("{second}.ready")));
+
+        request_draft_save(root, second, 1, b"save-target-locked");
+        request_draft_save(root, first, 1, b"committed");
+        assert_eq!(fs::read(&target).unwrap(), first.as_bytes());
+        assert_protected(&registry, &target, false);
+        drop(owner);
+        request_draft_save(root, second, 2, b"conflict");
+        assert_eq!(fs::read(&target).unwrap(), first.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_leaf_alias_blocks_the_overlapping_save_in_both_registration_orders() {
+    use std::os::unix::fs::symlink;
+
+    for order in [
+        [("draft-direct", "same.md"), ("draft-alias", "alias.md")],
+        [("draft-alias", "alias.md"), ("draft-direct", "same.md")],
+    ] {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let target = root.join("same.md");
+        let alias = root.join("alias.md");
+        let registry = root.join("registry");
+        fs::write(&target, b"baseline").unwrap();
+        symlink(&target, &alias).unwrap();
+        let workers = order.map(|(name, path)| {
+            let worker = Worker::start_in_registry(root, &registry, name, path);
+            wait_for(&root.join(format!("{name}.ready")));
+            (name, worker)
+        });
+        request_draft_save(root, "draft-direct", 1, b"save-target-locked");
+        assert_protected(&registry, &target, false);
+        assert_protected(&registry, &alias, false);
+        assert_eq!(fs::read(&target).unwrap(), b"baseline");
+
+        let [first, second] = workers;
+        let (direct, alias_owner) = if first.0 == "draft-direct" {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        drop(alias_owner);
+        request_draft_save(root, "draft-direct", 2, b"committed");
+        assert_eq!(fs::read(&alias).unwrap(), b"draft-direct");
+        drop(direct);
+    }
 }
 
 #[test]

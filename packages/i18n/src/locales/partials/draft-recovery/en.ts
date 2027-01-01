@@ -1,6 +1,7 @@
 export const draftRecoveryEn = {
   open: "Recover drafts",
   choose: "Choose a draft",
+  preview: "Draft preview",
   untitled: "Untitled",
   empty: "Empty draft",
   restore: "Restore",
@@ -21,6 +22,13 @@ export const draftRecoveryEn = {
     "This file has multiple hard links. Save to a new path to preserve the linked files.",
   historyUncertain: "The file was saved. The history snapshot could not be verified.",
   historySnapshot: "History snapshot",
+  beforeHistoryRestore: "Draft before restoring history",
+  historyRestored: "Version restored. Use Undo to go back.",
+  historyRestoredDraftKept: "Version restored. Your previous edits are in Recover drafts.",
+  historyRestoredDraftPending:
+    "Version restored. Reopen Inkpoint to find your previous edits in Recover drafts.",
+  historyRestoreChanged: "The document changed. Review it before restoring a version.",
+  historyRestoreDraftFailed: "Could not secure your edits. Check local storage and try again.",
   historyUnreadable:
     "This history index could not be read. Close history and open Recover drafts to look for preserved copies.",
 };

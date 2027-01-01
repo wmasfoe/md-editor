@@ -1,6 +1,7 @@
 export const draftRecoveryJa = {
   open: "下書きを復元",
   choose: "下書きを選択",
+  preview: "下書きのプレビュー",
   untitled: "無題",
   empty: "空の下書き",
   restore: "復元",
@@ -22,6 +23,15 @@ export const draftRecoveryJa = {
     "このファイルには複数のハードリンクがあります。リンク先のファイルを保持するため、新しいパスに保存してください。",
   historyUncertain: "ファイルは保存されました。履歴のスナップショットは確認できませんでした。",
   historySnapshot: "履歴のスナップショット",
+  beforeHistoryRestore: "履歴から復元する前の下書き",
+  historyRestored: "バージョンを復元しました。「取り消す」で元に戻せます。",
+  historyRestoredDraftKept:
+    "バージョンを復元しました。以前の編集内容は「下書きを復元」にあります。",
+  historyRestoredDraftPending:
+    "バージョンを復元しました。Inkpoint を再起動すると「下書きを復元」で以前の編集内容を確認できます。",
+  historyRestoreChanged: "文書が変更されました。内容を確認してからバージョンを復元してください。",
+  historyRestoreDraftFailed:
+    "編集中の内容を保護できませんでした。ローカルストレージを確認してもう一度お試しください。",
   historyUnreadable:
     "履歴の索引を読み取れませんでした。履歴を閉じ、下書きを復元から保持されたコピーを確認してください。",
 };
