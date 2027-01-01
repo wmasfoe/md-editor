@@ -7,15 +7,15 @@ const tauri = vi.hoisted(() => ({
 }));
 
 vi.mock("@tauri-apps/api/core", () => tauri);
+vi.mock("../src/desktop/editor-window-generation", () => ({
+  getEditorWindowGeneration: async () => 5,
+}));
 
 import { createDesktopNativeSaveAdapter } from "../src/desktop/file-adapter";
 import { createDesktopRuntimeFileService } from "../src/desktop/file-service";
 import { registerDesktopSaveRequest } from "../src/desktop/ordered-save-context";
-import {
-  attachSaveRuntime,
-  MAIN_WINDOW_LABEL,
-  SaveRuntimeAttachError,
-} from "../src/desktop/save-runtime";
+import { attachSaveRuntime, SaveRuntimeAttachError } from "../src/desktop/save-runtime";
+import { MAIN_WINDOW_LABEL } from "../src/desktop/window-labels";
 
 describe("desktop save runtime boundary", () => {
   beforeEach(() => {
@@ -32,7 +32,7 @@ describe("desktop save runtime boundary", () => {
     });
 
     await expect(attachSaveRuntime()).resolves.toEqual({ epoch: 2, id: 7, sequenceSeed: 0 });
-    expect(tauri.invoke).toHaveBeenCalledWith("attach_save_runtime");
+    expect(tauri.invoke).toHaveBeenCalledWith("attach_save_runtime", { generation: 5 });
   });
 
   it.each([

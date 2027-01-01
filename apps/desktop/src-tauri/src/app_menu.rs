@@ -59,7 +59,9 @@ pub(crate) fn about_menu_title(locale: AppMenuLocale) -> &'static str {
 /// 前端每次切换后 invoke `set_mode_menu_checked` 写入本状态，菜单重建时按状态应用 `checked`
 /// —— 从而 AC-D2-1 的「勾选态与实际开关一致」由构造成立（两端各只有一个写入路径）。
 #[derive(Default)]
-pub(crate) struct ModeMenuState(pub(crate) std::sync::Mutex<ModeMenuChecks>);
+pub(crate) struct ModeMenuState(
+    std::sync::Mutex<std::collections::HashMap<String, ModeMenuChecks>>,
+);
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct ModeMenuChecks {
@@ -70,17 +72,33 @@ pub(crate) struct ModeMenuChecks {
 impl ModeMenuState {
     /// 写入单个模式的勾选镜像（ai-slop-cleaner Pass 4：抽为可单测的纯状态变更，
     /// 不依赖 AppHandle/菜单重建）。
-    pub(crate) fn apply(&self, mode: &str, checked: bool) -> Result<(), String> {
+    pub(crate) fn apply(&self, label: &str, mode: &str, checked: bool) -> Result<(), String> {
         let mut guard = self
             .0
             .lock()
             .map_err(|error| format!("mode check lock poisoned: {error}"))?;
+        let checks = guard.entry(label.to_owned()).or_default();
         match mode {
-            "focus" => guard.focus = checked,
-            "typewriter" => guard.typewriter = checked,
+            "focus" => checks.focus = checked,
+            "typewriter" => checks.typewriter = checked,
             other => return Err(format!("unknown view mode: {other}")),
         }
         Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn read(&self, label: &str) -> ModeMenuChecks {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(label).copied())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn release_window(&self, label: &str) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(label);
+        }
     }
 }
 
@@ -91,21 +109,21 @@ mod mode_menu_tests {
     fn mirrors_focus_and_typewriter_independently() {
         let state = ModeMenuState::default();
         // 初始全关（与 renderer StateField 默认一致）
-        assert!(!state.0.lock().unwrap().focus);
-        assert!(!state.0.lock().unwrap().typewriter);
+        assert!(!state.read("main").focus);
+        assert!(!state.read("main").typewriter);
 
         // 开专注：只动 focus（A1 压测：两模式可叠加 → 必须是独立布尔）
-        state.apply("focus", true).unwrap();
-        assert!(state.0.lock().unwrap().focus);
-        assert!(!state.0.lock().unwrap().typewriter);
+        state.apply("main", "focus", true).unwrap();
+        assert!(state.read("main").focus);
+        assert!(!state.read("main").typewriter);
 
         // 再开打字机：focus 不被清 —— 勾选态一致性镜像的关键不变量
-        state.apply("typewriter", true).unwrap();
-        assert!(state.0.lock().unwrap().focus);
-        assert!(state.0.lock().unwrap().typewriter);
+        state.apply("main", "typewriter", true).unwrap();
+        assert!(state.read("main").focus);
+        assert!(state.read("main").typewriter);
 
         // 未知 mode 显式报错（不静默）
-        assert!(state.apply("nope", true).is_err());
+        assert!(state.apply("main", "nope", true).is_err());
     }
 }
 
@@ -262,10 +280,10 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
     let open_recent_menu = recent_files::build_open_recent_menu(app, locale)?;
     // D-2 勾选态：从镜像状态读取（默认全关，与 renderer StateField 初始态一致）。
     let mode_checks = app
-        .state::<ModeMenuState>()
-        .0
-        .lock()
-        .map(|guard| *guard)
+        .webview_windows()
+        .into_values()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .map(|window| app.state::<ModeMenuState>().read(window.label()))
         .unwrap_or_default();
 
     let file_title = match locale {
@@ -279,6 +297,18 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
         AppMenuLocale::ZhHant => "新增",
         AppMenuLocale::Ja => "新規作成",
         AppMenuLocale::En => "New",
+    };
+    let new_window_title = match locale {
+        AppMenuLocale::Zh => "新建窗口",
+        AppMenuLocale::ZhHant => "新增視窗",
+        AppMenuLocale::Ja => "新規ウィンドウ",
+        AppMenuLocale::En => "New Window",
+    };
+    let close_window_title = match locale {
+        AppMenuLocale::Zh => "关闭窗口",
+        AppMenuLocale::ZhHant => "關閉視窗",
+        AppMenuLocale::Ja => "ウィンドウを閉じる",
+        AppMenuLocale::En => "Close Window",
     };
     let open_title = match locale {
         AppMenuLocale::Zh => "打开...",
@@ -306,6 +336,12 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
     };
 
     let file_menu = SubmenuBuilder::new(app, file_title)
+        .item(&menu_item(
+            app,
+            "md-editor:new-window",
+            new_window_title,
+            WINDOW_ACCELERATORS[0],
+        )?)
         .item(&menu_item(
             app,
             "md-editor:new",
@@ -338,6 +374,13 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
             "md-editor:save-as",
             save_as_title,
             &shortcut_accelerator("file.saveAs"),
+        )?)
+        .separator()
+        .item(&menu_item(
+            app,
+            "md-editor:close-window",
+            close_window_title,
+            WINDOW_ACCELERATORS[1],
         )?)
         .build()?;
 
@@ -495,7 +538,17 @@ pub(crate) fn build_app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri
         .hide()
         .hide_others()
         .separator()
-        .quit()
+        .item(&menu_item(
+            app,
+            "md-editor:quit",
+            match locale {
+                AppMenuLocale::Zh => "退出 Inkpoint",
+                AppMenuLocale::ZhHant => "結束 Inkpoint",
+                AppMenuLocale::Ja => "Inkpoint を終了",
+                AppMenuLocale::En => "Quit Inkpoint",
+            },
+            WINDOW_ACCELERATORS[2],
+        )?)
         .build()?;
 
     Menu::with_items(
@@ -570,7 +623,10 @@ pub(crate) fn save_app_settings_and_update_menu(
 ) -> SaveSettingsOutcome {
     save_settings_then_refresh_menu(
         || settings::save_app_settings(settings),
-        || reapply_app_menu(app),
+        || {
+            crate::mcp_bridge::sync_bridge_setting(&app, &settings::load_app_settings());
+            reapply_app_menu(app)
+        },
     )
 }
 
@@ -622,23 +678,23 @@ mod settings_save_outcome_tests {
 /// `mode` = `"focus"` / `"typewriter"`；`checked` 为 renderer 切换后的权威状态。
 #[tauri::command]
 pub(crate) fn set_mode_menu_checked(
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     mode: String,
     checked: bool,
 ) -> Result<(), String> {
-    {
-        let state = app.state::<ModeMenuState>();
-        state.apply(&mode, checked)?;
+    if !crate::platform_contract::is_editor_webview(window.label()) {
+        return Err("Only an editor window can publish editor mode.".into());
     }
+    let app = window.app_handle();
+    app.state::<ModeMenuState>()
+        .apply(window.label(), &mode, checked)?;
 
     // 照抄 update_recent_files_menu 的重建惯用法：重建时 build_app_menu 读镜像状态应用 checked。
     #[cfg(target_os = "macos")]
     {
-        let new_menu =
-            build_app_menu(&app).map_err(|error| format!("Failed to build menu: {error}"))?;
-
-        app.set_menu(new_menu)
-            .map_err(|error| format!("Failed to set menu: {error}"))?;
+        if window.is_focused().unwrap_or(false) {
+            reapply_app_menu(app.clone())?;
+        }
     }
 
     Ok(())
@@ -751,6 +807,9 @@ const MENU_ACCELERATOR_SHORTCUTS: &[(&str, &str)] = &[
     ("settings.open", "Mod-,"),
 ];
 
+#[cfg(target_os = "macos")]
+const WINDOW_ACCELERATORS: [&str; 3] = ["CmdOrCtrl+Shift+N", "CmdOrCtrl+W", "CmdOrCtrl+Q"];
+
 /// 取某菜单项的加速键：设置里若有同 id 配置则用用户键，否则用表内默认值。
 /// 未登记 id 直接 panic（程序错误应当显式失败，不静默产出空加速键）。
 #[cfg(target_os = "macos")]
@@ -760,5 +819,19 @@ fn shortcut_accelerator(id: &str) -> String {
         .find(|(candidate, _)| *candidate == id)
         .map(|(_, fallback)| *fallback)
         .unwrap_or_else(|| panic!("menu accelerator table is missing shortcut id: {id}"));
-    resolve_menu_accelerator(&settings::shortcut_key(id, fallback))
+    let configured = resolve_menu_accelerator(&settings::shortcut_key(id, fallback));
+    // Existing settings may contain a binding that predates the window shortcuts.
+    // The native menu must reserve them even when those settings bypass the new UI.
+    if WINDOW_ACCELERATORS.iter().any(|reserved| {
+        let same = |value: &str| {
+            let mut parts: Vec<_> = value.split('+').map(str::to_ascii_uppercase).collect();
+            parts.sort_unstable();
+            parts
+        };
+        same(reserved) == same(&configured)
+    }) {
+        String::new()
+    } else {
+        configured
+    }
 }

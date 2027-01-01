@@ -123,7 +123,7 @@ struct HistoryOwner<'a> {
 }
 
 fn history_window(window: &WebviewWindow) -> Result<String, String> {
-    if !crate::platform_contract::is_main_webview(window.label()) {
+    if !crate::platform_contract::is_editor_webview(window.label()) {
         return Err(history_error("History commands require the editor window"));
     }
     Ok(window.label().to_owned())

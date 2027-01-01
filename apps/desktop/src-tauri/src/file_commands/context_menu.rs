@@ -4,10 +4,30 @@
 
 use tauri::{
     menu::{Menu, MenuItemBuilder, PredefinedMenuItem},
-    WebviewWindow,
+    Emitter, EventTarget, WebviewWindow,
 };
 
 use super::types::{FileTreeContextMenuAction, FILE_TREE_MENU_PREFIX};
+
+const OWNED_POPUP_PREFIX: &str = "md-editor:file-tree-owner:";
+
+pub(crate) fn route_file_tree_menu_action(app: &tauri::AppHandle, native_id: &str) -> bool {
+    let Some(encoded) = native_id.strip_prefix(OWNED_POPUP_PREFIX) else {
+        return false;
+    };
+    if let Some((label, action)) = encoded.split_once(':') {
+        if crate::platform_contract::is_editor_webview(label)
+            && action.starts_with(FILE_TREE_MENU_PREFIX)
+        {
+            let _ = app.emit_to(
+                EventTarget::webview_window(label),
+                crate::app_menu::MENU_ACTION_EVENT,
+                action,
+            );
+        }
+    }
+    true
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +50,9 @@ pub(crate) fn show_file_tree_context_menu(
     window: WebviewWindow,
     request: FileTreeMenuRequest,
 ) -> Result<(), String> {
+    if !crate::platform_contract::is_editor_webview(window.label()) {
+        return Err("Only editor windows have a file tree.".into());
+    }
     let FileTreeMenuRequest {
         x,
         y,
@@ -42,7 +65,7 @@ pub(crate) fn show_file_tree_context_menu(
         style_learning,
     } = request;
     let item = |action, label, enabled| {
-        file_tree_context_menu_item(&app, &menu_instance, action, label, enabled)
+        file_tree_context_menu_item(&app, window.label(), &menu_instance, action, label, enabled)
     };
     let new_markdown = item(
         FileTreeContextMenuAction::NewMarkdown,
@@ -135,6 +158,7 @@ pub(crate) fn enabled_menu_item(
 
 fn file_tree_context_menu_item(
     app: &tauri::AppHandle,
+    window_label: &str,
     menu_instance: &str,
     action: FileTreeContextMenuAction,
     label: &str,
@@ -142,7 +166,10 @@ fn file_tree_context_menu_item(
 ) -> Result<tauri::menu::MenuItem<tauri::Wry>, String> {
     enabled_menu_item(
         app,
-        &file_tree_menu_item_id(menu_instance, action),
+        &format!(
+            "{OWNED_POPUP_PREFIX}{window_label}:{}",
+            file_tree_menu_item_id(menu_instance, action)
+        ),
         label,
         enabled,
     )

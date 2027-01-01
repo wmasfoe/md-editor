@@ -8,10 +8,9 @@ const tauri = vi.hoisted(() => ({
   destroy: vi.fn(async () => undefined),
   onCloseRequested: vi.fn(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: tauri.isTauri, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: tauri.isTauri, invoke: tauri.destroy }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    destroy: tauri.destroy,
     onCloseRequested: tauri.onCloseRequested,
   }),
 }));

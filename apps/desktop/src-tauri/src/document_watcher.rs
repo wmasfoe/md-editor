@@ -1,167 +1,141 @@
-//! # Active Document Watcher
-//!
-//! 监听**当前打开的单个 Markdown 文档**（无论它是工作区里的文件还是独立文件），
-//! 在它被外部改动后通知前端做「跟随磁盘变更」的三向裁决。
-//!
-//! 为什么不能复用 `folder_watcher`：那套监听只覆盖已打开的工作区根目录，独立打开的
-//! 文档根本不在任何被监听目录里；而且它按目录去抖刷新文件树，无法表达「哪个文件变了」。
-//! 这里监听文档所在目录（非递归）并按文件名过滤事件，两类文档用同一套机制覆盖。
-//!
-//! 事件只携带路径，不携带内容：内容读取（含版本令牌）由 `document_sync` 负责，
-//! 前端在收到事件后再读一次，因此不会把事件里的过期快照当成事实。
+//! Each editor observes its active document through a shared, non-recursive parent watch.
+//! Native events identify a subscription. Disk content and versions come from document_sync.
 
 use std::{
-    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::Mutex,
     time::Duration,
 };
 
-use notify_debouncer_mini::{
-    new_debouncer,
-    notify::{RecommendedWatcher, RecursiveMode},
-    DebounceEventResult, Debouncer,
-};
-use tauri::{AppHandle, Emitter};
+use notify_debouncer_mini::notify::RecursiveMode;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
-/// 当前文档的磁盘内容发生了变化（含原子替换、消失）。
+use crate::file_commands::path_utils::canonicalize_existing_path;
+use crate::watcher_registry::{Recipient, WatchRegistry};
+
 pub const DOCUMENT_CHANGED_EVENT: &str = "md-editor-document-changed";
-
-/// 去抖窗口：编辑器保存常产生多次事件，合并成一次读取。
 const DOCUMENT_DEBOUNCE: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
-pub(crate) struct DocumentWatcherState {
-    /// 监听器与它监视的文件**必须同生同死**，所以放在同一把锁里（一个属主）。
-    ///
-    /// 拆成两把锁时，`watch` 与 `unwatch` 只能各自选一个获取顺序，两者相反就是经典的
-    /// ABBA 死锁（前端切文档时 watch 新文档与 unwatch 旧文档可能并发）。合并不只是
-    /// 「统一顺序」，而是让「换成另一份监听」变成一个原子状态替换。
-    current: Mutex<Option<ActiveWatch>>,
+pub(crate) struct DocumentWatcherState(WatchRegistry<DocumentWatchOwner>);
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DocumentWatchOwner {
+    path: String,
+    watch_id: String,
 }
 
-/// 当前生效的监听：去抖器 + 它监视的目标文件。
-struct ActiveWatch {
-    path: PathBuf,
-    /// 只为了在替换/停止监听时被 Drop（Drop 即停止内核监听）；自身从不被读取。
-    _debouncer: Debouncer<RecommendedWatcher>,
+#[derive(Clone, Serialize)]
+struct DocumentWatchEvent<'a> {
+    #[serde(flatten)]
+    owner: &'a DocumentWatchOwner,
+    generation: u64,
 }
 
-/// 事件是否属于被监听的文档文件。
-///
-/// 只看文件名（而非完整路径）是因为 macOS/Windows 上事件路径的大小写与规范化形式
-/// 可能与用户传入的路径不同，而同一目录下的文件名是稳定的判据。
-pub(crate) fn is_event_for_watched_file(event_path: &Path, watched_file_name: &OsStr) -> bool {
-    event_path.file_name() == Some(watched_file_name)
+fn document_parent(owner: &DocumentWatchOwner) -> Result<PathBuf, String> {
+    let path = Path::new(&owner.path);
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(format!(
+            "Expected an absolute document path: {}",
+            owner.path
+        ));
+    }
+    let parent = path
+        .parent()
+        .and_then(Path::to_str)
+        .ok_or_else(|| format!("Cannot resolve the parent directory of {}", owner.path))?;
+    let parent = canonicalize_existing_path(parent, "document directory")?;
+    if !parent.is_dir() {
+        return Err(format!(
+            "Document parent is not a directory: {}",
+            parent.display()
+        ));
+    }
+    Ok(parent)
 }
 
-/// 开始监听指定文档所在目录。
-///
-/// 同一路径重复调用是幂等的；切换到另一个文档时会先释放上一份监听。
 #[tauri::command]
 pub(crate) fn watch_markdown_document(
     app: AppHandle,
+    window: WebviewWindow,
     state: tauri::State<'_, DocumentWatcherState>,
-    path: String,
+    owner: DocumentWatchOwner,
+    generation: u64,
 ) -> Result<(), String> {
-    let watched = PathBuf::from(&path);
-    if watched.file_name().is_none() {
-        return Err(format!(
-            "Cannot watch a document path without a file name: {path}"
-        ));
-    }
-    let Some(parent) = watched.parent().map(Path::to_path_buf) else {
-        return Err(format!("Cannot resolve the parent directory of {path}"));
-    };
-
-    let mut current = state
-        .current
-        .lock()
-        .map_err(|_| "DocumentWatcher lock poisoned".to_string())?;
-    if current.as_ref().map(|active| &active.path) == Some(&watched) {
-        return Ok(());
-    }
-    // 先释放上一份监听（换成另一个文档），再建新的。
-    *current = None;
-
-    let app_handle = app.clone();
-    let event_file_name: OsString = watched
-        .file_name()
-        .map(OsStr::to_os_string)
-        .ok_or_else(|| format!("Cannot watch a document path without a file name: {path}"))?;
-    let emit_path = path.clone();
-    let mut debouncer = new_debouncer(DOCUMENT_DEBOUNCE, move |result: DebounceEventResult| {
-        let Ok(events) = result else {
-            return;
-        };
-        let touched = events
-            .iter()
-            .any(|event| is_event_for_watched_file(&event.path, &event_file_name));
-        if touched {
-            let _ = app_handle.emit(DOCUMENT_CHANGED_EVENT, emit_path.clone());
-        }
-    })
-    .map_err(|error| format!("Failed to create document debouncer: {error}"))?;
-
-    debouncer
-        .watcher()
-        .watch(&parent, RecursiveMode::NonRecursive)
-        .map_err(|error| {
-            format!(
-                "Failed to watch the directory of {path} ({}): {error}",
-                parent.display()
-            )
-        })?;
-
-    *current = Some(ActiveWatch {
-        path: watched,
-        _debouncer: debouncer,
-    });
-    Ok(())
+    install_watch(
+        &state,
+        window.label(),
+        generation,
+        owner,
+        move |recipient| {
+            let _ = app.emit_to(
+                EventTarget::webview_window(recipient.window),
+                DOCUMENT_CHANGED_EVENT,
+                DocumentWatchEvent {
+                    owner: &recipient.owner,
+                    generation: recipient.generation,
+                },
+            );
+        },
+    )
 }
 
-/// 停止监听当前文档。
+fn install_watch(
+    state: &DocumentWatcherState,
+    window: &str,
+    generation: u64,
+    owner: DocumentWatchOwner,
+    emit: impl Fn(Recipient<DocumentWatchOwner>) + Send + 'static,
+) -> Result<(), String> {
+    state.0.install(
+        Recipient {
+            window: window.into(),
+            generation,
+            owner,
+        },
+        document_parent,
+        DOCUMENT_DEBOUNCE,
+        RecursiveMode::NonRecursive,
+        move |root, replaced, result, recipients| {
+            for recipient in recipients {
+                let file_name = Path::new(&recipient.owner.path).file_name().unwrap();
+                let touched = replaced
+                    || result.as_ref().map_or(true, |events| {
+                        events.iter().any(|event| {
+                            event.path == root || event.path.file_name() == Some(file_name)
+                        })
+                    });
+                if touched {
+                    emit(recipient);
+                }
+            }
+        },
+    )
+}
+
 #[tauri::command]
 pub(crate) fn unwatch_markdown_document(
+    window: WebviewWindow,
     state: tauri::State<'_, DocumentWatcherState>,
-) -> Result<(), String> {
-    let mut current = state
-        .current
-        .lock()
-        .map_err(|_| "DocumentWatcher lock poisoned".to_string())?;
-    *current = None;
-    Ok(())
+    owner: DocumentWatchOwner,
+    generation: u64,
+) -> Result<bool, String> {
+    state.0.stop(window.label(), generation, &owner)
+}
+
+/// Called with the native editor generation before that page can subscribe.
+pub(crate) fn activate_window_generation(app: &AppHandle, window: &str, generation: u64) {
+    app.state::<DocumentWatcherState>()
+        .0
+        .activate(window, generation);
+}
+
+/// Called at navigation start and again on window destruction as a fallback.
+pub(crate) fn cleanup_window(app: &AppHandle, window: &str) {
+    app.state::<DocumentWatcherState>().0.cleanup(window);
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matches_only_the_watched_file_inside_the_directory() {
-        let watched = OsStr::new("post.md");
-        assert!(is_event_for_watched_file(
-            Path::new("/notes/post.md"),
-            watched
-        ));
-        assert!(!is_event_for_watched_file(
-            Path::new("/notes/.post.md.tmp-1"),
-            watched
-        ));
-        assert!(!is_event_for_watched_file(
-            Path::new("/notes/other.md"),
-            watched
-        ));
-        assert!(!is_event_for_watched_file(Path::new("/notes"), watched));
-    }
-
-    #[test]
-    fn matches_replacement_events_that_only_keep_the_file_name() {
-        // 外部编辑器常用「临时文件 + rename」替换：事件可能来自临时名，
-        // 但真正落到目标文件后的事件仍按文件名匹配。
-        assert!(is_event_for_watched_file(
-            Path::new("/Users/me/notes/post.md"),
-            OsStr::new("post.md")
-        ));
-    }
-}
+#[path = "../tests/watchers/document.rs"]
+mod tests;

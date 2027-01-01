@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import type { EditorUiActionsContextValue, RunFileAction } from "@md-editor/app-ui";
 import { isExternalSchemeLink, isHttpLink, splitLinkHref } from "@md-editor/file-system";
 import { inspectLocalLinkTarget, openExternalTarget } from "../../desktop/link-service";
@@ -12,6 +13,7 @@ import {
   useFileTreeStore,
 } from "../stores/file-tree-store";
 import type { DocumentActionsController } from "./useDocumentActionsController";
+import { openInEditorWindow } from "../../desktop/editor-window-routing";
 
 interface WysiwygLinkNavigationOptions {
   readonly getRendererPorts: EditorUiActionsContextValue["getRendererPorts"];
@@ -94,6 +96,14 @@ export function useWysiwygLinkNavigation({
         }
 
         if (linked.kind === "markdown") {
+          if (isTauri()) {
+            await openInEditorWindow(
+              "document",
+              linked.path,
+              parts.fragment === null ? undefined : { kind: "fragment", fragment: parts.fragment },
+            );
+            return;
+          }
           const opened = await openWorkspaceDocumentAtPath(linked.path, { intent });
           const displayed = runtime.document.getSnapshot();
           if (

@@ -19,7 +19,7 @@ use crate::save_runtime::SaveWarning;
 use crate::save_runtime::{
     finish_save_job, not_committed, reject_non_main_attach, reject_non_main_save,
     AttachSaveRuntimeResult, NativeSaveDestination, NativeSaveOrderingToken, NativeSaveResult,
-    SaveCommitGate, SaveCommitResult, SavePathResolution,
+    SaveCommitResult, SavePathResolution, WindowSaveRuntimes,
 };
 
 use super::{
@@ -145,14 +145,18 @@ pub(crate) fn read_workspace_markdown_file_blocking(
 #[tauri::command]
 pub(crate) async fn attach_save_runtime(
     window: WebviewWindow,
-    gate: State<'_, SaveCommitGate>,
+    runtimes: State<'_, WindowSaveRuntimes>,
+    generation: u64,
 ) -> Result<AttachSaveRuntimeResult, String> {
     if let Some(rejection) = reject_non_main_attach(window.label()) {
         return Ok(rejection);
     }
 
-    let gate = gate.inner().clone();
-    match tauri::async_runtime::spawn_blocking(move || gate.attach_blocking()).await {
+    let gate = crate::editor_windows::with_current_generation(&window, generation, || {
+        runtimes.attach(window.label())
+    })?;
+    let token = runtimes.next_token();
+    match tauri::async_runtime::spawn_blocking(move || gate.attach_with_token(Some(token))).await {
         Ok(result) => Ok(result),
         Err(error) => Ok(AttachSaveRuntimeResult::Indeterminate {
             error_code: format!("save-runtime-attach-join-failed:{error}"),
@@ -165,7 +169,7 @@ pub(crate) async fn attach_save_runtime(
 pub(crate) async fn save_markdown_document_ordered(
     window: WebviewWindow,
     app: tauri::AppHandle,
-    gate: State<'_, SaveCommitGate>,
+    runtimes: State<'_, WindowSaveRuntimes>,
     ordering_token: NativeSaveOrderingToken,
     markdown_lf: String,
     destination: NativeSaveDestination,
@@ -175,8 +179,14 @@ pub(crate) async fn save_markdown_document_ordered(
         return Ok(rejection);
     }
 
-    let gate = gate.inner().clone();
     let runtime_sequence = ordering_token.runtime_sequence;
+    let Some(gate) = runtimes.gate(window.label()) else {
+        return Ok(not_committed(
+            runtime_sequence,
+            "validation",
+            "save-runtime-not-attached",
+        ));
+    };
     match tauri::async_runtime::spawn_blocking(move || {
         // Neither the runtime mutex nor any cross-process write lock spans a native dialog.
         // Re-entering the gate after the prompt rejects sequences retired while it was open.
@@ -186,7 +196,7 @@ pub(crate) async fn save_markdown_document_ordered(
             Err(_) => (save_resolution_failure("save-target-unverifiable"), false),
             Ok(protection) => {
                 protection.set_window(&window_label);
-                resolve_native_save_destination(&app, destination, &context, protection)
+                resolve_native_save_destination(&window, destination, &context, protection)
             }
         };
         gate.run_ordered_save(ordering_token, &markdown_lf, |previous, bytes| {
@@ -228,7 +238,7 @@ pub(crate) async fn save_markdown_document_ordered(
 }
 
 fn resolve_native_save_destination(
-    app: &tauri::AppHandle,
+    window: &WebviewWindow,
     destination: NativeSaveDestination,
     context: &OrderedSaveContext,
     protection: &mut SaveProtection<'_>,
@@ -259,7 +269,7 @@ fn resolve_native_save_destination(
             )
         }
         NativeSaveDestination::Prompt { suggested_path } => {
-            match choose_save_path(app, suggested_path.as_deref()) {
+            match choose_save_path(window, suggested_path.as_deref()) {
                 Ok(Some(path)) => {
                     let (selection, extension_added) = selected_prompt_path(path);
                     let SavePathResolution::Selected { path, .. } = &selection else {
@@ -269,9 +279,10 @@ fn resolve_native_save_destination(
                         Ok(true) => {
                             // Native pickers can confirm replacement internally before returning.
                             // This confirmation binds the user's choice to the captured file version.
-                            let confirmed = app
+                            let confirmed = window
                                 .dialog()
                                 .message(format!("Replace {} with this document?", path.display()))
+                                .parent(window)
                                 .title("Replace file?")
                                 .kind(MessageDialogKind::Warning)
                                 .buttons(MessageDialogButtons::OkCancelCustom(
@@ -430,12 +441,13 @@ where
 }
 
 pub(crate) fn choose_save_path(
-    app: &tauri::AppHandle,
+    window: &WebviewWindow,
     current_path: Option<&str>,
 ) -> Result<Option<PathBuf>, String> {
-    let mut dialog = app
+    let mut dialog = window
         .dialog()
         .file()
+        .set_parent(window)
         .set_title("Save Markdown")
         .add_filter("Markdown", MARKDOWN_EXTENSIONS)
         .set_can_create_directories(true);

@@ -1,4 +1,4 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { safeUnlisten } from "../../desktop/safe-unlisten";
 import { isDiscardProtectionRequired } from "@md-editor/core";
@@ -33,7 +33,7 @@ export function bindTauriCloseGuard(
       void (async () => {
         try {
           await closeDocument(async () => {
-            if (!disposed) await window.destroy();
+            if (!disposed) await invoke("destroy_editor_window");
           });
         } catch (error) {
           console.error("Could not close the document window", error);

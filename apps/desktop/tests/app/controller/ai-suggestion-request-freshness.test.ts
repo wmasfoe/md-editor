@@ -58,9 +58,6 @@ vi.mock("../../../src/desktop/folder-watcher-events", () => ({
   unwatchFolder: vi.fn(),
   setWorkspaceStyleScope: vi.fn(),
 }));
-vi.mock("../../../src/desktop/file-open-events", () => ({
-  listenToDesktopFileOpens: () => () => undefined,
-}));
 vi.mock("../../../src/app/updates/update-bridge", () => ({ listenUpdateCommands: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn() }));
 vi.mock("@md-editor/i18n", async (importOriginal) => ({

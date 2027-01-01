@@ -1,9 +1,11 @@
 //! 当前允许风格学习的工作区范围。
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
+use tauri::Manager;
 
 use crate::file_commands::path_utils::{
     canonicalize_existing_path, ensure_path_inside_root, normalize_workspace_root_path,
@@ -15,6 +17,41 @@ use crate::file_commands::tree::canonical_workspace_directory;
 #[derive(Default)]
 pub(crate) struct StyleLearningScope {
     workspace: Mutex<(u64, RootAuthorization)>,
+}
+
+#[derive(Default)]
+pub(crate) struct StyleLearningScopes(Mutex<HashMap<String, Arc<StyleLearningScope>>>);
+
+impl StyleLearningScopes {
+    fn open_for(&self, label: &str) -> Result<Arc<StyleLearningScope>, String> {
+        let mut scopes = self.0.lock().map_err(|error| error.to_string())?;
+        Ok(scopes.entry(label.to_owned()).or_default().clone())
+    }
+
+    pub(crate) fn existing(&self, label: &str) -> Result<Arc<StyleLearningScope>, String> {
+        self.0
+            .lock()
+            .map_err(|error| error.to_string())?
+            .get(label)
+            .cloned()
+            .ok_or_else(|| "当前没有打开的工作区，无法进行风格学习。".into())
+    }
+
+    pub(crate) fn release_window(&self, label: &str) {
+        if let Ok(mut scopes) = self.0.lock() {
+            scopes.remove(label);
+        }
+    }
+}
+
+pub(crate) fn owner_label(window: &tauri::WebviewWindow) -> Option<String> {
+    if crate::platform_contract::is_editor_webview(window.label()) {
+        Some(window.label().to_owned())
+    } else if window.label() == crate::settings_window::SETTINGS_WINDOW_LABEL {
+        crate::recent_editor_label(window.app_handle())
+    } else {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -100,22 +137,35 @@ impl StyleLearningScope {
 #[tauri::command]
 pub(crate) fn set_workspace_style_scope(
     window: tauri::WebviewWindow,
-    scope: tauri::State<'_, StyleLearningScope>,
+    scopes: tauri::State<'_, StyleLearningScopes>,
     workspace_session: u64,
+    generation: u64,
     root_path: Option<String>,
 ) -> Result<(), String> {
-    if !crate::platform_contract::is_main_webview(window.label()) {
+    if !crate::platform_contract::is_editor_webview(window.label()) {
         return Err("Only the editor window can commit the workspace learning scope".into());
     }
+    let scope = crate::editor_windows::with_current_generation(&window, generation, || {
+        scopes.open_for(window.label())
+    })?;
+    // A page reload can detach this scope during canonicalization. The new
+    // generation owns a different instance and cannot inherit the old grant.
     scope.set_workspace(workspace_session, root_path.as_deref())
 }
 
 /// 当前风格学习范围（主窗口打开的工作区根目录）；独立设置窗口据此展示当前工作区的数据。
 #[tauri::command]
 pub(crate) fn get_style_learning_root(
-    scope: tauri::State<'_, StyleLearningScope>,
+    window: tauri::WebviewWindow,
+    scopes: tauri::State<'_, StyleLearningScopes>,
 ) -> Option<String> {
-    scope.root().ok().map(|root| path_to_string(&root))
+    let label = owner_label(&window)?;
+    scopes
+        .existing(&label)
+        .ok()?
+        .root()
+        .ok()
+        .map(|root| path_to_string(&root))
 }
 
 /// 把工作区相对路径解析为规范化绝对路径，并确认它仍在工作区内。

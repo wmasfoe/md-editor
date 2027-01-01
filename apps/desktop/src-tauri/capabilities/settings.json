@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "Application preferences and services shared by settings and editors",
+  "windows": ["main", "editor-*", "settings"],
+  "permissions": ["settings-commands"]
+}

@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   executeDocumentSave,
   resolveReplaceIntent,
@@ -43,6 +44,14 @@ import {
   type WorkspaceFolderRefreshProof,
 } from "../runtime/workspace-operations";
 import { registerDesktopSaveRequest } from "../../desktop/ordered-save-context";
+import {
+  beginRoutedEditorOpen,
+  openInEditorWindow,
+  pickEditorOpenPath,
+  reserveInitialWorkspaceDocument,
+  type EditorOpenKind,
+  type EditorOpenOutcome,
+} from "../../desktop/editor-window-routing";
 import { recentFilesStore } from "./recent-files-store";
 import { shouldRefreshFolderAfterSave } from "./save-folder-refresh";
 import { resolveDiscardDecision } from "./discard-decision";
@@ -434,6 +443,7 @@ export function useDocumentActionsController({
         readonly request: ImageFirstSaveRequest;
         result: ImageFirstSaveResult;
       },
+      forExit = false,
     ): Promise<boolean> => {
       let savedCurrentDocument = false;
       let refreshPath: string | null = null;
@@ -473,7 +483,7 @@ export function useDocumentActionsController({
             imageSave.result = { status: "stale" };
             return;
           }
-          const admission = windowOperations.tryAcquireSave(generation);
+          const admission = windowOperations.tryAcquireSave(generation, forExit);
           if (!admission) {
             showToast(t("documentEditLock.operationBusy"));
             return;
@@ -767,8 +777,8 @@ export function useDocumentActionsController({
    */
   const discardDecisionPending = useRef(false);
   const decideDiscard = useCallback(
-    async (description?: string, isStillCurrent: () => boolean = () => true) => {
-      if (windowOperations.isSaving()) {
+    async (description?: string, isStillCurrent: () => boolean = () => true, forExit = false) => {
+      if (windowOperations.isSaving() || windowOperations.isFrozen() !== forExit) {
         showToast(t("documentEditLock.operationBusy"));
         return { kind: "failed" } as const;
       }
@@ -807,7 +817,7 @@ export function useDocumentActionsController({
               confirmLabel: t("dialogs.saveAndContinue"),
               secondaryLabel: t("draftRecovery.keepDraft"),
             }),
-          save: () => saveDocument(false),
+          save: () => runSave(false, undefined, forExit),
           isCurrent: () =>
             isStillCurrent() && settleDocumentInputNow(runtime.document, getRendererPorts),
         });
@@ -822,7 +832,7 @@ export function useDocumentActionsController({
         discardDecisionPending.current = false;
       }
     },
-    [getRendererPorts, persistDraftReceipt, requestConfirmation, saveDocument, showToast],
+    [getRendererPorts, persistDraftReceipt, requestConfirmation, runSave, showToast],
   );
 
   const ensureDiscardAllowed = useCallback(
@@ -841,6 +851,8 @@ export function useDocumentActionsController({
         readonly intent?: WorkspaceNavigationIntent;
         readonly onReadFailure?: () => Promise<unknown>;
         readonly signal?: AbortSignal;
+        readonly onOutcome?: (outcome: EditorOpenOutcome) => void;
+        readonly beginApply?: () => Promise<void>;
       } = {},
     ): Promise<DocumentSnapshot | null> => {
       const intent = options.intent ?? beginWorkspaceNavigation();
@@ -849,7 +861,11 @@ export function useDocumentActionsController({
       try {
         if (!currentIntent()) return null;
         const decision = await decideDiscard(undefined, currentIntent);
-        if (!("document" in decision) || !currentIntent()) return null;
+        if (!("document" in decision)) {
+          options.onOutcome?.(decision.kind === "failed" ? "failed" : "cancelled");
+          return null;
+        }
+        if (!currentIntent()) return null;
         const authorized = decision.document;
         const canLand = () => {
           if (!settled()) return false;
@@ -869,6 +885,7 @@ export function useDocumentActionsController({
             try {
               loaded = await load(canLand);
             } catch (error) {
+              options.onOutcome?.("failed");
               if (canLand()) await options.onReadFailure?.();
               throw error;
             }
@@ -896,6 +913,8 @@ export function useDocumentActionsController({
                 prepared = null;
               }
             }
+            if (!canLand()) return;
+            if (options.beginApply) await options.beginApply();
             const committed = commitNavigation(
               () =>
                 canLand() &&
@@ -913,6 +932,7 @@ export function useDocumentActionsController({
                 ),
             );
             if (committed) {
+              options.onOutcome?.("opened");
               landed = runtime.document.getSnapshot();
               if (
                 loaded.sourcePath &&
@@ -923,9 +943,11 @@ export function useDocumentActionsController({
               if (folderFailure)
                 showToast("文件已打开，但无法读取所在文件夹。当前没有打开的工作区。");
             } else if (windowOperations.isSaving()) {
+              options.onOutcome?.("failed");
               showToast(t("documentEditLock.operationBusy"));
             }
           } catch (error) {
+            options.onOutcome?.("failed");
             if (canLand()) throw error;
           }
         });
@@ -952,15 +974,36 @@ export function useDocumentActionsController({
     await navigateWorkspace("正在新建", async () => ({ document: null }));
   }, [navigateWorkspace]);
 
+  const pickAndRoute = useCallback(
+    async (kind: EditorOpenKind) => {
+      try {
+        const path = await pickEditorOpenPath(kind);
+        if (path) await openInEditorWindow(kind, path);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [showToast],
+  );
+
   const openDocument = useCallback(async () => {
+    if (isTauri()) return pickAndRoute("document");
     await navigateWorkspace("正在打开", async () => {
       const document = await fileService.openDocument();
       return document ? { document, sourcePath: document.filePath } : null;
     });
-  }, [fileService, navigateWorkspace]);
+  }, [fileService, navigateWorkspace, pickAndRoute]);
 
   const openRecentFile = useCallback(
     async (filePath: string) => {
+      if (isTauri()) {
+        try {
+          await openInEditorWindow("document", filePath);
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : String(error));
+        }
+        return;
+      }
       await navigateWorkspace(
         "正在打开",
         async () => ({
@@ -970,7 +1013,7 @@ export function useDocumentActionsController({
         { onReadFailure: () => recentFilesStore.remove(filePath) },
       );
     },
-    [fileService, navigateWorkspace],
+    [fileService, navigateWorkspace, showToast],
   );
 
   const openRecentDocument = useCallback(async () => {
@@ -980,9 +1023,12 @@ export function useDocumentActionsController({
     );
   }, [showToast]);
 
-  const openFolder = useCallback(async () => {
-    await navigateWorkspace("正在打开文件夹", async (canLand) => {
-      const folder = await fileService.openFolder();
+  const loadFolder = useCallback(
+    async (
+      folder: MarkdownFolder | null,
+      canLand: () => boolean,
+      canLoad?: (path: string) => Promise<boolean>,
+    ): Promise<WorkspaceOpen | null> => {
       if (!folder || !canLand()) return null;
       const pathStyle = desktopPathStyle();
       let document: MarkdownDocumentFile | null = null;
@@ -992,6 +1038,7 @@ export function useDocumentActionsController({
         if (!canLand()) return null;
         let opened: MarkdownDocumentFile;
         try {
+          if (canLoad && (!(await canLoad(candidatePath)) || !canLand())) continue;
           opened = await fileService.openDocumentAtPath(candidatePath);
         } catch {
           continue;
@@ -1004,8 +1051,49 @@ export function useDocumentActionsController({
         }
       }
       return { folder, document, ...(sourcePath ? { sourcePath } : {}) };
-    });
-  }, [fileService, navigateWorkspace]);
+    },
+    [fileService],
+  );
+
+  const openFolder = useCallback(async () => {
+    if (isTauri()) return pickAndRoute("workspace");
+    await navigateWorkspace("正在打开文件夹", async (canLand) =>
+      loadFolder(await fileService.openFolder(), canLand),
+    );
+  }, [fileService, loadFolder, navigateWorkspace, pickAndRoute]);
+
+  // Called only by the native window that owns a claimed route request.
+  const loadRoutedOpen = useCallback(
+    async (
+      kind: EditorOpenKind,
+      path: string,
+      request?: { generation: number; requestId: string },
+    ) => {
+      const result: { outcome: EditorOpenOutcome } = { outcome: "cancelled" };
+      const beginApply = request ? () => beginRoutedEditorOpen(request) : undefined;
+      const snapshot = await navigateWorkspace(
+        kind === "document" ? "正在打开" : "正在打开文件夹",
+        async (canLand) =>
+          kind === "document"
+            ? { document: await fileService.openDocumentAtPath(path), sourcePath: path }
+            : loadFolder(
+                await fileService.refreshFolder(path),
+                canLand,
+                request
+                  ? (candidate) => reserveInitialWorkspaceDocument(request, candidate)
+                  : undefined,
+              ),
+        {
+          ...(beginApply ? { beginApply } : {}),
+          onOutcome: (value) => {
+            result.outcome = value;
+          },
+        },
+      );
+      return { ...result, snapshot };
+    },
+    [fileService, loadFolder, navigateWorkspace],
+  );
 
   const openWorkspaceDocumentAtPath = useCallback(
     async (
@@ -1025,9 +1113,10 @@ export function useDocumentActionsController({
 
   const openDocumentFromTree = useCallback(
     async (filePath: string) => {
-      await openWorkspaceDocumentAtPath(filePath);
+      if (isTauri()) await openRecentFile(filePath);
+      else await openWorkspaceDocumentAtPath(filePath);
     },
-    [openWorkspaceDocumentAtPath],
+    [openRecentFile, openWorkspaceDocumentAtPath],
   );
 
   return {
@@ -1045,6 +1134,7 @@ export function useDocumentActionsController({
     openRecentFile,
     openRecentDocument,
     openFolder,
+    loadRoutedOpen,
     openDocumentFromTree,
     openWorkspaceDocumentAtPath,
   };

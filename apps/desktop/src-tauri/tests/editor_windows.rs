@@ -1,0 +1,861 @@
+#[allow(dead_code)]
+#[path = "../src/file_identity.rs"]
+mod file_identity;
+#[path = "../src/editor_windows/identity.rs"]
+mod identity;
+#[allow(dead_code)]
+#[path = "../src/file_commands/path_utils.rs"]
+mod path_utils;
+#[allow(dead_code)]
+#[path = "../src/editor_windows/registry.rs"]
+mod registry;
+
+mod file_commands {
+    pub(crate) use super::path_utils;
+}
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use identity::{OpenKind, OpenTarget};
+use registry::{
+    Assignment, Completion, ObservedPaths, Plan, Registry, RouteOutcome, Snapshot, SnapshotInput,
+    WindowSession,
+};
+
+struct Files(PathBuf);
+
+impl Files {
+    fn new() -> Self {
+        let root =
+            std::env::temp_dir().join(format!("inkpoint-editor-windows-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.0.join(relative)
+    }
+
+    fn file(&self, relative: &str) -> PathBuf {
+        let path = self.path(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "document").unwrap();
+        path
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn snapshot(revision: u64, document: Option<&Path>, workspace: Option<&Path>) -> Snapshot {
+    Snapshot::try_from(SnapshotInput {
+        revision,
+        document_path: document.map(Path::to_path_buf),
+        workspace_path: workspace.map(Path::to_path_buf),
+    })
+    .unwrap()
+}
+
+fn inspect(registry: &Registry, next: &Snapshot) -> ObservedPaths {
+    let (_, mut paths) = registry.observe();
+    paths.extend(next.document.iter().chain(next.workspace.iter()).cloned());
+    paths
+        .into_iter()
+        .map(|path| {
+            let inspected = path.inspect();
+            (path, inspected)
+        })
+        .collect()
+}
+
+fn ready(registry: &mut Registry, label: &str, snapshot: Snapshot) -> WindowSession {
+    let generation = registry.generation(label).unwrap();
+    let paths = inspect(registry, &snapshot);
+    registry.ready(label, generation, snapshot, &paths).unwrap();
+    WindowSession {
+        label: label.into(),
+        generation,
+    }
+}
+
+fn register(
+    registry: &mut Registry,
+    label: &str,
+    document: Option<&Path>,
+    workspace: Option<&Path>,
+) -> WindowSession {
+    registry.register(label.into(), false);
+    ready(registry, label, snapshot(1, document, workspace))
+}
+
+fn plan(registry: &mut Registry, kind: OpenKind, path: &Path) -> Plan {
+    let target = OpenTarget::resolve(kind, path.into()).unwrap();
+    let paths = inspect(registry, &Snapshot::default());
+    registry.plan(
+        &target,
+        &paths,
+        Instant::now() + Duration::from_secs(20),
+        None,
+    )
+}
+
+fn assigned(plan: Plan) -> Assignment {
+    let Plan::Assigned(assignment) = plan else {
+        panic!("expected a reserved assignment");
+    };
+    assignment
+}
+
+fn begin_apply(registry: &mut Registry, session: &WindowSession, assignment: &Assignment) {
+    registry
+        .begin_apply(
+            &session.label,
+            session.generation,
+            assignment.request_id,
+            Instant::now(),
+        )
+        .unwrap();
+}
+
+fn settle(
+    registry: &mut Registry,
+    session: &WindowSession,
+    assignment: &Assignment,
+    outcome: Completion,
+    snapshot: Snapshot,
+) -> Result<(), String> {
+    let paths = inspect(registry, &snapshot);
+    registry.complete(
+        session,
+        assignment.request_id,
+        outcome,
+        snapshot,
+        &paths,
+        Instant::now(),
+    )
+}
+
+#[test]
+fn already_open_document_wins_over_the_innermost_workspace_and_other_focus() {
+    let files = Files::new();
+    let document = files.file("outer/inner/document.md");
+    let other = files.file("outer/inner/other.md");
+    let alias = files.path("document-alias.md");
+    fs::hard_link(&document, &alias).unwrap();
+    let mut registry = Registry::default();
+    register(
+        &mut registry,
+        "main",
+        Some(&document),
+        Some(&files.path("outer")),
+    );
+    register(
+        &mut registry,
+        "inner",
+        Some(&other),
+        Some(&files.path("outer/inner")),
+    );
+    registry.record_focus("inner");
+    assert_eq!(registry.most_recent(true).as_deref(), Some("inner"));
+
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &document), Plan::Focus(label) if label == "main")
+    );
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &alias), Plan::Focus(label) if label == "main")
+    );
+}
+
+#[test]
+fn a_new_workspace_skips_an_owned_initial_document_and_reserves_its_next_candidate() {
+    let files = Files::new();
+    let held = files.file("workspace/held.md");
+    let available = files.file("workspace/available.md");
+    let workspace = files.path("workspace");
+    let mut registry = Registry::default();
+    register(&mut registry, "main", Some(&held), None);
+    let assignment = assigned(plan(&mut registry, OpenKind::Workspace, &workspace));
+    let receiver = ready(&mut registry, &assignment.label, snapshot(1, None, None));
+    registry
+        .take(&receiver.label, receiver.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    for (path, expected) in [(&held, false), (&available, true)] {
+        let candidate = OpenTarget::resolve(OpenKind::Document, path.clone()).unwrap();
+        let observed = inspect(&registry, &snapshot(2, Some(path), None));
+        assert_eq!(
+            registry
+                .reserve_initial_document(
+                    &receiver,
+                    assignment.request_id,
+                    candidate,
+                    &observed,
+                    Instant::now()
+                )
+                .unwrap(),
+            expected
+        );
+    }
+    assert!(matches!(
+        plan(&mut registry, OpenKind::Document, &available),
+        Plan::Wait
+    ));
+    registry
+        .begin_apply(
+            &receiver.label,
+            receiver.generation,
+            assignment.request_id,
+            Instant::now(),
+        )
+        .unwrap();
+    settle(
+        &mut registry,
+        &receiver,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&available), Some(&workspace)),
+    )
+    .unwrap();
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &available), Plan::Focus(label) if label == receiver.label)
+    );
+}
+
+#[test]
+fn distinct_documents_wait_for_the_same_deepest_workspace_and_duplicates_join() {
+    let files = Files::new();
+    let first = files.file("outer/inner/first.md");
+    let second = files.file("outer/inner/second.md");
+    let alias = files.path("first-alias.md");
+    fs::hard_link(&first, &alias).unwrap();
+    let deep = files.path("outer/inner");
+    let mut registry = Registry::default();
+    register(&mut registry, "main", None, Some(&files.path("outer")));
+    let inner = register(&mut registry, "inner", None, Some(&deep));
+    registry.record_focus("main");
+
+    let assignment = assigned(plan(&mut registry, OpenKind::Document, &first));
+    assert_eq!(assignment.label, "inner");
+    assert!(assignment.ready);
+    let Plan::Join(joined) = plan(&mut registry, OpenKind::Document, &alias) else {
+        panic!("in-flight aliases must coalesce");
+    };
+    let changes = registry.subscribe();
+    assert!(matches!(
+        plan(&mut registry, OpenKind::Document, &second),
+        Plan::Wait
+    ));
+    assert!(registry
+        .take("main", registry.generation("main").unwrap(), Instant::now())
+        .unwrap()
+        .is_none());
+    let delivery = registry
+        .take("inner", inner.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.request_id, assignment.request_id.to_string());
+    assert!(registry
+        .take("inner", inner.generation, Instant::now())
+        .unwrap()
+        .is_none());
+    begin_apply(&mut registry, &inner, &assignment);
+
+    settle(
+        &mut registry,
+        &inner,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&first), Some(&deep)),
+    )
+    .unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(
+        joined.borrow().as_ref().unwrap().as_ref().unwrap().outcome,
+        RouteOutcome::Opened
+    );
+    assert_eq!(
+        assigned(plan(&mut registry, OpenKind::Document, &second)).label,
+        "inner"
+    );
+}
+
+#[test]
+fn folders_focus_the_original_window_and_other_folders_reserve_new_windows() {
+    let files = Files::new();
+    files.file("a/file.md");
+    let document = files.file("b/new.md");
+    let a = files.path("a");
+    let b = files.path("b");
+    let mut registry = Registry::default();
+    register(&mut registry, "main", None, Some(&a));
+
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Workspace, &a.join("..").join("a")), Plan::Focus(label) if label == "main")
+    );
+    let folder = assigned(plan(&mut registry, OpenKind::Workspace, &b));
+    assert!(folder.create);
+    assert!(folder.label.starts_with("editor-"));
+    assert!(matches!(
+        plan(&mut registry, OpenKind::Workspace, &b),
+        Plan::Join(_)
+    ));
+    assert!(matches!(
+        plan(&mut registry, OpenKind::Document, &document),
+        Plan::Wait
+    ));
+    assert_ne!(registry.new_window(), folder.label);
+}
+
+#[test]
+fn native_reopen_reserves_a_window_once_and_quit_freezes_all_open_admissions() {
+    let mut registry = Registry::default();
+    registry.begin_open().unwrap();
+    registry.begin_open().unwrap();
+    let (label, create) = registry.reopen();
+    assert!(create);
+    assert_eq!(registry.reopen(), (label.clone(), false));
+    assert!(registry.freeze().is_err());
+    ready(&mut registry, &label, snapshot(1, None, None));
+    registry.end_open();
+    assert!(registry.freeze().is_err());
+    registry.end_open();
+    registry.freeze().unwrap();
+    assert!(registry.begin_open().is_err());
+    registry.thaw();
+    registry.begin_open().unwrap();
+    assert_eq!(registry.reopen(), (label, false));
+    registry.end_open();
+}
+
+#[test]
+fn reload_delivers_unclaimed_requests_to_the_new_generation_and_fails_claimed_requests() {
+    let files = Files::new();
+    let path = files.file("document.md");
+    let mut registry = Registry::default();
+    let first = register(&mut registry, "main", None, None);
+    let assignment = assigned(plan(&mut registry, OpenKind::Document, &path));
+    assert!(registry.page_started("main"));
+    assert!(registry
+        .take("main", first.generation, Instant::now())
+        .is_err());
+    let next = ready(&mut registry, "main", snapshot(1, None, None));
+    assert!(next.generation > first.generation);
+    let delivery = registry
+        .take("main", next.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.generation, next.generation);
+    assert_eq!(delivery.request_id, assignment.request_id.to_string());
+    assert!(registry.page_started("main"));
+    assert!(assignment
+        .outcome
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap_err()
+        .contains("reloaded"));
+    assert!(settle(
+        &mut registry,
+        &next,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&path), None)
+    )
+    .is_err());
+    let current = ready(&mut registry, "main", snapshot(1, None, None));
+    assert!(current.generation > next.generation);
+    assert!(registry
+        .take("main", current.generation, Instant::now())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn close_and_expiry_release_reservations_and_the_old_receipt_cannot_claim_a_retry() {
+    let files = Files::new();
+    let path = files.file("document.md");
+    let mut registry = Registry::default();
+    let owner = register(&mut registry, "main", None, None);
+    let target = OpenTarget::resolve(OpenKind::Document, path.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let timed = assigned(registry.plan(&target, &paths, deadline, None));
+    registry
+        .take("main", owner.generation, deadline - Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    assert!(registry
+        .begin_apply("main", owner.generation, timed.request_id, deadline)
+        .is_err());
+    assert!(registry.freeze().is_err());
+    registry.abort_before_apply("main", timed.request_id, "Timed out");
+    assert_eq!(
+        timed
+            .outcome
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap_err(),
+        "Timed out"
+    );
+    let retried = assigned(plan(&mut registry, OpenKind::Document, &path));
+    assert_ne!(retried.request_id, timed.request_id);
+    assert!(settle(
+        &mut registry,
+        &owner,
+        &timed,
+        Completion::Opened,
+        snapshot(2, Some(&path), None)
+    )
+    .is_err());
+    registry.unregister("main", "Editor closed");
+    assert_eq!(
+        retried
+            .outcome
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap_err(),
+        "Editor closed"
+    );
+    assert!(assigned(plan(&mut registry, OpenKind::Document, &path)).create);
+}
+
+#[test]
+fn a_receipt_uses_native_window_and_generation_and_requires_a_claim() {
+    let files = Files::new();
+    let path = files.file("document.md");
+    let mut registry = Registry::default();
+    let main = register(&mut registry, "main", None, None);
+    let other = register(&mut registry, "other", None, None);
+    registry.record_focus("main");
+    let assignment = assigned(plan(&mut registry, OpenKind::Document, &path));
+
+    assert!(settle(
+        &mut registry,
+        &main,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&path), None)
+    )
+    .is_err());
+    registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert!(registry
+        .begin_apply(
+            "other",
+            other.generation,
+            assignment.request_id,
+            Instant::now()
+        )
+        .is_err());
+    assert!(registry
+        .begin_apply(
+            "main",
+            other.generation,
+            assignment.request_id,
+            Instant::now()
+        )
+        .is_err());
+    assert!(settle(
+        &mut registry,
+        &main,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&path), None)
+    )
+    .is_err());
+    begin_apply(&mut registry, &main, &assignment);
+    assert!(settle(
+        &mut registry,
+        &other,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&path), None)
+    )
+    .is_err());
+    settle(
+        &mut registry,
+        &main,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&path), None),
+    )
+    .unwrap();
+}
+
+#[test]
+fn settling_folder_switch_updates_both_owners_and_rejects_older_snapshots() {
+    let files = Files::new();
+    let old_doc = files.file("old/old.md");
+    let new_doc = files.file("new/new.md");
+    let mut registry = Registry::default();
+    let assignment = assigned(plan(&mut registry, OpenKind::Workspace, &files.path("new")));
+    let window = ready(
+        &mut registry,
+        &assignment.label,
+        snapshot(2, Some(&old_doc), Some(&files.path("old"))),
+    );
+    registry
+        .take(&window.label, window.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    let initial = OpenTarget::resolve(OpenKind::Document, new_doc.clone()).unwrap();
+    let paths = inspect(&registry, &snapshot(0, Some(&new_doc), None));
+    assert!(registry
+        .reserve_initial_document(
+            &window,
+            assignment.request_id,
+            initial.clone(),
+            &paths,
+            Instant::now()
+        )
+        .unwrap());
+    begin_apply(&mut registry, &window, &assignment);
+    assert!(registry
+        .reserve_initial_document(
+            &window,
+            assignment.request_id,
+            initial,
+            &paths,
+            Instant::now()
+        )
+        .is_err());
+    settle(
+        &mut registry,
+        &window,
+        &assignment,
+        Completion::Opened,
+        snapshot(4, Some(&new_doc), Some(&files.path("new"))),
+    )
+    .unwrap();
+    let stale = snapshot(3, Some(&old_doc), Some(&files.path("old")));
+    let paths = inspect(&registry, &stale);
+    assert!(registry
+        .update(&window.label, window.generation, stale, &paths)
+        .is_err());
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &new_doc), Plan::Focus(label) if label == window.label)
+    );
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Workspace, &files.path("new")), Plan::Focus(label) if label == window.label)
+    );
+    assert!(assigned(plan(&mut registry, OpenKind::Workspace, &files.path("old"))).create);
+}
+
+#[test]
+fn cancellation_keeps_published_owners_and_releases_the_destination() {
+    let files = Files::new();
+    let current = files.file("current.md");
+    let next = files.file("next.md");
+    let mut registry = Registry::default();
+    let main = register(&mut registry, "main", Some(&current), None);
+    let first = assigned(plan(&mut registry, OpenKind::Document, &next));
+    registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    settle(
+        &mut registry,
+        &main,
+        &first,
+        Completion::Cancelled,
+        snapshot(1, Some(&current), None),
+    )
+    .unwrap();
+    assert_eq!(
+        first
+            .outcome
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .outcome,
+        RouteOutcome::Cancelled
+    );
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &current), Plan::Focus(label) if label == "main")
+    );
+    assert_ne!(
+        assigned(plan(&mut registry, OpenKind::Document, &next)).request_id,
+        first.request_id
+    );
+}
+
+#[test]
+fn refreshing_a_replaced_path_matches_new_hard_links_and_releases_old_links() {
+    let files = Files::new();
+    let document = files.file("document.md");
+    let replacement = files.file("replacement.md");
+    let old_alias = files.path("old-alias.md");
+    let new_alias = files.path("new-alias.md");
+    fs::hard_link(&document, &old_alias).unwrap();
+    fs::hard_link(&replacement, &new_alias).unwrap();
+    let mut registry = Registry::default();
+    register(&mut registry, "main", Some(&document), None);
+    fs::rename(&replacement, &document).unwrap();
+
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &document), Plan::Focus(label) if label == "main")
+    );
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &new_alias), Plan::Focus(label) if label == "main")
+    );
+    assert!(matches!(
+        plan(&mut registry, OpenKind::Document, &old_alias),
+        Plan::Assigned(_)
+    ));
+}
+
+#[test]
+fn navigation_is_delivered_unchanged_only_with_the_first_open() {
+    let files = Files::new();
+    let document = files.file("document.md");
+    let mut registry = Registry::default();
+    let main = register(&mut registry, "main", None, None);
+    let target = OpenTarget::resolve(OpenKind::Document, document.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let navigation = serde_json::json!({ "line": 12, "column": 3, "marker": "#中文" });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let assignment = assigned(registry.plan(&target, &paths, deadline, Some(&navigation)));
+    let delivery = registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.navigation, Some(navigation.clone()));
+    assert!(Path::new(&delivery.path).is_absolute());
+    assert_eq!(delivery.kind, OpenKind::Document);
+    begin_apply(&mut registry, &main, &assignment);
+    settle(
+        &mut registry,
+        &main,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&document), None),
+    )
+    .unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    assert!(
+        matches!(registry.plan(&target, &paths, deadline, Some(&navigation)), Plan::Focus(label) if label == "main")
+    );
+}
+
+#[test]
+fn apply_wins_the_timeout_and_keeps_aliases_reserved_until_the_late_success_receipt() {
+    let files = Files::new();
+    let root = files.path("workspace");
+    let path = files.file("workspace/document.md");
+    let another = files.file("workspace/other.md");
+    let independent = files.file("independent/document.md");
+    let alias = files.path("alias.md");
+    fs::hard_link(&path, &alias).unwrap();
+    let mut registry = Registry::default();
+    let owner = register(&mut registry, "main", None, Some(&root));
+    register(&mut registry, "independent", None, independent.parent());
+    let target = OpenTarget::resolve(OpenKind::Document, path.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(1);
+    let assignment = assigned(registry.plan(&target, &paths, deadline, None));
+    registry
+        .take("main", owner.generation, start)
+        .unwrap()
+        .unwrap();
+    registry
+        .begin_apply("main", owner.generation, assignment.request_id, start)
+        .unwrap();
+    assert!(registry
+        .begin_apply("main", owner.generation, assignment.request_id, start)
+        .is_err());
+
+    registry.abort_before_apply("main", assignment.request_id, "Timed out");
+    registry.abort_before_apply("main", assignment.request_id, "The caller disconnected");
+    assert!(assignment.outcome.borrow().is_none());
+    let Plan::Join(duplicate) = plan(&mut registry, OpenKind::Document, &alias) else {
+        panic!("same target must join an applying reservation");
+    };
+    assert!(matches!(
+        plan(&mut registry, OpenKind::Document, &another),
+        Plan::Wait
+    ));
+    let other = assigned(plan(&mut registry, OpenKind::Document, &independent));
+    assert_eq!(other.label, "independent");
+    registry.abort_before_apply(&other.label, other.request_id, "Fixture finished");
+
+    let landed = snapshot(2, Some(&path), Some(&root));
+    let observed = inspect(&registry, &landed);
+    registry
+        .complete(
+            &owner,
+            assignment.request_id,
+            Completion::Opened,
+            landed,
+            &observed,
+            deadline,
+        )
+        .unwrap();
+    assert_eq!(
+        duplicate
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .outcome,
+        RouteOutcome::Opened
+    );
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &alias), Plan::Focus(label) if label == "main")
+    );
+    assert_eq!(
+        assigned(plan(&mut registry, OpenKind::Document, &another)).label,
+        "main"
+    );
+}
+
+#[test]
+fn applying_failure_releases_reservation_and_late_receipt_cannot_affect_retry() {
+    let files = Files::new();
+    let current = files.file("current.md");
+    let path = files.file("document.md");
+    let mut registry = Registry::default();
+    let owner = register(&mut registry, "main", Some(&current), None);
+    let assignment = assigned(plan(&mut registry, OpenKind::Document, &path));
+    registry
+        .take("main", owner.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    begin_apply(&mut registry, &owner, &assignment);
+    settle(
+        &mut registry,
+        &owner,
+        &assignment,
+        Completion::Failed,
+        snapshot(1, Some(&current), None),
+    )
+    .unwrap();
+    assert!(assignment.outcome.borrow().as_ref().unwrap().is_err());
+
+    let retry = assigned(plan(&mut registry, OpenKind::Document, &path));
+    assert!(settle(
+        &mut registry,
+        &owner,
+        &assignment,
+        Completion::Opened,
+        snapshot(2, Some(&path), None)
+    )
+    .is_err());
+    assert!(retry.outcome.borrow().is_none());
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &current), Plan::Focus(label) if label == "main")
+    );
+}
+
+#[test]
+fn reload_and_destroy_each_invalidate_applying_reservations_and_unblock_exit() {
+    let files = Files::new();
+    let path = files.file("document.md");
+    for reload in [true, false] {
+        let mut registry = Registry::default();
+        let owner = register(&mut registry, "main", None, None);
+        let assignment = assigned(plan(&mut registry, OpenKind::Document, &path));
+        registry
+            .take("main", owner.generation, Instant::now())
+            .unwrap()
+            .unwrap();
+        begin_apply(&mut registry, &owner, &assignment);
+        assert!(registry.freeze().is_err());
+        let reason = if reload {
+            assert!(registry.page_started("main"));
+            "reloaded"
+        } else {
+            registry.unregister("main", "The target editor closed");
+            "closed"
+        };
+        assert!(assignment
+            .outcome
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap_err()
+            .contains(reason));
+        registry.freeze().unwrap();
+        registry.thaw();
+        let replacement = if reload {
+            ready(&mut registry, "main", snapshot(1, None, None))
+        } else {
+            register(&mut registry, "main", None, None)
+        };
+        let retry = assigned(plan(&mut registry, OpenKind::Document, &path));
+        assert!(replacement.generation > owner.generation);
+        assert!(settle(
+            &mut registry,
+            &owner,
+            &assignment,
+            Completion::Opened,
+            snapshot(2, Some(&path), None)
+        )
+        .is_err());
+        assert!(retry.outcome.borrow().is_none());
+    }
+}
+
+#[test]
+fn invalid_completion_releases_only_the_current_applying_claim() {
+    let files = Files::new();
+    let path = files.file("document.md");
+    let mut registry = Registry::default();
+    let owner = register(&mut registry, "main", None, None);
+    let assignment = assigned(plan(&mut registry, OpenKind::Document, &path));
+    registry
+        .take("main", owner.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    begin_apply(&mut registry, &owner, &assignment);
+
+    let stale = WindowSession {
+        label: owner.label.clone(),
+        generation: owner.generation + 1,
+    };
+    registry.fail_completion(&stale, assignment.request_id, "Invalid snapshot");
+    assert!(assignment.outcome.borrow().is_none());
+    registry.fail_completion(&owner, assignment.request_id, "Invalid snapshot");
+    assert!(assignment.outcome.borrow().as_ref().unwrap().is_err());
+    assert!(registry.freeze().is_ok());
+}
+
+#[test]
+fn an_independent_save_in_an_existing_workspace_publishes_its_document() {
+    let files = Files::new();
+    let first = files.file("workspace/first.md");
+    let saved = files.file("workspace/saved.md");
+    let root = files.path("workspace");
+    let mut registry = Registry::default();
+    register(&mut registry, "main", Some(&first), Some(&root));
+    let second = register(&mut registry, "second", None, None);
+    let next = snapshot(2, Some(&saved), Some(&root));
+    let observed = inspect(&registry, &next);
+    registry
+        .update(&second.label, second.generation, next, &observed)
+        .unwrap();
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Document, &saved), Plan::Focus(label) if label == second.label)
+    );
+    assert!(
+        matches!(plan(&mut registry, OpenKind::Workspace, &root), Plan::Focus(label) if label == "main")
+    );
+}

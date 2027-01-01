@@ -29,7 +29,22 @@ const updater = vi.hoisted(() => ({
   relaunchAfterUpdate: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => true,
+  invoke: async (command: string, args?: { command: string }) => {
+    if (command === "is_app_update_owner") return true;
+    if (command === "send_app_update_command") {
+      const event = "md-editor-update-command";
+      bus.emitted.push({ event, payload: args?.command });
+      for (const listener of bus.listeners.get(event) ?? []) listener({ payload: args?.command });
+    }
+    return null;
+  },
+}));
+vi.mock("@tauri-apps/api/webviewWindow", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  return { getCurrentWebviewWindow: () => ({ listen }) };
+});
 vi.mock("@tauri-apps/api/event", () => ({
   // 与真实 Tauri 一致：emit 广播给所有窗口（包括自己），listen 注册是异步的。
   emit: async (event: string, payload: unknown) => {

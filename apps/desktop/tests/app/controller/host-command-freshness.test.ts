@@ -102,9 +102,6 @@ vi.mock("../../../src/desktop/folder-watcher-events", () => ({
   unwatchFolder: vi.fn(),
   setWorkspaceStyleScope: vi.fn(),
 }));
-vi.mock("../../../src/desktop/file-open-events", () => ({
-  listenToDesktopFileOpens: () => () => undefined,
-}));
 vi.mock("../../../src/app/updates/update-bridge", () => ({ listenUpdateCommands: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }));
 // 这两个函数必须是**稳定引用**：每次渲染都返回新对象会让 `commandActions` 的 useMemo

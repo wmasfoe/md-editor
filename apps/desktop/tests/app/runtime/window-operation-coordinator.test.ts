@@ -10,6 +10,22 @@ import {
 import { useFileTreeStore } from "../../../src/app/stores/file-tree-store";
 
 describe("window operation admission", () => {
+  it("freezes only the participating window and admits its explicit exit save", () => {
+    const first = createWindowOperationCoordinator(() => 1);
+    const other = createWindowOperationCoordinator(() => 1);
+    const thaw = first.tryFreeze()!;
+    expect(first.tryAcquireSave(1)).toBeNull();
+    expect(first.tryAcquireNavigationCommit(1)).toBeNull();
+    expect(first.tryAcquireWrite(["/notes/a.md"])).toBeNull();
+    expect(other.tryAcquireNavigationCommit(1)).toBeTypeOf("function");
+    const exitSave = first.tryAcquireSave(1, true)!;
+    expect(exitSave).not.toBeNull();
+    exitSave.release();
+    thaw();
+    expect(first.tryAcquireSave(1, true)).toBeNull();
+    expect(first.tryAcquireSave(1)).not.toBeNull();
+  });
+
   it("distinguishes an unbound window from a bound session at zero", () => {
     const commit = vi.fn(() => true);
     const { showOpenedFolder, workspaceSession } = useFileTreeStore.getState();

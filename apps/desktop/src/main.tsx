@@ -1,5 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
 import type { RuntimeFileService } from "@md-editor/file-system";
 import {
   bootstrapDesktopPlatform,
@@ -42,6 +43,8 @@ async function bootstrap(): Promise<void> {
         const { attachE2eSaveRuntime } = await import("./testing/e2e-platform");
         return attachE2eSaveRuntime();
       }
+      const { initializeEditorWindowRouting } = await import("./desktop/editor-window-routing");
+      await initializeEditorWindowRouting();
       const { attachSaveRuntime } = await import("./desktop/save-runtime");
       return attachSaveRuntime();
     },
@@ -111,11 +114,27 @@ async function renderSettingsSurface(): Promise<void> {
 
 function renderInitializationError(error: DesktopPlatformInitializationError): void {
   console.error(error, error.cause);
+  const installResultUnknown = error.cause === "update-install-result-unknown";
   createRoot(requireRootElement()).render(
     <main className="grid h-full place-items-center bg-[var(--theme-bg)] p-8 text-[var(--theme-text)]">
       <section className="max-w-[520px] text-center" role="alert">
-        <h1 className="m-0 text-xl text-[var(--theme-title)]">平台初始化失败</h1>
-        <p className="mt-3 text-sm leading-6 text-[var(--theme-muted)]">{error.message}</p>
+        <h1 className="m-0 text-xl text-[var(--theme-title)]">
+          {installResultUnknown ? "Update result unknown" : "平台初始化失败"}
+        </h1>
+        <p className="mt-3 text-sm leading-6 text-[var(--theme-muted)]">
+          {installResultUnknown
+            ? "Inkpoint could not confirm whether the update completed. Your verified drafts are on disk, and you can quit safely."
+            : error.message}
+        </p>
+        {installResultUnknown && (
+          <button
+            type="button"
+            className="mt-3 h-8 rounded-lg border-0 bg-[var(--theme-primary-fill)] px-3 text-[13px] font-medium text-white hover:opacity-92 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--theme-primary)]"
+            onClick={() => void invoke("request_app_quit").catch(console.error)}
+          >
+            Quit Inkpoint
+          </button>
+        )}
       </section>
     </main>,
   );

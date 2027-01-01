@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::Manager;
 
-use crate::platform_contract::MAIN_WINDOW_LABEL;
+use crate::platform_contract::is_editor_webview;
 use crate::settings_window::SETTINGS_WINDOW_LABEL;
 
 #[cfg(target_os = "macos")]
@@ -34,7 +34,7 @@ pub(crate) fn create_state() -> DictationState {
 /// Only the main editor window, while focused, may drive dictation. Auxiliary
 /// windows (settings/about) and background windows are rejected.
 pub(crate) fn is_authorized_caller_window(label: &str, focused: bool) -> bool {
-    label == MAIN_WINDOW_LABEL && focused
+    is_editor_webview(label) && focused
 }
 
 /// Permission probing is also driven from the standalone settings window, so
@@ -49,7 +49,7 @@ pub(crate) fn is_dictation_prepare_allowed(
     focused: bool,
     request_access: bool,
 ) -> bool {
-    let allowed_window = label == MAIN_WINDOW_LABEL || label == SETTINGS_WINDOW_LABEL;
+    let allowed_window = is_editor_webview(label) || label == SETTINGS_WINDOW_LABEL;
     allowed_window && (!request_access || focused)
 }
 
@@ -64,7 +64,7 @@ pub(crate) fn is_dictation_system_settings_allowed(label: &str, focused: bool) -
 /// closing/unmounting settings window may already have lost focus when it asks
 /// native to cancel its in-flight app-initiated resource request.
 pub(crate) fn is_dictation_cancel_download_allowed(label: &str) -> bool {
-    label == MAIN_WINDOW_LABEL || label == SETTINGS_WINDOW_LABEL
+    is_editor_webview(label) || label == SETTINGS_WINDOW_LABEL
 }
 
 #[cfg(target_os = "macos")]
@@ -86,7 +86,9 @@ fn sink_from_channel(channel: Channel<DictationEvent>) -> service::EventSink {
 fn require_foreground_editor(window: &tauri::WebviewWindow) -> Result<String, String> {
     let label = window.label();
     let focused = window.is_focused().unwrap_or(false);
-    if is_authorized_caller_window(label, focused) {
+    if is_authorized_caller_window(label, focused)
+        && !window.state::<crate::app_exit::AppExit>().active()
+    {
         Ok(label.to_owned())
     } else {
         Err(DictationError::Failed.as_str().to_string())
@@ -111,7 +113,7 @@ fn require_dictation_prepare_window(
 /// binds the session to its originating window label.
 fn require_editor_window(window: &tauri::WebviewWindow) -> Result<String, String> {
     let label = window.label();
-    if label == MAIN_WINDOW_LABEL {
+    if is_editor_webview(label) {
         Ok(label.to_owned())
     } else {
         Err(DictationError::Failed.as_str().to_string())

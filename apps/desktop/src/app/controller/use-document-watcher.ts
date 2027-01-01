@@ -10,14 +10,16 @@
  * - 目录树刷新由 folder watcher 负责，两者的分工写在 `document_watcher.rs` 与
  *   `folder_watcher.rs` 的模块注释里。
  *
- * 为什么单独成模块：原生监听是进程级状态（Rust `DocumentWatcherState`），
- * 「切文档 / 关文档 / 卸载」三种时机都必须落到同一台串行链上，才有可验证的调用顺序。
+ * 切文档、关闭与卸载都通过同一个窗口订阅。原生层按调用窗口和页面代次管理订阅。
  */
 
 import { useCallback, useEffect, useRef } from "react";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
-import { listenToDocumentChanged } from "../../desktop/document-watcher-events";
-import { unwatchDocument, watchDocument } from "../../desktop/file-adapter";
+import {
+  listenToDocumentChanged,
+  unwatchDocument,
+  watchDocument,
+} from "../../desktop/document-watcher-events";
 import { runtime } from "../runtime/editor-runtime";
 import { reconcileExternalDiskChange } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
@@ -52,12 +54,11 @@ export function useDocumentWatcher({
       return;
     }
     watchedDocumentPath.current = filePath;
-    // 原生侧切换监听时自带幂等：同一路径重复调用不会重建 debouncer。
+    // 原生侧在切换同父目录的文档时复用 debouncer。
     enqueueWatcherTransition(filePath);
   }, [filePath, enqueueWatcherTransition]);
 
-  // 卸载（窗口销毁 / 热重载）时把原生监听一起摘掉：Rust 侧的监听器是进程级状态，
-  // 不摘会一直盯着上一份文档，并在其上继续发事件。
+  // 组件卸载时释放当前订阅；窗口销毁和导航由原生层兜底。
   useEffect(() => {
     return () => {
       watchedDocumentPath.current = null;

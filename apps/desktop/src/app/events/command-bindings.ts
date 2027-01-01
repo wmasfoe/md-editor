@@ -17,6 +17,7 @@ const BLOCK_EDIT_COMMANDS = new Set([
 
 const MENU_COMMANDS: Record<string, string> = {
   "md-editor:new": "file.new",
+  "md-editor:new-window": "window.new",
   "md-editor:open": "file.open",
   "md-editor:open-recent": "file.openRecent",
   "md-editor:open-folder": "file.openFolder",

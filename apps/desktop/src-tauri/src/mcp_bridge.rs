@@ -32,7 +32,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::platform_contract::MAIN_WINDOW_LABEL;
+use crate::platform_contract::is_editor_webview;
 
 /// MCP 客户端配置的单一端点路径（Streamable HTTP：POST 与 GET 共用同一路径）。
 pub(crate) const MCP_BRIDGE_PATH: &str = "/mcp";
@@ -351,7 +351,7 @@ struct BridgeRuntime {
 #[derive(Default)]
 pub(crate) struct McpBridgeState {
     runtime: Mutex<Option<BridgeRuntime>>,
-    pending: Mutex<HashMap<u64, mpsc::Sender<BridgeReply>>>,
+    pending: Mutex<HashMap<u64, (String, mpsc::Sender<BridgeReply>)>>,
     next_request_id: AtomicU64,
 }
 
@@ -369,7 +369,7 @@ impl McpBridgeState {
         }
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         let mut guard = self.runtime.lock().expect("mcp bridge runtime poisoned");
         let Some(runtime) = guard.take() else {
             return;
@@ -522,12 +522,13 @@ fn to_hex(bytes: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 
 /// 启动（或复用）本地 MCP 桥。幂等：重复调用返回同一端口与令牌。
-#[tauri::command]
-pub(crate) fn start_mcp_bridge(
+fn start_mcp_bridge(
     app: AppHandle,
     state: State<'_, McpBridgeState>,
 ) -> Result<McpBridgeStatus, String> {
-    if state.status().running {
+    let mut guard = state.runtime.lock().map_err(|error| error.to_string())?;
+    if guard.is_some() {
+        drop(guard);
         return Ok(state.status());
     }
     let token = load_or_create_token()?;
@@ -550,7 +551,6 @@ pub(crate) fn start_mcp_bridge(
         .spawn(move || serve_loop(listener, app_handle, token_for_thread, port, stop_flag))
         .map_err(|error| format!("Cannot start the local MCP bridge thread: {error}"))?;
 
-    let mut guard = state.runtime.lock().expect("mcp bridge runtime poisoned");
     *guard = Some(BridgeRuntime {
         port,
         token,
@@ -561,11 +561,30 @@ pub(crate) fn start_mcp_bridge(
     Ok(state.status())
 }
 
-/// 停止本地 MCP 桥（关闭设置开关或应用退出时调用）。
-#[tauri::command]
-pub(crate) fn stop_mcp_bridge(state: State<'_, McpBridgeState>) -> McpBridgeStatus {
-    state.stop();
-    McpBridgeStatus::stopped()
+/// The committed application setting owns the one native bridge.
+pub(crate) fn sync_bridge_setting(app: &AppHandle, settings: &crate::settings::AppSettings) {
+    let enabled = settings
+        .mcp_bridge
+        .as_ref()
+        .and_then(|bridge| bridge.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let state = app.state::<McpBridgeState>();
+    if enabled {
+        if let Err(error) = start_mcp_bridge(app.clone(), state) {
+            eprintln!("Failed to start the MCP bridge: {error}");
+        }
+    } else {
+        state.stop();
+    }
+}
+
+pub(crate) fn abandon_window_requests(app: &AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<McpBridgeState>() {
+        if let Ok(mut pending) = state.pending.lock() {
+            pending.retain(|_, (owner, _)| owner != label);
+        }
+    }
 }
 
 /// 读取当前桥接状态（设置页展示端点与令牌）。
@@ -577,16 +596,21 @@ pub(crate) fn mcp_bridge_status(state: State<'_, McpBridgeState>) -> McpBridgeSt
 /// 主窗口 webview 对某个往返的应答。
 #[tauri::command]
 pub(crate) fn mcp_bridge_respond(
+    window: tauri::WebviewWindow,
     state: State<'_, McpBridgeState>,
     request_id: u64,
     response: BridgeReply,
 ) -> bool {
-    let sender = state
-        .pending
-        .lock()
-        .expect("mcp bridge pending poisoned")
-        .remove(&request_id);
-    sender.is_some_and(|sender| sender.send(response).is_ok())
+    let mut pending = state.pending.lock().expect("mcp bridge pending poisoned");
+    if !pending
+        .get(&request_id)
+        .is_some_and(|(label, _)| label == window.label())
+    {
+        return false;
+    }
+    pending
+        .remove(&request_id)
+        .is_some_and(|(_, sender)| sender.send(response).is_ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -797,10 +821,16 @@ fn dispatch_to_webview(app: &AppHandle, body: &str) -> DispatchOutcome {
     let Some(state) = app.try_state::<McpBridgeState>() else {
         return DispatchOutcome::Unavailable;
     };
-    // 主窗口被关闭/销毁时 `get_webview_window` 返回 None；不需要再判存活态。
-    if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+    if app.state::<crate::app_exit::AppExit>().active() {
         return DispatchOutcome::Unavailable;
     }
+    let Some(window) = app
+        .webview_windows()
+        .into_values()
+        .find(|window| is_editor_webview(window.label()) && window.is_focused().unwrap_or(false))
+    else {
+        return DispatchOutcome::Unavailable;
+    };
 
     let request_id = state.next_request_id.fetch_add(1, Ordering::SeqCst) + 1;
     let (sender, receiver) = mpsc::channel::<BridgeReply>();
@@ -808,10 +838,14 @@ fn dispatch_to_webview(app: &AppHandle, body: &str) -> DispatchOutcome {
         .pending
         .lock()
         .expect("mcp bridge pending poisoned")
-        .insert(request_id, sender);
+        .insert(request_id, (window.label().to_owned(), sender));
 
     let payload = serde_json::json!({ "requestId": request_id, "body": body });
-    if let Err(error) = app.emit_to(MAIN_WINDOW_LABEL, MCP_BRIDGE_REQUEST_EVENT, payload) {
+    if let Err(error) = app.emit_to(
+        tauri::EventTarget::webview_window(window.label()),
+        MCP_BRIDGE_REQUEST_EVENT,
+        payload,
+    ) {
         state
             .pending
             .lock()
@@ -823,7 +857,8 @@ fn dispatch_to_webview(app: &AppHandle, body: &str) -> DispatchOutcome {
 
     match receiver.recv_timeout(WEBVIEW_TIMEOUT) {
         Ok(reply) => DispatchOutcome::Answered(reply),
-        Err(_) => {
+        Err(mpsc::RecvTimeoutError::Disconnected) => DispatchOutcome::Unavailable,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             state
                 .pending
                 .lock()

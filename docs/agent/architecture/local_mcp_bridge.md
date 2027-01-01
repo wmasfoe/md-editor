@@ -99,7 +99,7 @@ Codex (MCP client)
 | IME 组合输入中接受 | 返回 `composing`，不落地（不打断拼音上屏） |
 | 客户端等超时后用户才接受 | 仍然落地（对话框不是假按钮），但客户端已收到 `pending-review` |
 | 已有审批/评审在开会话 | 新的读取/提交返回 `busy` |
-| 没有主窗口 / 应用未运行 | 传输层 503（`Inkpoint is not running with an open editor window`） |
+| 没有获得焦点的编辑窗 | 传输层 503（`Inkpoint is not running with an open editor window`） |
 | webview 超过 55s 没应答 | 传输层 504 |
 | 客户端带浏览器 `Origin` | 403（DNS rebinding 防护） |
 | 客户端不是 `127.0.0.1:<port>` / `localhost:<port>` | 403 |
@@ -192,7 +192,7 @@ Codex (MCP client)
 
 ## 7. 已知边界与后续
 
-- 单客户端、单主窗口：不做多会话、不做服务端推送、不做 OAuth。
+- 应用进程只持有一个本地端点。每次请求固定交给发起时处于焦点的编辑窗，该窗口丢失焦点时作废未完成的应答和授权。
 - `documentId` 是会话内随机分配的稳定身份（`doc:<uuid>`），仅用于「还是同一篇吗」的相关性判断：
   它与路径之间没有可推导关系，因此客户端无法用已知路径离线枚举验证；路径本身永不出现在
   工具结果里，展示只用文件名。它不是授权依据（授权另绑代际/版本/范围/原文）。

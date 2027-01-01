@@ -8,7 +8,10 @@ import { createDefaultSettings } from "../../../src/app/settings/app-settings";
 const settings = createDefaultSettings();
 
 const mocks = vi.hoisted(() => ({
-  openFile: vi.fn(async (_path: string) => undefined),
+  openFile: vi.fn(async (_kind: string, _path: string, _request: unknown) => ({
+    outcome: "opened",
+    snapshot: null,
+  })),
   showToast: vi.fn(),
   listen: vi.fn(),
   dispose: vi.fn(),
@@ -26,11 +29,16 @@ const mocks = vi.hoisted(() => ({
 
 // The real controller owns this subscription. Do not recreate its lifecycle in
 // the harness: removing the production binding must make these tests fail.
-vi.mock("../../../src/desktop/file-open-events", () => ({
-  listenToDesktopFileOpens: mocks.listen,
+vi.mock("../../../src/desktop/editor-window-routing", () => ({
+  bindEditorWindowOpenConsumer: mocks.listen,
+  publishEditorWindowPaths: async () => undefined,
 }));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ label: "main", listen: async () => () => undefined }),
+}));
+vi.mock("../../../src/app/controller/use-app-exit", () => ({ useAppExit: vi.fn() }));
 vi.mock("../../../src/app/controller/useDocumentActionsController", () => ({
-  useDocumentActionsController: () => ({ openRecentFile: mocks.openFile }),
+  useDocumentActionsController: () => ({ loadRoutedOpen: mocks.openFile }),
 }));
 vi.mock("../../../src/app/document-store", () => ({ useDocumentSnapshot: () => mocks.snapshot }));
 vi.mock("../../../src/app/runtime/editor-runtime", () => ({
@@ -49,7 +57,10 @@ vi.mock(import("@md-editor/app-ui"), async (importOriginal) => ({
 
   useMarkdownLintEngine: () => ({ lint: () => ({}) }),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => true,
+  invoke: vi.fn(async () => undefined),
+}));
 vi.mock("../../../src/app/ai/desktop-ai-service", () => ({ desktopAiService: {} }));
 vi.mock("../../../src/app/ai/style-learning/style-profile-request", () => ({
   ensureStyleCloudConsent: vi.fn(),
@@ -93,7 +104,10 @@ vi.mock("../../../src/app/stores/file-action-store", () => ({
   useFileActionStore: (select: (state: unknown) => unknown) => select({}),
 }));
 vi.mock("../../../src/app/stores/file-tree-store", () => ({
-  useFileTreeStore: (select: (state: unknown) => unknown) => select({}),
+  useFileTreeStore: Object.assign((select: (state: unknown) => unknown) => select({}), {
+    getState: () => ({ folder: null }),
+    subscribe: () => () => undefined,
+  }),
 }));
 
 vi.mock("../../../src/app/controller/use-workspace-search-window", () => ({
@@ -121,7 +135,10 @@ function Probe({ showToast = mocks.showToast }) {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks();
-  mocks.openFile = vi.fn(async (_path: string) => undefined);
+  mocks.openFile = vi.fn(async (_kind: string, _path: string, _request: unknown) => ({
+    outcome: "opened",
+    snapshot: null,
+  }));
   mocks.listen.mockReturnValue(mocks.dispose);
   vi.stubGlobal("matchMedia", () => ({ addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   root = createRoot(document.createElement("div"));
@@ -135,24 +152,35 @@ describe("desktop controller system file open binding", () => {
   it("routes an OS request through the mounted controller's document action", async () => {
     await act(async () => root.render(createElement(Probe)));
     expect(mocks.listen).toHaveBeenCalledOnce();
-    const [open] = mocks.listen.mock.calls[0]!;
-    await act(async () => open("/notes/中文 #1.md"));
-    expect(mocks.openFile.mock.calls).toEqual([["/notes/中文 #1.md"]]);
+    const [{ open }] = mocks.listen.mock.calls[0]!;
+    await act(async () =>
+      open({ kind: "document", path: "/notes/中文 #1.md", generation: 1, requestId: "request-a" }),
+    );
+    expect(mocks.openFile.mock.calls).toEqual([
+      ["document", "/notes/中文 #1.md", { generation: 1, requestId: "request-a" }],
+    ]);
   });
 
   it("keeps one subscription while routing to the latest action and error feedback after rerender", async () => {
     await act(async () => root.render(createElement(Probe)));
-    const [open, onError] = mocks.listen.mock.calls[0]!;
+    const [{ open, onError }] = mocks.listen.mock.calls[0]!;
     const previousOpen = mocks.openFile;
-    mocks.openFile = vi.fn(async (_path: string) => undefined);
+    mocks.openFile = vi.fn(async (_kind: string, _path: string, _request: unknown) => ({
+      outcome: "opened",
+      snapshot: null,
+    }));
     const latestToast = vi.fn();
     await act(async () => root.render(createElement(Probe, { showToast: latestToast })));
-    await act(async () => open("/next.md"));
+    await act(async () =>
+      open({ kind: "workspace", path: "/next", generation: 1, requestId: "request-b" }),
+    );
     onError(new Error("permission denied"));
 
     expect(mocks.listen).toHaveBeenCalledOnce();
     expect(previousOpen).not.toHaveBeenCalled();
-    expect(mocks.openFile.mock.calls).toEqual([["/next.md"]]);
+    expect(mocks.openFile.mock.calls).toEqual([
+      ["workspace", "/next", { generation: 1, requestId: "request-b" }],
+    ]);
     expect(latestToast).toHaveBeenCalledWith("permission denied");
     expect(mocks.showToast).not.toHaveBeenCalled();
   });

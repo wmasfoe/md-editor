@@ -760,7 +760,7 @@ fn import_detached_history(root: &Path, legacy_root: &Path) -> Result<usize, Str
 
 fn window_owner(window: &WebviewWindow) -> Result<String, String> {
     let label = window.label();
-    if !crate::platform_contract::is_main_webview(label) {
+    if !crate::platform_contract::is_editor_webview(label) {
         return Err(as_error("Draft commands require the editor window"));
     }
     Ok(label.to_owned())
@@ -945,6 +945,34 @@ mod tests {
         assert_eq!(reopened, [pre_restore]);
         assert!(retire_for(root, SECOND, 1, true, Some((&next, "main"))).unwrap());
         assert!(list(root, &root.join("absent")).unwrap().drafts.is_empty());
+    }
+
+    #[test]
+    fn quitting_after_an_installer_panic_keeps_both_verified_drafts_recoverable() {
+        let directory = crate::session_storage::test_directory("recovery-update-unknown");
+        let root = &directory.0;
+        let leases = WindowLeases::default();
+        let first = draft(FIRST, 1, "first window draft");
+        let second = draft(SECOND, 2, "second window draft");
+        for (label, draft) in [("main", &first), ("editor-other", &second)] {
+            assert!(checkpoint_for(root, draft.clone(), Some((&leases, label)), None).unwrap());
+            assert!(verify_owned(
+                root,
+                &draft.document_id,
+                draft.revision,
+                &draft.markdown,
+                &leases,
+                label
+            )
+            .unwrap());
+        }
+
+        crate::app_exit::tests::simulate_unknown_install_and_quit();
+        drop(leases);
+        let recovered = list(root, &root.join("missing-legacy")).unwrap().drafts;
+        assert_eq!(recovered.len(), 2);
+        assert!(recovered.contains(&first));
+        assert!(recovered.contains(&second));
     }
 
     #[test]

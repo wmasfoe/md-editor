@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 use walkdir::{DirEntry, WalkDir};
 
-use super::scope::{resolve_in_scope, validate_relative_path, StyleLearningScope};
+use super::scope::{owner_label, resolve_in_scope, validate_relative_path, StyleLearningScopes};
 use crate::{
     file_commands::path_utils::{file_tree_relative_path, is_markdown_path, path_to_string},
     folder_watcher::is_ignored_path,
@@ -40,27 +40,35 @@ pub(crate) struct StyleSampleScan {
 /// 扫描当前工作区。`excluded` 为用户排除的工作区相对路径（文件或目录，按路径前缀匹配）。
 #[tauri::command]
 pub(crate) async fn scan_style_learning_samples(
-    scope: State<'_, StyleLearningScope>,
+    window: tauri::WebviewWindow,
+    scopes: State<'_, StyleLearningScopes>,
     expected_root: String,
     excluded: Vec<String>,
 ) -> Result<StyleSampleScan, String> {
-    let root = scope.expect_root(&expected_root)?;
-    tauri::async_runtime::spawn_blocking(move || scan_samples(&root, &excluded))
+    let label = owner_label(&window).ok_or("No editor workspace can authorize the scan.")?;
+    let root = scopes.existing(&label)?.expect_root(&expected_root)?;
+    let result = tauri::async_runtime::spawn_blocking(move || scan_samples(&root, &excluded))
         .await
-        .map_err(|error| format!("风格样本扫描任务失败：{error}"))?
+        .map_err(|error| format!("风格样本扫描任务失败：{error}"))?;
+    scopes.existing(&label)?.expect_root(&expected_root)?;
+    result
 }
 
 /// 读取一个样本的文本。只允许读取当前工作区内、未被默认规则排除的 Markdown 文件。
 #[tauri::command]
 pub(crate) async fn read_style_learning_sample(
-    scope: State<'_, StyleLearningScope>,
+    window: tauri::WebviewWindow,
+    scopes: State<'_, StyleLearningScopes>,
     expected_root: String,
     rel_path: String,
 ) -> Result<String, String> {
-    let root = scope.expect_root(&expected_root)?;
-    tauri::async_runtime::spawn_blocking(move || read_sample(&root, &rel_path))
+    let label = owner_label(&window).ok_or("No editor workspace can authorize the read.")?;
+    let root = scopes.existing(&label)?.expect_root(&expected_root)?;
+    let result = tauri::async_runtime::spawn_blocking(move || read_sample(&root, &rel_path))
         .await
-        .map_err(|error| format!("风格样本读取任务失败：{error}"))?
+        .map_err(|error| format!("风格样本读取任务失败：{error}"))?;
+    scopes.existing(&label)?.expect_root(&expected_root)?;
+    result
 }
 
 pub(crate) fn scan_samples(root: &Path, excluded: &[String]) -> Result<StyleSampleScan, String> {

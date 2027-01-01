@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
 import type { DocumentSnapshot } from "@md-editor/core";
 import { normalizePath } from "@md-editor/file-system";
@@ -18,6 +19,7 @@ import {
 import type { ReferenceLocation } from "../references/reference-index";
 import { useDocumentUiStore } from "../stores/document-ui-store";
 import { extractReferenceSourceInWorker } from "../references/reference-worker";
+import { openInEditorWindow } from "../../desktop/editor-window-routing";
 
 export interface DocumentSourceNavigationDeps {
   readonly openWorkspaceDocumentAtPath: (
@@ -39,8 +41,8 @@ function isSameDocumentRevision(before: DocumentSnapshot, current: DocumentSnaps
   );
 }
 
-async function resolveReferenceLine(
-  location: ReferenceLocation,
+export async function resolveReferenceLine(
+  location: Pick<ReferenceLocation, "line" | "occurrence">,
   markdown: string,
   signal: AbortSignal,
 ): Promise<number | null> {
@@ -102,6 +104,15 @@ export function useDocumentSourceNavigation(
 
         let target = before;
         if (!alreadyOpen) {
+          if (isTauri()) {
+            const { line, occurrence } = location;
+            await openInEditorWindow("document", sourcePath, {
+              kind: "reference",
+              line,
+              ...(occurrence ? { occurrence } : {}),
+            });
+            return;
+          }
           const opened = await openWorkspaceDocumentAtPath(sourcePath, { intent, signal });
           if (
             !opened ||

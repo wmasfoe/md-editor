@@ -8,7 +8,8 @@
  */
 
 import { emit, listen } from "@tauri-apps/api/event";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { safeUnlisten } from "../../desktop/safe-unlisten";
 import type { UpdateStatus } from "../settings/app-settings";
 
@@ -42,7 +43,7 @@ export function publishUpdateSnapshot(snapshot: UpdateSnapshot): void {
 /** 设置窗口：把动作交给主窗口执行。 */
 export function sendUpdateCommand(command: UpdateCommand): void {
   if (!isTauri()) return;
-  void emit(UPDATE_COMMAND_EVENT, command).catch((error: unknown) => {
+  void invoke("send_app_update_command", { command }).catch((error: unknown) => {
     console.warn("发送更新命令失败", error);
   });
 }
@@ -61,6 +62,7 @@ export function listenUpdateSnapshot(
         handler(payload);
       }
     },
+    false,
     () => sendUpdateCommand("sync"),
   );
 }
@@ -69,24 +71,75 @@ export function listenUpdateSnapshot(
 export function listenUpdateCommands(
   handler: (command: UpdateCommand) => void,
 ): (() => void) | undefined {
-  return listenTauriEvent<unknown>(UPDATE_COMMAND_EVENT, (payload) => {
-    if (UPDATE_COMMANDS.includes(payload as UpdateCommand)) {
-      handler(payload as UpdateCommand);
-    }
+  return listenTauriEvent<unknown>(
+    UPDATE_COMMAND_EVENT,
+    (payload) => {
+      if (UPDATE_COMMANDS.includes(payload as UpdateCommand)) {
+        handler(payload as UpdateCommand);
+      }
+    },
+    true,
+  );
+}
+
+export function listenNativeUpdateState(
+  handler: (status: UpdateStatus) => void,
+): (() => void) | undefined {
+  if (!isTauri()) return undefined;
+  let live = true;
+  let received = false;
+  const stop = listenTauriEvent<UpdateStatus>("md-editor:app-update-status", (status) => {
+    received = true;
+    handler(status);
   });
+  void invoke<UpdateStatus | null>("read_app_update_status")
+    .then((status) => {
+      if (live && status && !received) handler(status);
+    })
+    .catch(console.warn);
+  return () => {
+    live = false;
+    stop?.();
+  };
+}
+
+export function listenUpdateOwner(handler: (owner: boolean) => void): () => void {
+  let live = true;
+  let attempt = 0;
+  function check() {
+    const sequence = ++attempt;
+    void invoke<boolean>("is_app_update_owner")
+      .then((owner) => {
+        if (live && sequence === attempt) handler(owner);
+      })
+      .catch(console.warn);
+  }
+  const stop = listenTauriEvent("md-editor:editor-window-closed", check);
+  check();
+  window.addEventListener("focus", check);
+  return () => {
+    live = false;
+    stop?.();
+    window.removeEventListener("focus", check);
+  };
 }
 
 /** 订阅一个 Tauri 事件，处理「注册完成前就已卸载」的竞态；`onReady` 在订阅生效后调用。 */
 function listenTauriEvent<T>(
   event: string,
   handler: (payload: T) => void,
+  targeted = false,
   onReady?: () => void,
 ): (() => void) | undefined {
   if (!isTauri()) return undefined;
 
   let disposed = false;
   let unlisten: (() => void | Promise<void>) | undefined;
-  void listen<T>(event, (message) => handler(message.payload))
+  const receive = (message: { payload: T }) => handler(message.payload);
+  const subscription = targeted
+    ? getCurrentWebviewWindow().listen<T>(event, receive)
+    : listen<T>(event, receive);
+  void subscription
     .then((dispose) => {
       if (disposed) {
         safeUnlisten(dispose);
