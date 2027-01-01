@@ -2,6 +2,7 @@
 //! Native events identify a subscription. Disk content and versions come from document_sync.
 
 use std::{
+    ffi::OsStr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
 use crate::file_commands::path_utils::canonicalize_existing_path;
-use crate::watcher_registry::{Recipient, WatchRegistry};
+use crate::watcher_registry::{Recipient, WatchEventResult, WatchRegistry};
 
 pub const DOCUMENT_CHANGED_EVENT: &str = "md-editor-document-changed";
 const DOCUMENT_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -81,6 +82,37 @@ pub(crate) fn watch_markdown_document(
     )
 }
 
+/// Whether a debounced native event belongs to this document subscription.
+///
+/// A non-recursive parent watch can report the watched directory itself
+/// (macOS FSEvents may replay a stale directory event or coalesce a sibling
+/// entry change at the root). Only a direct child with the watched file name
+/// is a change to this document; root metadata noise must not fan out to every
+/// window sharing the directory. Root removal/replacement is handled by the
+/// `replaced` flag, and dropped-event rescans by `need_rescan`, so neither is
+/// hidden by this path filter.
+fn event_is_for_document(event_path: &Path, root: &Path, file_name: &OsStr) -> bool {
+    event_path != root
+        && event_path.parent() == Some(root)
+        && event_path.file_name() == Some(file_name)
+}
+
+fn document_touched(
+    root: &Path,
+    replaced: bool,
+    result: &WatchEventResult,
+    file_name: &OsStr,
+) -> bool {
+    replaced
+        || result.as_ref().map_or(true, |events| {
+            events.need_rescan()
+                || events
+                    .paths()
+                    .iter()
+                    .any(|path| event_is_for_document(path, root, file_name))
+        })
+}
+
 fn install_watch(
     state: &DocumentWatcherState,
     window: &str,
@@ -100,13 +132,7 @@ fn install_watch(
         move |root, replaced, result, recipients| {
             for recipient in recipients {
                 let file_name = Path::new(&recipient.owner.path).file_name().unwrap();
-                let touched = replaced
-                    || result.as_ref().map_or(true, |events| {
-                        events.iter().any(|event| {
-                            event.path == root || event.path.file_name() == Some(file_name)
-                        })
-                    });
-                if touched {
+                if document_touched(root, replaced, &result, file_name) {
                     emit(recipient);
                 }
             }

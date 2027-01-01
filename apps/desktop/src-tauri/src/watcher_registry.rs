@@ -1,21 +1,139 @@
 //! A native watcher belongs to a canonical directory. Windows hold subscriptions to it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
-use notify_debouncer_mini::{
-    new_debouncer,
-    notify::{RecommendedWatcher, RecursiveMode},
-    DebounceEventResult, Debouncer,
+use notify_debouncer_mini::notify::{
+    recommended_watcher, Error as NotifyError, Event, RecommendedWatcher, RecursiveMode,
+    Result as NotifyResult, Watcher,
 };
 
 use crate::file_identity::{file_id, FileId};
+
+/// Debounced paths for one directory plus notify's rescan signal.
+///
+/// The mini debouncer discards event kinds and flags, including [`Flag::Rescan`]
+/// notices for dropped native events. Keep the small debounce loop local so a
+/// rescan still reaches every subscriber even when no child path is attached.
+///
+/// [`Flag::Rescan`]: notify_debouncer_mini::notify::event::Flag::Rescan
+pub(crate) struct WatchBatch {
+    paths: Vec<PathBuf>,
+    need_rescan: bool,
+}
+
+impl WatchBatch {
+    pub(crate) fn new(paths: Vec<PathBuf>, need_rescan: bool) -> Self {
+        Self { paths, need_rescan }
+    }
+
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub(crate) fn need_rescan(&self) -> bool {
+        self.need_rescan
+    }
+}
+
+pub(crate) type WatchEventResult = Result<WatchBatch, NotifyError>;
+
+enum DebouncerMessage {
+    Event(NotifyResult<Event>),
+    Shutdown,
+}
+
+struct DirectoryDebouncer {
+    _watcher: RecommendedWatcher,
+    stop: Sender<DebouncerMessage>,
+}
+
+impl DirectoryDebouncer {
+    fn new(
+        root: &Path,
+        timeout: Duration,
+        mode: RecursiveMode,
+        on_events: impl Fn(WatchEventResult) + Send + 'static,
+    ) -> Result<Self, String> {
+        let (sender, receiver) = mpsc::channel();
+        let event_sender = sender.clone();
+        let mut watcher = recommended_watcher(move |result: NotifyResult<Event>| {
+            let _ = event_sender.send(DebouncerMessage::Event(result));
+        })
+        .map_err(|error| format!("Failed to create directory debouncer: {error}"))?;
+        watcher
+            .watch(root, mode)
+            .map_err(|error| format!("Failed to watch {}: {error}", root.display()))?;
+        thread::Builder::new()
+            .name("directory-watcher-debouncer".into())
+            .spawn(move || run_debouncer(receiver, timeout, on_events))
+            .map_err(|error| format!("Failed to start directory debouncer: {error}"))?;
+        Ok(Self {
+            _watcher: watcher,
+            stop: sender,
+        })
+    }
+}
+
+impl Drop for DirectoryDebouncer {
+    fn drop(&mut self) {
+        let _ = self.stop.send(DebouncerMessage::Shutdown);
+    }
+}
+
+fn run_debouncer(
+    receiver: Receiver<DebouncerMessage>,
+    timeout: Duration,
+    on_events: impl Fn(WatchEventResult),
+) {
+    let mut pending = HashSet::new();
+    let mut deadline: Option<Instant> = None;
+    let mut need_rescan = false;
+    loop {
+        let message = match deadline {
+            Some(deadline) => {
+                match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(message) => Some(message),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            None => match receiver.recv() {
+                Ok(message) => Some(message),
+                Err(_) => break,
+            },
+        };
+        match message {
+            Some(DebouncerMessage::Shutdown) => break,
+            Some(DebouncerMessage::Event(Ok(event))) => {
+                need_rescan |= event.need_rescan();
+                pending.extend(event.paths);
+                if deadline.is_none() && (!pending.is_empty() || need_rescan) {
+                    deadline = Some(Instant::now() + timeout);
+                }
+            }
+            Some(DebouncerMessage::Event(Err(error))) => on_events(Err(error)),
+            None => {
+                let paths: Vec<PathBuf> = pending.drain().collect();
+                let rescan = std::mem::take(&mut need_rescan);
+                deadline = None;
+                if !paths.is_empty() || rescan {
+                    on_events(Ok(WatchBatch::new(paths, rescan)));
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Recipient<O> {
@@ -34,7 +152,7 @@ struct DirectoryWatch<O> {
     instance: Arc<()>,
     identity: Option<DirectoryIdentity>,
     recipients: HashMap<String, Recipient<O>>,
-    _debouncer: Debouncer<RecommendedWatcher>,
+    _debouncer: DirectoryDebouncer,
 }
 
 struct Registry<O> {
@@ -101,7 +219,7 @@ impl<O: Clone + Eq + Send + 'static> WatchRegistry<O> {
         resolve_root: impl FnOnce(&O) -> Result<PathBuf, String>,
         timeout: Duration,
         mode: RecursiveMode,
-        dispatch: impl Fn(&Path, bool, DebounceEventResult, Vec<Recipient<O>>) + Send + 'static,
+        dispatch: impl Fn(&Path, bool, WatchEventResult, Vec<Recipient<O>>) + Send + 'static,
     ) -> Result<(), String> {
         let mut registry = self
             .0
@@ -126,34 +244,31 @@ impl<O: Clone + Eq + Send + 'static> WatchRegistry<O> {
             let callback_instance = Arc::clone(&instance);
             let callback_root = root.clone();
             let registry_ref = Arc::downgrade(&self.0);
-            let mut debouncer = new_debouncer(timeout, move |result: DebounceEventResult| {
-                let Some(registry) = registry_ref.upgrade() else {
-                    return;
-                };
-                // Release the registry lock before inspecting disk or calling into Tauri.
-                let recipients = {
-                    let Ok(registry) = registry.lock() else {
+            let debouncer =
+                DirectoryDebouncer::new(&root, timeout, mode, move |result: WatchEventResult| {
+                    let Some(registry) = registry_ref.upgrade() else {
                         return;
                     };
-                    let Some(directory) = registry.directories.get(&callback_root) else {
-                        return;
+                    // Release the registry lock before inspecting disk or calling into Tauri.
+                    let recipients = {
+                        let Ok(registry) = registry.lock() else {
+                            return;
+                        };
+                        let Some(directory) = registry.directories.get(&callback_root) else {
+                            return;
+                        };
+                        if !Arc::ptr_eq(&directory.instance, &callback_instance) {
+                            return;
+                        }
+                        directory.recipients.values().cloned().collect()
                     };
-                    if !Arc::ptr_eq(&directory.instance, &callback_instance) {
-                        return;
-                    }
-                    directory.recipients.values().cloned().collect()
-                };
-                // A root can be replaced at the same path before notify delivers its batch.
-                let replaced = directory_identity(&callback_root)
-                    .zip(identity)
-                    .is_some_and(|(current, original)| current != original);
-                dispatch(&callback_root, replaced, result, recipients);
-            })
-            .map_err(|error| format!("Failed to create directory debouncer: {error}"))?;
-            debouncer
-                .watcher()
-                .watch(&root, mode)
-                .map_err(|error| format!("Failed to watch {}: {error}", root.display()))?;
+                    // A root can disappear or be replaced at the same path before notify delivers.
+                    let replaced = match (identity, directory_identity(&callback_root)) {
+                        (Some(original), current) => current != Some(original),
+                        (None, _) => !callback_root.is_dir(),
+                    };
+                    dispatch(&callback_root, replaced, result, recipients);
+                })?;
 
             let recipients = registry
                 .directories

@@ -109,9 +109,11 @@ fn install_watch(
             let event = if replaced || is_watch_root_missing(root) {
                 FOLDER_MISSING_EVENT
             } else if result.as_ref().map_or(true, |events| {
-                events.iter().any(|event| {
-                    !is_ignored_path(event.path.strip_prefix(root).unwrap_or(&event.path))
-                })
+                events.need_rescan()
+                    || events
+                        .paths()
+                        .iter()
+                        .any(|path| !is_ignored_path(path.strip_prefix(root).unwrap_or(path)))
             }) {
                 FOLDER_CHANGED_EVENT
             } else {
