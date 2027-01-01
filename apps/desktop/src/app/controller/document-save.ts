@@ -155,6 +155,9 @@ export function getSaveFeedback(outcome: SaveOutcome, settlement: SettleSaveResu
     return t("toasts.saveUncertain");
   }
   if (outcome.status === "failed") {
+    if (outcome.errorCode === "save-draft-protection-failed") {
+      return t("draftRecovery.checkpointFailed");
+    }
     if (outcome.errorCode === "save-target-hard-linked-use-save-as") {
       return t("draftRecovery.hardLinkedSave");
     }

@@ -511,7 +511,18 @@ function createE2eFileAdapter(): FileServiceAdapter {
 }
 
 function createE2eNativeSaveAdapter(): NativeSaveAdapter {
-  let previous: { sequence: number; path: string; original?: string; version: string } | undefined;
+  let previous:
+    | {
+        sequence: number;
+        throughSequence: number;
+        batchId: number;
+        generation: number;
+        sourcePath: string | null;
+        path: string;
+        original?: string;
+        version: string;
+      }
+    | undefined;
   return createOrderedDesktopSaveAdapter(async (job, protection) => {
     activeNativeJobs += 1;
     maxConcurrentNativeJobs = Math.max(maxConcurrentNativeJobs, activeNativeJobs);
@@ -532,6 +543,15 @@ function createE2eNativeSaveAdapter(): NativeSaveAdapter {
       const path = extensionAdded ? `${selected}.md` : selected;
       const earlier = previous;
       previous = undefined;
+      const { runtimeSequence } = job.orderingToken;
+      const sameDocument =
+        earlier?.batchId === protection.batchId &&
+        earlier.generation === job.documentGeneration &&
+        earlier.sourcePath === protection.sourcePath;
+      const continuous =
+        sameDocument &&
+        earlier.sequence === protection.previousConfirmedSequence &&
+        earlier.throughSequence + 1 === runtimeSequence;
       saveLog.push(
         Object.freeze({
           checkpointSequence: job.checkpointSequence,
@@ -543,6 +563,9 @@ function createE2eNativeSaveAdapter(): NativeSaveAdapter {
       );
 
       if (behavior.status === "failure") {
+        if (continuous && job.destination.kind === "current-path" && earlier.path === path) {
+          previous = { ...earlier, throughSequence: runtimeSequence };
+        }
         return {
           status: "not-committed",
           disposition: "failed",
@@ -552,6 +575,9 @@ function createE2eNativeSaveAdapter(): NativeSaveAdapter {
         };
       }
       if (behavior.status === "cancel") {
+        if (continuous && job.destination.kind === "prompt") {
+          previous = { ...earlier, throughSequence: runtimeSequence };
+        }
         return {
           status: "not-committed",
           disposition: "cancelled",
@@ -590,15 +616,22 @@ function createE2eNativeSaveAdapter(): NativeSaveAdapter {
       // Legacy fixtures can inject a different receipt path. The checkpoint's version
       // still describes the requested file, while the fixture writes the selected path.
       const versionPath = job.destination.kind === "current-path" ? job.destination.path : path;
-      const expected =
-        earlier &&
+      const matchingPredecessor =
+        sameDocument &&
         versionPath === path &&
         earlier.path === versionPath &&
         original !== undefined &&
-        (original === earlier.original || original === earlier.version) &&
-        earlier.sequence === protection.previousConfirmedSequence
-          ? earlier.version
-          : original;
+        (original === earlier.original || original === earlier.version);
+      if (matchingPredecessor && !continuous) {
+        return {
+          status: "not-committed",
+          disposition: "failed",
+          runtimeSequence,
+          phase: "validation",
+          errorCode: "save-predecessor-unconfirmed",
+        };
+      }
+      const expected = matchingPredecessor ? earlier.version : original;
       const persisted = files.get(versionPath);
       if (
         expected !== undefined &&
@@ -615,7 +648,11 @@ function createE2eNativeSaveAdapter(): NativeSaveAdapter {
       const version = e2eContentVersion(job.markdownLf);
       if (versionPath === path) {
         previous = {
-          sequence: job.orderingToken.runtimeSequence,
+          sequence: runtimeSequence,
+          throughSequence: runtimeSequence,
+          batchId: protection.batchId,
+          generation: job.documentGeneration,
+          sourcePath: protection.sourcePath,
           path,
           version,
           ...(original === undefined ? {} : { original }),

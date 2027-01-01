@@ -238,6 +238,146 @@ fn save_target_never_rebases_on_an_unconfirmed_predecessor() {
 }
 
 #[test]
+fn save_target_carries_native_no_write_proof_but_rechecks_disk_before_third_save() {
+    for (cancelled, external) in [(true, false), (false, false), (false, true)] {
+        let fixture = Fixture::new("confirmed-gap");
+        let target = fixture.path("current.md");
+        fs::write(&target, b"initial").unwrap();
+        let initial = content_version(b"initial");
+        let mut previous = None;
+        let first = context(Some(target.clone()), vec![], None);
+        assert!(matches!(
+            commit(&target, Some(&initial), b"first", &first, 1, &mut previous),
+            SaveCommitResult::Committed { version, .. } if version == content_version(b"first")
+        ));
+        let follower = context(Some(target.clone()), vec![], Some(1));
+        if cancelled {
+            retain_confirmed_after_no_write(&mut previous, &follower, 2);
+        } else {
+            let failure = commit_ordered_save(
+                (&target, Some(&initial), false),
+                b"middle",
+                &SaveProtection::capture(&follower).unwrap(),
+                (&follower, 2, &mut previous),
+                |_| Err(io::Error::other("injected sync failure")),
+                |_| panic!("a failed write must not grant asset access"),
+            );
+            assert!(matches!(
+                failure,
+                SaveCommitResult::Failed {
+                    phase: "temp-sync",
+                    ..
+                }
+            ));
+        }
+        let receipt = previous.as_ref().unwrap();
+        assert_eq!((receipt.sequence, receipt.through_sequence), (1, 2));
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        if external {
+            fs::write(&target, b"external").unwrap();
+        }
+        let third = commit(
+            &target,
+            Some(&initial),
+            b"third",
+            &follower,
+            3,
+            &mut previous,
+        );
+        if external {
+            assert!(matches!(
+                third,
+                SaveCommitResult::Conflict {
+                    reason: "target-changed",
+                    ..
+                }
+            ));
+            assert_eq!(fs::read(&target).unwrap(), b"external");
+            assert!(previous.is_none());
+        } else {
+            assert!(
+                matches!(third, SaveCommitResult::Committed { version, .. } if version == content_version(b"third"))
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"third");
+            assert_eq!(previous.unwrap().sequence, 3);
+        }
+        fixture.assert_no_temporary_entries();
+    }
+}
+
+#[test]
+fn save_target_does_not_bridge_unobserved_or_cross_target_attempts() {
+    for gap in [
+        "missing",
+        "unconfirmed",
+        "other-target",
+        "different-generation",
+    ] {
+        let fixture = Fixture::new("unproven-gap");
+        let target = fixture.path("current.md");
+        let other = fixture.path("other.md");
+        fs::write(&target, b"initial").unwrap();
+        fs::write(&other, b"other").unwrap();
+        let initial = content_version(b"initial");
+        let mut previous = None;
+        let first = context(Some(target.clone()), vec![], None);
+        let follower = context(Some(target.clone()), vec![], Some(1));
+        assert!(matches!(
+            commit(&target, Some(&initial), b"first", &first, 1, &mut previous),
+            SaveCommitResult::Committed { .. }
+        ));
+        match gap {
+            "unconfirmed" => retain_confirmed_after_no_write(&mut previous, &follower, 2),
+            "other-target" => {
+                let rejected = commit_ordered_save(
+                    (&other, None, false),
+                    b"middle",
+                    &SaveProtection::capture(&follower).unwrap(),
+                    (&follower, 2, &mut previous),
+                    |_| Err(io::Error::other("injected cross-target failure")),
+                    |_| panic!("a failed write must not grant asset access"),
+                );
+                assert!(matches!(
+                    rejected,
+                    SaveCommitResult::Failed {
+                        phase: "temp-sync",
+                        ..
+                    }
+                ));
+                assert_eq!(fs::read(&other).unwrap(), b"other");
+                assert!(previous.is_none());
+            }
+            "different-generation" => {
+                let mut other_generation = context(Some(target.clone()), vec![], Some(1));
+                other_generation.document_generation += 1;
+                retain_confirmed_after_no_write(&mut previous, &other_generation, 2);
+                assert!(previous.is_none());
+            }
+            _ => {}
+        }
+        let scope = if gap == "unconfirmed" {
+            &first
+        } else {
+            &follower
+        };
+        let result = commit(&target, Some(&initial), b"third", scope, 3, &mut previous);
+        if gap == "missing" || gap == "unconfirmed" {
+            assert_rejected(result, "save-predecessor-unconfirmed");
+        } else {
+            assert!(matches!(
+                result,
+                SaveCommitResult::Conflict {
+                    reason: "target-changed",
+                    ..
+                }
+            ));
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        fixture.assert_no_temporary_entries();
+    }
+}
+
+#[test]
 fn save_target_does_not_create_unknown_parents_and_never_clobbers_late_occupants() {
     let fixture = Fixture::new("late");
     let scope = context(None, vec![], None);

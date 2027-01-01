@@ -482,7 +482,12 @@ export function useDocumentActionsController({
           let execution: DocumentSaveExecution;
           let externalChangeDropped = false;
           try {
-            if (!(await settleDocumentInput(runtime.document, getRendererPorts))) {
+            const input = getRendererPorts();
+            const inputSettled =
+              input.status === "available" && input.ports.isComposing()
+                ? await settleDocumentInput(runtime.document, getRendererPorts)
+                : settleDocumentInputNow(runtime.document, getRendererPorts);
+            if (!inputSettled) {
               showToast(t("draftRecovery.inputPending"));
               return;
             }
@@ -499,19 +504,6 @@ export function useDocumentActionsController({
               return;
             }
             if (current.documentGeneration !== generation) return;
-            const persisted = await persistDraft(current);
-            if (runtime.document.getSnapshot() !== current) return;
-            // An explicit save can rescue a document when draft storage is unwritable.
-            if (!persisted && !(await ensureDraftProtection(current))) {
-              showToast(t("draftRecovery.checkpointFailed"));
-              return;
-            }
-            if (
-              runtime.document.getSnapshot() !== current ||
-              !settleDocumentInputNow(runtime.document, getRendererPorts) ||
-              runtime.document.getSnapshot() !== current
-            )
-              return;
             const instance = draftInstance(current);
             const sourcePath = current.filePath;
             const destination = desktopSaveDestination(sourcePath, forceDialog, expectedVersionFor);
@@ -525,17 +517,22 @@ export function useDocumentActionsController({
             execution = await executeDocumentSave(
               runtime.document,
               async (checkpoint) => {
+                // Capture and enqueue in the same turn. Native admission awaits draft protection
+                // in the FIFO slot, after the editor is already free to accept newer changes.
+                const persisted = persistDraft(current);
+                const isCurrent = () => {
+                  const latest = runtime.document.getSnapshot();
+                  return latest.documentGeneration === generation && latest.filePath === sourcePath;
+                };
                 const unregister = registerDesktopSaveRequest(checkpoint.id, {
                   batchId: admission.batchId,
                   documentGeneration: generation,
                   sourcePath,
                   protectedPaths,
-                  isCurrent: () => {
-                    const latest = runtime.document.getSnapshot();
-                    return (
-                      latest.documentGeneration === generation && latest.filePath === sourcePath
-                    );
-                  },
+                  isCurrent,
+                  prepare: async () =>
+                    (await persisted) ||
+                    (isCurrent() && (await ensureDraftProtection(runtime.document.getSnapshot()))),
                 });
                 try {
                   return await save(checkpoint);

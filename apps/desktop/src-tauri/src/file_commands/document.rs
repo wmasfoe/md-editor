@@ -27,7 +27,9 @@ use super::{
         canonicalize_existing_path, ensure_markdown_extension, is_markdown_path, path_to_string,
         strip_verbatim_prefix, MARKDOWN_EXTENSIONS,
     },
-    save_target::{commit_ordered_save, OrderedSaveContext, SaveProtection},
+    save_target::{
+        commit_ordered_save, retain_confirmed_after_no_write, OrderedSaveContext, SaveProtection,
+    },
     tree::allow_asset_directory,
     types::MarkdownDocumentFile,
     workspace_access::WorkspaceAccess,
@@ -189,8 +191,16 @@ pub(crate) async fn save_markdown_document_ordered(
         };
         gate.run_ordered_save(ordering_token, &markdown_lf, |previous, bytes| {
             let Ok(protection) = protection else {
+                *previous = None;
                 return not_committed(runtime_sequence, "validation", "save-target-unverifiable");
             };
+            match &resolution {
+                SavePathResolution::Cancelled => {
+                    retain_confirmed_after_no_write(previous, &context, runtime_sequence);
+                }
+                SavePathResolution::Failed { .. } => *previous = None,
+                SavePathResolution::Selected { .. } => {}
+            }
             finish_save_job(
                 runtime_sequence,
                 || resolution,

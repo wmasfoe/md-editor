@@ -81,6 +81,119 @@ test("a cancelled later prompt promotes the earlier checkpoint and keeps newer t
   });
 });
 
+for (const status of ["cancel", "failure"] as const) {
+  test(`an initial ${status} does not change the next queued checkpoint`, async ({ page }) => {
+    await openFixtures(page);
+    const destination = "/fixtures/accepted.md";
+    const result = await page.evaluate(
+      async ({ firstOutcome, target }) => {
+        const bridge = window.__MD_EDITOR_E2E__!;
+        bridge.applyExternalEdit("first request\n");
+        bridge.enqueueSaveBehavior({ status: firstOutcome, delayMs: 75 });
+        const first = bridge.save(true);
+        bridge.applyExternalEdit("second request\n");
+        bridge.enqueueSaveBehavior({ status: "success", actualPath: target });
+        const second = bridge.save(true);
+        bridge.applyExternalEdit("typing after both requests\n");
+        await Promise.all([first, second]);
+        return { ...bridge.getDiagnostics(), persisted: bridge.readPersistedMarkdown(target) };
+      },
+      { firstOutcome: status, target: destination },
+    );
+    expect(result.platform.saveLog.map((entry) => [entry.status, entry.markdownLf])).toEqual([
+      [status, "first request\n"],
+      ["success", "second request\n"],
+    ]);
+    expect(result.platform.maxConcurrentNativeJobs).toBe(1);
+    expect(result.persisted).toBe("second request\n");
+    expect(result.snapshot).toMatchObject({
+      filePath: destination,
+      markdown: "typing after both requests\n",
+      savedMarkdown: "second request\n",
+      isDirty: true,
+    });
+  });
+}
+
+for (const scenario of ["cancel", "failure", "external change", "different target"] as const) {
+  test(`three queued saves preserve the verified version across ${scenario}`, async ({ page }) => {
+    await openFixtures(page);
+    const result = await page.evaluate(
+      async ({ a, b, middle }) => {
+        const bridge = window.__MD_EDITOR_E2E__!;
+        bridge.applyExternalEdit("first revision\n");
+        bridge.enqueueSaveBehavior({ status: "success", delayMs: 100 });
+        const first = bridge.save();
+        bridge.applyExternalEdit("middle revision\n");
+        if (middle === "different target") {
+          bridge.enqueueSaveBehavior({
+            status: "success",
+            actualPath: "/fixtures/other-target.md",
+            delayMs: 120,
+          });
+        } else {
+          bridge.enqueueSaveBehavior({
+            status: middle === "cancel" ? "cancel" : "failure",
+            delayMs: 120,
+          });
+        }
+        const second = bridge.save(middle === "cancel" || middle === "different target");
+        bridge.applyExternalEdit("third revision\n");
+        bridge.enqueueSaveBehavior({ status: "success" });
+        const third = bridge.save();
+        bridge.applyExternalEdit("typing after the queue\n");
+        await first;
+        const firstPersisted = bridge.readPersistedMarkdown(a);
+        if (middle === "external change") {
+          bridge.setWorkspaceFiles({ [a]: "external change\n", [b]: "protected\n" });
+        }
+        await Promise.all([second, third]);
+        return {
+          ...bridge.getDiagnostics(),
+          firstPersisted,
+          original: bridge.readPersistedMarkdown(a),
+          other: bridge.readPersistedMarkdown("/fixtures/other-target.md"),
+        };
+      },
+      { a: A, b: B, middle: scenario },
+    );
+
+    const savedThird = scenario === "cancel" || scenario === "failure";
+    const savedPath = scenario === "different target" ? "/fixtures/other-target.md" : A;
+    const savedText =
+      scenario === "different target"
+        ? "middle revision\n"
+        : savedThird
+          ? "third revision\n"
+          : "first revision\n";
+    expect(result.platform.saveLog.map(({ markdownLf }) => markdownLf)).toEqual([
+      "first revision\n",
+      "middle revision\n",
+      "third revision\n",
+    ]);
+    expect(result.platform.maxConcurrentNativeJobs).toBe(1);
+    expect(result.firstPersisted).toBe("first revision\n");
+    expect(result.original).toBe(
+      scenario === "external change"
+        ? "external change\n"
+        : savedThird
+          ? "third revision\n"
+          : "first revision\n",
+    );
+    expect(result.other).toBe(scenario === "different target" ? "middle revision\n" : null);
+    expect(result.snapshot).toMatchObject({
+      filePath: savedPath,
+      savedMarkdown: savedText,
+      markdown: "typing after the queue\n",
+      isDirty: true,
+    });
+    expect(result.diskBaseline).toMatchObject({ filePath: savedPath, markdown: savedText });
+    await expect
+      .poll(() => page.evaluate((path) => window.__MD_EDITOR_E2E__!.readManualSaveHistory(path), A))
+      .toEqual(savedThird ? ["first revision\n", "third revision\n"] : ["first revision\n"]);
+  });
+}
+
 test("a locked final Save As target cannot be overwritten, including after suffix completion", async ({
   page,
 }) => {

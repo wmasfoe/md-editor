@@ -211,17 +211,45 @@ impl<'a> SaveProtection<'a> {
 #[derive(Debug)]
 pub(crate) struct ConfirmedSave {
     sequence: u64,
+    through_sequence: u64,
     batch_id: u64,
     generation: u64,
+    source_path: Option<PathBuf>,
     path: PathBuf,
     parent_id: FileId,
     file_id: FileId,
-    _file: File,
+    file: Option<File>,
     requested_version: Option<String>,
     version: String,
 }
 
 impl ConfirmedSave {
+    fn same_document(&self, context: &OrderedSaveContext) -> bool {
+        self.batch_id == context.batch_id
+            && self.generation == context.document_generation
+            && self.source_path == context.source_path
+    }
+
+    fn proves_next(&self, sequence: u64, context: &OrderedSaveContext) -> bool {
+        Some(self.sequence) == context.previous_confirmed_sequence
+            && self.through_sequence.checked_add(1) == Some(sequence)
+            && self.file.is_some()
+    }
+
+    fn matches_entry(&self, target: &Entry) -> bool {
+        self.path == target.path
+            && self.parent_id == target.parent_id
+            && Some(self.file_id) == target.file_id
+    }
+
+    fn recheck_entry_after_failed_publish(&mut self) {
+        let verified = Entry::inspect(&self.path, true).ok().filter(|entry| {
+            self.matches_entry(entry)
+                && entry.version().ok().flatten().as_deref() == Some(self.version.as_str())
+        });
+        self.file = verified.and_then(|entry| entry.file);
+    }
+
     fn version_for<'a>(
         &'a self,
         sequence: u64,
@@ -229,22 +257,33 @@ impl ConfirmedSave {
         target: &Entry,
         expected: &str,
     ) -> Result<Option<&'a str>, SaveCommitResult> {
-        if self.batch_id != context.batch_id
-            || self.generation != context.document_generation
+        if !self.same_document(context)
             || self.path != target.path
             || (self.requested_version.as_deref() != Some(expected) && self.version != expected)
         {
             return Ok(None);
         }
-        if Some(self.sequence) != context.previous_confirmed_sequence
-            || self.sequence.checked_add(1) != Some(sequence)
-        {
+        if !self.proves_next(sequence, context) {
             return Err(rejected("save-predecessor-unconfirmed"));
         }
-        if self.parent_id != target.parent_id || Some(self.file_id) != target.file_id {
+        if !self.matches_entry(target) {
             return Err(rejected("save-target-identity-changed"));
         }
         Ok(Some(&self.version))
+    }
+}
+
+pub(super) fn retain_confirmed_after_no_write(
+    previous: &mut Option<ConfirmedSave>,
+    context: &OrderedSaveContext,
+    sequence: u64,
+) {
+    match previous.as_mut() {
+        Some(save) if save.same_document(context) && save.proves_next(sequence, context) => {
+            // Only native-confirmed non-commits extend the predecessor one sequence at a time.
+            save.through_sequence = sequence;
+        }
+        _ => *previous = None,
     }
 }
 
@@ -258,7 +297,8 @@ pub(super) fn commit_ordered_save(
 ) -> SaveCommitResult {
     let (path, expected, extension_added) = destination;
     let (context, sequence, previous) = chain;
-    let earlier = previous.take();
+    let mut earlier = previous.take();
+    let mut same_target = false;
     let result = (|| {
         // Resolve a leaf alias for lock comparison, but publish only to the selected entry.
         let inspect_route =
@@ -338,6 +378,9 @@ pub(super) fn commit_ordered_save(
             return Err(target_conflict(&target));
         }
         check_single_link(&target)?;
+        same_target = earlier
+            .as_ref()
+            .is_some_and(|save| save.matches_entry(&target));
         let temporary_path =
             temporary_save_path(&target.path).map_err(|error_code| SaveCommitResult::Failed {
                 phase: "temp-write",
@@ -380,16 +423,23 @@ pub(super) fn commit_ordered_save(
         // Hashing a large file can take time. Check the entry again at the publish boundary.
         check_single_link(&recheck_target()?)?;
         drop(latest);
-        drop(earlier);
         // Windows cannot replace some existing entries while a reader still holds them open.
         // The directory remains pinned and rename operates on the checked entry name.
         let replace = target.file.take().is_some();
         if !temporary.is_current() {
             return Err(rejected("save-target-identity-changed"));
         }
-        temporary
-            .publish(&target.path, replace)
-            .map_err(|error| io_failure("rename", "atomic-rename-failed", error))?;
+        #[cfg(windows)]
+        if let Some(save) = earlier.as_mut() {
+            drop(save.file.take());
+        }
+        if let Err(error) = temporary.publish(&target.path, replace) {
+            if let Some(save) = earlier.as_mut().filter(|_| same_target) {
+                // A failed publish can carry proof only if its previous entry still has the same bytes.
+                save.recheck_entry_after_failed_publish();
+            }
+            return Err(io_failure("rename", "atomic-rename-failed", error));
+        }
 
         let version = content_version(bytes);
         let clean_path = strip_verbatim_prefix(&target.path);
@@ -403,12 +453,14 @@ pub(super) fn commit_ordered_save(
         let verified = verify(path) && verify(&clean_path);
         *previous = verified.then_some(ConfirmedSave {
             sequence,
+            through_sequence: sequence,
             batch_id: context.batch_id,
             generation: context.document_generation,
+            source_path: context.source_path.clone(),
             path: target.path.clone(),
             parent_id: target.parent_id,
             file_id: written_identity,
-            _file: written_file,
+            file: Some(written_file),
             requested_version: expected.map(str::to_owned),
             version: version.clone(),
         });
@@ -432,6 +484,18 @@ pub(super) fn commit_ordered_save(
             warnings,
         })
     })();
+    if same_target
+        && matches!(
+            &result,
+            Err(SaveCommitResult::Failed {
+                phase: "temp-write" | "temp-sync" | "rename",
+                ..
+            })
+        )
+    {
+        retain_confirmed_after_no_write(&mut earlier, context, sequence);
+        *previous = earlier;
+    }
     result.unwrap_or_else(|failure| failure)
 }
 
