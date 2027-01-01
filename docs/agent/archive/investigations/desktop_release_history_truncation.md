@@ -20,6 +20,8 @@
 
 桌面发布作业成功执行到官网联动步骤时，只有版本未标记为预发行才会运行 `pnpm release:site`。发布作业接受匹配 `v*` 或 `desktop-v*` 的标签推送，且依赖作业的结果均须为成功。手动续发仅限工作流条件中指定的仓库、`main` 分支及 `v0.32.3`。见[发布流程的桌面联动条目](https://github.com/wmasone/md-editor/blob/5e8063cce4291fe3aede715b999eaa31b0a9a143/docs/agent/release/release_workflow.md#L13)及工作流的[触发事件](https://github.com/wmasone/md-editor/blob/5e8063cce4291fe3aede715b999eaa31b0a9a143/.github/workflows/release-desktop.yml#L3-L13)、[发布作业条件](https://github.com/wmasone/md-editor/blob/5e8063cce4291fe3aede715b999eaa31b0a9a143/.github/workflows/release-desktop.yml#L294-L312)和[官网联动步骤](https://github.com/wmasone/md-editor/blob/5e8063cce4291fe3aede715b999eaa31b0a9a143/.github/workflows/release-desktop.yml#L731-L737)。
 
+早期官网部署草案拟让 CLI 输出站点地址，并区分官网与应用的部署步骤，Git 直连不在前置条件内。这些是方案约定。制品预检、签名、安装和实际部署分别需要执行记录。
+
 ## 产物、安装与真实宿主分别验收
 
 桌面下载中心采用 SDK 发布时，SDK 在远端写入前校验 tag、版本、安装制品和签名，并向发布服务发起生产预检。发布服务检查下载目录、更新清单及候选公开文件。更新清单的平台键、签名和版本化包链接须对应。见[下载中心 SDK 的切换顺序](https://github.com/wmasone/md-editor/blob/5e8063cce4291fe3aede715b999eaa31b0a9a143/docs/agent/release/desktop_downloads_sdk.md#L22-L27)和[发布流程的更新清单契约](https://github.com/wmasone/md-editor/blob/5e8063cce4291fe3aede715b999eaa31b0a9a143/docs/agent/release/release_workflow.md#L99-L119)。
@@ -29,3 +31,5 @@
 ## 网站目录迁移前后的发布范围
 
 官网目录迁移时，托管平台的项目根目录必须同步设为 `apps/site`。见[仓库目录职责表](https://github.com/wmasone/md-editor/blob/5e8063cce4291fe3aede715b999eaa31b0a9a143/docs/agent/architecture/repo_structure_and_naming_conventions.md#L24)。
+
+脱敏交接观察记载，当时的文档身份规则仍扫描旧站点根目录，也漏了英文 README。计划列出的两处工作目录或缓存字段在当时的配置中没有对应项，需再核对相关步骤的触发条件。审查记录说明的是规则和计划的缺口，实际部署结果另行取证。

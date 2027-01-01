@@ -56,8 +56,16 @@ Batch 1 的块移动规格要求复现后再改。相邻块、引用内列表、
 
 组合输入期间，单元格的撤销和列移动另验。浏览器用例须证明激活的确是表格 DOM 路径，源码模式应有单独的 Tab 缩进测试。早期视口探针只能模拟范围注入，实际生产仍全文生成；能给测试传入视口范围并不证明生产沿用了它。
 
+结构命令验收还拟让真实 DOM 单元格获得焦点，再注入可采纳的建议，核对采纳和单元格写回的先后。无建议时用 Tab 验证结构移动。列表括号跳出用真实按键触发，并与普通降级路径对照。处理器排列只供排查，原生输入法行为留待宿主验收。
+
+另一候选方案拟让编辑器键位和表格事件共用纯 Tab 仲裁函数。Frontmatter、HTML 和 MDX 从 Markdown 索引读取结构，原生菜单仍走命令桥。菜单、正文与表格分别验收，交接未记录该候选完整跑通。 公开基线可对照[共享判断](https://github.com/wmasone/md-editor/blob/a29d8e0ed74116fb0a2b4fca06e9b9d6444f2535/packages/editor/src/wysiwyg/input/tab-arbiter.ts#L66-L107)、[命令上下文](https://github.com/wmasone/md-editor/blob/a29d8e0ed74116fb0a2b4fca06e9b9d6444f2535/packages/editor/src/wysiwyg/input/tab-arbiter-command.ts#L41-L61)和[表格接线](https://github.com/wmasone/md-editor/blob/a29d8e0ed74116fb0a2b4fca06e9b9d6444f2535/packages/editor/src/wysiwyg/widgets/table/table-widget.ts#L475-L491)。
+
 ## 浏览器用例与原生检查表
 
 早期 Batch 1 评审记录指出，单元测试在没有装配受保护事务的状态下可能给出假通过，快捷键数组的前后也不等于实际分派优先级。回归要把真实文本运行范围、多个选区及表格内部焦点分别注入，实际按键后核对文档、选择和历史。表格行列结构和单元格内容的操作分别验收，主编辑器事务统一接收回写，不新增嵌套编辑器或独立撤销栈。
 
+历史实现将分割线的 `pointerdown` 绑定到 `preventWidgetSelection`。它调用 `preventDefault()`，阻止指针按下时的默认焦点行为，实际点击另有处理器。 [默认行为拦截](https://github.com/wmasone/md-editor/blob/be1e357107416dc52d938fcc17dac7aef39d4ffe/packages/editor/src/wysiwyg/widgets/thematic-break-widget.ts#L14-L16)和[事件绑定](https://github.com/wmasone/md-editor/blob/be1e357107416dc52d938fcc17dac7aef39d4ffe/packages/editor/src/wysiwyg/widgets/thematic-break-widget.ts#L38-L47)。垂直导航目标可能越过替换 Widget 当时仍是假设，计划通过实际点击，以及从相邻段落分别向上、向下移动来核对。
+
 原生 G009 清单要求在真实窗口操作普通段落、各类行内样式、块间选区、图片和尾部位置，并核对系统拼音候选、反向拖选、系统复制剪切、另存为后的相对资源和嵌入链接。浏览器可以重复相同文档夹具，但这张清单中的实际宿主行为须另有结果。项目的交付记录应把检查表、观察到的偏差和后来的复验分开。
+
+同阶段的脱敏交接观察记载，旧测试夹具缺少变更拦截。拟按生产装配重新验证标题、代码块、表格和引用的删除行为。手柄拖拽和原生菜单另设验收。
