@@ -30,8 +30,10 @@ const mocks = vi.hoisted(() => ({
 // The real controller owns this subscription. Do not recreate its lifecycle in
 // the harness: removing the production binding must make these tests fail.
 vi.mock("../../../src/desktop/editor-window-routing", () => ({
+  beginRoutedEditorOpen: vi.fn(async () => undefined),
   bindEditorWindowOpenConsumer: mocks.listen,
   publishEditorWindowPaths: async () => undefined,
+  verifyNavigationTarget: vi.fn(async () => true),
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ label: "main", listen: async () => () => undefined }),

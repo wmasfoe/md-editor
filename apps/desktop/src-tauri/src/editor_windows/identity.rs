@@ -89,6 +89,11 @@ impl ResolvedPath {
     pub(crate) fn same_entry(&self, other: &Self) -> bool {
         self.path == other.path || self.id.is_some_and(|id| Some(id) == other.id)
     }
+
+    /// Require both freshly resolved paths to carry the same filesystem identity.
+    pub(crate) fn same_identity(&self, other: &Self) -> bool {
+        self.id.is_some() && self.id == other.id
+    }
 }
 
 #[derive(Clone)]

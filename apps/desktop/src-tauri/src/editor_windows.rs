@@ -337,6 +337,30 @@ pub(crate) fn editor_window_begin_apply(
 }
 
 #[tauri::command]
+pub(crate) async fn editor_window_verify_navigation_target(
+    window: WebviewWindow,
+    windows: State<'_, EditorWindows>,
+    generation: u64,
+    request_id: String,
+    path: PathBuf,
+) -> Result<bool, String> {
+    let request_id = Uuid::parse_str(&request_id).map_err(|_| STALE_OPEN.to_owned())?;
+    windows.lock().require_ready(window.label(), generation)?;
+    let live = Locator::document(path);
+    with_observations(&windows, vec![live.clone()], |registry, observed| {
+        registry.verify_navigation_target(
+            window.label(),
+            generation,
+            request_id,
+            &live,
+            observed,
+            Instant::now(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) async fn editor_window_complete_open(
     window: WebviewWindow,
     windows: State<'_, EditorWindows>,

@@ -126,6 +126,8 @@ async function openApp(
                 return { status: "attached", epoch: 1, id: 1, sequenceSeed: 0 };
               case "plugin:event|listen":
                 return ++callback;
+              case "editor_window_ready":
+                return { label: "main", generation: 1 };
               case "load_external_plugins":
               case "load_recent_files":
               case "list_draft_files":

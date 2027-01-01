@@ -49,6 +49,10 @@ async function installRecoveryHost(
       } = {},
     ) => {
       switch (command) {
+        case "editor_window_ready":
+          return { label: "main", generation: 1 };
+        case "plugin:event|listen":
+          return 1;
         case "load_app_settings":
           return { language: "en", theme: { mode }, update: { autoCheck: false } };
         case "list_recovery_drafts":

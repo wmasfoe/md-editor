@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use identity::{OpenKind, OpenTarget};
+use identity::{Locator, OpenKind, OpenTarget};
 use registry::{
     Assignment, Completion, ObservedPaths, Plan, Registry, RouteOutcome, Snapshot, SnapshotInput,
     WindowSession,
@@ -73,9 +73,21 @@ fn snapshot(revision: u64, document: Option<&Path>, workspace: Option<&Path>) ->
     snapshot_with_occupied(revision, document, workspace, false)
 }
 
+/// Canonicalize an existing path independently of the production locator code.
+/// Comparing canonical filesystem paths keeps Windows 8.3/verbatim aliases exact
+/// without falling back to basename-only matching.
+fn canonical_existing(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap()
+}
+
 fn inspect(registry: &Registry, next: &Snapshot) -> ObservedPaths {
+    inspect_with_extra(registry, next, &[])
+}
+
+fn inspect_with_extra(registry: &Registry, next: &Snapshot, extra: &[Locator]) -> ObservedPaths {
     let (_, mut paths) = registry.observe();
     paths.extend(next.document.iter().chain(next.workspace.iter()).cloned());
+    paths.extend(extra.iter().cloned());
     paths
         .into_iter()
         .map(|path| {
@@ -153,6 +165,49 @@ fn settle(
 }
 
 #[test]
+fn workspace_path_identity_accepts_real_aliases_and_rejects_another_directory() {
+    let files = Files::new();
+    let workspace = files.path("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let nested = workspace.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let lexical_alias = nested.join("..");
+    assert_eq!(
+        canonical_existing(&lexical_alias),
+        canonical_existing(&workspace)
+    );
+
+    // Same basename in a different directory must stay distinct.
+    let other_parent = files.path("other");
+    fs::create_dir(&other_parent).unwrap();
+    let other = other_parent.join("workspace");
+    fs::create_dir(&other).unwrap();
+    assert_ne!(canonical_existing(&workspace), canonical_existing(&other));
+
+    let workspace_target = OpenTarget::resolve(OpenKind::Workspace, workspace.clone()).unwrap();
+    let alias_target = OpenTarget::resolve(OpenKind::Workspace, lexical_alias.clone()).unwrap();
+    let other_target = OpenTarget::resolve(OpenKind::Workspace, other.clone()).unwrap();
+    assert_eq!(alias_target.resolved.path, canonical_existing(&workspace));
+    assert!(workspace_target.resolved.same_entry(&alias_target.resolved));
+    assert!(!workspace_target.resolved.same_entry(&other_target.resolved));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let symlink_alias = files.path("workspace-symlink");
+        symlink(&workspace, &symlink_alias).unwrap();
+        assert_eq!(
+            canonical_existing(&symlink_alias),
+            canonical_existing(&workspace)
+        );
+        let symlink_target = OpenTarget::resolve(OpenKind::Workspace, symlink_alias).unwrap();
+        assert!(workspace_target
+            .resolved
+            .same_entry(&symlink_target.resolved));
+    }
+}
+
+#[test]
 fn cold_start_workspace_reuses_only_an_unoccupied_initial_main() {
     let files = Files::new();
     let workspace = files.path("workspace");
@@ -181,7 +236,10 @@ fn cold_start_workspace_reuses_only_an_unoccupied_initial_main() {
         .unwrap()
         .unwrap();
     assert_eq!(delivery.kind, OpenKind::Workspace);
-    assert_eq!(delivery.path, workspace.to_str().unwrap());
+    assert_eq!(
+        canonical_existing(Path::new(&delivery.path)),
+        canonical_existing(&workspace)
+    );
 
     // A reload while main is still becoming ready retires the old generation but
     // keeps the reserved workspace delivery for the replacement page.
@@ -1003,4 +1061,256 @@ fn an_independent_save_in_an_existing_workspace_publishes_its_document() {
     assert!(
         matches!(plan(&mut registry, OpenKind::Workspace, &root), Plan::Focus(label) if label == "main")
     );
+}
+
+#[test]
+fn navigation_only_confirms_native_identity_for_real_hard_links_and_rejects_different_files() {
+    let files = Files::new();
+    let document = files.file("document.md");
+    let alias = files.path("alias.md");
+    fs::hard_link(&document, &alias).unwrap();
+    let other = files.file("other.md");
+    let mut registry = Registry::default();
+    let main = register(&mut registry, "main", Some(&document), None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = OpenTarget::resolve(OpenKind::Document, alias.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+
+    // An ordinary duplicate open without navigation still only focuses.
+    assert!(matches!(
+        registry.plan(&target, &paths, deadline, None),
+        Plan::Focus(label) if label == "main"
+    ));
+
+    let navigation = serde_json::json!({"kind": "fragment", "fragment": "target"});
+    let assignment = assigned(registry.plan(&target, &paths, deadline, Some(&navigation)));
+    let delivery = registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert!(delivery.navigation_only);
+    begin_apply(&mut registry, &main, &assignment);
+
+    let live_document = Locator::document(document.clone());
+    let live_other = Locator::document(other.clone());
+    let observed = inspect_with_extra(
+        &registry,
+        &Snapshot::default(),
+        &[live_document.clone(), live_other.clone()],
+    );
+    assert!(registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .unwrap());
+    assert!(!registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_other,
+            &observed,
+            Instant::now(),
+        )
+        .unwrap());
+    assert!(registry
+        .verify_navigation_target(
+            "main",
+            main.generation + 1,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .is_err());
+    assert!(registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            uuid::Uuid::new_v4(),
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .is_err());
+
+    // Replacing the target alias after planning changes its native identity.
+    let replacement = files.file("replacement.md");
+    fs::remove_file(&alias).unwrap();
+    fs::rename(&replacement, &alias).unwrap();
+    let observed = inspect_with_extra(
+        &registry,
+        &Snapshot::default(),
+        &[live_document.clone(), live_other.clone()],
+    );
+    assert!(!registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .unwrap());
+}
+
+#[test]
+fn navigation_only_rejects_live_path_replacement_document_swap_after_verify_and_reload() {
+    let files = Files::new();
+    let document = files.file("document.md");
+    let alias = files.path("alias.md");
+    fs::hard_link(&document, &alias).unwrap();
+    let replacement = files.file("replacement.md");
+    let mut registry = Registry::default();
+    let main = register(&mut registry, "main", Some(&document), None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let navigation = serde_json::json!({"kind": "fragment", "fragment": "target"});
+    let target = OpenTarget::resolve(OpenKind::Document, alias.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let assignment = assigned(registry.plan(&target, &paths, deadline, Some(&navigation)));
+    registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    begin_apply(&mut registry, &main, &assignment);
+    let live_document = Locator::document(document.clone());
+    let observed = inspect_with_extra(
+        &registry,
+        &Snapshot::default(),
+        std::slice::from_ref(&live_document),
+    );
+    assert!(registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .unwrap());
+
+    // Replacing the open document path after verification invalidates positioning.
+    fs::remove_file(&document).unwrap();
+    fs::rename(&replacement, &document).unwrap();
+    let observed = inspect_with_extra(
+        &registry,
+        &Snapshot::default(),
+        std::slice::from_ref(&live_document),
+    );
+    assert!(!registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .unwrap());
+
+    // A verified request cannot position after the window switched documents.
+    let files = Files::new();
+    let document = files.file("document.md");
+    let alias = files.path("alias.md");
+    fs::hard_link(&document, &alias).unwrap();
+    let other = files.file("other.md");
+    let mut registry = Registry::default();
+    let main = register(&mut registry, "main", Some(&document), None);
+    let target = OpenTarget::resolve(OpenKind::Document, alias.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let assignment = assigned(registry.plan(&target, &paths, deadline, Some(&navigation)));
+    registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    begin_apply(&mut registry, &main, &assignment);
+    let live_document = Locator::document(document.clone());
+    let observed = inspect_with_extra(
+        &registry,
+        &Snapshot::default(),
+        std::slice::from_ref(&live_document),
+    );
+    assert!(registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .unwrap());
+    let switched = snapshot(2, Some(&other), None);
+    let observed = inspect(&registry, &switched);
+    registry
+        .update("main", main.generation, switched, &observed)
+        .unwrap();
+    assert!(!registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .unwrap());
+    assert!(settle(
+        &mut registry,
+        &main,
+        &assignment,
+        Completion::Positioned,
+        snapshot(2, Some(&other), None),
+    )
+    .is_err());
+
+    // Reload invalidates the pending request and rejects the stale generation.
+    let files = Files::new();
+    let document = files.file("document.md");
+    let alias = files.path("alias.md");
+    fs::hard_link(&document, &alias).unwrap();
+    let mut registry = Registry::default();
+    let main = register(&mut registry, "main", Some(&document), None);
+    let target = OpenTarget::resolve(OpenKind::Document, alias.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let assignment = assigned(registry.plan(&target, &paths, deadline, Some(&navigation)));
+    registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    begin_apply(&mut registry, &main, &assignment);
+    assert!(registry.page_started("main"));
+    let replacement = ready(&mut registry, "main", snapshot(1, Some(&document), None));
+    assert!(replacement.generation > main.generation);
+    let live_document = Locator::document(document.clone());
+    let observed = inspect_with_extra(
+        &registry,
+        &Snapshot::default(),
+        std::slice::from_ref(&live_document),
+    );
+    assert!(registry
+        .verify_navigation_target(
+            "main",
+            main.generation,
+            assignment.request_id,
+            &live_document,
+            &observed,
+            Instant::now(),
+        )
+        .is_err());
+    assert!(settle(
+        &mut registry,
+        &main,
+        &assignment,
+        Completion::Positioned,
+        snapshot(2, Some(&document), None),
+    )
+    .is_err());
 }

@@ -24,6 +24,7 @@ export interface NavigationPositionOptions {
   readonly isCurrent?: () => boolean;
   readonly getSnapshot?: () => DocumentSnapshot;
   readonly focusLine?: boolean;
+  readonly verifyBeforeApply?: () => Promise<boolean>;
 }
 
 const DEFAULT_MAX_FRAMES = 120;
@@ -180,22 +181,43 @@ export async function positionDocumentNavigation(
         selection.contentRevision === target.contentRevision
       ) {
         if (!liveMatches()) return false;
+        let currentAccess = access;
+        if (options.verifyBeforeApply) {
+          let verified = false;
+          try {
+            verified = await options.verifyBeforeApply();
+          } catch {
+            return false;
+          }
+          if (!verified || signal.aborted || !liveMatches()) return false;
+          const latestAccess = ports.getRendererPorts();
+          if (latestAccess.status !== "available") return false;
+          if (latestAccess.ports.isComposing()) return false;
+          const latestSelection = latestAccess.ports.getSelectionSnapshot();
+          if (
+            latestSelection.documentGeneration !== target.documentGeneration ||
+            latestSelection.contentRevision !== target.contentRevision
+          ) {
+            return false;
+          }
+          currentAccess = latestAccess;
+        }
         if (resolved.fragment !== null) {
           if (resolved.fragment) {
             const jump = ports.jumpToMarkdownFragment;
             if (!jump) return false;
             jump(target.markdown, resolved.fragment);
           } else {
-            access.ports.scrollToLine(1);
+            currentAccess.ports.scrollToLine(1);
           }
           return true;
         }
         if (resolved.line !== null) {
           if (resolved.selection) {
-            access.ports.setSelection(resolved.selection.from, resolved.selection.to);
+            currentAccess.ports.setSelection(resolved.selection.from, resolved.selection.to);
           }
-          if (options.focusLine === false) access.ports.scrollToLine(resolved.line);
-          else access.ports.scrollToLine(resolved.line, { select: false, focus: true });
+          if (options.focusLine === false) currentAccess.ports.scrollToLine(resolved.line);
+          else currentAccess.ports.scrollToLine(resolved.line, { select: false, focus: true });
           return true;
         }
         return false;

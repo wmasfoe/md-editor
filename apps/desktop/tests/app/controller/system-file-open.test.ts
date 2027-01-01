@@ -7,11 +7,22 @@ import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
 import type { FileSaveJob, MarkdownDocumentFile, RuntimeFileService } from "@md-editor/file-system";
 import type { SaveOutcome } from "@md-editor/core";
 
+type QueuedOpen =
+  | string
+  | {
+      readonly path: string;
+      readonly navigation?: unknown;
+      readonly navigationOnly?: boolean;
+      readonly generation?: number;
+      readonly kind?: "document" | "workspace";
+    };
+
 const mocks = vi.hoisted(() => ({
-  queue: [] as string[],
+  queue: [] as QueuedOpen[],
   listener: undefined as ((event: { payload: string }) => void) | undefined,
   invoke: vi.fn(),
   listen: vi.fn(),
+  jumpToMarkdownFragment: vi.fn(),
   openDocumentAtPath: vi.fn(),
   openFolder: vi.fn(),
   onOpenedSource: vi.fn(),
@@ -48,7 +59,7 @@ vi.mock("../../../src/app/controller/export-controller", () => ({
 }));
 vi.mock("../../../src/app/stores/document-ui-store", () => ({
   useDocumentUiStore: {
-    getState: () => ({ hasActiveDocument, closeAssetPreview: vi.fn() }),
+    getState: () => ({ hasActiveDocument, openedAsset: null, closeAssetPreview: vi.fn() }),
     subscribe: () => () => {},
   },
 }));
@@ -94,7 +105,7 @@ async function mount() {
       actions.loadRoutedOpen,
       {
         getRendererPorts: mocks.getRendererPorts as EditorUiActionsContextValue["getRendererPorts"],
-        jumpToMarkdownFragment: vi.fn(),
+        jumpToMarkdownFragment: mocks.jumpToMarkdownFragment,
       },
       mocks.toast,
     );
@@ -121,11 +132,12 @@ beforeEach(() => {
   let requestId = 0;
   mocks.invoke.mockReset().mockImplementation(async (command) => {
     if (command === "editor_window_ready") return { label: "main", generation: 1 };
+    if (command === "editor_window_verify_navigation_target") return true;
     if (command === "editor_window_take_open") {
-      const path = mocks.queue.shift();
-      return path
-        ? { path, generation: 1, kind: "document", requestId: String(++requestId) }
-        : null;
+      const queued = mocks.queue.shift();
+      if (!queued) return null;
+      const base = { requestId: String(++requestId), generation: 1, kind: "document" as const };
+      return typeof queued === "string" ? { ...base, path: queued } : { ...base, ...queued };
     }
     if (
       ["checkpoint_recovery_draft", "verify_recovery_draft", "retire_recovery_draft"].includes(
@@ -141,6 +153,7 @@ beforeEach(() => {
   });
   mocks.openDocumentAtPath.mockReset();
   mocks.openFolder.mockReset();
+  mocks.jumpToMarkdownFragment.mockReset();
   mocks.onOpenedSource.mockReset();
   mocks.enqueueSaveJob.mockReset();
   mocks.getRendererPorts.mockReset().mockReturnValue({ status: "unavailable" });
@@ -564,6 +577,192 @@ describe("system file open integration", () => {
       markdown: "keep me",
     });
     expect(mocks.toast).toHaveBeenCalledWith("read failed");
+  });
+
+  it("positions a navigation-only hard link alias after native current identity confirmation", async () => {
+    runtime.document.replaceDocument(
+      {
+        filePath: "/notes/a.md",
+        markdown: "# Heading\n\nBody",
+        savedMarkdown: "# Heading\n\nBody",
+        replaceIntent: "different",
+      },
+      { kind: "command", commandId: "test.nav" },
+    );
+    const scrollToLine = vi.fn();
+    mocks.getRendererPorts.mockReturnValue({
+      status: "available",
+      ports: {
+        isComposing: () => false,
+        getSelectionSnapshot: () => {
+          const current = runtime.document.getSnapshot();
+          return {
+            documentGeneration: current.documentGeneration,
+            contentRevision: current.contentRevision,
+          };
+        },
+        setSelection: vi.fn(),
+        scrollToLine,
+      },
+    });
+    mocks.queue.push({
+      path: "/notes/a-alias.md",
+      navigation: { kind: "fragment", fragment: "heading" },
+      navigationOnly: true,
+    });
+    const base = mocks.invoke.getMockImplementation()!;
+    const verifyCalls: unknown[] = [];
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "editor_window_verify_navigation_target") {
+        verifyCalls.push(args);
+        return true;
+      }
+      return base(command, args);
+    });
+    await mount();
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "editor_window_complete_open",
+        expect.objectContaining({ outcome: "positioned" }),
+      ),
+    );
+    expect(verifyCalls).toEqual([{ generation: 1, requestId: "1", path: "/notes/a.md" }]);
+    expect(mocks.jumpToMarkdownFragment).toHaveBeenCalledWith("# Heading\n\nBody", "heading");
+    expect(scrollToLine).not.toHaveBeenCalled();
+  });
+
+  it("reports unpositioned when native current identity rejects a navigation-only target", async () => {
+    runtime.document.replaceDocument(
+      {
+        filePath: "/notes/a.md",
+        markdown: "# Heading\n\nBody",
+        savedMarkdown: "# Heading\n\nBody",
+        replaceIntent: "different",
+      },
+      { kind: "command", commandId: "test.nav" },
+    );
+    const scrollToLine = vi.fn();
+    mocks.getRendererPorts.mockReturnValue({
+      status: "available",
+      ports: {
+        isComposing: () => false,
+        getSelectionSnapshot: () => {
+          const current = runtime.document.getSnapshot();
+          return {
+            documentGeneration: current.documentGeneration,
+            contentRevision: current.contentRevision,
+          };
+        },
+        setSelection: vi.fn(),
+        scrollToLine,
+      },
+    });
+    mocks.queue.push({
+      path: "/notes/other-alias.md",
+      navigation: { kind: "fragment", fragment: "heading" },
+      navigationOnly: true,
+    });
+    const base = mocks.invoke.getMockImplementation()!;
+    const verify = vi.fn(async () => false);
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "editor_window_verify_navigation_target") return verify(args);
+      return base(command, args);
+    });
+    await mount();
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "editor_window_complete_open",
+        expect.objectContaining({ outcome: "unpositioned" }),
+      ),
+    );
+    expect(verify).toHaveBeenCalledWith({ generation: 1, requestId: "1", path: "/notes/a.md" });
+    expect(mocks.jumpToMarkdownFragment).not.toHaveBeenCalled();
+    expect(scrollToLine).not.toHaveBeenCalled();
+  });
+
+  it("does not position a navigation-only target after the document changes post-verification", async () => {
+    runtime.document.replaceDocument(
+      {
+        filePath: "/notes/a.md",
+        markdown: "# Heading\n\nBody",
+        savedMarkdown: "# Heading\n\nBody",
+        replaceIntent: "different",
+      },
+      { kind: "command", commandId: "test.nav" },
+    );
+    const scrollToLine = vi.fn();
+    mocks.getRendererPorts.mockReturnValue({
+      status: "available",
+      ports: {
+        isComposing: () => false,
+        getSelectionSnapshot: () => {
+          const current = runtime.document.getSnapshot();
+          return {
+            documentGeneration: current.documentGeneration,
+            contentRevision: current.contentRevision,
+          };
+        },
+        setSelection: vi.fn(),
+        scrollToLine,
+      },
+    });
+    mocks.queue.push({
+      path: "/notes/a-alias.md",
+      navigation: { kind: "fragment", fragment: "heading" },
+      navigationOnly: true,
+    });
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "editor_window_verify_navigation_target") {
+        runtime.document.replaceDocument(
+          {
+            filePath: "/notes/switched.md",
+            markdown: "# Switched",
+            savedMarkdown: "# Switched",
+            replaceIntent: "different",
+          },
+          { kind: "command", commandId: "test.swap" },
+        );
+        return true;
+      }
+      return base(command, args);
+    });
+    await mount();
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "editor_window_complete_open",
+        expect.objectContaining({ outcome: "unpositioned" }),
+      ),
+    );
+    expect(mocks.jumpToMarkdownFragment).not.toHaveBeenCalled();
+    expect(scrollToLine).not.toHaveBeenCalled();
+    expect(runtime.document.getSnapshot().filePath).toBe("/notes/switched.md");
+  });
+
+  it("cancels a navigation-only request with a stale generation before native identity checks", async () => {
+    mocks.queue.push({
+      path: "/notes/a-alias.md",
+      navigation: { kind: "fragment", fragment: "heading" },
+      navigationOnly: true,
+    });
+    const base = mocks.invoke.getMockImplementation()!;
+    const verify = vi.fn(async () => true);
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "editor_window_begin_apply") {
+        throw new Error("This editor open request is no longer current");
+      }
+      if (command === "editor_window_verify_navigation_target") return verify(args);
+      return base(command, args);
+    });
+    await mount();
+    await vi.waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith(
+        "editor_window_complete_open",
+        expect.objectContaining({ outcome: "cancelled" }),
+      ),
+    );
+    expect(verify).not.toHaveBeenCalled();
+    expect(mocks.jumpToMarkdownFragment).not.toHaveBeenCalled();
   });
 
   it("openFolder skips an external symlink first markdown and opens the next in-workspace document", async () => {

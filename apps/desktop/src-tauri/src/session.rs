@@ -1796,6 +1796,75 @@ mod tests {
     }
 
     #[test]
+    fn reload_after_snapshot_claim_lets_new_generation_clean_prune_and_cas() {
+        let root = crate::session_storage::test_directory("history-reload-claim");
+        let history = directory(&root.0);
+        let leases = WindowLeases::default();
+        let old = HistoryOwner {
+            leases: &leases,
+            window: "main",
+            generation: 1,
+        };
+        let new = HistoryOwner {
+            leases: &leases,
+            window: "main",
+            generation: 2,
+        };
+        history.write_snapshot("old", b"old", Some(old)).unwrap();
+        let (_, old_lease) = history.markers("old").unwrap();
+        assert!(lease_is_held(&old_lease).unwrap());
+        leases.advance_generation("main", 2);
+        assert!(!lease_is_held(&old_lease).unwrap());
+        assert!(history.write_snapshot("old", b"old", Some(old)).is_err());
+        assert!(!lease_is_held(&old_lease).unwrap());
+
+        // Reload happened after the old page claimed this snapshot but before CAS/finish.
+        history.delete_snapshot("old", Some(new)).unwrap();
+        assert!(!history.snapshot_path("old").unwrap().exists());
+        assert!(!old_lease.exists());
+
+        history.write_snapshot("keep", b"keep", Some(new)).unwrap();
+        let (_, keep_lease) = history.markers("keep").unwrap();
+        assert!(lease_is_held(&keep_lease).unwrap());
+        assert!(leases
+            .release(&keep_lease, &LeaseOwner::new("main", 1), false)
+            .is_err());
+        assert!(lease_is_held(&keep_lease).unwrap());
+        assert!(history
+            .compare_and_swap("0", index(&["keep"]), Some(new))
+            .unwrap());
+        assert_eq!(
+            history.read_snapshot("keep").unwrap().as_deref(),
+            Some("keep")
+        );
+        assert!(!keep_lease.exists());
+
+        history.write_snapshot("next", b"next", Some(new)).unwrap();
+        assert!(history
+            .compare_and_swap("1", index(&["next"]), Some(new))
+            .unwrap());
+        assert!(history
+            .read_locked()
+            .unwrap()
+            .retired
+            .retired_snapshots
+            .contains("keep"));
+        history.delete_snapshot("keep", Some(new)).unwrap();
+        assert!(!history.snapshot_path("keep").unwrap().exists());
+        assert!(history
+            .compare_and_swap("2", index(&["next"]), Some(new))
+            .unwrap());
+        assert!(!history.read_locked().unwrap().retired.contains("keep"));
+        assert_eq!(
+            history.read_snapshot("next").unwrap().as_deref(),
+            Some("next")
+        );
+        assert!(history
+            .write_snapshot("stale", b"stale", Some(old))
+            .is_err());
+    }
+
+    #[test]
     fn recovery_distinguishes_active_interrupted_retired_and_unmarked_bodies() {
         let root = crate::session_storage::test_directory("history-pending");
         let history = directory(&root.0);

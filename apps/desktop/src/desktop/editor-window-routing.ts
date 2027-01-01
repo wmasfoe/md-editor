@@ -216,6 +216,13 @@ export function beginRoutedEditorOpen(
   return invoke("editor_window_begin_apply", request);
 }
 
+export function verifyNavigationTarget(
+  request: Pick<OpenRequest, "generation" | "requestId">,
+  path: string,
+): Promise<boolean> {
+  return invoke<boolean>("editor_window_verify_navigation_target", { ...request, path });
+}
+
 export async function newEditorWindow(): Promise<string> {
   return invoke<string>("editor_window_new", { generation: await getEditorWindowGeneration() });
 }

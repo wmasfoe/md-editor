@@ -596,6 +596,44 @@ impl Registry {
         Ok(())
     }
 
+    /// Confirm a navigation-only request still targets the live document before
+    /// applying cursor movement. The target, registered snapshot and renderer path
+    /// must all resolve freshly to the filesystem identity captured when planned.
+    pub(crate) fn verify_navigation_target(
+        &self,
+        label: &str,
+        generation: u64,
+        request_id: Uuid,
+        live: &Locator,
+        observed: &ObservedPaths,
+        now: Instant,
+    ) -> Result<bool, String> {
+        let pending = self.current_claim(label, generation, request_id, now)?;
+        if !pending.navigation_only
+            || pending.target.kind != OpenKind::Document
+            || pending.phase != OpenPhase::Applying
+        {
+            return Err(STALE_OPEN.into());
+        }
+        let entry = self.current_entry(label, generation)?;
+        let Some(current) = entry.snapshot.document.as_ref() else {
+            return Ok(false);
+        };
+        let Some(current_observed) = observed.get(current) else {
+            return Ok(false);
+        };
+        let Some(target_observed) = observed.get(&pending.target.locator) else {
+            return Ok(false);
+        };
+        let Some(live_observed) = observed.get(live) else {
+            return Ok(false);
+        };
+        let frozen = &pending.target.resolved;
+        Ok(target_observed.same_identity(frozen)
+            && current_observed.same_identity(frozen)
+            && live_observed.same_identity(frozen))
+    }
+
     pub(crate) fn validate_completion(
         &self,
         session: &WindowSession,
@@ -700,7 +738,15 @@ impl Registry {
             if matches!(outcome, Completion::Opened | Completion::Positioned) {
                 let matches = snapshot
                     .locator(pending.target.kind)
-                    .is_some_and(|actual| observed[actual].same_entry(&observed[target]));
+                    .and_then(|actual| observed.get(actual).zip(observed.get(target)))
+                    .is_some_and(|(actual, target)| {
+                        if pending.navigation_only {
+                            actual.same_identity(target)
+                                && target.same_identity(&pending.target.resolved)
+                        } else {
+                            actual.same_entry(target)
+                        }
+                    });
                 if !matches {
                     return Err("The editor completed a different target".into());
                 }

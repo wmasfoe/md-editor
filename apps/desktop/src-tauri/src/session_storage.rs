@@ -155,9 +155,11 @@ struct LeaseState {
 
 impl LeaseState {
     fn accepts(&self, owner: &LeaseOwner) -> bool {
-        self.generations
-            .get(&owner.window)
-            .map_or(true, |current| owner.generation >= *current)
+        match self.generations.get(&owner.window).copied() {
+            None => true,
+            Some(u64::MAX) => false,
+            Some(current) => owner.generation >= current,
+        }
     }
 }
 
@@ -260,28 +262,22 @@ impl WindowLeases {
             if generation > current {
                 state.generations.insert(window.into(), generation);
             }
-            for entry in state.leases.values_mut() {
-                if entry.owner.window == window && entry.owner.generation < generation {
-                    entry.file.take();
-                }
-            }
-        }
-    }
-
-    pub(crate) fn release_window(&self, window: &str) {
-        if let Ok(mut state) = self.0.lock() {
-            for entry in state.leases.values_mut() {
-                if entry.owner.window == window {
-                    entry.file.take();
-                }
-            }
+            // Drop old page entries and their file handles under the same lease lock.
+            // Leaving sealed/empty old entries behind would make a new page's release
+            // fail with PermissionDenied when it cleans up history snapshots.
+            let threshold = current.max(generation);
+            state.leases.retain(|_, entry| {
+                !(entry.owner.window == window && entry.owner.generation < threshold)
+            });
         }
     }
 
     pub(crate) fn close_window(&self, window: &str) {
-        self.release_window(window);
         if let Ok(mut state) = self.0.lock() {
             state.generations.insert(window.into(), u64::MAX);
+            // Revoke every handle and stale entry belonging to this window in one
+            // critical section, without touching other windows' live leases.
+            state.leases.retain(|_, entry| entry.owner.window != window);
         }
     }
 }
@@ -367,4 +363,146 @@ pub(crate) fn test_directory(label: &str) -> TestDirectory {
         std::env::temp_dir().join(format!("inkpoint-{label}-{}-{stamp}", std::process::id()));
     fs::create_dir(&path).unwrap();
     TestDirectory(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advancing_generation_revokes_old_entries_without_blocking_cleanup_or_other_windows() {
+        let fixture = test_directory("lease-advance");
+        let root = &fixture.0;
+        let leases = WindowLeases::default();
+        let old = LeaseOwner::new("main", 1);
+        let current = LeaseOwner::new("main", 2);
+        let other = LeaseOwner::new("editor-other", 1);
+        let path = root.join("main.lease");
+        let other_path = root.join("other.lease");
+        assert!(leases.claim(&path, &old).unwrap());
+        assert!(leases.claim(&other_path, &other).unwrap());
+        assert!(lease_is_held(&path).unwrap());
+        assert!(lease_is_held(&other_path).unwrap());
+
+        leases.advance_generation("main", 2);
+
+        assert!(!lease_is_held(&path).unwrap());
+        assert!(!leases.owns(&path, &old).unwrap());
+        assert_eq!(
+            leases.release(&path, &old, false).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        // The old generation's stale entry is gone, so the new page can clean up its path.
+        leases.release(&path, &current, false).unwrap();
+        assert!(lease_is_held(&other_path).unwrap());
+        assert!(leases.owns(&other_path, &other).unwrap());
+
+        // A delayed old page cannot acquire or release a new generation's lease.
+        assert!(!leases.claim(&path, &old).unwrap());
+        assert!(leases.claim(&path, &current).unwrap());
+        assert!(lease_is_held(&path).unwrap());
+        assert_eq!(
+            leases.release(&path, &old, false).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            leases.release(&path, &old, true).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert!(lease_is_held(&path).unwrap());
+        leases.release(&path, &current, false).unwrap();
+        assert!(!lease_is_held(&path).unwrap());
+        assert!(lease_is_held(&other_path).unwrap());
+        leases.release(&other_path, &other, false).unwrap();
+        assert!(!lease_is_held(&other_path).unwrap());
+    }
+
+    #[test]
+    fn close_window_clears_owned_entries_in_both_claim_orders_without_touching_other_windows() {
+        for claim_first in [true, false] {
+            let fixture = test_directory("lease-close-order");
+            let root = &fixture.0;
+            let leases = WindowLeases::default();
+            let main = LeaseOwner::new("main", 1);
+            let other = LeaseOwner::new("editor-other", 1);
+            let path = root.join("main.lease");
+            let other_path = root.join("other.lease");
+            assert!(leases.claim(&other_path, &other).unwrap());
+            assert!(lease_is_held(&other_path).unwrap());
+
+            if claim_first {
+                assert!(leases.claim(&path, &main).unwrap());
+                assert!(lease_is_held(&path).unwrap());
+                leases.close_window("main");
+            } else {
+                leases.close_window("main");
+                assert!(!leases.claim(&path, &main).unwrap());
+            }
+
+            assert!(!lease_is_held(&path).unwrap());
+            assert!(!leases.owns(&path, &main).unwrap());
+            assert!(!leases.claim(&path, &main).unwrap());
+            assert!(!leases
+                .claim(&path, &LeaseOwner::new("main", u64::MAX))
+                .unwrap());
+            assert_eq!(
+                leases.release(&path, &main, true).unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
+            // No stale closed-window entry blocks another window from using the lease path.
+            assert!(leases.claim(&path, &other).unwrap());
+            assert!(lease_is_held(&path).unwrap());
+            assert!(lease_is_held(&other_path).unwrap());
+            assert!(leases.owns(&other_path, &other).unwrap());
+            leases.release(&path, &other, false).unwrap();
+            leases.release(&other_path, &other, false).unwrap();
+            assert!(!lease_is_held(&path).unwrap());
+            assert!(!lease_is_held(&other_path).unwrap());
+        }
+    }
+
+    #[test]
+    fn concurrent_claim_and_close_leave_no_online_lease_or_stale_entry() {
+        use std::{
+            sync::{Arc, Barrier},
+            thread,
+        };
+
+        for iteration in 0..64 {
+            let fixture = test_directory("lease-close-race");
+            let root = &fixture.0;
+            let leases = Arc::new(WindowLeases::default());
+            let path = root.join(format!("main-{iteration}.lease"));
+            let main = LeaseOwner::new("main", 1);
+            let other = LeaseOwner::new("editor-other", 1);
+            let barrier = Arc::new(Barrier::new(2));
+            let worker = {
+                let leases = Arc::clone(&leases);
+                let path = path.clone();
+                let main = main.clone();
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    leases.claim(&path, &main)
+                })
+            };
+            barrier.wait();
+            leases.close_window("main");
+            let claimed = worker.join().unwrap().unwrap();
+            assert!(!lease_is_held(&path).unwrap());
+            assert!(!leases.owns(&path, &main).unwrap());
+            if claimed {
+                // Even a claim that won the race must be revoked by close.
+                assert_eq!(
+                    leases.release(&path, &main, false).unwrap_err().kind(),
+                    ErrorKind::PermissionDenied
+                );
+            }
+            assert!(!leases.claim(&path, &main).unwrap());
+            assert!(leases.claim(&path, &other).unwrap());
+            assert!(lease_is_held(&path).unwrap());
+            leases.release(&path, &other, false).unwrap();
+            assert!(!lease_is_held(&path).unwrap());
+        }
+    }
 }

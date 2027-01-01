@@ -342,6 +342,7 @@ pub fn run() {
             editor_windows::editor_window_take_open,
             editor_windows::editor_window_reserve_document,
             editor_windows::editor_window_begin_apply,
+            editor_windows::editor_window_verify_navigation_target,
             editor_windows::editor_window_complete_open,
             editor_windows::editor_window_open,
             editor_windows::editor_window_new,

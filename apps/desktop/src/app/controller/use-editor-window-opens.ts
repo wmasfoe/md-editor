@@ -1,12 +1,11 @@
 import { useEffect, useRef } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { normalizePath } from "@md-editor/file-system";
 import {
   beginRoutedEditorOpen,
   bindEditorWindowOpenConsumer,
   publishEditorWindowPaths,
+  verifyNavigationTarget,
 } from "../../desktop/editor-window-routing";
-import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
 import { runtime } from "../runtime/editor-runtime";
 import { useFileTreeStore } from "../stores/file-tree-store";
 import { useDocumentUiStore } from "../stores/document-ui-store";
@@ -44,15 +43,24 @@ export function useEditorWindowOpens(
           }
           const live = runtime.document.getSnapshot();
           if (kind !== "document" || !live.filePath) return "unpositioned";
-          const samePath =
-            normalizePath(live.filePath) === normalizePath(path) ||
-            (await areDocumentPathsEquivalent(live.filePath, path));
-          if (!samePath) return "unpositioned";
+          const livePath = live.filePath;
+          let verificationFailed = false;
           const positioned = await positionDocumentNavigation(
             navigation,
             live,
             latest.current.renderer,
+            {
+              verifyBeforeApply: async () => {
+                try {
+                  return await verifyNavigationTarget({ generation, requestId }, livePath);
+                } catch {
+                  verificationFailed = true;
+                  return false;
+                }
+              },
+            },
           );
+          if (verificationFailed) return "cancelled";
           return positioned ? "positioned" : "unpositioned";
         }
         const { outcome, snapshot } = await latest.current.loadOpen(kind, path, {

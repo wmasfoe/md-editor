@@ -200,6 +200,57 @@ describe("explicit document navigation positioning", () => {
     ).toBe(false);
   });
 
+  it("rechecks native target identity immediately before applying and aborts on failure or swap", async () => {
+    const target = openDocument("# Existing\nbody");
+    const renderer = ports({});
+    const verified = vi.fn(async () => true);
+    expect(
+      await positionDocumentNavigation(
+        { kind: "fragment", fragment: "existing" },
+        target,
+        renderer.access,
+        { verifyBeforeApply: verified },
+      ),
+    ).toBe(true);
+    expect(verified).toHaveBeenCalledOnce();
+    expect(renderer.jumpToMarkdownFragment).toHaveBeenCalledWith("# Existing\nbody", "existing");
+
+    renderer.jumpToMarkdownFragment.mockClear();
+    expect(
+      await positionDocumentNavigation(
+        { kind: "fragment", fragment: "existing" },
+        target,
+        renderer.access,
+        { verifyBeforeApply: async () => false },
+      ),
+    ).toBe(false);
+    expect(renderer.jumpToMarkdownFragment).not.toHaveBeenCalled();
+
+    // Swapping the live document after verification resolves must not move the cursor.
+    expect(
+      await positionDocumentNavigation(
+        { kind: "fragment", fragment: "existing" },
+        target,
+        renderer.access,
+        {
+          verifyBeforeApply: async () => {
+            runtime.document.replaceDocument(
+              {
+                filePath: "/notes/other.md",
+                markdown: "# Other\nbody",
+                savedMarkdown: "# Other\nbody",
+                replaceIntent: "different",
+              },
+              { kind: "command", commandId: "nav-test.swap" },
+            );
+            return true;
+          },
+        },
+      ),
+    ).toBe(false);
+    expect(renderer.jumpToMarkdownFragment).not.toHaveBeenCalled();
+  });
+
   it("cancels the wait when the live document or asset preview changes", async () => {
     const target = openDocument("waiting");
     const pending = ports({ availableAfter: 100 });

@@ -39,12 +39,12 @@ async function bootstrap(): Promise<void> {
   await bootstrapDesktopPlatform({
     surface,
     attachMainSaveRuntime: async () => {
+      const { initializeEditorWindowRouting } = await import("./desktop/editor-window-routing");
+      await initializeEditorWindowRouting();
       if (isE2e) {
         const { attachE2eSaveRuntime } = await import("./testing/e2e-platform");
         return attachE2eSaveRuntime();
       }
-      const { initializeEditorWindowRouting } = await import("./desktop/editor-window-routing");
-      await initializeEditorWindowRouting();
       const { attachSaveRuntime } = await import("./desktop/save-runtime");
       return attachSaveRuntime();
     },
