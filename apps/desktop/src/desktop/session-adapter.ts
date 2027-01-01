@@ -1,115 +1,133 @@
-/**
- * @file session-adapter.ts
- * @module apps/desktop/desktop/session-adapter
- * @description
- * Tauri 桌面端会话与文档历史存储适配器。
- * 将前端 SessionStore 与 HistoryStore 契约映射为底层的 Tauri IPC 命令调用。
- */
-
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   createMemoryHistoryStorageAdapter,
-  createMemorySessionStorageAdapter,
   type DocumentHistoryIndex,
   type HistoryStorageAdapter,
-  type PersistedSession,
-  type SessionStorageAdapter,
+  type VersionedDocumentHistoryIndex,
 } from "@md-editor/file-system";
 
-function hashDocumentPath(documentPath: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < documentPath.length; i++) {
-    hash ^= documentPath.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return `doc-${(hash >>> 0).toString(16)}`;
+export interface DraftRevision {
+  readonly documentId: string;
+  readonly revision: number;
 }
 
-/**
- * 创建用于 Tauri 桌面端的会话存储适配器
- */
-export function createDesktopSessionStorageAdapter(): SessionStorageAdapter {
-  if (!isTauri() || typeof invoke !== "function") {
-    return createMemorySessionStorageAdapter();
-  }
+export interface RecoveryDraft extends DraftRevision {
+  readonly version: 2;
+  readonly filePath: string | null;
+  readonly baselineVersion: string | null;
+  readonly markdown: string;
+  readonly cursorOffset: number | null;
+  readonly modifiedAt: number;
+  readonly legacy: boolean;
+  readonly historySnapshot?: boolean;
+}
 
+export interface RecoveryList {
+  readonly drafts: readonly RecoveryDraft[];
+  readonly preservedUnreadable: number;
+}
+
+export interface RecoveryStorage {
+  checkpoint(draft: RecoveryDraft): Promise<boolean>;
+  list(): Promise<RecoveryList>;
+  retire(draft: DraftRevision, exact: boolean): Promise<boolean>;
+  verify(draft: DraftRevision, markdown: string): Promise<boolean>;
+  release(documentId: string): Promise<void>;
+}
+
+export function createDesktopRecoveryStorage(): RecoveryStorage {
+  if (!isTauri()) {
+    const active = new Map<string, RecoveryDraft>();
+    const retired = new Map<string, number>();
+    return {
+      async checkpoint(draft) {
+        const existing = active.get(draft.documentId);
+        if (draft.revision <= (retired.get(draft.documentId) ?? -1)) return false;
+        if (existing && draft.revision < existing.revision) return false;
+        active.set(draft.documentId, draft);
+        return true;
+      },
+      async list() {
+        return {
+          drafts: [...active.values()].toSorted((a, b) => b.modifiedAt - a.modifiedAt),
+          preservedUnreadable: 0,
+        };
+      },
+      async retire({ documentId, revision }, exact) {
+        const current = active.get(documentId);
+        if (exact && current?.revision !== revision) return false;
+        retired.set(documentId, Math.max(retired.get(documentId) ?? -1, revision));
+        if (current && current.revision <= revision) active.delete(documentId);
+        return true;
+      },
+      async verify({ documentId, revision }, markdown) {
+        const draft = active.get(documentId);
+        return draft?.revision === revision && draft.markdown === markdown;
+      },
+      async release() {},
+    };
+  }
   return {
-    async loadSession() {
-      const json = await invoke<string | null>("load_persisted_session");
-      if (!json) return null;
-      try {
-        return JSON.parse(json) as PersistedSession;
-      } catch {
-        return null;
-      }
-    },
-    async saveSession(session) {
-      await invoke("save_persisted_session", {
-        sessionJson: JSON.stringify(session),
-      });
-    },
-    async clearSession() {
-      await invoke("clear_persisted_session");
-    },
-    async loadDraft(draftId) {
-      return invoke<string | null>("load_draft_file", { draftId });
-    },
-    async saveDraft(draftId, content) {
-      await invoke("save_draft_file", { draftId, content });
-    },
-    async deleteDraft(draftId) {
-      await invoke("delete_draft_file", { draftId });
-    },
-    async listDrafts() {
-      return invoke<string[]>("list_draft_files");
-    },
+    checkpoint: (draft) => invoke("checkpoint_recovery_draft", { draft }),
+    list: () => invoke("list_recovery_drafts"),
+    retire: ({ documentId, revision }, exact) =>
+      invoke("retire_recovery_draft", { documentId, revision, exact }),
+    verify: ({ documentId, revision }, markdown) =>
+      invoke("verify_recovery_draft", { documentId, revision, markdown }),
+    release: (documentId) => invoke("release_recovery_draft", { documentId }),
   };
 }
 
-/**
- * 创建用于 Tauri 桌面端的历史版本存储适配器
- */
+export class DesktopHistoryIndexUnreadableError extends Error {
+  constructor(cause: unknown) {
+    super("The document history index could not be read", { cause });
+  }
+}
+
+async function readHistory<T>(command: string, args: Record<string, string>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    if (typeof error === "string" && error.startsWith("history-index-unreadable:")) {
+      throw new DesktopHistoryIndexUnreadableError(error);
+    }
+    throw error;
+  }
+}
+
+const loadIndexVersioned = (documentPath: string) =>
+  readHistory<VersionedDocumentHistoryIndex>("load_history_index_versioned", { documentPath });
+const compareAndSwapIndex = (
+  documentPath: string,
+  expectedVersion: string,
+  nextIndex: DocumentHistoryIndex,
+) =>
+  invoke<boolean>("compare_and_swap_history_index", { documentPath, expectedVersion, nextIndex });
+
 export function createDesktopHistoryStorageAdapter(): HistoryStorageAdapter {
-  if (!isTauri() || typeof invoke !== "function") {
-    return createMemoryHistoryStorageAdapter();
-  }
+  if (!isTauri()) return createMemoryHistoryStorageAdapter();
 
-  return {
-    async loadIndex(documentPath) {
-      const docHash = hashDocumentPath(documentPath);
-      const json = await invoke<string | null>("load_history_index", { docHash });
-      if (!json) return null;
-      try {
-        return JSON.parse(json) as DocumentHistoryIndex;
-      } catch {
-        return null;
-      }
-    },
-    async saveIndex(index) {
-      const docHash = hashDocumentPath(index.documentPath);
-      await invoke("save_history_index", {
-        docHash,
-        indexJson: JSON.stringify(index),
-      });
-    },
-    async loadSnapshot(documentPath, snapshotId) {
-      const docHash = hashDocumentPath(documentPath);
-      return invoke<string | null>("load_history_snapshot", { docHash, snapshotId });
-    },
-    async saveSnapshot(documentPath, snapshotId, content) {
-      const docHash = hashDocumentPath(documentPath);
-      await invoke("save_history_snapshot", { docHash, snapshotId, content });
-    },
-    async deleteSnapshot(documentPath, snapshotId) {
-      const docHash = hashDocumentPath(documentPath);
-      await invoke("delete_history_snapshot", { docHash, snapshotId });
-    },
-    async clearHistory(documentPath) {
-      const docHash = hashDocumentPath(documentPath);
-      await invoke("save_history_index", {
-        docHash,
-        indexJson: JSON.stringify({ documentPath, entries: [] }),
-      });
-    },
+  const saveIndex = async (index: DocumentHistoryIndex) => {
+    const { documentPath } = index;
+    const { version } = await loadIndexVersioned(documentPath);
+    if (!(await compareAndSwapIndex(documentPath, version, index))) {
+      throw new Error("History changed during index update");
+    }
   };
+  const adapter = {
+    loadIndexVersioned,
+    compareAndSwapIndex,
+    async loadIndex(documentPath: string) {
+      return (await loadIndexVersioned(documentPath)).index;
+    },
+    saveIndex,
+    loadSnapshot: (documentPath: string, snapshotId: string) =>
+      readHistory<string | null>("load_history_snapshot", { documentPath, snapshotId }),
+    saveSnapshot: (documentPath: string, snapshotId: string, content: string) =>
+      invoke<void>("save_history_snapshot", { documentPath, snapshotId, content }),
+    deleteSnapshot: (documentPath: string, snapshotId: string) =>
+      invoke<void>("delete_history_snapshot", { documentPath, snapshotId }),
+    clearHistory: (documentPath: string) => saveIndex({ documentPath, entries: [] }),
+  };
+  return adapter;
 }

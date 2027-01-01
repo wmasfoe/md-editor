@@ -1,106 +1,72 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type * as FileSystemModule from "@md-editor/file-system";
+import { createDocumentState } from "@md-editor/core";
+import { describe, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({
-  saved: [] as { doc: Record<string, unknown>; draftMarkdown: string }[],
-  session: null as Record<string, unknown> | null,
-}));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
 
-vi.mock("../src/desktop/session-adapter", () => ({
-  createDesktopSessionStorageAdapter: () => ({}),
-  createDesktopHistoryStorageAdapter: () => ({}),
-}));
+import {
+  checkpointDraft,
+  confirmDraftRevision,
+  discardRecoverableRevision,
+  draftInstance,
+  findRecoverableRevision,
+} from "../src/app/controller/document-recovery";
+import { adoptOpenedDocument } from "../src/app/controller/document-disk-sync";
 
-vi.mock("@md-editor/file-system", async (importOriginal) => {
-  const actual = await importOriginal<typeof FileSystemModule>();
-  return {
-    ...actual,
-    createSessionStore: () => ({
-      saveActiveSession: async (params: {
-        doc: Record<string, unknown>;
-        draftMarkdown: string;
-      }) => {
-        store.saved.push(params);
-      },
-      loadActiveSession: async () => store.session,
-      clearActiveSession: async () => undefined,
-      loadDraft: async () => null,
-      discardDraft: async () => undefined,
-      purgeExpiredDrafts: async () => 0,
-    }),
-    createHistoryStore: () => ({
-      recordSnapshot: async () => undefined,
-      listSnapshots: async () => [],
-    }),
-  };
-});
-
-import { saveHotExitSession, checkPendingDraft } from "../src/app/controller/session-controller";
-
-function snapshot(markdown = "# draft\n\nbody") {
-  return {
-    markdown,
-    savedMarkdown: "# saved\n",
-    filePath: "/notes/draft.md",
-    isDirty: true,
-    mode: "wysiwyg",
-  } as never;
+const document = createDocumentState();
+function open(markdown: string, filePath: string | null) {
+  document.replaceDocument(
+    { markdown, savedMarkdown: "disk", filePath },
+    { kind: "command", commandId: "test.open" },
+  );
+  return document.getSnapshot();
 }
 
-describe("hot exit cursor persistence", () => {
-  beforeEach(() => {
-    store.saved.length = 0;
-    store.session = null;
+describe("desktop draft checkpoints", () => {
+  it("checkpoints a verification-required save as a detached recovery draft", async () => {
+    open("unsaved", "/notes/pending.md");
+    adoptOpenedDocument({ filePath: "/notes/pending.md", markdown: "disk", version: "known" });
+    const checkpoint = document.beginSave({ kind: "current-path", path: "/notes/pending.md" });
+    document.settleSave(checkpoint, {
+      status: "indeterminate",
+      commit: "unknown",
+      errorCode: "lost-response",
+      verificationRequired: true,
+    });
+    const draft = await checkpointDraft(document.getSnapshot(), 0, true);
+    expect(await findRecoverableRevision(draft!)).toMatchObject({
+      baselineVersion: null,
+      markdown: "unsaved",
+    });
   });
 
-  it("persists a known caret offset", async () => {
-    await saveHotExitSession(snapshot(), 17);
-    expect(store.saved[0]?.doc.cursorOffset).toBe(17);
+  it("distinguishes a missing caret, a zero caret, and an empty draft", async () => {
+    const source = await checkpointDraft(open("draft", null), null, true);
+    const blank = await checkpointDraft(open("", null), 0, true);
+    expect(source?.documentId).not.toBe(blank?.documentId);
+    expect(await findRecoverableRevision(source!)).toMatchObject({
+      markdown: "draft",
+      cursorOffset: null,
+    });
+    expect(await findRecoverableRevision(blank!)).toMatchObject({ markdown: "", cursorOffset: 0 });
   });
 
-  it("omits the field entirely when the offset is unknown", async () => {
-    // 省略与 0 是不同语义：0 是真实位置，省略代表宿主没能记录。
-    await saveHotExitSession(snapshot(), null);
-    expect("cursorOffset" in (store.saved[0]?.doc ?? {})).toBe(false);
-  });
-
-  it("distinguishes a real offset of zero from an unknown one", async () => {
-    await saveHotExitSession(snapshot(), 0);
-    expect(store.saved[0]?.doc.cursorOffset).toBe(0);
-  });
-
-  it("surfaces an absent stored offset as undefined rather than zero", async () => {
-    store.session = {
-      session: {
-        activeDocument: {
-          filePath: "/notes/draft.md",
-          isUntitled: false,
-          draftId: "d1",
-          mode: "wysiwyg",
-          lastModifiedAt: 1,
-        },
-      },
-      draftMarkdown: "# draft",
-    };
-    const info = await checkPendingDraft("/notes/draft.md");
-    expect(info?.cursorOffset).toBeUndefined();
-  });
-
-  it("surfaces a stored offset of zero as zero", async () => {
-    store.session = {
-      session: {
-        activeDocument: {
-          filePath: "/notes/draft.md",
-          isUntitled: false,
-          draftId: "d1",
-          cursorOffset: 0,
-          mode: "wysiwyg",
-          lastModifiedAt: 1,
-        },
-      },
-      draftMarkdown: "# draft",
-    };
-    const info = await checkPendingDraft("/notes/draft.md");
-    expect(info?.cursorOffset).toBe(0);
+  it("retires only the captured document and revision after a save", async () => {
+    const before = open("first draft", "/one.md");
+    const instance = draftInstance(before);
+    const first = await checkpointDraft(before, 0, true);
+    expect(await checkpointDraft(before, 0, true)).toEqual(first);
+    document.applyEditorChange("new draft", {
+      kind: "renderer",
+      clientId: "draft-test",
+      sequence: 1,
+    });
+    const edited = document.getSnapshot();
+    const second = await checkpointDraft(edited, 0, true);
+    const other = await checkpointDraft(open("other instance", "/one.md"), 0, true);
+    await confirmDraftRevision(instance, before.stateRevision);
+    expect(await findRecoverableRevision(first!)).toBeNull();
+    expect(await findRecoverableRevision(second!)).toMatchObject({ markdown: "new draft" });
+    expect(await findRecoverableRevision(other!)).toMatchObject({ markdown: "other instance" });
+    expect(await discardRecoverableRevision(first!)).toBe(false);
   });
 });

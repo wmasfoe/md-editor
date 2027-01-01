@@ -98,6 +98,8 @@ import { desktopDiskSyncPorts } from "../../../src/app/controller/desktop-disk-s
 import { useExternalConflictStore } from "../../../src/app/stores/external-conflict-store";
 import { windowOperations } from "../../../src/app/runtime/workspace-operations";
 import { useDocumentActionsController } from "../../../src/app/controller/useDocumentActionsController";
+import { recordDocumentHistory } from "../../../src/app/controller/session-controller";
+import * as recovery from "../../../src/app/controller/document-recovery";
 
 let root: Root;
 let actions: ReturnType<typeof useDocumentActionsController> | null = null;
@@ -152,6 +154,76 @@ afterEach(() => {
 });
 
 describe("document save after a rejected write", () => {
+  it.each([false, true])(
+    "permits explicit save with recovery storage offline (Save As=%s)",
+    async (saveAs) => {
+      const unavailable = vi
+        .spyOn(recovery, "checkpointDraft")
+        .mockRejectedValue(new Error("no recovery space"));
+      const target = saveAs ? "/notes/new-target.md" : FILE;
+      mocks.outcome = {
+        status: "succeeded",
+        commit: "committed",
+        filePath: target,
+        version: "committed",
+        warnings: [],
+      };
+      const enqueue = vi.spyOn(fileService, "enqueueSaveJob");
+      try {
+        await act(async () => {
+          expect(await actions!.decideDiscard()).toEqual({ kind: "failed" });
+        });
+        expect(enqueue).not.toHaveBeenCalled();
+        await act(async () => {
+          expect(await actions!.saveDocument(saveAs)).toBe(true);
+        });
+        expect(enqueue).toHaveBeenCalledOnce();
+        expect(mocks.document.getSnapshot()).toMatchObject({ filePath: target, isDirty: false });
+      } finally {
+        unavailable.mockRestore();
+        enqueue.mockRestore();
+      }
+    },
+  );
+
+  it("refuses to leave the document when the previously published draft receipt is invalid", async () => {
+    const missing = vi.spyOn(recovery, "verifyDraftReceipt").mockResolvedValueOnce(false);
+    try {
+      await act(async () => expect(await actions!.decideDiscard()).toEqual({ kind: "failed" }));
+      expect(missing).toHaveBeenCalledWith(expect.anything(), "draft\n");
+      expect(mocks.document.getSnapshot()).toMatchObject({ markdown: "draft\n", isDirty: true });
+    } finally {
+      missing.mockRestore();
+    }
+  });
+
+  it("records the committed checkpoint while newer edits remain dirty", async () => {
+    mocks.duringSave = async () => {
+      mocks.document.applyEditorChange("draft\nnew input\n", {
+        kind: "renderer",
+        clientId: "save-race",
+        sequence: 1,
+      });
+    };
+    mocks.outcome = {
+      status: "succeeded",
+      commit: "committed",
+      filePath: FILE,
+      version: "sha256:committed",
+      warnings: [],
+    };
+    await act(async () => {
+      expect(await actions!.saveDocument(false)).toBe(false);
+    });
+    expect(recordDocumentHistory).toHaveBeenCalledOnce();
+    expect(recordDocumentHistory).toHaveBeenCalledWith(FILE, "draft\n", "manual-save");
+    expect(mocks.document.getSnapshot()).toMatchObject({
+      markdown: "draft\nnew input\n",
+      savedMarkdown: "draft\n",
+      isDirty: true,
+    });
+  });
+
   it("does not publish side effects when replacing the document is refused", async () => {
     const before = mocks.document.getSnapshot();
     const reservation = mocks.document.reserveExternalEdit({
@@ -162,7 +234,7 @@ describe("document save after a rejected write", () => {
     expect(reservation.status).toBe("reserved");
     if (reservation.status !== "reserved") throw new Error("Reservation failed");
     const result = actions!.replaceDocument({ filePath: "/notes/other.md", markdown: "other" });
-    expect(result?.status).toBe("busy");
+    expect(result).toBeUndefined();
     expect(mocks.document.getSnapshot()).toBe(before);
     expect(mocks.showToast).not.toHaveBeenCalled();
     expect(mocks.pendingDraft).not.toHaveBeenCalled();

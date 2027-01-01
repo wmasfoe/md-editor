@@ -9,6 +9,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { DocumentHistoryEntry } from "@md-editor/file-system";
 import { runtime } from "../../app/runtime/editor-runtime";
+import { t } from "@md-editor/i18n";
+import { RECOVERY_REFRESH_EVENT } from "../../app/controller/document-recovery";
+import { DesktopHistoryIndexUnreadableError } from "../../desktop/session-adapter";
 import { historyStore, revertToHistorySnapshot } from "../../app/controller/session-controller";
 import { computeLineDiff, materializeLineDiff, type DiffRange, type DiffResult } from "./line-diff";
 import { cx } from "../../lib/cx";
@@ -35,6 +38,12 @@ function formatRelativeTime(timestamp: number): string {
     month: "2-digit",
     day: "2-digit",
   });
+}
+
+function historyReadMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof DesktopHistoryIndexUnreadableError)) return fallback;
+  window.dispatchEvent(new Event(RECOVERY_REFRESH_EVENT));
+  return t("draftRecovery.historyUnreadable");
 }
 
 export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryDrawerProps) {
@@ -106,9 +115,9 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
           if (active && requestId === previewRequest.current) setPreviewContent(content);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (active && requestId === previewRequest.current)
-          setErrorMessage("无法加载历史版本，请稍后重试");
+          setErrorMessage(historyReadMessage(error, "无法加载历史版本，请稍后重试"));
       })
       .finally(() => {
         if (active && requestId === previewRequest.current) {
@@ -135,8 +144,9 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
         if (requestId !== previewRequest.current) return;
         setPreviewContent(content);
         setMobileTab("detail");
-      } catch {
-        if (requestId === previewRequest.current) setErrorMessage("无法读取该历史版本，请重新选择");
+      } catch (error) {
+        if (requestId === previewRequest.current)
+          setErrorMessage(historyReadMessage(error, "无法读取该历史版本，请重新选择"));
       } finally {
         if (requestId === previewRequest.current) setIsPreviewLoading(false);
       }
@@ -148,10 +158,14 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
     if (!filePath) return;
     const access = getRendererPorts();
     if (access.status !== "available") return;
-    const ok = await revertToHistorySnapshot(filePath, snapshotId, access.ports);
-    if (ok) {
-      onShowToast?.("已恢复至该版本（按 Cmd+Z 可撤销）");
-      onClose();
+    try {
+      const ok = await revertToHistorySnapshot(filePath, snapshotId, access.ports);
+      if (ok) {
+        onShowToast?.("已恢复至该版本（按 Cmd+Z 可撤销）");
+        onClose();
+      }
+    } catch (error) {
+      setErrorMessage(historyReadMessage(error, "无法读取该历史版本，请重新选择"));
     }
   };
 
@@ -169,7 +183,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
 
   // 键盘快捷键支持：Escape 关闭，ArrowUp / ArrowDown 切换版本快照
   useEffect(() => {
-    if (!open || snapshots.length === 0) return;
+    if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
@@ -383,7 +397,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
           >
             {isLoading ? (
               <div className="py-16 text-center text-xs text-[var(--theme-muted)]">加载中...</div>
-            ) : snapshots.length === 0 ? (
+            ) : errorMessage && snapshots.length === 0 ? null : snapshots.length === 0 ? (
               <div className="py-16 text-center text-xs text-[var(--theme-muted)] leading-relaxed">
                 暂无历史版本记录
               </div>
@@ -448,7 +462,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
             {errorMessage ? (
               <div
                 role="alert"
-                className="flex-1 flex items-center justify-center text-xs text-[var(--theme-muted)]"
+                className="flex flex-1 items-center justify-center break-words px-4 text-center text-xs text-[var(--theme-muted)]"
               >
                 {errorMessage}
               </div>

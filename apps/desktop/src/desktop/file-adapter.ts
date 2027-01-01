@@ -26,6 +26,7 @@ import type {
   WorkspaceTextEditResult,
 } from "../types";
 import { createOrderedDesktopSaveAdapter } from "./ordered-save-context";
+import { protectedDraftPaths } from "./document-protection";
 import type {
   WorkspaceSearchPorts,
   WorkspaceSearchRead,
@@ -79,6 +80,7 @@ export function createDesktopFileAdapter(): FileServiceAdapter {
         rootPath: input.rootPath,
         path: input.path,
         name: input.name,
+        protectedPaths: protectedDraftPaths(),
       });
     },
     moveMarkdownTreeItem(input) {
@@ -87,6 +89,7 @@ export function createDesktopFileAdapter(): FileServiceAdapter {
         rootPath: input.rootPath,
         path: input.path,
         parentPath: input.parentPath,
+        protectedPaths: protectedDraftPaths(),
       });
     },
     deleteMarkdownTreeItem(input) {
@@ -94,6 +97,7 @@ export function createDesktopFileAdapter(): FileServiceAdapter {
       return invoke<FileTreeMutationResult>("delete_markdown_tree_item", {
         rootPath: input.rootPath,
         path: input.path,
+        protectedPaths: protectedDraftPaths(),
       });
     },
   };
@@ -264,6 +268,7 @@ export async function applyWorkspaceTextEdits(
   return invoke<WorkspaceTextEditResult>("apply_workspace_text_edits", {
     rootPath,
     edits,
+    protectedPaths: protectedDraftPaths(),
   });
 }
 

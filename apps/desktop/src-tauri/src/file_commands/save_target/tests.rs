@@ -367,3 +367,106 @@ fn save_target_preserves_source_identity_across_the_mock_selection_and_sync_fail
     assert!(!chosen.exists());
     fixture.assert_no_temporary_entries();
 }
+
+#[test]
+fn save_as_does_not_overwrite_a_destination_that_changes_after_confirmation() {
+    for replace_inode in [false, true] {
+        let fixture = Fixture::new("save-as-recheck");
+        let path = fixture.path("chosen.md");
+        fs::write(&path, b"confirmed bytes").unwrap();
+        let scope = context(None, vec![], None);
+        let mut protection = SaveProtection::capture(&scope).unwrap();
+        assert!(matches!(protection.capture_prompt(&path, false), Ok(true)));
+        if replace_inode {
+            let external = fixture.path("external.md");
+            fs::write(&external, b"confirmed bytes").unwrap();
+            fs::rename(&external, &path).unwrap();
+        } else {
+            fs::write(&path, b"external edit").unwrap();
+        }
+        let result = commit_ordered_save(
+            (&path, None, false),
+            b"draft",
+            &protection,
+            (&scope, 1, &mut None),
+            |_| panic!("stale confirmation must not stage bytes"),
+            |_| Ok(()),
+        );
+        assert!(matches!(
+            result,
+            SaveCommitResult::Conflict {
+                reason: "target-changed",
+                ..
+            }
+        ));
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            if replace_inode {
+                &b"confirmed bytes"[..]
+            } else {
+                &b"external edit"[..]
+            }
+        );
+        fixture.assert_no_temporary_entries();
+    }
+}
+
+#[test]
+fn save_as_to_an_empty_name_rejects_a_competing_creation_after_confirmation() {
+    let fixture = Fixture::new("save-as-create-race");
+    let path = fixture.path("chosen.md");
+    let scope = context(None, vec![], None);
+    let mut protection = SaveProtection::capture(&scope).unwrap();
+    assert!(matches!(protection.capture_prompt(&path, false), Ok(false)));
+    let writer_path = path.clone();
+    std::thread::spawn(move || {
+        let writer_scope = context(None, vec![], None);
+        assert!(matches!(
+            commit(
+                &writer_path,
+                None,
+                b"first save",
+                &writer_scope,
+                1,
+                &mut None
+            ),
+            SaveCommitResult::Committed { .. }
+        ));
+    })
+    .join()
+    .unwrap();
+    let result = commit_ordered_save(
+        (&path, None, false),
+        b"second draft",
+        &protection,
+        (&scope, 1, &mut None),
+        |_| panic!("do not stage against a changed destination"),
+        |_| Ok(()),
+    );
+    assert!(matches!(result, SaveCommitResult::Conflict { .. }));
+    assert_eq!(fs::read(path).unwrap(), b"first save");
+    fixture.assert_no_temporary_entries();
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_ipc_protection_does_not_block_saving_another_document() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new("dangling-protection");
+    let target = fixture.path("current.md");
+    let alias = fixture.path("draft.md");
+    fs::write(&target, b"baseline").unwrap();
+    symlink(fixture.path("missing.md"), &alias).unwrap();
+    let scope = context(Some(target.clone()), vec![alias], None);
+    let result = commit(
+        &target,
+        Some(&content_version(b"baseline")),
+        b"saved",
+        &scope,
+        1,
+        &mut None,
+    );
+    assert!(matches!(result, SaveCommitResult::Committed { .. }));
+    assert_eq!(fs::read(&target).unwrap(), b"saved");
+}

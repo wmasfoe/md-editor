@@ -74,7 +74,7 @@ const AiActivationBeamOverlay = lazy(async () => {
   return { default: module.AiActivationBeamOverlay };
 });
 
-import { discardPendingDraft, restorePendingDraft } from "./controller/session-controller";
+import { useDesktopRecovery } from "./controller/use-desktop-recovery";
 import { APP_DISPLAY_NAME } from "../lib/app-name";
 import { toAssetUrl } from "../lib/markdown-preview";
 import { AppTitleBar, EditorToast, isMacPlatform } from "./AppWindowChrome";
@@ -268,14 +268,8 @@ function MainApp({
   useDesktopDocumentTitle(snapshot, editLocked);
   const { isSidebarVisible } = useSidebarStore();
   const { pendingAction } = useFileActionStore();
-  const {
-    hasActiveDocument,
-    openedAsset,
-    closeAssetPreview,
-    getRecentFiles,
-    pendingDraft,
-    setPendingDraft,
-  } = useDocumentUiStore();
+  const { hasActiveDocument, openedAsset, closeAssetPreview, getRecentFiles, recovery } =
+    useDocumentUiStore();
   const {
     dispatchCommand,
     openDocumentFromTree,
@@ -286,10 +280,8 @@ function MainApp({
   const graphOpen = useReferenceGraphStore((state) => state.isOpen);
   const closeGraph = useReferenceGraphStore((state) => state.closeGraph);
   const referenceIndexStore = useWorkspaceReferenceIndex(fileService);
-  // 草稿恢复后需要把光标放回原位；端口只在编辑器挂载后可用，未挂载时保持默认。
-  // 链接修复的应用阶段也要用同一份端口（打开文档只能走外部编辑预留协议），
-  // 因此它必须定义在下面的连接 effect 之前。
   const { getRendererPorts } = useEditorUiActions();
+  const draftRecovery = useDesktopRecovery(getRendererPorts, showToast);
   // 移动/改名后的链接修复计划要跟索引生命周期绑在一起：换文件服务（同一窗口重新初始化）
   // 就重连，卸载就断开。未连接时文件树里的调度是 no-op，不会凭空扫磁盘。
   useEffect(() => {
@@ -544,28 +536,9 @@ function MainApp({
               aria-hidden={graphOpen || undefined}
             >
               <DraftRecoveryBanner
-                draftInfo={pendingDraft}
-                onRestore={() => {
-                  if (pendingDraft) {
-                    const { cursorOffset, restored } = restorePendingDraft(pendingDraft);
-                    if (!restored) return;
-                    // 文档模型已把偏移夹取到合法区间；这里只负责写入选区，
-                    // 不自行判断边界（光标语义归文档模型所有）。
-                    // `undefined` 表示草稿没记录光标（旧会话 / 退出时编辑器未挂载），
-                    // 此时保留文档模型默认光标，不伪造一个位置。
-                    const access = getRendererPorts();
-                    if (cursorOffset !== undefined && access.status === "available") {
-                      access.ports.setSelection(cursorOffset, cursorOffset);
-                    }
-                    setPendingDraft(null);
-                  }
-                }}
-                onDiscard={() => {
-                  if (pendingDraft) {
-                    void discardPendingDraft(pendingDraft.draftId);
-                    setPendingDraft(null);
-                  }
-                }}
+                recovery={recovery}
+                onRestore={draftRecovery.restore}
+                onDiscard={draftRecovery.discard}
               />
 
               {!hasActiveDocument && !openedAsset ? (

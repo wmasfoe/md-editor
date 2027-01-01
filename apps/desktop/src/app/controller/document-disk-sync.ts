@@ -277,6 +277,7 @@ export async function reconcileExternalDiskChange(
 export async function loadDiskVersion(
   ports: DocumentDiskSyncPorts,
   target: DiskVersionLoadTarget,
+  settleInput: () => boolean = () => true,
 ): Promise<DocumentDiskSyncResult> {
   const snapshot = ports.document.getSnapshot();
   if (
@@ -309,6 +310,7 @@ export async function loadDiskVersion(
   }
 
   const diskMarkdown = normalizeLineEndings(disk.markdown);
+  if (!settleInput()) return { kind: "skipped", reason: "document-busy" };
   // 乐观令牌必须是**用户确认那一刻**的快照：读取磁盘期间新打的字不在这次授权范围内。
   // 若改用 await 之后的版本号，状态机就会把「已经变过」的正文当成已核对的内容，
   // 于是用户点完按钮后又敲的字被静默丢弃。

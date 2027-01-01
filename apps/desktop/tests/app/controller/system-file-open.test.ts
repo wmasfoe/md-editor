@@ -46,7 +46,7 @@ vi.mock("../../../src/app/controller/export-controller", () => ({
 }));
 vi.mock("../../../src/app/stores/document-ui-store", () => ({
   useDocumentUiStore: {
-    getState: () => ({ setPendingDraft: vi.fn(), closeAssetPreview: vi.fn() }),
+    getState: () => ({ hasActiveDocument, closeAssetPreview: vi.fn() }),
   },
 }));
 
@@ -117,7 +117,13 @@ beforeEach(() => {
   mocks.invoke
     .mockReset()
     .mockImplementation(async (command) =>
-      command === "take_pending_file_open" ? (mocks.queue.shift() ?? null) : null,
+      command === "take_pending_file_open"
+        ? (mocks.queue.shift() ?? null)
+        : ["checkpoint_recovery_draft", "verify_recovery_draft", "retire_recovery_draft"].includes(
+              command,
+            )
+          ? true
+          : undefined,
     );
   mocks.listen.mockReset().mockImplementation(async (_name, handler) => {
     mocks.listener = handler;
@@ -340,7 +346,16 @@ describe("system file open integration", () => {
         sequence: 1,
       });
     });
-    mocks.getRendererPorts.mockReturnValue({ status: "available", ports: { flushPendingEdits } });
+    mocks.getRendererPorts.mockReturnValue({
+      status: "available",
+      ports: {
+        isComposing: () => false,
+        settlePendingEdits: () => {
+          flushPendingEdits();
+          return true;
+        },
+      },
+    });
     mocks.confirmation.mockResolvedValue("cancel");
     await mount();
     mocks.queue.push("/new.md");

@@ -25,6 +25,14 @@ mod platform {
             to_dir: i32,
             to: *const std::ffi::c_char,
         ) -> i32;
+        #[cfg(target_os = "linux")]
+        fn renameat2(
+            from_dir: i32,
+            from: *const std::ffi::c_char,
+            to_dir: i32,
+            to: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
         #[cfg(target_os = "macos")]
         fn renameatx_np(
             from_dir: i32,
@@ -108,6 +116,55 @@ mod platform {
         }
     }
 
+    pub(super) fn rename_no_replace(
+        from_parent: &File,
+        from: &Path,
+        to_parent: &File,
+        to: &Path,
+    ) -> io::Result<()> {
+        let from = leaf(from)?;
+        let to = leaf(to)?;
+        // SAFETY: both directory handles and both NUL-terminated leaf names are live.
+        let result = unsafe {
+            #[cfg(target_os = "macos")]
+            {
+                const RENAME_EXCL: u32 = 4;
+                renameatx_np(
+                    from_parent.as_raw_fd(),
+                    from.as_ptr(),
+                    to_parent.as_raw_fd(),
+                    to.as_ptr(),
+                    RENAME_EXCL,
+                )
+            }
+            #[cfg(target_os = "linux")]
+            {
+                const RENAME_NOREPLACE: u32 = 1;
+                renameat2(
+                    from_parent.as_raw_fd(),
+                    from.as_ptr(),
+                    to_parent.as_raw_fd(),
+                    to.as_ptr(),
+                    RENAME_NOREPLACE,
+                )
+            }
+        };
+        if result == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn unlink_file(parent: &File, path: &Path) -> io::Result<()> {
+        let name = leaf(path)?;
+        // SAFETY: parent is owned by the caller and name is a NUL-terminated leaf.
+        if unsafe { unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         parent: &File,
         temporary: &Path,
@@ -170,8 +227,26 @@ mod platform {
         let _ = fs::remove_file(path);
     }
 
+    pub(super) fn rename_no_replace(_: &File, from: &Path, _: &File, to: &Path) -> io::Result<()> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+        let from: Vec<_> = from.as_os_str().encode_wide().chain([0]).collect();
+        let to: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: both paths are NUL-terminated. The flags omit replacement.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(super) fn unlink_file(_: &File, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
     pub(super) fn publish(
-        _: &File,
+        parent: &File,
         temporary: &Path,
         target: &Path,
         replace: bool,
@@ -179,16 +254,7 @@ mod platform {
         if replace {
             return fs::rename(temporary, target).map(|()| true);
         }
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-        }
-        let from: Vec<_> = temporary.as_os_str().encode_wide().chain([0]).collect();
-        let to: Vec<_> = target.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: both paths are NUL-terminated. Flags omit MOVEFILE_REPLACE_EXISTING.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        rename_no_replace(parent, temporary, parent, target)?;
         Ok(true)
     }
 
@@ -250,7 +316,20 @@ impl Drop for AtomicEntry<'_> {
     }
 }
 
+pub(in crate::file_commands) fn rename_no_replace(
+    from_parent: &File,
+    from: &Path,
+    to_parent: &File,
+    to: &Path,
+) -> io::Result<()> {
+    platform::rename_no_replace(from_parent, from, to_parent, to)
+}
+
+pub(in crate::file_commands) fn unlink_file(parent: &File, path: &Path) -> io::Result<()> {
+    platform::unlink_file(parent, path)
+}
+
 #[cfg(windows)]
-pub(super) fn pin_ancestors(path: &Path) -> io::Result<Vec<File>> {
+pub(in crate::file_commands) fn pin_ancestors(path: &Path) -> io::Result<Vec<File>> {
     platform::pin_ancestors(path)
 }

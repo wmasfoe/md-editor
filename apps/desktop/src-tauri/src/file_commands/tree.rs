@@ -152,7 +152,7 @@ pub(crate) fn build_markdown_folder(path: &Path) -> Result<MarkdownFolder, Strin
 
 /// 递归构建指定路径的文件树节点，自动跳过隐藏文件和构建输出目录。
 pub(crate) fn build_markdown_tree(path: &Path) -> Result<Option<MarkdownFileTreeNode>, String> {
-    build_markdown_tree_at(path, 0, false)
+    build_markdown_tree_at(path, 0, None)
 }
 
 /// 文件修改时间（毫秒，Unix 纪元）；读不到时返回 None。
@@ -168,9 +168,10 @@ fn modified_ms(metadata: &fs::Metadata) -> Option<u64> {
 fn build_markdown_tree_at(
     path: &Path,
     depth: usize,
-    regular_entry: bool,
+    entry_type: Option<fs::FileType>,
 ) -> Result<Option<MarkdownFileTreeNode>, String> {
     if path.is_file() {
+        let regular_entry = entry_type.is_some_and(|kind| kind.is_file());
         return Ok(if is_markdown_path(path) || is_image_asset_path(path) {
             // 元数据读取失败只损失变更令牌（前端回退按 version 比对），不影响目录树本身。
             let metadata = if regular_entry {
@@ -205,6 +206,12 @@ fn build_markdown_tree_at(
         });
     }
 
+    // Only a symlink to a readable file belongs in the tree. A dangling
+    // symlink must not be treated as a directory during a mutation's refresh.
+    if entry_type.is_some_and(|kind| kind.is_symlink()) {
+        return Ok(None);
+    }
+
     let mut children = Vec::new();
     // 到达深度上限后只保留目录节点本身，不再向下读取。
     if depth < MAX_TREE_DEPTH {
@@ -222,17 +229,10 @@ fn build_markdown_tree_at(
                 continue;
             }
 
-            // 符号链接目录可能指回上级形成环，也可能指向工作区之外：不跟随，直接跳过。
-            // `DirEntry::file_type` 不跟随链接，所以 `is_dir` 能确认链接目标确实是目录。
             let file_type = entry
                 .file_type()
                 .map_err(|error| format!("Failed to read folder entry type: {error}"))?;
-            if file_type.is_symlink() && entry_path.is_dir() {
-                continue;
-            }
-
-            if let Some(node) = build_markdown_tree_at(&entry_path, depth + 1, file_type.is_file())?
-            {
+            if let Some(node) = build_markdown_tree_at(&entry_path, depth + 1, Some(file_type))? {
                 children.push(node);
             }
         }

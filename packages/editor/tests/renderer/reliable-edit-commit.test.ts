@@ -308,6 +308,31 @@ describe.each(["source", "wysiwyg"] as const)("read-only confirmed edits in %s",
 });
 
 describe("confirmed document edits", () => {
+  it("settles a focused table cell into the document before a host checkpoint", () => {
+    const { ports, state, view } = setup("| A |\n| --- |\n| before |", undefined, "wysiwyg");
+    const cell = view.dom.querySelector<HTMLElement>("tbody .cm-md-table-widget__cell-editor")!;
+    cell.focus();
+    cell.textContent = "table draft";
+    cell.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(state.getSnapshot().markdown).toContain("before");
+    expect(ports.settlePendingEdits?.()).toBe(true);
+    expect(state.getSnapshot().markdown).toContain("| table draft |");
+  });
+
+  it("settles pending DOM input before a host takes a document checkpoint", async () => {
+    const { ports, state, view, composition } = setup("before", undefined, "source");
+    composition("start");
+    expect(ports.settlePendingEdits?.()).toBe(false);
+    composition("end");
+    await Promise.resolve();
+    await Promise.resolve();
+    const line = view.contentDOM.querySelector(".cm-line")!;
+    (line.firstChild as Text).data = "after";
+    expect(state.getSnapshot().markdown).toBe("before");
+    expect(ports.settlePendingEdits?.()).toBe(true);
+    expect(state.getSnapshot().markdown).toBe("after");
+  });
+
   it("does not fall through to adding a table row on read-only suggestion Tab", () => {
     const { ports, view, accepted } = setup("text\n\n| A |\n| --- |\n| B |", undefined, "wysiwyg");
     ports.setSelection(6, 6);

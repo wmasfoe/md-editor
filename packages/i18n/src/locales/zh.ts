@@ -1,9 +1,11 @@
+import { draftRecoveryZh } from "./partials/draft-recovery/zh";
 import { imagePasteZh } from "./partials/image-paste/zh";
 import { settingsAiZh } from "./partials/settings-ai/zh";
 import { sidebarZh } from "./partials/sidebar/zh";
 
 export const zh = {
   imagePaste: imagePasteZh,
+  draftRecovery: draftRecoveryZh,
   documentEditLock: {
     locked: "已锁定编辑。",
     unlocked: "已解锁编辑。",

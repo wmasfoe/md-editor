@@ -1,7 +1,7 @@
 //! Workspace-scoped atomic replacements and best-effort rollback for link repairs.
 
 use std::{
-    collections::HashSet,
+    collections::{btree_map::Entry, BTreeMap, HashSet},
     fs::File,
     io::{self, Read},
     path::Path,
@@ -9,7 +9,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{document_sync::content_version, save_runtime::SaveCommitResult};
+use crate::{
+    document_sync::content_version, file_identity::has_multiple_links,
+    save_runtime::SaveCommitResult,
+};
 
 use super::{
     bulk_edit_directory::file_id,
@@ -17,6 +20,7 @@ use super::{
     document::{temporary_save_path, write_save_temporary},
     path_utils::path_to_string,
     workspace_access::WorkspaceAccess,
+    write_coordination::{Affected, ProtectedPath, Route, WriteGuard},
 };
 
 #[derive(Deserialize)]
@@ -110,14 +114,21 @@ pub(super) fn prepare_workspace_text_edit_blocking(
 pub(crate) async fn apply_workspace_text_edits(
     root_path: String,
     edits: Vec<WorkspaceTextEdit>,
+    protected_paths: Option<Vec<String>>,
 ) -> Result<WorkspaceTextEditResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        apply_workspace_text_edits_blocking(&root_path, &edits)
+        apply_workspace_text_edits_with_protection(
+            Path::new(&root_path),
+            &edits,
+            &protected_paths.unwrap_or_default(),
+            |_, _| Ok(()),
+        )
     })
     .await
     .map_err(|error| format!("workspace edit join failed: {error}"))?
 }
 
+#[cfg(test)]
 pub(crate) fn apply_workspace_text_edits_blocking(
     root_path: &str,
     edits: &[WorkspaceTextEdit],
@@ -126,16 +137,22 @@ pub(crate) fn apply_workspace_text_edits_blocking(
 }
 
 /// Tests can pause a staged write after sync, with the same validations and replacement as production.
+#[cfg(test)]
 pub(super) fn apply_workspace_text_edits_with(
     root: &Path,
     edits: &[WorkspaceTextEdit],
+    after_sync: impl FnMut(&Path, bool) -> io::Result<()>,
+) -> Result<WorkspaceTextEditResult, String> {
+    apply_workspace_text_edits_with_protection(root, edits, &[], after_sync)
+}
+
+fn apply_workspace_text_edits_with_protection(
+    root: &Path,
+    edits: &[WorkspaceTextEdit],
+    protected_paths: &[String],
     mut after_sync: impl FnMut(&Path, bool) -> io::Result<()>,
 ) -> Result<WorkspaceTextEditResult, String> {
     let workspace = WorkspaceAccess::open(root).map_err(|error| error.to_string())?;
-    let writer = WorkspaceWriter {
-        root,
-        workspace: &workspace,
-    };
     let mut paths = HashSet::with_capacity(edits.len());
     let mut identities = HashSet::with_capacity(edits.len());
     for edit in edits {
@@ -146,6 +163,51 @@ pub(super) fn apply_workspace_text_edits_with(
             return Err(format!("Duplicate workspace edit for {}.", edit.path));
         }
     }
+    let protected = protected_paths
+        .iter()
+        .map(|path| ProtectedPath::capture(Path::new(path)))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())?;
+    let mut routes = BTreeMap::new();
+    for edit in edits {
+        let guard = EditGuard::from(edit);
+        for path in [guard.path, guard.source] {
+            if let Entry::Vacant(entry) = routes.entry(path) {
+                match Route::inspect(path) {
+                    Ok(route) => {
+                        entry.insert(route);
+                    }
+                    Err(error) => return Ok(preflight_failure(conflict(guard.path, error))),
+                }
+            }
+        }
+    }
+    let mut coordination = WriteGuard::acquire(&routes.values().collect::<Vec<_>>())
+        .map_err(|error| format!("workspace-write-coordination-failed:{error}"))?;
+    for (&path, route) in &routes {
+        if let Err(error) = route.still_current(path) {
+            return Ok(preflight_failure(conflict(path, error)));
+        }
+    }
+    for edit in edits {
+        let guard = EditGuard::from(edit);
+        let targets = [guard.path, guard.source].map(|path| Affected {
+            route: &routes[path],
+            descendants: false,
+        });
+        if let Err(error) = coordination.protect_check(&targets, &protected, None) {
+            return Ok(preflight_failure(fail(
+                guard.path,
+                "admission",
+                error.to_string(),
+            )));
+        }
+    }
+    let mut writer = WorkspaceWriter {
+        root,
+        workspace: &workspace,
+        coordination: &mut coordination,
+    };
     for edit in edits {
         // Check the entire prepared target set before changing any document.
         let (_, file) = match writer.open(EditGuard::from(edit)) {
@@ -159,6 +221,13 @@ pub(super) fn apply_workspace_text_edits_with(
         };
         if !identities.insert(file_id(&file).map_err(|error| error.to_string())?) {
             return Err(format!("Duplicate workspace edit for {}.", edit.path));
+        }
+        let guard = EditGuard::from(edit);
+        if let Err(failure) = check_writable(guard, &file).and_then(|()| {
+            let bytes = read_bytes(&file).map_err(|error| conflict(guard.path, error))?;
+            writer.check_version(guard, &bytes)
+        }) {
+            return Ok(preflight_failure(failure));
         }
     }
 
@@ -224,6 +293,7 @@ impl WrittenEdit {
 struct WorkspaceWriter<'a> {
     root: &'a Path,
     workspace: &'a WorkspaceAccess,
+    coordination: &'a mut WriteGuard,
 }
 
 impl WorkspaceWriter<'_> {
@@ -279,12 +349,13 @@ impl WorkspaceWriter<'_> {
     }
 
     fn replace(
-        &self,
+        &mut self,
         guard: EditGuard<'_>,
         bytes: &[u8],
         after_sync: impl FnOnce() -> io::Result<()>,
     ) -> Result<WrittenEdit, WorkspaceTextEditFailure> {
         let (target, file) = self.open(guard)?;
+        check_writable(guard, &file)?;
         let previous = read_bytes(&file).map_err(|error| conflict(guard.path, error))?;
         self.check_version(guard, &previous)?;
         self.check(guard, &target, &file)?;
@@ -318,6 +389,13 @@ impl WorkspaceWriter<'_> {
                 }
                 _ => unreachable!("staging only produces write and sync failures"),
             })?;
+            self.coordination.hold_staged_file(&temp).map_err(|error| {
+                fail(
+                    guard.path,
+                    "admission",
+                    format!("workspace-write-coordination-failed:{error}"),
+                )
+            })?;
             let identity = target
                 .identity(&temp)
                 .map_err(|error| conflict(guard.path, error))?;
@@ -345,6 +423,7 @@ impl WorkspaceWriter<'_> {
                 return Err(fail(guard.path, "conflict", "temporary-changed"));
             }
             self.check(guard, &target, &current)?;
+            check_writable(guard, &current)?;
             // Drop both verification handles before replacing so neither source nor target
             // remains open on Windows.
             drop(staged);
@@ -386,7 +465,7 @@ impl WorkspaceWriter<'_> {
     }
 
     fn rollback(
-        &self,
+        &mut self,
         failure: WorkspaceTextEditFailure,
         written: Vec<WrittenEdit>,
         mut after_sync: impl FnMut(&Path, bool) -> io::Result<()>,
@@ -414,6 +493,24 @@ impl WorkspaceWriter<'_> {
             failure: Some(failure),
             rollback: Some(rollback),
         }
+    }
+}
+
+fn check_writable(guard: EditGuard<'_>, file: &File) -> Result<(), WorkspaceTextEditFailure> {
+    if has_multiple_links(file).map_err(|error| conflict(guard.path, error))? {
+        return Err(fail(
+            guard.path,
+            "validation",
+            "target-hard-linked-use-save-as",
+        ));
+    }
+    Ok(())
+}
+
+fn preflight_failure(failure: WorkspaceTextEditFailure) -> WorkspaceTextEditResult {
+    WorkspaceTextEditResult {
+        failure: Some(failure),
+        ..Default::default()
     }
 }
 

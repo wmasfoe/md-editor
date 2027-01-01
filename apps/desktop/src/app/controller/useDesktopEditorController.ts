@@ -29,7 +29,15 @@ import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { useWysiwygLinkNavigation } from "./use-wysiwyg-link-navigation";
 import { recentFilesStore } from "./recent-files-store";
 import { isDiscardProtectionRequired } from "@md-editor/core";
-import { checkPendingDraft } from "./session-controller";
+import {
+  ensureDraftProtection,
+  RECOVERY_REFRESH_EVENT,
+  releaseDraftProtection,
+  verifyDraftReceipt,
+} from "./document-recovery";
+import { runAtDocumentExit } from "./document-exit";
+import { settleDocumentInput, settleDocumentInputNow } from "./settle-document-input";
+import { useDesktopDraftCheckpoints } from "./use-desktop-recovery";
 import { useDocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
 import {
@@ -142,7 +150,7 @@ export function useDesktopEditorController({
     checkLinks,
     createNewDocument,
     decideDiscard,
-    ensureDiscardAllowed,
+    persistDraft,
     openDocument,
     openDocumentFromTree,
     openFolder,
@@ -764,31 +772,17 @@ export function useDesktopEditorController({
     [getCommandContext, getRendererPorts, hasPendingConfirmation],
   );
 
+  const reportDraftRetirementFailure = useCallback(() => {
+    window.dispatchEvent(new Event(RECOVERY_REFRESH_EVENT));
+    showToast(t("draftRecovery.retirementFailed"));
+  }, [showToast, t]);
+
   const runEditorUpdateAction = useCallback(async () => {
     if (!shouldShowEditorUpdateAction(updateStatus) || isUpdateActionBusy(updateStatus)) {
       return;
     }
 
     let nextStatus = updateStatus;
-
-    const ensureSavedBeforeApply = async () => {
-      const current = runtime.document.getSnapshot();
-      if (!isDiscardProtectionRequired(current)) {
-        return true;
-      }
-      await requestConfirmation({
-        title:
-          current.persistenceStatus.kind === "verification-required"
-            ? "保存结果仍需确认"
-            : "请先保存文档",
-        description:
-          current.persistenceStatus.kind === "verification-required"
-            ? "上一次保存结果无法确认。请再次保存并确认成功，再继续更新 App。"
-            : "当前文档还有未保存的更改。请先保存，再继续更新 App。",
-        confirmLabel: "知道了",
-      });
-      return false;
-    };
 
     if (nextStatus.state === "available") {
       // 点击标题栏更新按钮本身就是下载意图：不再叠加一层确认弹窗。
@@ -798,28 +792,52 @@ export function useDesktopEditorController({
       nextStatus = result;
     }
 
-    if (!(await ensureSavedBeforeApply())) return;
-
-    if (nextStatus.state === "installed") {
-      const choice = await requestConfirmation({
-        title: "重启 App",
-        description: "更新已安装。重启 App 后，新版本会生效。",
-        confirmLabel: "重启 App",
-      });
-      if (choice === "confirm") await relaunchUpdate();
+    if (!(await settleDocumentInput(runtime.document, getRendererPorts))) {
+      showToast(t("draftRecovery.inputPending"));
       return;
     }
-
-    const choice = await requestConfirmation({
-      title: "退出并更新",
-      description: `${APP_DISPLAY_NAME} ${nextStatus.latestVersion ?? "新版本"} 已准备好。继续后会退出 App 并进行更新。`,
-      confirmLabel: "退出并更新",
-    });
+    const before = runtime.document.getSnapshot();
+    if (!(await persistDraft(before))) {
+      showToast(t("draftRecovery.checkpointFailed"));
+      return;
+    }
+    if (runtime.document.getSnapshot() !== before || isDiscardProtectionRequired(before)) {
+      showToast(t("draftRecovery.saveBeforeUpdate"));
+      return;
+    }
+    const restarting = nextStatus.state === "installed";
+    const choice = await requestConfirmation(
+      restarting
+        ? {
+            title: "重启 App",
+            description: "更新已安装。重启 App 后，新版本会生效。",
+            confirmLabel: "重启 App",
+          }
+        : {
+            title: "退出并更新",
+            description: `${APP_DISPLAY_NAME} ${nextStatus.latestVersion ?? "新版本"} 已准备好。继续后会退出 App 并进行更新。`,
+            confirmLabel: "退出并更新",
+          },
+    );
     if (choice !== "confirm") return;
-
-    const result = await applyDownloadedUpdate();
-    if (result.state === "installed") await relaunchUpdate();
-  }, [applyDownloadedUpdate, downloadUpdate, relaunchUpdate, requestConfirmation, updateStatus]);
+    const applied = await runAtDocumentExit(before, getRendererPorts, async () => {
+      if (restarting || (await applyDownloadedUpdate()).state === "installed")
+        await relaunchUpdate();
+    });
+    if (applied === "retirement-blocked") reportDraftRetirementFailure();
+    else if (applied === "busy") showToast(t("draftRecovery.saveBeforeUpdate"));
+  }, [
+    applyDownloadedUpdate,
+    downloadUpdate,
+    getRendererPorts,
+    persistDraft,
+    relaunchUpdate,
+    reportDraftRetirementFailure,
+    requestConfirmation,
+    showToast,
+    t,
+    updateStatus,
+  ]);
 
   const openWysiwygLink = useWysiwygLinkNavigation({
     getRendererPorts,
@@ -854,34 +872,49 @@ export function useDesktopEditorController({
     [dispatchCommand, getRendererPorts, settings],
   );
   useEffect(() => bindDesktopMenuCommands(dispatchCommand), [dispatchCommand]);
-  // Hot Exit 写入侧：退出前读一次光标，让草稿恢复能回到原位置。
-  // 端口未挂载时返回 null，会话层据此回退默认值而不是伪造位置。
-  //
-  // 用 `head` 而不是 `from`：反向选中一段文字时（anchor 在后、head 在前），
-  // `from` 是选区起点而非用户实际的光标落点，恢复后会跳到选区开头。
-  const readCursorOffset = useCallback((): number | null => {
-    const access = getRendererPorts();
-    if (access.status !== "available") {
-      return null;
-    }
-    return access.ports.getSelectionSnapshot().head;
-  }, [getRendererPorts]);
-
-  useEffect(() => bindBrowserDirtyDocumentGuard(readCursorOffset), [readCursorOffset]);
-  useEffect(() => {
-    // 启动时检查初始文档是否存在未保存草稿（做法 2：提示用户恢复）
-    void checkPendingDraft(runtime.document.getSnapshot().filePath).then((draft) => {
-      useDocumentUiStore.getState().setPendingDraft(draft);
-    });
-  }, []);
+  useDesktopDraftCheckpoints(getRendererPorts, showToast);
   useEffect(
     () =>
-      bindTauriCloseGuard(
-        () => ensureDiscardAllowed("关闭应用前，你可以保存当前文档，或放弃尚未保存的更改。"),
-        readCursorOffset,
+      bindBrowserDirtyDocumentGuard(() =>
+        settleDocumentInputNow(runtime.document, getRendererPorts),
       ),
-    [ensureDiscardAllowed, readCursorOffset],
+    [getRendererPorts],
   );
+  const closeDocument = useCallback(
+    async (destroy: () => Promise<void>) => {
+      const decision = await decideDiscard();
+      if (!("document" in decision)) return;
+      const closed = await runAtDocumentExit(
+        decision.document,
+        getRendererPorts,
+        async (current) => {
+          if (
+            decision.draftReceipt &&
+            !(await verifyDraftReceipt(decision.draftReceipt, current.markdown))
+          ) {
+            showToast(t("draftRecovery.checkpointFailed"));
+            return;
+          }
+          if (!(await releaseDraftProtection(current))) {
+            showToast(t("draftRecovery.checkpointFailed"));
+            return;
+          }
+          try {
+            await destroy();
+          } catch (error) {
+            await ensureDraftProtection(current);
+            throw error;
+          }
+        },
+      );
+      if (closed === "retirement-blocked") reportDraftRetirementFailure();
+      else if (closed === "busy") showToast(t("draftRecovery.currentDocumentBusy"));
+    },
+    [decideDiscard, getRendererPorts, reportDraftRetirementFailure, showToast, t],
+  );
+  const closeDocumentRef = useRef(closeDocument);
+  closeDocumentRef.current = closeDocument;
+  useEffect(() => bindTauriCloseGuard((destroy) => closeDocumentRef.current(destroy)), []);
 
   useEffect(
     () =>
@@ -1054,7 +1087,12 @@ export function useDesktopEditorController({
     closeInvalidatedConflictReview(desktopDiskSyncPorts);
   }, [snapshot.filePath, snapshot.documentGeneration]);
 
-  const resolveExternalConflict = useExternalConflictResolution(saveDocument, showToast);
+  const resolveExternalConflict = useExternalConflictResolution(
+    saveDocument,
+    showToast,
+    getRendererPorts,
+    persistDraft,
+  );
 
   const openDocumentAtSourceLine = useDocumentSourceNavigation({
     openWorkspaceDocumentAtPath,

@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::document_sync::content_version;
 #[cfg(test)]
@@ -176,16 +176,21 @@ pub(crate) async fn save_markdown_document_ordered(
     let gate = gate.inner().clone();
     let runtime_sequence = ordering_token.runtime_sequence;
     match tauri::async_runtime::spawn_blocking(move || {
+        // Neither the runtime mutex nor any cross-process write lock spans a native dialog.
+        // Re-entering the gate after the prompt rejects sequences retired while it was open.
+        let window_label = window.label().to_owned();
+        let mut protection = SaveProtection::capture(&context);
+        let (resolution, extension_added) = match &mut protection {
+            Err(_) => (save_resolution_failure("save-target-unverifiable"), false),
+            Ok(protection) => {
+                protection.set_window(&window_label);
+                resolve_native_save_destination(&app, destination, &context, protection)
+            }
+        };
         gate.run_ordered_save(ordering_token, &markdown_lf, |previous, bytes| {
-            let Ok(protection) = SaveProtection::capture(&context) else {
+            let Ok(protection) = protection else {
                 return not_committed(runtime_sequence, "validation", "save-target-unverifiable");
             };
-            if let NativeSaveDestination::CurrentPath { path, .. } = &destination {
-                if context.source_path.as_deref() != Some(Path::new(path)) {
-                    return not_committed(runtime_sequence, "validation", "save-document-changed");
-                }
-            }
-            let (resolution, extension_added) = resolve_native_save_destination(&app, destination);
             finish_save_job(
                 runtime_sequence,
                 || resolution,
@@ -215,6 +220,8 @@ pub(crate) async fn save_markdown_document_ordered(
 fn resolve_native_save_destination(
     app: &tauri::AppHandle,
     destination: NativeSaveDestination,
+    context: &OrderedSaveContext,
+    protection: &mut SaveProtection<'_>,
 ) -> (SavePathResolution, bool) {
     match destination {
         NativeSaveDestination::CurrentPath {
@@ -230,6 +237,9 @@ fn resolve_native_save_destination(
                     false,
                 );
             }
+            if context.source_path.as_deref() != Some(Path::new(&path)) {
+                return (save_resolution_failure("save-document-changed"), false);
+            }
             (
                 SavePathResolution::Selected {
                     path: PathBuf::from(path),
@@ -240,9 +250,38 @@ fn resolve_native_save_destination(
         }
         NativeSaveDestination::Prompt { suggested_path } => {
             match choose_save_path(app, suggested_path.as_deref()) {
-                // 另存为对话框的「覆盖」是用户当面确认过的目标，因此不带基线保护：
-                // 期望基线只约束「写回当前已打开路径」这条隐式覆盖路径。
-                Ok(Some(path)) => selected_prompt_path(path),
+                Ok(Some(path)) => {
+                    let (selection, extension_added) = selected_prompt_path(path);
+                    let SavePathResolution::Selected { path, .. } = &selection else {
+                        unreachable!("a chosen file produces a selected destination")
+                    };
+                    match protection.capture_prompt(path, extension_added) {
+                        Ok(true) => {
+                            // Native pickers can confirm replacement internally before returning.
+                            // This confirmation binds the user's choice to the captured file version.
+                            let confirmed = app
+                                .dialog()
+                                .message(format!("Replace {} with this document?", path.display()))
+                                .title("Replace file?")
+                                .kind(MessageDialogKind::Warning)
+                                .buttons(MessageDialogButtons::OkCancelCustom(
+                                    "Replace".into(),
+                                    "Cancel".into(),
+                                ))
+                                .blocking_show();
+                            if confirmed {
+                                (selection, extension_added)
+                            } else {
+                                (SavePathResolution::Cancelled, false)
+                            }
+                        }
+                        Ok(false) => (selection, extension_added),
+                        Err(SaveCommitResult::Failed { phase, error_code }) => {
+                            (SavePathResolution::Failed { phase, error_code }, false)
+                        }
+                        Err(_) => unreachable!("snapshot failures use the validation phase"),
+                    }
+                }
                 Ok(None) => (SavePathResolution::Cancelled, false),
                 Err(error) => (
                     SavePathResolution::Failed {
@@ -253,6 +292,13 @@ fn resolve_native_save_destination(
                 ),
             }
         }
+    }
+}
+
+fn save_resolution_failure(code: &str) -> SavePathResolution {
+    SavePathResolution::Failed {
+        phase: "validation",
+        error_code: code.to_string(),
     }
 }
 

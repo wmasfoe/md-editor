@@ -69,7 +69,7 @@ describe("desktop document controller boundaries", () => {
     expect(commit).toContain('result.status === "applied" || result.status === "noop"');
     expect(documentActionsSource).toContain("onOpenedSource?.(loaded.sourcePath");
     expect(documentActionsSource).toMatch(
-      /if \(!document \|\| windowOperations\.isSaving\(\)\) \{[\s\S]{0,120}return undefined;\s*\}[\s\S]{0,120}runtime\.document\.replaceDocument/u,
+      /if \(!document \|\| windowOperations\.isSaving\(\)\) \{[\s\S]{0,120}return undefined;\s*\}[\s\S]{0,500}runtime\.document\.replaceDocument/u,
     );
   });
 
@@ -107,8 +107,11 @@ describe("desktop document controller boundaries", () => {
   });
 
   it("routes close and update relaunch paths through persistence-aware discard protection", () => {
-    expect(windowGuardsSource.match(/isDiscardProtectionRequired\(/gu)).toHaveLength(2);
-    expect(desktopControllerSource).toContain("if (!isDiscardProtectionRequired(current))");
+    expect(windowGuardsSource).toContain("await closeDocument(");
+    expect(desktopControllerSource).toMatch(/runAtDocumentExit\(\s*decision\.document/u);
+    expect(desktopControllerSource).toMatch(/verifyDraftReceipt\(\s*decision\.draftReceipt/u);
+    expect(desktopControllerSource).toContain("isDiscardProtectionRequired(before)");
+    expect(desktopControllerSource).toContain("runAtDocumentExit(before");
     expect(settingsPageSource).not.toContain("relaunchUpdate");
     // 设置页的「安装并重启」必须回到编辑器控制器（内嵌页走 onApplyUpdate，独立窗口走 apply 命令），
     // 由它统一做未保存文档确认。
@@ -132,10 +135,10 @@ describe("desktop document controller boundaries", () => {
     }
   });
 
-  it("invokes flushPendingEdits before mode switch, document save, and command dispatch", () => {
+  it("settles document input before mode switch and save", () => {
     // switchMode must flush pending edits inside try block
     expect(documentActionsSource).toMatch(
-      /const switchMode = useCallback\([\s\S]{0,400}access\.ports\.flushPendingEdits\?\.[\s\S]{0,100}switchEditorModeSafely/u,
+      /const switchMode = useCallback\([\s\S]{0,750}await settleDocumentInput[\s\S]{0,220}switchEditorModeSafely/u,
     );
 
     // Admission precedes widget flushing, and the flushed draft enters the save checkpoint.
@@ -144,7 +147,7 @@ describe("desktop document controller boundaries", () => {
       documentActionsSource.indexOf("const ensureDiscardAllowed"),
     );
     expect(save).toMatch(
-      /if \(!admission\)[\s\S]+access\.ports\.flushPendingEdits\?\.[\s\S]+executeDocumentSave/u,
+      /if \(!admission\)[\s\S]+await settleDocumentInput[\s\S]+executeDocumentSave/u,
     );
 
     // dispatchCommand must flush pending edits before dispatching runtime commands

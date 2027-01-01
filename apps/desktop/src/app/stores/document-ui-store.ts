@@ -2,7 +2,7 @@ import type { EditorSelectionSnapshot } from "@md-editor/editor";
 import { create } from "zustand";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { MarkdownFileTreeNode, RecentFile } from "@md-editor/file-system";
-import type { PendingDraftInfo } from "../controller/session-controller";
+import type { RecoveryList } from "../../desktop/session-adapter";
 import type { OpenedAsset } from "../../types";
 import { basename } from "@md-editor/file-system";
 import { resolvePreviewImageSrc } from "../../lib/markdown-preview";
@@ -23,14 +23,14 @@ export interface DocumentUiStore {
   pendingBlockInsertion: PendingBlockInsertion | null;
   blockInsertionSequence: number;
   isHistoryDrawerOpen: boolean;
-  pendingDraft: PendingDraftInfo | null;
+  recovery: RecoveryList;
   setHasActiveDocument: StoreStateSetter<boolean>;
   setOpenedAsset: StoreStateSetter<OpenedAsset | null>;
   openBlockInsertion: (request: PendingBlockInsertion) => void;
   closeBlockInsertion: (request: PendingBlockInsertion) => void;
   openHistoryDrawer: () => void;
   closeHistoryDrawer: () => void;
-  setPendingDraft: (draft: PendingDraftInfo | null) => void;
+  setRecovery: (recovery: RecoveryList) => void;
   resolveImageSrc: (src: string) => string;
   openAssetPath: (path: string, name?: string) => void;
   closeAssetPreview: () => void;
@@ -44,7 +44,7 @@ export const useDocumentUiStore = create<DocumentUiStore>((set, get) => ({
   pendingBlockInsertion: null,
   blockInsertionSequence: 0,
   isHistoryDrawerOpen: false,
-  pendingDraft: null,
+  recovery: { drafts: [], preservedUnreadable: 0 },
   setHasActiveDocument: (value) =>
     set((state) => ({
       hasActiveDocument: typeof value === "function" ? value(state.hasActiveDocument) : value,
@@ -68,9 +68,7 @@ export const useDocumentUiStore = create<DocumentUiStore>((set, get) => ({
   closeHistoryDrawer: () => {
     set({ isHistoryDrawerOpen: false });
   },
-  setPendingDraft: (draft) => {
-    set({ pendingDraft: draft });
-  },
+  setRecovery: (recovery) => set({ recovery }),
   resolveImageSrc: (src) => resolvePreviewImageSrc(runtime.document.getSnapshot().filePath, src),
   openAssetPath: (path, name = basename(path)) => {
     useToastStore.getState().showToast(null);
