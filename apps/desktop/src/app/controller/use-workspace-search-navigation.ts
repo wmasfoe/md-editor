@@ -259,17 +259,17 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
               !matchIsAt(source.document.markdown, match)
             )
               return false;
-            const { line, from, to } = match;
+            const { line, from, to, context } = match;
             const target = await openInEditorWindow(
               "document",
               group.path ?? source.document.filePath,
               {
                 kind: "search",
                 version: group.source.version,
-                match: { line, from, to },
+                match: { line, from, to, context },
               },
             );
-            positioned = target.outcome !== "cancelled";
+            positioned = target.outcome === "positioned";
             return positioned;
           }
           if (before.filePath === null)

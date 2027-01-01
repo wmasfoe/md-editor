@@ -29,10 +29,15 @@ const updater = vi.hoisted(() => ({
   relaunchAfterUpdate: vi.fn(),
 }));
 
+const ownership = vi.hoisted(() => ({ owner: true, calls: [] as number[] }));
+
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
-  invoke: async (command: string, args?: { command: string }) => {
-    if (command === "is_app_update_owner") return true;
+  invoke: async (command: string, args?: { command?: string; generation?: number }) => {
+    if (command === "is_app_update_owner") {
+      ownership.calls.push(args?.generation ?? -1);
+      return ownership.owner;
+    }
     if (command === "send_app_update_command") {
       const event = "md-editor-update-command";
       bus.emitted.push({ event, payload: args?.command });
@@ -59,6 +64,9 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 vi.mock("../../../src/app/updates/app-updater", () => updater);
+vi.mock("../../../src/desktop/editor-window-generation", () => ({
+  getEditorWindowGeneration: async () => 1,
+}));
 vi.mock("../../../src/app/updates/prompt-state", async (importOriginal) => {
   const actual = await importOriginal<typeof PromptStateModule>();
   return {
@@ -143,6 +151,8 @@ beforeEach(() => {
   });
   vi.stubGlobal("cancelAnimationFrame", () => undefined);
   bus.reset();
+  ownership.owner = true;
+  ownership.calls.length = 0;
   for (const fn of Object.values(updater)) fn.mockReset();
   updater.checkForInstallableUpdate.mockResolvedValue({ status: available });
 });
@@ -216,6 +226,60 @@ describe("useAppUpdates — main window", () => {
     expect(main.toasts).toEqual(["settings.updates.toasts.checkFailed"]);
     // 失败的检查不能刷新「上次检查」时间。
     expect(main.current().lastCheckedAt).toBeNull();
+  });
+});
+
+describe("useAppUpdates — non-owner editor", () => {
+  it("ignores update commands and never publishes stale snapshots", async () => {
+    ownership.owner = false;
+    await renderUpdates("main");
+    bus.emitted.length = 0;
+    updater.checkForInstallableUpdate.mockClear();
+    updater.downloadPendingUpdate.mockClear();
+    for (const listener of bus.listeners.get("md-editor-update-command") ?? []) {
+      listener({ payload: "sync" });
+      listener({ payload: "check" });
+      listener({ payload: "download" });
+    }
+    await flush();
+    expect(updater.checkForInstallableUpdate).not.toHaveBeenCalled();
+    expect(updater.downloadPendingUpdate).not.toHaveBeenCalled();
+    expect(ownership.calls.length).toBeGreaterThan(0);
+    expect(ownership.calls.every((generation) => generation === 1)).toBe(true);
+    expect(bus.emitted.filter((entry) => entry.event === "md-editor-update-snapshot")).toEqual([]);
+  });
+
+  it("hands ownership to a newly elected leader and only then publishes snapshots", async () => {
+    ownership.owner = false;
+    const main = await renderUpdates("main");
+    bus.emitted.length = 0;
+    ownership.owner = true;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await flush();
+    });
+    for (const listener of bus.listeners.get("md-editor-update-command") ?? []) {
+      listener({ payload: "sync" });
+    }
+    await flush();
+    expect(bus.emitted.filter((entry) => entry.event === "md-editor-update-snapshot")).not.toEqual(
+      [],
+    );
+    expect(main.current().updateStatus.state).toBe("available");
+
+    ownership.owner = false;
+    await act(async () => {
+      for (const listener of bus.listeners.get("md-editor:editor-window-closed") ?? []) {
+        listener({ payload: null });
+      }
+      await flush();
+    });
+    bus.emitted.length = 0;
+    for (const listener of bus.listeners.get("md-editor-update-command") ?? []) {
+      listener({ payload: "sync" });
+    }
+    await flush();
+    expect(bus.emitted.filter((entry) => entry.event === "md-editor-update-snapshot")).toEqual([]);
   });
 });
 

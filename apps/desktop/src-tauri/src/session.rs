@@ -14,7 +14,7 @@ use crate::{
     document_sync::content_version,
     session_storage::{
         atomic_write, data_root, ensure_directory, lease_is_held, lock, optional_read, run,
-        sync_directory, window_leases, WindowLeases,
+        sync_directory, window_leases, LeaseOwner, WindowLeases,
     },
 };
 
@@ -120,12 +120,20 @@ impl StoredHistoryIndex {
 struct HistoryOwner<'a> {
     leases: &'a WindowLeases,
     window: &'a str,
+    generation: u64,
 }
 
-fn history_window(window: &WebviewWindow) -> Result<String, String> {
+impl HistoryOwner<'_> {
+    fn lease_owner(&self) -> LeaseOwner {
+        LeaseOwner::new(self.window, self.generation)
+    }
+}
+
+fn history_window(window: &WebviewWindow, generation: u64) -> Result<String, String> {
     if !crate::platform_contract::is_editor_webview(window.label()) {
         return Err(history_error("History commands require the editor window"));
     }
+    crate::editor_windows::require_current_generation(window, generation)?;
     Ok(window.label().to_owned())
 }
 
@@ -767,7 +775,7 @@ impl HistoryDirectory {
             let mine = match owner {
                 Some(owner) => owner
                     .leases
-                    .owns(&lease, owner.window)
+                    .owns(&lease, &owner.lease_owner())
                     .map_err(history_error)?,
                 None => false,
             };
@@ -784,7 +792,7 @@ impl HistoryDirectory {
         if let Some(owner) = owner {
             owner
                 .leases
-                .release(&lease, owner.window, false)
+                .release(&lease, &owner.lease_owner(), false)
                 .map_err(history_error)?;
         }
         if !lease_is_held(&lease).map_err(history_error)? {
@@ -865,7 +873,7 @@ impl HistoryDirectory {
         if let Some(owner) = owner {
             if !owner
                 .leases
-                .claim(&lease, owner.window)
+                .claim(&lease, &owner.lease_owner())
                 .map_err(history_error)?
             {
                 return Err(history_error("Snapshot write is still active"));
@@ -924,11 +932,12 @@ pub(crate) async fn load_history_index_versioned(
 #[tauri::command]
 pub(crate) async fn compare_and_swap_history_index(
     window: WebviewWindow,
+    generation: u64,
     document_path: String,
     expected_version: String,
     next_index: HistoryIndex,
 ) -> Result<bool, String> {
-    let label = history_window(&window)?;
+    let label = history_window(&window, generation)?;
     run(move || {
         HistoryDirectory::new(document_path)?.compare_and_swap(
             &expected_version,
@@ -936,6 +945,7 @@ pub(crate) async fn compare_and_swap_history_index(
             Some(HistoryOwner {
                 leases: window_leases(),
                 window: &label,
+                generation,
             }),
         )
     })
@@ -953,11 +963,12 @@ pub(crate) async fn load_history_snapshot(
 #[tauri::command]
 pub(crate) async fn save_history_snapshot(
     window: WebviewWindow,
+    generation: u64,
     document_path: String,
     snapshot_id: String,
     content: String,
 ) -> Result<(), String> {
-    let label = history_window(&window)?;
+    let label = history_window(&window, generation)?;
     run(move || {
         HistoryDirectory::new(document_path)?.write_snapshot(
             &snapshot_id,
@@ -965,6 +976,7 @@ pub(crate) async fn save_history_snapshot(
             Some(HistoryOwner {
                 leases: window_leases(),
                 window: &label,
+                generation,
             }),
         )
     })
@@ -974,16 +986,18 @@ pub(crate) async fn save_history_snapshot(
 #[tauri::command]
 pub(crate) async fn delete_history_snapshot(
     window: WebviewWindow,
+    generation: u64,
     document_path: String,
     snapshot_id: String,
 ) -> Result<(), String> {
-    let label = history_window(&window)?;
+    let label = history_window(&window, generation)?;
     run(move || {
         HistoryDirectory::new(document_path)?.delete_snapshot(
             &snapshot_id,
             Some(HistoryOwner {
                 leases: window_leases(),
                 window: &label,
+                generation,
             }),
         )
     })
@@ -1789,6 +1803,7 @@ mod tests {
         let owner = HistoryOwner {
             leases: &leases,
             window: "writer",
+            generation: 1,
         };
         history
             .write_snapshot("published", b"committed", Some(owner))
@@ -2200,6 +2215,7 @@ mod tests {
         let owner = HistoryOwner {
             leases: &leases,
             window: &id,
+            generation: 1,
         };
         history
             .write_snapshot(&id, id.as_bytes(), Some(owner))

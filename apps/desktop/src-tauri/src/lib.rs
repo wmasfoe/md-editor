@@ -288,7 +288,7 @@ pub fn run() {
                     .release_window(window.label());
                 let _ = app.emit("md-editor:editor-window-closed", ());
 
-                session_storage::window_leases().release_window(window.label());
+                session_storage::window_leases().close_window(window.label());
                 app.state::<WindowSaveRuntimes>()
                     .release_window(window.label());
                 app.state::<ModeMenuState>().release_window(window.label());

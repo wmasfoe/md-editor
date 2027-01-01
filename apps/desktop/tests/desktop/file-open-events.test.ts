@@ -136,6 +136,76 @@ describe("native editor window routing bridge", () => {
     unbind?.();
   });
 
+  it("carries navigation-only requests and positioned outcomes through the native bridge", async () => {
+    const queue = [
+      {
+        ...request("nav", "/scope/a.md"),
+        navigation: { kind: "fragment", fragment: "target" },
+        navigationOnly: true,
+      },
+    ];
+    const completed = vi.fn();
+    native.invoke.mockImplementation(async (command, args) => {
+      if (command === "editor_window_ready") return { label: "editor-test", generation: 4 };
+      if (command === "editor_window_take_open") return queue.shift() ?? null;
+      if (command === "editor_window_complete_open") completed(args);
+      return undefined;
+    });
+    const routing = await import("../../src/desktop/editor-window-routing");
+    await routing.initializeEditorWindowRouting();
+    const open = vi.fn(async (received: { navigationOnly?: boolean }) => {
+      expect(received.navigationOnly).toBe(true);
+      return "positioned" as const;
+    });
+    const unbind = routing.bindEditorWindowOpenConsumer({
+      readPaths: () => ({ documentPath: "/scope/a.md", workspacePath: null, occupied: true }),
+      open,
+      onError: vi.fn(),
+    });
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce());
+    expect(completed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestId: "nav",
+        outcome: "positioned",
+        snapshot: expect.objectContaining({ occupied: true }),
+      }),
+    );
+    unbind?.();
+  });
+
+  it("publishes blank document occupancy for cold-start main ownership", async () => {
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "editor_window_ready") return { label: "editor-test", generation: 4 };
+      if (command === "editor_window_take_open") return null;
+      return undefined;
+    });
+    const routing = await import("../../src/desktop/editor-window-routing");
+    await routing.initializeEditorWindowRouting();
+    let occupied = false;
+    const unbind = routing.bindEditorWindowOpenConsumer({
+      readPaths: () => ({ documentPath: null, workspacePath: null, occupied }),
+      open: vi.fn(),
+      onError: vi.fn(),
+    });
+    await vi.waitFor(() =>
+      expect(native.invoke).toHaveBeenCalledWith("editor_window_take_open", { generation: 4 }),
+    );
+    await Promise.resolve();
+    occupied = true;
+    await routing.publishEditorWindowPaths();
+    expect(native.invoke).toHaveBeenCalledWith(
+      "editor_window_update",
+      expect.objectContaining({
+        snapshot: expect.objectContaining({
+          documentPath: null,
+          workspacePath: null,
+          occupied: true,
+        }),
+      }),
+    );
+    unbind?.();
+  });
+
   it("passes native duplicate focus results through without reading or replacing the document", async () => {
     native.invoke.mockImplementation(async (command) => {
       if (command === "editor_window_ready") return { label: "editor-test", generation: 4 };

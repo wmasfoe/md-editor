@@ -91,16 +91,74 @@ impl Drop for DirectoryDebouncer {
     }
 }
 
+/// Coalesces a burst until it goes quiet for `timeout`, but delays any batch
+/// by at most twice the timeout so a continuous stream still produces bounded
+/// notifications instead of being postponed forever.
+struct DebounceBuffer {
+    timeout: Duration,
+    max_delay: Duration,
+    paths: HashSet<PathBuf>,
+    need_rescan: bool,
+    started_at: Option<Instant>,
+    deadline: Option<Instant>,
+}
+
+impl DebounceBuffer {
+    fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            max_delay: timeout.saturating_mul(2),
+            paths: HashSet::new(),
+            need_rescan: false,
+            started_at: None,
+            deadline: None,
+        }
+    }
+
+    fn push(&mut self, now: Instant, event: Event) {
+        let rescan = event.need_rescan();
+        if event.paths.is_empty() && !rescan {
+            return;
+        }
+        self.need_rescan |= rescan;
+        self.paths.extend(event.paths);
+        let started_at = *self.started_at.get_or_insert(now);
+        let max_deadline = started_at + self.max_delay;
+        self.deadline = Some((now + self.timeout).min(max_deadline));
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    fn take(&mut self) -> Option<WatchBatch> {
+        let paths: Vec<PathBuf> = self.paths.drain().collect();
+        let need_rescan = std::mem::take(&mut self.need_rescan);
+        self.started_at = None;
+        self.deadline = None;
+        if paths.is_empty() && !need_rescan {
+            return None;
+        }
+        Some(WatchBatch::new(paths, need_rescan))
+    }
+}
+
+fn flush_if_due(buffer: &mut DebounceBuffer, now: Instant, on_events: &impl Fn(WatchEventResult)) {
+    if buffer.deadline().is_some_and(|deadline| now >= deadline) {
+        if let Some(batch) = buffer.take() {
+            on_events(Ok(batch));
+        }
+    }
+}
+
 fn run_debouncer(
     receiver: Receiver<DebouncerMessage>,
     timeout: Duration,
     on_events: impl Fn(WatchEventResult),
 ) {
-    let mut pending = HashSet::new();
-    let mut deadline: Option<Instant> = None;
-    let mut need_rescan = false;
+    let mut buffer = DebounceBuffer::new(timeout);
     loop {
-        let message = match deadline {
+        let message = match buffer.deadline() {
             Some(deadline) => {
                 match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok(message) => Some(message),
@@ -116,21 +174,15 @@ fn run_debouncer(
         match message {
             Some(DebouncerMessage::Shutdown) => break,
             Some(DebouncerMessage::Event(Ok(event))) => {
-                need_rescan |= event.need_rescan();
-                pending.extend(event.paths);
-                if deadline.is_none() && (!pending.is_empty() || need_rescan) {
-                    deadline = Some(Instant::now() + timeout);
-                }
+                let now = Instant::now();
+                flush_if_due(&mut buffer, now, &on_events);
+                buffer.push(now, event);
             }
-            Some(DebouncerMessage::Event(Err(error))) => on_events(Err(error)),
-            None => {
-                let paths: Vec<PathBuf> = pending.drain().collect();
-                let rescan = std::mem::take(&mut need_rescan);
-                deadline = None;
-                if !paths.is_empty() || rescan {
-                    on_events(Ok(WatchBatch::new(paths, rescan)));
-                }
+            Some(DebouncerMessage::Event(Err(error))) => {
+                flush_if_due(&mut buffer, Instant::now(), &on_events);
+                on_events(Err(error));
             }
+            None => flush_if_due(&mut buffer, Instant::now(), &on_events),
         }
     }
 }
@@ -374,3 +426,7 @@ fn open_directory(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 #[path = "../tests/watchers/fixture.rs"]
 pub(crate) mod fixture;
+
+#[cfg(test)]
+#[path = "../tests/watchers/registry.rs"]
+mod tests;

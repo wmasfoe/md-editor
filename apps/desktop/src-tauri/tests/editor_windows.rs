@@ -54,13 +54,23 @@ impl Drop for Files {
     }
 }
 
-fn snapshot(revision: u64, document: Option<&Path>, workspace: Option<&Path>) -> Snapshot {
+fn snapshot_with_occupied(
+    revision: u64,
+    document: Option<&Path>,
+    workspace: Option<&Path>,
+    occupied: bool,
+) -> Snapshot {
     Snapshot::try_from(SnapshotInput {
         revision,
         document_path: document.map(Path::to_path_buf),
         workspace_path: workspace.map(Path::to_path_buf),
+        occupied,
     })
     .unwrap()
+}
+
+fn snapshot(revision: u64, document: Option<&Path>, workspace: Option<&Path>) -> Snapshot {
+    snapshot_with_occupied(revision, document, workspace, false)
 }
 
 fn inspect(registry: &Registry, next: &Snapshot) -> ObservedPaths {
@@ -140,6 +150,83 @@ fn settle(
         &paths,
         Instant::now(),
     )
+}
+
+#[test]
+fn cold_start_workspace_reuses_only_an_unoccupied_initial_main() {
+    let files = Files::new();
+    let workspace = files.path("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let other_workspace = files.path("other-workspace");
+    fs::create_dir(&other_workspace).unwrap();
+    let mut registry = Registry::default();
+    registry.register("main".into(), false);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let target = OpenTarget::resolve(OpenKind::Workspace, workspace.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let first = assigned(registry.plan(&target, &paths, deadline, None));
+    assert_eq!(first.label, "main");
+    assert!(!first.create);
+    assert!(!first.ready);
+
+    let other = OpenTarget::resolve(OpenKind::Workspace, other_workspace.clone()).unwrap();
+    let paths = inspect(&registry, &Snapshot::default());
+    let second = assigned(registry.plan(&other, &paths, deadline, None));
+    assert_ne!(second.label, "main");
+    assert!(second.create);
+
+    let main = ready(&mut registry, "main", Snapshot::default());
+    let delivery = registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.kind, OpenKind::Workspace);
+    assert_eq!(delivery.path, workspace.to_str().unwrap());
+
+    // A reload while main is still becoming ready retires the old generation but
+    // keeps the reserved workspace delivery for the replacement page.
+    let mut reloaded = Registry::default();
+    reloaded.register("main".into(), false);
+    let reload_paths = inspect(&reloaded, &Snapshot::default());
+    let reserved = assigned(reloaded.plan(&target, &reload_paths, deadline, None));
+    assert_eq!(reserved.label, "main");
+    assert!(reloaded.page_started("main"));
+    let replacement = ready(&mut reloaded, "main", Snapshot::default());
+    assert_eq!(
+        reloaded
+            .take("main", replacement.generation, Instant::now())
+            .unwrap()
+            .unwrap()
+            .request_id,
+        reserved.request_id.to_string()
+    );
+
+    // A ready empty non-initial window is not a cold-start main replacement.
+    let mut explicit_empty = Registry::default();
+    register(&mut explicit_empty, "editor-empty", None, None);
+    let paths = inspect(&explicit_empty, &Snapshot::default());
+    assert!(assigned(explicit_empty.plan(&target, &paths, deadline, None)).create);
+
+    // Once the initial main is occupied by a document or an active blank draft, a
+    // workspace opens independently instead of replacing it.
+    let mut dirty = Registry::default();
+    let document = files.file("dirty.md");
+    register(&mut dirty, "main", Some(&document), None);
+    let paths = inspect(&dirty, &Snapshot::default());
+    assert!(assigned(dirty.plan(&target, &paths, deadline, None)).create);
+
+    let mut occupied_blank = Registry::default();
+    occupied_blank.register("main".into(), false);
+    let main = ready(
+        &mut occupied_blank,
+        "main",
+        snapshot_with_occupied(1, None, None, true),
+    );
+    assert!(assigned(occupied_blank.plan(&target, &paths, deadline, None)).create);
+    assert!(!occupied_blank
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .is_some_and(|delivery| delivery.kind == OpenKind::Workspace));
 }
 
 #[test]
@@ -648,8 +735,66 @@ fn navigation_is_delivered_unchanged_only_with_the_first_open() {
     )
     .unwrap();
     let paths = inspect(&registry, &Snapshot::default());
+    let repeat = assigned(registry.plan(&target, &paths, deadline, Some(&navigation)));
+    assert_eq!(repeat.label, "main");
+    assert!(!repeat.create);
+    assert!(repeat.ready);
+    let repeated_delivery = registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeated_delivery.navigation, Some(navigation.clone()));
+    assert!(repeated_delivery.navigation_only);
+    begin_apply(&mut registry, &main, &repeat);
+    let settled = settle(
+        &mut registry,
+        &main,
+        &repeat,
+        Completion::Positioned,
+        snapshot(2, Some(&document), None),
+    );
+    assert!(settled.is_ok());
+    assert!(matches!(
+        repeat
+            .outcome
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .outcome,
+        RouteOutcome::Positioned
+    ));
+
+    let unpositioned = assigned(registry.plan(&target, &paths, deadline, Some(&navigation)));
+    registry
+        .take("main", main.generation, Instant::now())
+        .unwrap()
+        .unwrap();
+    begin_apply(&mut registry, &main, &unpositioned);
+    assert!(settle(
+        &mut registry,
+        &main,
+        &unpositioned,
+        Completion::Unpositioned,
+        snapshot(2, Some(&document), None),
+    )
+    .is_ok());
+    assert!(matches!(
+        unpositioned
+            .outcome
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .outcome,
+        RouteOutcome::Unpositioned
+    ));
+
+    // Ordinary duplicate open without an explicit navigation still only focuses.
     assert!(
-        matches!(registry.plan(&target, &paths, deadline, Some(&navigation)), Plan::Focus(label) if label == "main")
+        matches!(registry.plan(&target, &paths, deadline, None), Plan::Focus(label) if label == "main")
     );
 }
 

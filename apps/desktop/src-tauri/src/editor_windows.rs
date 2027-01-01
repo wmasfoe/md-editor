@@ -100,7 +100,7 @@ pub(crate) fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
         return;
     }
     let app = webview.app_handle();
-    if let Some(windows) = app.try_state::<EditorWindows>() {
+    let started = if let Some(windows) = app.try_state::<EditorWindows>() {
         let mut registry = windows.lock();
         if registry.page_started(webview.label()) {
             // Keep cleanup and ready activation serialized with generation changes.
@@ -110,8 +110,41 @@ pub(crate) fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
                 .release_window(webview.label());
             app.state::<crate::save_runtime::WindowSaveRuntimes>()
                 .release_window(webview.label());
+            if let Ok(generation) = registry.generation(webview.label()) {
+                crate::session_storage::window_leases()
+                    .advance_generation(webview.label(), generation);
+            }
+            if let Some(updater) = app.try_state::<crate::app_updater::AppUpdater>() {
+                updater.release_window(webview.label());
+            }
+            true
+        } else {
+            false
         }
+    } else {
+        false
+    };
+    if started {
+        let _ = app.emit("md-editor:editor-window-closed", ());
     }
+}
+
+pub(crate) fn require_current_generation(
+    window: &WebviewWindow,
+    generation: u64,
+) -> Result<(), String> {
+    let windows = window.state::<EditorWindows>();
+    let state = windows.lock();
+    state.require_ready(window.label(), generation)
+}
+
+pub(crate) fn app_window_generation_is_current(
+    app: &AppHandle,
+    label: &str,
+    generation: u64,
+) -> bool {
+    app.try_state::<EditorWindows>()
+        .is_some_and(|windows| windows.lock().require_ready(label, generation).is_ok())
 }
 
 pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {

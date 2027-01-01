@@ -125,9 +125,45 @@ pub(crate) fn lock(directory: &Path) -> io::Result<File> {
     crate::file_lock::open_lock(&directory.join(".lock"), true, true)
 }
 
+/// A lease belongs to one page generation, not just a window label. Reloading a
+/// window advances its generation and revokes every lease from the old page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LeaseOwner {
+    pub(crate) window: String,
+    pub(crate) generation: u64,
+}
+
+impl LeaseOwner {
+    pub(crate) fn new(window: &str, generation: u64) -> Self {
+        Self {
+            window: window.into(),
+            generation,
+        }
+    }
+}
+
+struct LeaseEntry {
+    owner: LeaseOwner,
+    file: Option<File>,
+}
+
+#[derive(Default)]
+struct LeaseState {
+    leases: HashMap<PathBuf, LeaseEntry>,
+    generations: HashMap<String, u64>,
+}
+
+impl LeaseState {
+    fn accepts(&self, owner: &LeaseOwner) -> bool {
+        self.generations
+            .get(&owner.window)
+            .map_or(true, |current| owner.generation >= *current)
+    }
+}
+
 /// Lease files remain in place. A lock distinguishes a live writer from bytes left by a dead process.
 #[derive(Default)]
-pub(crate) struct WindowLeases(Mutex<HashMap<PathBuf, (String, Option<File>)>>);
+pub(crate) struct WindowLeases(Mutex<LeaseState>);
 
 pub(crate) fn window_leases() -> &'static WindowLeases {
     static LEASES: OnceLock<WindowLeases> = OnceLock::new();
@@ -135,21 +171,30 @@ pub(crate) fn window_leases() -> &'static WindowLeases {
 }
 
 impl WindowLeases {
-    pub(crate) fn claim(&self, path: &Path, window: &str) -> io::Result<bool> {
-        let mut leases = self
+    pub(crate) fn claim(&self, path: &Path, owner: &LeaseOwner) -> io::Result<bool> {
+        let mut state = self
             .0
             .lock()
             .map_err(|_| io::Error::other("Lease state unavailable"))?;
-        if let Some((owner, file)) = leases.get(path) {
-            return if owner == window {
-                live_file_identity(path, file.as_ref()).map(|identity| identity.is_some())
+        if !state.accepts(owner) {
+            return Ok(false);
+        }
+        if let Some(entry) = state.leases.get(path) {
+            return if &entry.owner == owner {
+                live_file_identity(path, entry.file.as_ref()).map(|identity| identity.is_some())
             } else {
                 Ok(false)
             };
         }
         match crate::file_lock::open_lock(path, true, false) {
             Ok(file) => {
-                leases.insert(path.to_path_buf(), (window.into(), Some(file)));
+                state.leases.insert(
+                    path.to_path_buf(),
+                    LeaseEntry {
+                        owner: owner.clone(),
+                        file: Some(file),
+                    },
+                );
                 Ok(true)
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(false),
@@ -157,46 +202,86 @@ impl WindowLeases {
         }
     }
 
-    pub(crate) fn owns(&self, path: &Path, window: &str) -> io::Result<bool> {
-        self.identity(path, window)
+    pub(crate) fn owns(&self, path: &Path, owner: &LeaseOwner) -> io::Result<bool> {
+        self.identity(path, owner)
             .map(|identity| identity.is_some())
     }
 
-    pub(crate) fn identity(&self, path: &Path, window: &str) -> io::Result<Option<FileId>> {
-        let leases = self
+    pub(crate) fn identity(&self, path: &Path, owner: &LeaseOwner) -> io::Result<Option<FileId>> {
+        let state = self
             .0
             .lock()
             .map_err(|_| io::Error::other("Lease state unavailable"))?;
-        let Some((_, file)) = leases.get(path).filter(|(owner, _)| owner == window) else {
+        if !state.accepts(owner) {
+            return Ok(None);
+        }
+        let Some(entry) = state.leases.get(path).filter(|entry| &entry.owner == owner) else {
             return Ok(None);
         };
-        live_file_identity(path, file.as_ref())
+        live_file_identity(path, entry.file.as_ref())
     }
 
-    pub(crate) fn release(&self, path: &Path, window: &str, seal: bool) -> io::Result<()> {
-        let mut leases = self
+    pub(crate) fn release(&self, path: &Path, owner: &LeaseOwner, seal: bool) -> io::Result<()> {
+        let mut state = self
             .0
             .lock()
             .map_err(|_| io::Error::other("Lease state unavailable"))?;
-        if leases.get(path).is_some_and(|(owner, _)| owner != window) {
+        if !state.accepts(owner) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if seal {
+        if let Some(entry) = state.leases.get(path) {
+            if &entry.owner != owner {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+        } else if seal {
             // A release can arrive before an older checkpoint IPC starts executing.
-            leases.insert(path.to_path_buf(), (window.into(), None));
+            state.leases.insert(
+                path.to_path_buf(),
+                LeaseEntry {
+                    owner: owner.clone(),
+                    file: None,
+                },
+            );
+            return Ok(());
+        }
+        if seal {
+            if let Some(entry) = state.leases.get_mut(path) {
+                entry.file.take();
+            }
         } else {
-            leases.remove(path);
+            state.leases.remove(path);
         }
         Ok(())
     }
 
-    pub(crate) fn release_window(&self, window: &str) {
-        if let Ok(mut leases) = self.0.lock() {
-            for (owner, file) in leases.values_mut() {
-                if owner == window {
-                    file.take();
+    pub(crate) fn advance_generation(&self, window: &str, generation: u64) {
+        if let Ok(mut state) = self.0.lock() {
+            let current = state.generations.get(window).copied().unwrap_or(0);
+            if generation > current {
+                state.generations.insert(window.into(), generation);
+            }
+            for entry in state.leases.values_mut() {
+                if entry.owner.window == window && entry.owner.generation < generation {
+                    entry.file.take();
                 }
             }
+        }
+    }
+
+    pub(crate) fn release_window(&self, window: &str) {
+        if let Ok(mut state) = self.0.lock() {
+            for entry in state.leases.values_mut() {
+                if entry.owner.window == window {
+                    entry.file.take();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn close_window(&self, window: &str) {
+        self.release_window(window);
+        if let Ok(mut state) = self.0.lock() {
+            state.generations.insert(window.into(), u64::MAX);
         }
     }
 }

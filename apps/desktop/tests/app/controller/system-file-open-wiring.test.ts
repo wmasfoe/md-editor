@@ -98,6 +98,7 @@ vi.mock("../../../src/app/stores/confirmation-store", () => ({
 vi.mock("../../../src/app/stores/document-ui-store", () => ({
   useDocumentUiStore: Object.assign((select: (state: unknown) => unknown) => select({}), {
     getState: () => ({ setPendingDraft: mocks.pendingDraft }),
+    subscribe: () => () => {},
   }),
 }));
 vi.mock("../../../src/app/stores/file-action-store", () => ({

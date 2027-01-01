@@ -20,6 +20,8 @@ pub(crate) struct SnapshotInput {
     pub(crate) revision: u64,
     pub(crate) document_path: Option<PathBuf>,
     pub(crate) workspace_path: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) occupied: bool,
 }
 
 #[derive(Default, Eq, PartialEq)]
@@ -27,6 +29,7 @@ pub(crate) struct Snapshot {
     pub(crate) revision: u64,
     pub(crate) document: Option<Locator>,
     pub(crate) workspace: Option<Locator>,
+    pub(crate) occupied: bool,
 }
 
 impl TryFrom<SnapshotInput> for Snapshot {
@@ -46,6 +49,7 @@ impl TryFrom<SnapshotInput> for Snapshot {
                 .workspace_path
                 .map(|path| Locator::snapshot(path, OpenKind::Workspace))
                 .transpose()?,
+            occupied: input.occupied,
         })
     }
 }
@@ -69,6 +73,8 @@ pub(crate) struct WindowSession {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Completion {
     Opened,
+    Positioned,
+    Unpositioned,
     Cancelled,
     Failed,
 }
@@ -78,6 +84,8 @@ pub(crate) enum Completion {
 pub(crate) enum RouteOutcome {
     Focused,
     Opened,
+    Positioned,
+    Unpositioned,
     Cancelled,
 }
 
@@ -96,6 +104,7 @@ pub(crate) struct OpenDelivery {
     pub(crate) path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) navigation: Option<serde_json::Value>,
+    pub(crate) navigation_only: bool,
 }
 
 pub(crate) type OutcomeReceiver = watch::Receiver<Option<Result<RouteResponse, String>>>;
@@ -112,6 +121,7 @@ struct Pending {
     id: Uuid,
     target: OpenTarget,
     navigation: Option<serde_json::Value>,
+    navigation_only: bool,
     initial_document: Option<Locator>,
     deadline: Instant,
     phase: OpenPhase,
@@ -123,6 +133,7 @@ struct Entry {
     ready: bool,
     reveal_on_ready: bool,
     last_active: u64,
+    initial_main: bool,
     snapshot: Snapshot,
     pending: Option<Pending>,
 }
@@ -194,6 +205,7 @@ impl Registry {
 
     pub(crate) fn register(&mut self, label: String, reveal_on_ready: bool) {
         let generation = self.next_generation();
+        let initial_main = label == "main" && !reveal_on_ready;
         let replaced = self.entries.insert(
             label,
             Entry {
@@ -201,6 +213,7 @@ impl Registry {
                 ready: false,
                 reveal_on_ready,
                 last_active: 0,
+                initial_main,
                 snapshot: Snapshot::default(),
                 pending: None,
             },
@@ -272,6 +285,11 @@ impl Registry {
         }
         self.check_owners(label, &snapshot, observed)?;
         let entry = self.entries.get_mut(label).expect("current window");
+        if entry.initial_main
+            && (snapshot.occupied || snapshot.document.is_some() || snapshot.workspace.is_some())
+        {
+            entry.initial_main = false;
+        }
         entry.snapshot = snapshot;
         entry.ready = true;
         let reveal = std::mem::take(&mut entry.reveal_on_ready);
@@ -293,10 +311,9 @@ impl Registry {
         }
         self.keep_uncontested_workspace(label, &mut snapshot, observed);
         self.check_owners(label, &snapshot, observed)?;
-        self.entries
-            .get_mut(label)
-            .expect("current window")
-            .snapshot = snapshot;
+        let entry = self.entries.get_mut(label).expect("current window");
+        entry.initial_main = false;
+        entry.snapshot = snapshot;
         self.signal();
         Ok(())
     }
@@ -313,6 +330,19 @@ impl Registry {
             .iter()
             .filter(|(_, entry)| entry.ready || !require_ready)
             .max_by_key(|(label, entry)| (entry.ready, entry.last_active, Reverse(*label)))
+            .map(|(label, _)| label.clone())
+    }
+
+    fn initial_empty_main(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|(_, entry)| {
+                entry.initial_main
+                    && entry.pending.is_none()
+                    && !entry.snapshot.occupied
+                    && entry.snapshot.document.is_none()
+                    && entry.snapshot.workspace.is_none()
+            })
             .map(|(label, _)| label.clone())
     }
 
@@ -387,13 +417,36 @@ impl Registry {
                     .locator(target.kind)
                     .is_some_and(|locator| target.resolved.same_entry(&observed[locator]))
             })
-            .max_by_key(|(_, entry)| (entry.ready, entry.last_active));
-        if let Some((label, entry)) = existing {
-            return if entry.ready {
-                Plan::Focus(label.clone())
-            } else {
-                Plan::Wait
-            };
+            .max_by_key(|(_, entry)| (entry.ready, entry.last_active))
+            .map(|(label, entry)| (label.clone(), entry.ready, entry.pending.is_some()));
+        if let Some((label, ready, busy)) = existing {
+            if !ready || (navigation.is_some() && busy) {
+                return Plan::Wait;
+            }
+            if navigation.is_none() {
+                return Plan::Focus(label);
+            }
+            let entry = self.entries.get_mut(&label).expect("existing window");
+            let request_id = Uuid::new_v4();
+            let (sender, outcome) = watch::channel(None);
+            entry.pending = Some(Pending {
+                id: request_id,
+                target: target.clone(),
+                navigation: navigation.cloned(),
+                navigation_only: true,
+                initial_document: None,
+                deadline,
+                phase: OpenPhase::Reserved,
+                outcome: sender,
+            });
+            self.signal();
+            return Plan::Assigned(Assignment {
+                label,
+                request_id,
+                create: false,
+                ready: true,
+                outcome,
+            });
         }
 
         for pending in self
@@ -406,6 +459,9 @@ impl Registry {
                     .resolved
                     .same_entry(&observed[&pending.target.locator])
             {
+                if navigation.is_some() {
+                    return Plan::Wait;
+                }
                 return Plan::Join(pending.outcome.subscribe());
             }
             if target.kind == OpenKind::Document
@@ -419,7 +475,7 @@ impl Registry {
         }
 
         let existing = match target.kind {
-            OpenKind::Workspace => None,
+            OpenKind::Workspace => self.initial_empty_main(),
             OpenKind::Document => self
                 .innermost_workspace(target, observed)
                 .or_else(|| self.most_recent(false)),
@@ -430,6 +486,7 @@ impl Registry {
         if entry.pending.is_some() {
             return Plan::Wait;
         }
+        entry.initial_main = false;
 
         let request_id = Uuid::new_v4();
         let (sender, outcome) = watch::channel(None);
@@ -438,6 +495,7 @@ impl Registry {
             id: request_id,
             target: target.clone(),
             navigation: navigation.cloned(),
+            navigation_only: false,
             initial_document: None,
             deadline,
             phase: OpenPhase::Reserved,
@@ -480,6 +538,7 @@ impl Registry {
             kind: pending.target.kind,
             path,
             navigation: pending.navigation.clone(),
+            navigation_only: pending.navigation_only,
         }))
     }
 
@@ -545,7 +604,11 @@ impl Registry {
         now: Instant,
     ) -> Result<(), String> {
         let pending = self.current_claim(&session.label, session.generation, request_id, now)?;
-        if outcome == Completion::Opened && pending.phase != OpenPhase::Applying {
+        if matches!(
+            outcome,
+            Completion::Opened | Completion::Positioned | Completion::Unpositioned
+        ) && pending.phase != OpenPhase::Applying
+        {
             return Err("The editor open request has not started applying".into());
         }
         Ok(())
@@ -634,7 +697,7 @@ impl Registry {
             if snapshot.revision <= current.revision && &snapshot != current {
                 return Err("The editor snapshot revision is stale".into());
             }
-            if outcome == Completion::Opened {
+            if matches!(outcome, Completion::Opened | Completion::Positioned) {
                 let matches = snapshot
                     .locator(pending.target.kind)
                     .is_some_and(|actual| observed[actual].same_entry(&observed[target]));
@@ -654,6 +717,14 @@ impl Registry {
                     Completion::Opened => Ok(RouteResponse {
                         label: label.clone(),
                         outcome: RouteOutcome::Opened,
+                    }),
+                    Completion::Positioned => Ok(RouteResponse {
+                        label: label.clone(),
+                        outcome: RouteOutcome::Positioned,
+                    }),
+                    Completion::Unpositioned => Ok(RouteResponse {
+                        label: label.clone(),
+                        outcome: RouteOutcome::Unpositioned,
                     }),
                     Completion::Cancelled => Ok(RouteResponse {
                         label: label.clone(),

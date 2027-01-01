@@ -49,6 +49,7 @@ vi.mock("../../../src/app/controller/export-controller", () => ({
 vi.mock("../../../src/app/stores/document-ui-store", () => ({
   useDocumentUiStore: {
     getState: () => ({ hasActiveDocument, closeAssetPreview: vi.fn() }),
+    subscribe: () => () => {},
   },
 }));
 

@@ -97,11 +97,18 @@ export function useWysiwygLinkNavigation({
 
         if (linked.kind === "markdown") {
           if (isTauri()) {
-            await openInEditorWindow(
+            const target = await openInEditorWindow(
               "document",
               linked.path,
               parts.fragment === null ? undefined : { kind: "fragment", fragment: parts.fragment },
             );
+            if (
+              parts.fragment !== null &&
+              target.outcome !== "cancelled" &&
+              target.outcome !== "positioned"
+            ) {
+              throw new Error("无法定位链接目标。");
+            }
             return;
           }
           const opened = await openWorkspaceDocumentAtPath(linked.path, { intent });

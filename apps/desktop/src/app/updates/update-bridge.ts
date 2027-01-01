@@ -10,6 +10,7 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { getEditorWindowGeneration } from "../../desktop/editor-window-generation";
 import { safeUnlisten } from "../../desktop/safe-unlisten";
 import type { UpdateStatus } from "../settings/app-settings";
 
@@ -108,7 +109,8 @@ export function listenUpdateOwner(handler: (owner: boolean) => void): () => void
   let attempt = 0;
   function check() {
     const sequence = ++attempt;
-    void invoke<boolean>("is_app_update_owner")
+    void getEditorWindowGeneration()
+      .then((generation) => invoke<boolean>("is_app_update_owner", { generation }))
       .then((owner) => {
         if (live && sequence === attempt) handler(owner);
       })

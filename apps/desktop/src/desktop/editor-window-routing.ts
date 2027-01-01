@@ -12,14 +12,16 @@ import type { WorkspaceTextMatch } from "../app/search/workspace-search-types";
 const OPEN_EVENT = "md-editor:editor-window-open";
 
 export type EditorOpenKind = "document" | "workspace";
-export type EditorOpenOutcome = "opened" | "cancelled" | "failed";
+export type EditorOpenOutcome = "opened" | "positioned" | "unpositioned" | "cancelled" | "failed";
 export type EditorOpenNavigation =
   | { readonly kind: "fragment"; readonly fragment: string }
   | ({ readonly kind: "reference" } & Pick<ReferenceLocation, "line" | "occurrence">)
   | {
       readonly kind: "search";
       readonly version: string;
-      readonly match: Pick<WorkspaceTextMatch, "line" | "from" | "to">;
+      readonly match: Pick<WorkspaceTextMatch, "line" | "from" | "to"> & {
+        readonly context?: WorkspaceTextMatch["context"];
+      };
     };
 
 interface OpenRequest {
@@ -28,16 +30,18 @@ interface OpenRequest {
   readonly kind: EditorOpenKind;
   readonly path: string;
   readonly navigation?: unknown;
+  readonly navigationOnly?: boolean;
 }
 
 interface EditorPaths {
   readonly documentPath: string | null;
   readonly workspacePath: string | null;
+  readonly occupied?: boolean;
 }
 
 interface RouteTarget {
   readonly label: string;
-  readonly outcome: "focused" | "opened" | "cancelled";
+  readonly outcome: "focused" | "opened" | "positioned" | "unpositioned" | "cancelled";
 }
 
 interface OpenConsumer {
@@ -48,7 +52,7 @@ interface OpenConsumer {
 
 let consumer: OpenConsumer | undefined;
 let revision = 0;
-const emptyPaths: EditorPaths = { documentPath: null, workspacePath: null };
+const emptyPaths: EditorPaths = { documentPath: null, workspacePath: null, occupied: false };
 let lastPaths: EditorPaths | null = emptyPaths;
 let draining = false;
 let requested = false;
@@ -93,7 +97,8 @@ export function publishEditorWindowPaths(): Promise<void> {
   const paths = readPaths();
   if (
     paths.documentPath === lastPaths?.documentPath &&
-    paths.workspacePath === lastPaths?.workspacePath
+    paths.workspacePath === lastPaths?.workspacePath &&
+    paths.occupied === lastPaths?.occupied
   ) {
     return published;
   }

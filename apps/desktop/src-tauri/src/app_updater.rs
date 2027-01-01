@@ -11,19 +11,39 @@ use crate::{app_exit, platform_contract::is_editor_webview};
 const STATUS_EVENT: &str = "md-editor:app-update-status";
 const COMMAND_EVENT: &str = "md-editor-update-command";
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct UpdateLeader {
+    label: String,
+    generation: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct AppUpdater {
     state: Mutex<UpdaterState>,
-    leader: std::sync::Mutex<Option<String>>,
+    leader: std::sync::Mutex<Option<UpdateLeader>>,
 }
 
 impl AppUpdater {
     pub(crate) fn release_window(&self, label: &str) {
         if let Ok(mut leader) = self.leader.lock() {
-            if leader.as_deref() == Some(label) {
+            if leader.as_ref().is_some_and(|leader| leader.label == label) {
                 *leader = None;
             }
         }
+    }
+
+    fn leader_snapshot(&self) -> Option<UpdateLeader> {
+        self.leader.lock().ok().and_then(|leader| leader.clone())
+    }
+
+    fn active_leader(&self, app: &AppHandle) -> Option<UpdateLeader> {
+        let leader = self.leader_snapshot()?;
+        crate::editor_windows::app_window_generation_is_current(
+            app,
+            &leader.label,
+            leader.generation,
+        )
+        .then_some(leader)
     }
 }
 
@@ -217,18 +237,52 @@ pub(super) fn supervise_install<E: Send + 'static, R: Send + 'static>(
 pub(crate) fn is_app_update_owner(
     window: WebviewWindow,
     updater: tauri::State<'_, AppUpdater>,
+    generation: u64,
 ) -> bool {
     if !is_editor_webview(window.label()) {
         return false;
     }
-    updater.leader.lock().is_ok_and(|mut leader| {
-        leader.get_or_insert_with(|| window.label().to_owned()) == window.label()
-    })
+    let app = window.app_handle();
+    if !crate::editor_windows::app_window_generation_is_current(app, window.label(), generation) {
+        return false;
+    }
+    let candidate = UpdateLeader {
+        label: window.label().to_owned(),
+        generation,
+    };
+    for _ in 0..3 {
+        let existing = updater.leader_snapshot();
+        if let Some(existing) = existing.as_ref() {
+            if existing == &candidate {
+                return true;
+            }
+            if crate::editor_windows::app_window_generation_is_current(
+                app,
+                &existing.label,
+                existing.generation,
+            ) {
+                return false;
+            }
+        }
+        let Ok(mut leader) = updater.leader.lock() else {
+            return false;
+        };
+        match leader.as_ref() {
+            Some(current) if current == &candidate => return true,
+            Some(current) if existing.as_ref() != Some(current) => continue,
+            _ => {
+                *leader = Some(candidate);
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[tauri::command]
 pub(crate) fn send_app_update_command(
     window: WebviewWindow,
+    updater: tauri::State<'_, AppUpdater>,
     command: String,
 ) -> Result<(), String> {
     if window.label() != crate::settings_window::SETTINGS_WINDOW_LABEL
@@ -240,8 +294,10 @@ pub(crate) fn send_app_update_command(
         return Err("Unsupported update command.".into());
     }
     let app = window.app_handle();
-    let label =
-        crate::recent_editor_label(app).ok_or("Open an editor window to manage updates.")?;
+    let label = updater
+        .active_leader(app)
+        .map(|leader| leader.label)
+        .ok_or("Open an editor window to manage updates.")?;
     if command == "apply" {
         let target = app
             .get_webview_window(&label)

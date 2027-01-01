@@ -20,6 +20,7 @@ import type { ReferenceLocation } from "../references/reference-index";
 import { useDocumentUiStore } from "../stores/document-ui-store";
 import { extractReferenceSourceInWorker } from "../references/reference-worker";
 import { openInEditorWindow } from "../../desktop/editor-window-routing";
+import { positionDocumentNavigation } from "./document-navigation-position";
 
 export interface DocumentSourceNavigationDeps {
   readonly openWorkspaceDocumentAtPath: (
@@ -106,11 +107,15 @@ export function useDocumentSourceNavigation(
         if (!alreadyOpen) {
           if (isTauri()) {
             const { line, occurrence } = location;
-            await openInEditorWindow("document", sourcePath, {
+            const routed = await openInEditorWindow("document", sourcePath, {
               kind: "reference",
               line,
               ...(occurrence ? { occurrence } : {}),
             });
+            if (routed.outcome === "cancelled") return;
+            if (routed.outcome !== "positioned") {
+              throw new Error("The selected Markdown reference has changed");
+            }
             return;
           }
           const opened = await openWorkspaceDocumentAtPath(sourcePath, { intent, signal });
@@ -129,8 +134,19 @@ export function useDocumentSourceNavigation(
         const line = await resolveReferenceLine(location, target.markdown, signal);
         if (!isCurrent(target)) return;
         if (line === null) throw new Error("The selected Markdown reference has changed");
-        const access = getRendererPorts();
-        if (access.status === "available") access.ports.scrollToLine(line);
+        const positioned = await positionDocumentNavigation(
+          {
+            kind: "reference",
+            line: location.line,
+            ...(location.occurrence ? { occurrence: location.occurrence } : {}),
+          },
+          target,
+          { getRendererPorts },
+          { signal, isCurrent: () => isCurrent(target), getSnapshot, focusLine: false },
+        );
+        if (!positioned && isCurrent(target) && !signal.aborted) {
+          throw new Error("The selected Markdown reference has changed");
+        }
       } catch (error) {
         if (!signal.aborted && isWorkspaceUserNavigationCurrent(session, userNavigationVersion))
           throw error;

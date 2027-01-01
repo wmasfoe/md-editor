@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getEditorWindowGeneration } from "./editor-window-generation";
 import {
   createMemoryHistoryStorageAdapter,
   type DocumentHistoryIndex,
@@ -91,14 +92,23 @@ export function createDesktopRecoveryStorage(): RecoveryStorage {
     };
   }
   return {
-    checkpoint: (draft, cursorSequence) =>
-      invoke("checkpoint_recovery_draft", { draft, cursorSequence }),
+    checkpoint: async (draft, cursorSequence) => {
+      const generation = await getEditorWindowGeneration();
+      return invoke("checkpoint_recovery_draft", { generation, draft, cursorSequence });
+    },
     list: () => invoke("list_recovery_drafts"),
-    retire: ({ documentId, revision }, exact) =>
-      invoke("retire_recovery_draft", { documentId, revision, exact }),
-    verify: ({ documentId, revision }, markdown) =>
-      invoke("verify_recovery_draft", { documentId, revision, markdown }),
-    release: (documentId) => invoke("release_recovery_draft", { documentId }),
+    retire: async ({ documentId, revision }, exact) => {
+      const generation = await getEditorWindowGeneration();
+      return invoke("retire_recovery_draft", { generation, documentId, revision, exact });
+    },
+    verify: async ({ documentId, revision }, markdown) => {
+      const generation = await getEditorWindowGeneration();
+      return invoke("verify_recovery_draft", { generation, documentId, revision, markdown });
+    },
+    release: async (documentId) => {
+      const generation = await getEditorWindowGeneration();
+      return invoke("release_recovery_draft", { generation, documentId });
+    },
   };
 }
 
@@ -121,12 +131,19 @@ async function readHistory<T>(command: string, args: Record<string, string>): Pr
 
 const loadIndexVersioned = (documentPath: string) =>
   readHistory<VersionedDocumentHistoryIndex>("load_history_index_versioned", { documentPath });
-const compareAndSwapIndex = (
+const compareAndSwapIndex = async (
   documentPath: string,
   expectedVersion: string,
   nextIndex: DocumentHistoryIndex,
-) =>
-  invoke<boolean>("compare_and_swap_history_index", { documentPath, expectedVersion, nextIndex });
+) => {
+  const generation = await getEditorWindowGeneration();
+  return invoke<boolean>("compare_and_swap_history_index", {
+    generation,
+    documentPath,
+    expectedVersion,
+    nextIndex,
+  });
+};
 
 export function createDesktopHistoryStorageAdapter(): HistoryStorageAdapter {
   if (!isTauri()) return createMemoryHistoryStorageAdapter();
@@ -147,10 +164,23 @@ export function createDesktopHistoryStorageAdapter(): HistoryStorageAdapter {
     saveIndex,
     loadSnapshot: (documentPath: string, snapshotId: string) =>
       readHistory<string | null>("load_history_snapshot", { documentPath, snapshotId }),
-    saveSnapshot: (documentPath: string, snapshotId: string, content: string) =>
-      invoke<void>("save_history_snapshot", { documentPath, snapshotId, content }),
-    deleteSnapshot: (documentPath: string, snapshotId: string) =>
-      invoke<void>("delete_history_snapshot", { documentPath, snapshotId }),
+    saveSnapshot: async (documentPath: string, snapshotId: string, content: string) => {
+      const generation = await getEditorWindowGeneration();
+      return invoke<void>("save_history_snapshot", {
+        generation,
+        documentPath,
+        snapshotId,
+        content,
+      });
+    },
+    deleteSnapshot: async (documentPath: string, snapshotId: string) => {
+      const generation = await getEditorWindowGeneration();
+      return invoke<void>("delete_history_snapshot", {
+        generation,
+        documentPath,
+        snapshotId,
+      });
+    },
     clearHistory: (documentPath: string) => saveIndex({ documentPath, entries: [] }),
   };
   return adapter;

@@ -265,22 +265,22 @@ export function useAppUpdates({
   );
 
   const checkForUpdate = useCallback(async () => {
-    if (!isEditor) {
+    if (!isUpdateOwner) {
       sendUpdateCommand("check");
       return updateStatusRef.current;
     }
     return runUpdateCheck();
-  }, [isEditor, runUpdateCheck]);
+  }, [isUpdateOwner, runUpdateCheck]);
 
   const downloadUpdate = useCallback(async () => {
-    if (!isEditor) {
+    if (!isUpdateOwner) {
       sendUpdateCommand("download");
       return updateStatusRef.current;
     }
     const current = updateStatusRef.current;
     if (current.state !== "available") return current;
     return runDownload({ manual: true });
-  }, [isEditor, runDownload]);
+  }, [isUpdateOwner, runDownload]);
 
   const applyDownloadedUpdate = useCallback(
     async (transaction?: string) => {
@@ -347,9 +347,9 @@ export function useAppUpdates({
     publishUpdateSnapshot({ status: updateStatus, lastCheckedAt });
   }, [isUpdateOwner, lastCheckedAt, updateStatus]);
 
-  // 主窗口：执行设置窗口转交的动作（「安装并重启」由编辑器控制器处理，它负责未保存文档确认）。
+  // 更新负责人执行设置窗口转交的动作；非负责人既不得执行也不得发布过期状态。
   useEffect(() => {
-    if (!isEditor) return;
+    if (!isUpdateOwner) return;
     return listenUpdateCommands((command) => {
       if (command === "sync") {
         publishUpdateSnapshot({
@@ -362,7 +362,7 @@ export function useAppUpdates({
         void downloadUpdate();
       }
     });
-  }, [downloadUpdate, isEditor, runUpdateCheck]);
+  }, [downloadUpdate, isUpdateOwner, runUpdateCheck]);
 
   // 设置窗口：镜像主窗口的状态。
   useEffect(() => {

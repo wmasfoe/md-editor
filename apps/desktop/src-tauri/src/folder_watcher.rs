@@ -1,7 +1,7 @@
 use crate::file_commands::tree::{
     canonical_workspace_directory, classify_workspace_root, WorkspaceRootPresence,
 };
-use crate::watcher_registry::{Recipient, WatchRegistry};
+use crate::watcher_registry::{Recipient, WatchEventResult, WatchRegistry};
 use notify_debouncer_mini::notify::RecursiveMode;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -9,6 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow};
 
 pub const FOLDER_CHANGED_EVENT: &str = "md-editor-folder-changed";
+const FOLDER_DEBOUNCE: Duration = Duration::from_millis(300);
 /// 监听根目录本身消失或被替换时发出。
 ///
 /// 与 `FOLDER_CHANGED_EVENT` 分开是契约问题：前端拿到变化事件后要调
@@ -87,6 +88,22 @@ pub(crate) fn watch_folder(
     )
 }
 
+fn folder_event(root: &Path, replaced: bool, result: &WatchEventResult) -> Option<&'static str> {
+    // The frontend probes the canonical root before clearing anything and
+    // rearms if another directory has already appeared at the same path.
+    if replaced || is_watch_root_missing(root) {
+        return Some(FOLDER_MISSING_EVENT);
+    }
+    let changed = result.as_ref().map_or(true, |events| {
+        events.need_rescan()
+            || events
+                .paths()
+                .iter()
+                .any(|path| !is_ignored_path(path.strip_prefix(root).unwrap_or(path)))
+    });
+    changed.then_some(FOLDER_CHANGED_EVENT)
+}
+
 fn install_watch(
     state: &FolderWatcherState,
     window: &str,
@@ -101,22 +118,10 @@ fn install_watch(
             owner,
         },
         |owner| canonical_workspace_directory(&owner.root_path),
-        Duration::from_millis(300),
+        FOLDER_DEBOUNCE,
         RecursiveMode::Recursive,
         move |root, replaced, result, recipients| {
-            // The frontend probes the canonical root before clearing anything and
-            // rearms if another directory has already appeared at the same path.
-            let event = if replaced || is_watch_root_missing(root) {
-                FOLDER_MISSING_EVENT
-            } else if result.as_ref().map_or(true, |events| {
-                events.need_rescan()
-                    || events
-                        .paths()
-                        .iter()
-                        .any(|path| !is_ignored_path(path.strip_prefix(root).unwrap_or(path)))
-            }) {
-                FOLDER_CHANGED_EVENT
-            } else {
+            let Some(event) = folder_event(root, replaced, &result) else {
                 return;
             };
             for recipient in recipients {
