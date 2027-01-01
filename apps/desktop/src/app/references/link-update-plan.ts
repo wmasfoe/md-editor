@@ -14,6 +14,7 @@
 
 import type { MarkdownReferenceKind, MarkdownSourceRange } from "@md-editor/editor";
 import {
+  dirname,
   formatReferenceTarget,
   inferReferenceTargetStyle,
   parseReferenceTarget,
@@ -77,6 +78,53 @@ export interface LinkUpdatePlan {
   readonly documentCount: number;
 }
 
+/** 一次计划调用内复用的映射常量（不含任何跨调用缓存）。 */
+interface PreparedPathMoveMapping {
+  readonly kind: PathMoveMapping["kind"];
+  readonly to: string;
+  readonly fromKey: string;
+  readonly fromPrefix: string;
+  readonly fromSegments: number;
+  readonly toPrefix: string;
+}
+
+type NormalizePathForMapping = (path: string) => string;
+type PathKeyForMapping = (path: string) => string;
+
+/** 规范化 mapping 端点；buildLinkUpdatePlan 可注入单次调用的缓存函数。 */
+function preparePathMoveMapping(
+  mapping: PathMoveMapping,
+  normalize: NormalizePathForMapping = normalizeWritePath,
+  writeKey: PathKeyForMapping = writePathKey,
+): PreparedPathMoveMapping {
+  const from = normalize(mapping.from);
+  const to = normalize(mapping.to);
+  const fromKey = writeKey(from);
+  return {
+    kind: mapping.kind,
+    to,
+    fromKey,
+    fromPrefix: fromKey.endsWith("/") ? fromKey : `${fromKey}/`,
+    fromSegments: from.replace(/\/$/u, "").split("/").length,
+    toPrefix: to.replace(/\/$/u, ""),
+  };
+}
+
+/** 使用预处理的 mapping 执行与原 mapMovedPath 相同的路径映射。 */
+function mapMovedPathWithPrepared(
+  path: string,
+  mapping: PreparedPathMoveMapping,
+  normalize: NormalizePathForMapping = normalizeWritePath,
+  writeKey: PathKeyForMapping = writePathKey,
+): string {
+  const target = normalize(path);
+  const targetKey = writeKey(target);
+  if (targetKey === mapping.fromKey) return mapping.to;
+  if (mapping.kind === "file") return target;
+  if (!targetKey.startsWith(mapping.fromPrefix)) return target;
+  return `${mapping.toPrefix}/${target.split("/").slice(mapping.fromSegments).join("/")}`;
+}
+
 /**
  * 把移动前的路径映射到移动后。
  *
@@ -84,16 +132,7 @@ export interface LinkUpdatePlan {
  * 只接受单个 mapping，不做大小写折叠——大小写只变的改名由调用方给出显式 mapping。
  */
 export function mapMovedPath(path: string, mapping: PathMoveMapping): string {
-  const target = normalizeWritePath(path);
-  const from = normalizeWritePath(mapping.from);
-  const to = normalizeWritePath(mapping.to);
-  const targetKey = writePathKey(target);
-  const fromKey = writePathKey(from);
-  if (targetKey === fromKey) return to;
-  if (mapping.kind === "file") return target;
-  if (!targetKey.startsWith(fromKey.endsWith("/") ? fromKey : `${fromKey}/`)) return target;
-  const segments = from.replace(/\/$/u, "").split("/").length;
-  return `${to.replace(/\/$/u, "")}/${target.split("/").slice(segments).join("/")}`;
+  return mapMovedPathWithPrepared(path, preparePathMoveMapping(mapping));
 }
 
 /** 把移动后的路径还原为移动前的路径（`mapMovedPath` 的反向映射）。 */
@@ -111,39 +150,131 @@ export function inverseMovedPath(path: string, mapping: PathMoveMapping): string
  */
 export function buildLinkUpdatePlan(input: LinkUpdatePlanInput): LinkUpdatePlan {
   const { mapping, workspaceRoot, documents, existingMappedPaths } = input;
+
+  // 单次计划调用内复用重复的路径规范化、父目录与解析结果；依赖上下文（mapping、
+  // workspaceRoot、existingMappedPaths）在此次调用内固定，任何 Map 都不会跨调用存活。
+  const normalizedPathCache = new Map<string, string>();
+  const normalizeCached = (path: string): string => {
+    const cached = normalizedPathCache.get(path);
+    if (cached !== undefined) return cached;
+    const normalized = normalizeWritePath(path);
+    normalizedPathCache.set(path, normalized);
+    return normalized;
+  };
+  const pathKeyCache = new Map<string, string>();
+  const writeKeyCached = (path: string): string => {
+    const cached = pathKeyCache.get(path);
+    if (cached !== undefined) return cached;
+    const key = writePathKey(path);
+    pathKeyCache.set(path, key);
+    return key;
+  };
+
+  const forwardMapping = preparePathMoveMapping(mapping, normalizeCached, writeKeyCached);
+  const inverseMapping = preparePathMoveMapping(
+    { kind: mapping.kind, from: mapping.to, to: mapping.from },
+    normalizeCached,
+    writeKeyCached,
+  );
+  const mappedForwardCache = new Map<string, string>();
+  const mapForward = (path: string): string => {
+    const cached = mappedForwardCache.get(path);
+    if (cached !== undefined) return cached;
+    const mapped = mapMovedPathWithPrepared(path, forwardMapping, normalizeCached, writeKeyCached);
+    mappedForwardCache.set(path, mapped);
+    return mapped;
+  };
+  const mappedInverseCache = new Map<string, string>();
+  const mapInverse = (path: string): string => {
+    const cached = mappedInverseCache.get(path);
+    if (cached !== undefined) return cached;
+    const mapped = mapMovedPathWithPrepared(path, inverseMapping, normalizeCached, writeKeyCached);
+    mappedInverseCache.set(path, mapped);
+    return mapped;
+  };
   const preMoveExists = (absolutePath: string): boolean =>
-    existingMappedPaths.has(mapMovedPath(absolutePath, mapping));
+    existingMappedPaths.has(mapForward(absolutePath));
+
+  const parsedTargetCache = new Map<string, ReturnType<typeof parseReferenceTarget>>();
+  const parseTargetCached = (rawTarget: string) => {
+    const cached = parsedTargetCache.get(rawTarget);
+    if (cached !== undefined) return cached;
+    const parsed = parseReferenceTarget(rawTarget);
+    parsedTargetCache.set(rawTarget, parsed);
+    return parsed;
+  };
+
+  // 外层解析使用固定的 preMoveExists；resolveReferenceTargetSync 的结果只依赖
+  // rawTarget、源文档父目录与 workspaceRoot（documentPath 仅用于取父目录）。
+  const resolutionCache = new Map<string, ReturnType<typeof resolveReferenceTargetSync>>();
+  const resolveTargetCached = (
+    rawTarget: string,
+    documentPath: string,
+    documentDirectory: string,
+  ): ReturnType<typeof resolveReferenceTargetSync> => {
+    const cacheKey = JSON.stringify([rawTarget, documentDirectory, workspaceRoot]);
+    const cached = resolutionCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const resolution = resolveReferenceTargetSync({
+      rawTarget,
+      documentPath,
+      workspaceRoot,
+      fileExists: preMoveExists,
+    });
+    resolutionCache.set(cacheKey, resolution);
+    return resolution;
+  };
+
+  // 格式化与 round-trip 校验对相同（rawTarget、源父目录、目标、workspaceRoot）是纯函数；
+  // 首次仍完整执行 formatReferenceTarget 与 round-trip 守卫，之后复用同一结果。
+  const formattedCache = new Map<string, string | null>();
+  const formatMovedReferenceCached = (
+    rawTarget: string,
+    sourcePath: string,
+    sourceDirectory: string,
+    destination: string,
+  ): string | null => {
+    const cacheKey = JSON.stringify([rawTarget, sourceDirectory, destination, workspaceRoot]);
+    const cached = formattedCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const next = formatMovedReference(
+      rawTarget,
+      sourcePath,
+      destination,
+      workspaceRoot,
+      writeKeyCached,
+    );
+    formattedCache.set(cacheKey, next);
+    return next;
+  };
 
   const edits: LinkUpdateEdit[] = [];
   const editIndexByRange = new Map<string, number>();
 
   for (const document of documents) {
     const sourcePath = document.path;
+    const sourceDirectory = dirname(sourcePath);
     // 移动前视角的源路径：源文档自己可能就在这次移动里（P4 型「出链也要重算」）。
-    const oldSource = inverseMovedPath(sourcePath, mapping);
+    const oldSource = mapInverse(sourcePath);
+    const oldSourceDirectory = dirname(oldSource);
 
     for (const [index, reference] of document.references.entries()) {
-      const parts = parseReferenceTarget(reference.rawTarget);
+      const parts = parseTargetCached(reference.rawTarget);
       if (parts.isExternal || parts.isSelfAnchor || parts.pathText.trim().length === 0) continue;
 
-      const resolution = resolveReferenceTargetSync({
-        rawTarget: reference.rawTarget,
-        documentPath: oldSource,
-        workspaceRoot,
-        fileExists: preMoveExists,
-      });
+      const resolution = resolveTargetCached(reference.rawTarget, oldSource, oldSourceDirectory);
       // 原本就缺失 / 落在工作区外 / 外部协议：不猜，跳过。
       if (resolution.resolution !== "resolved" || !resolution.absolutePath) continue;
 
       const oldAbsolute = resolution.absolutePath;
-      const newAbsolute = mapMovedPath(oldAbsolute, mapping);
+      const newAbsolute = mapForward(oldAbsolute);
 
       // 只替换地址的路径前缀，`?query` / `#fragment` 原样拼回。
-      const newRawTarget = formatMovedReference(
+      const newRawTarget = formatMovedReferenceCached(
         reference.rawTarget,
         sourcePath,
+        sourceDirectory,
         newAbsolute,
-        workspaceRoot,
       );
       // 源和目标都没变：字节保持不动，计划里也不留噪声。
       if (newRawTarget === reference.rawTarget) continue;
@@ -249,6 +380,7 @@ function formatMovedReference(
   sourcePath: string,
   destination: string,
   workspaceRoot: string | null,
+  writeKey: PathKeyForMapping = writePathKey,
 ): string | null {
   const { suffix } = splitReferenceTargetSuffix(rawTarget);
   const style = inferReferenceTargetStyle(rawTarget);
@@ -261,15 +393,16 @@ function formatMovedReference(
     encodeSegments: style.encodeSegments,
   });
   const next = `${prefix}${suffix}`;
+  const destinationKey = writeKey(destination);
   const roundTrip = resolveReferenceTargetSync({
     rawTarget: next,
     documentPath: sourcePath,
     workspaceRoot,
-    fileExists: (candidate) => writePathKey(candidate) === writePathKey(destination),
+    fileExists: (candidate) => writeKey(candidate) === destinationKey,
   });
   return roundTrip.resolution === "resolved" &&
     roundTrip.absolutePath &&
-    writePathKey(roundTrip.absolutePath) === writePathKey(destination)
+    writeKey(roundTrip.absolutePath) === destinationKey
     ? next
     : null;
 }

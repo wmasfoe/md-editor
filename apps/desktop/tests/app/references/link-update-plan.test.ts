@@ -723,3 +723,84 @@ describe("buildLinkUpdatePlan 引用种类覆盖", () => {
     expect(result.edits.every((edit) => edit.newRawTarget === "../notes/b.md")).toBe(true);
   });
 });
+
+describe("buildLinkUpdatePlan 局部复用回归", () => {
+  it("异目录同名相对链接只改写被移动目标并保留片段", () => {
+    const alphaMarkdown = "[t](target.md?x=1#f)\n";
+    const betaMarkdown = "[t](target.md?x=1#f)\n";
+    const result = plan(
+      movedFile(`${ROOT}/alpha/target.md`, `${ROOT}/archive/target.md`),
+      [document(`${ROOT}/alpha/a.md`, alphaMarkdown), document(`${ROOT}/beta/a.md`, betaMarkdown)],
+      [`${ROOT}/archive/target.md`, `${ROOT}/beta/target.md`],
+    );
+
+    expect(result.edits).toHaveLength(1);
+    const edit = result.edits[0]!;
+    expect(edit.sourcePath).toBe(`${ROOT}/alpha/a.md`);
+    expect(edit.oldAbsolute).toBe(`${ROOT}/alpha/target.md`);
+    expect(edit.newAbsolute).toBe(`${ROOT}/archive/target.md`);
+    expect(edit.newRawTarget).toBe("../archive/target.md?x=1#f");
+    expect(alphaMarkdown.slice(edit.targetRange.from, edit.targetRange.to)).toBe("target.md?x=1#f");
+    const rewrittenAlpha =
+      alphaMarkdown.slice(0, edit.targetRange.from) +
+      edit.newRawTarget +
+      alphaMarkdown.slice(edit.targetRange.to);
+    expect(rewrittenAlpha).toBe("[t](../archive/target.md?x=1#f)\n");
+    expect(result.documentCount).toBe(1);
+  });
+
+  it("移动路径含空格时保留 query/fragment 并按段转义", () => {
+    const markdown =
+      "[space](sub/b%20space.md?x=1#frag)\n[colon](sub/foo:bar.md)\n[hash](sub/a%23b.md#sec)\n";
+    const result = plan(
+      movedFolder(`${ROOT}/docs/sub`, `${ROOT}/archive/new dir`),
+      [document(`${ROOT}/docs/a.md`, markdown)],
+      [
+        `${ROOT}/archive/new dir/b space.md`,
+        `${ROOT}/archive/new dir/foo:bar.md`,
+        `${ROOT}/archive/new dir/a#b.md`,
+      ],
+    );
+
+    expect(result.edits.map((edit) => edit.newRawTarget)).toEqual([
+      "../archive/new%20dir/b%20space.md?x=1#frag",
+      "../archive/new%20dir/foo%3Abar.md",
+      "../archive/new%20dir/a%23b.md#sec",
+    ]);
+    const rewritten = result.edits
+      .toSorted((left, right) => right.targetRange.from - left.targetRange.from)
+      .reduce(
+        (text, edit) =>
+          text.slice(0, edit.targetRange.from) +
+          edit.newRawTarget +
+          text.slice(edit.targetRange.to),
+        markdown,
+      );
+    expect(rewritten).toBe(
+      "[space](../archive/new%20dir/b%20space.md?x=1#frag)\n" +
+        "[colon](../archive/new%20dir/foo%3Abar.md)\n" +
+        "[hash](../archive/new%20dir/a%23b.md#sec)\n",
+    );
+  });
+
+  it("连续调用按当次存在集计算结果且不跨调用复用", () => {
+    const documents = [
+      document(`${ROOT}/docs/a.md`, "[b](b.md) [q](./b.md?x=1#f) [c](c.md)\n"),
+      document(`${ROOT}/docs/d.md`, "[b](b.md)\n"),
+    ];
+    const mapping = movedFile(`${ROOT}/docs/b.md`, `${ROOT}/notes/b.md`);
+    const existing = [`${ROOT}/notes/b.md`, `${ROOT}/docs/c.md`];
+
+    const first = plan(mapping, documents, existing);
+    const missing = plan(mapping, documents, [`${ROOT}/docs/c.md`]);
+    const again = plan(mapping, documents, existing);
+
+    expect(first.edits.map((edit) => edit.newRawTarget)).toEqual([
+      "../notes/b.md",
+      "../notes/b.md?x=1#f",
+      "../notes/b.md",
+    ]);
+    expect(missing.edits).toEqual([]);
+    expect(again).toEqual(first);
+  });
+});
