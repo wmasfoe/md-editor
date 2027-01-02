@@ -280,6 +280,15 @@ export interface CodeMirrorEditorBridge {
   destroy(): void;
 }
 
+/**
+ * Instance-bound private channel used by AppEditor to ask this mounted editor
+ * to re-read host translations after real i18n resource mutations. Kept off the
+ * public port contract and never exported from the package entrypoints.
+ */
+const INTERNAL_REFRESH_EDITOR_MESSAGES = Symbol.for(
+  "@md-editor/editor/internal:refresh-editor-messages",
+);
+
 const rendererByPorts = new WeakMap<
   CodeMirrorEditorPorts,
   {
@@ -540,7 +549,7 @@ export function createCodeMirrorEditorBridge(
     }
     return result.ok;
   };
-  const ports: CodeMirrorEditorPorts = Object.freeze({
+  const ports = Object.freeze({
     clientId: renderer.clientId,
     mode,
     applyExternalEdit,
@@ -642,7 +651,11 @@ export function createCodeMirrorEditorBridge(
     runMarkdownLint: renderer.runMarkdownLintCommand,
     fixAllMarkdownLint: renderer.fixAllMarkdownLint,
     clearMarkdownLint: renderer.clearMarkdownLint,
-  });
+    [INTERNAL_REFRESH_EDITOR_MESSAGES]: () => {
+      if (destroyed) return;
+      controllerByRenderer.get(renderer)?.refreshEditorMessages();
+    },
+  }) as CodeMirrorEditorPorts;
   rendererByPorts.set(ports, {
     renderer,
     document: options.document,

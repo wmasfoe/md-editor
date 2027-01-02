@@ -24,7 +24,8 @@ import {
   type StateEffect,
   type StateCommand,
 } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, type ViewUpdate } from "@codemirror/view";
+import { refreshWysiwygProjectionEffect } from "../../wysiwyg/state/types.ts";
 import { redo, undo } from "@codemirror/commands";
 import { openSearchPanel } from "@codemirror/search";
 import { setDiagnostics } from "@codemirror/lint";
@@ -538,4 +539,65 @@ export function setViewLanguage(
 export function showViewSuggestion(view: RendererViewAdapter, suggestion: SuggestionInput): void {
   view.dispatch({ effects: setSuggestionEffect.of(suggestion) });
   view.focus();
+}
+
+/** Re-read host translations without changing the document, selection, or undo history. */
+export class EditorMessageRefresh {
+  #pending = false;
+  #token = 0;
+  #disposed = false;
+
+  constructor(
+    private readonly getView: () => RendererViewAdapter,
+    private readonly isComposing: () => boolean,
+  ) {}
+
+  readonly request = (): void => {
+    if (this.#disposed) return;
+    this.#token += 1;
+    if (this.isComposing()) {
+      this.#pending = true;
+      return;
+    }
+    this.#pending = false;
+    this.#dispatch();
+  };
+
+  onViewUpdate(update: ViewUpdate): void {
+    if (!this.#pending || this.#disposed) return;
+    // Composition end already rebuilds the projection with the latest translator.
+    if (
+      update.transactions.some((transaction) =>
+        transaction.effects.some((effect) => effect.is(refreshWysiwygProjectionEffect)),
+      )
+    ) {
+      this.#pending = false;
+      return;
+    }
+    if (this.isComposing()) return;
+    this.#pending = false;
+    const token = ++this.#token;
+    // Dispatch after the current view update, unless a newer request supersedes it.
+    queueMicrotask(() => {
+      if (this.#disposed || this.#token !== token) return;
+      if (this.isComposing()) {
+        this.#pending = true;
+        return;
+      }
+      this.#dispatch();
+    });
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    this.#pending = false;
+    this.#token += 1;
+  }
+
+  #dispatch(): void {
+    this.getView().dispatch({
+      effects: refreshWysiwygProjectionEffect.of(null),
+      annotations: [Transaction.addToHistory.of(false)],
+    });
+  }
 }

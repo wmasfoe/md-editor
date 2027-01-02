@@ -33,7 +33,6 @@ import type {
 } from "@md-editor/core";
 import { WysiwygDiagnostics } from "../diagnostics.ts";
 import type { RendererTransactionOrigin } from "../origin.ts";
-
 import {
   syntaxPluginHostPortsFacet,
   syntaxPluginTranslatorFacet,
@@ -65,6 +64,7 @@ import {
   clearViewMarkdownLint,
   deleteViewBlock,
   dismissViewSuggestion,
+  EditorMessageRefresh,
   duplicateViewBlock,
   executeViewFormatting,
   executeViewHistory,
@@ -119,7 +119,6 @@ import {
   GraphicalCodeEditorCoordinator,
   isGraphicalCodeEditorBusy,
 } from "./graphical-code-editor.ts";
-
 import { createRendererProbe } from "./controller/probe.ts";
 import { setHostVisibility } from "./controller/host-visibility.ts";
 import { disposeInsertionHighlight } from "./controller/selection-replacement.ts";
@@ -132,7 +131,6 @@ import {
   type MarkdownLintFixAllResult,
 } from "../lint/index.ts";
 import { type Diagnostic } from "@codemirror/lint";
-
 let nextRendererId = 1;
 export class CodeMirrorRendererController {
   readonly clientId: string;
@@ -150,7 +148,6 @@ export class CodeMirrorRendererController {
   readonly #rootExtensions: readonly Extension[];
   readonly #view: RendererViewAdapter;
   readonly #wysiwygDiagnostics = new WysiwygDiagnostics();
-
   #stateEpochSequence = 1;
   #stateEpochId: string;
   #documentGeneration: number;
@@ -163,6 +160,11 @@ export class CodeMirrorRendererController {
   readonly #markdownLint: MarkdownLintController;
   #suggestionLabels: SuggestionLabels | undefined;
   #compositionActive = false;
+  readonly #messageRefresh = new EditorMessageRefresh(
+    () => this.#view,
+    () => this.isComposing,
+  );
+  readonly refreshEditorMessages = this.#messageRefresh.request;
   readonly #queuedExternalEdit = new ExternalEditSlot((id) =>
     this.#notifyCancellation(id, "aborted"),
   );
@@ -188,7 +190,6 @@ export class CodeMirrorRendererController {
   #destroyed = false;
   /** 可选重依赖（HTML 消毒 / MDX 解析 / 粘贴转换）的预加载与就绪重算接线。 */
   #optionalModules = attachOptionalModuleRefresh(() => this.#view);
-
   constructor(
     options: CodeMirrorRendererOptions,
     viewFactory: RendererViewFactory,
@@ -500,6 +501,7 @@ export class CodeMirrorRendererController {
     const queued = this.#queuedExternalEdit.request;
     this.#queuedExternalEdit.replace(null);
     this.#compositionActive = false;
+    this.#messageRefresh.dispose();
     this.#hiddenViewState = null;
     this.#visibilityRestoreSequence += 1;
     this.#modeScrollTopsByMode.clear();
@@ -558,7 +560,6 @@ export class CodeMirrorRendererController {
   }
 
   #handlingViewUpdate = false;
-
   #handleViewUpdate(update: ViewUpdate): void {
     this.#handlingViewUpdate = true;
     try {
@@ -566,6 +567,7 @@ export class CodeMirrorRendererController {
     } finally {
       this.#handlingViewUpdate = false;
     }
+    this.#messageRefresh.onViewUpdate(update);
   }
 
   #performModeChange(mode: EditorMode, origin: RendererTransactionOrigin): void {
