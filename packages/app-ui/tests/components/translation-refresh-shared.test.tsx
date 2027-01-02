@@ -3,7 +3,9 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDocumentState } from "@md-editor/core";
-import { createI18nScope, I18nextProvider } from "@md-editor/i18n";
+import type { CodeMirrorEditorPorts } from "@md-editor/editor";
+import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
+import { createI18nScope, I18nextProvider, resources as bundledResources } from "@md-editor/i18n";
 import { AppEditor } from "../../src/components/AppEditor";
 import {
   subscribeEditorTranslations,
@@ -77,6 +79,63 @@ class FakeInstance extends FakeEmitter implements EditorTranslationHost {
   languages = ["zh", "en"];
   readonly options = { defaultNS: "translation", fallbackLng: "en" };
   readonly store = new FakeStore();
+}
+
+async function createIsolatedScope(language: "zh" | "en" = "zh") {
+  const scope = createI18nScope();
+  // i18next ResourceStore keeps the init resources object by reference; clone it
+  // so separately mounted editors mutate truly independent dictionaries.
+  await scope.instance.init({
+    resources: JSON.parse(JSON.stringify(bundledResources)) as typeof bundledResources,
+    lng: language,
+    fallbackLng: "en",
+    interpolation: { escapeValue: false },
+    react: { useSuspense: false },
+  });
+  await scope.changeLanguage(language);
+  return scope;
+}
+
+async function mountEditor(scope: ReturnType<typeof createI18nScope>) {
+  const documentState = createDocumentState({ markdown: MARKDOWN, mode: "wysiwyg" });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push({ root, container });
+  let ports: CodeMirrorEditorPorts | null = null;
+  await act(() =>
+    root.render(
+      createElement(
+        I18nextProvider,
+        { i18n: scope.instance },
+        createElement(AppEditor, {
+          document: documentState,
+          onRendererPortsChange: (next: CodeMirrorEditorPorts | null) => {
+            ports = next;
+          },
+        }),
+      ),
+    ),
+  );
+  const summary = () =>
+    container.querySelector<HTMLElement>(".cm-md-frontmatter-properties > summary");
+  await vi.waitFor(() => expect(summary()).not.toBeNull());
+  return {
+    root,
+    container,
+    summary,
+    get ports() {
+      return ports;
+    },
+  };
+}
+
+async function unmountRoot(root: Root, container: HTMLElement): Promise<void> {
+  await act(() => root.unmount());
+  container.remove();
+  roots.splice(
+    roots.findIndex((entry) => entry.root === root),
+    1,
+  );
 }
 
 function permutations3(): readonly (readonly [number, number, number])[] {
@@ -190,5 +249,106 @@ describe("shared translation store subscriptions", () => {
     scope.instance.addResource("zh", "translation", "editor.frontmatter.title", "卸载后");
     await flushMicrotasks();
     expect(Object.hasOwn(scope.instance.store, "addResource")).toBe(false);
+  });
+
+  it("isolates two mounted editors on distinct i18n instances across updates and unmount order", async () => {
+    for (const unmountFirst of [0, 1] as const) {
+      const scopes = [await createIsolatedScope(), await createIsolatedScope()];
+      scopes[0]!.instance.addResource(
+        "zh",
+        "translation",
+        "editor.frontmatter.title",
+        "实例 A 属性",
+      );
+      scopes[1]!.instance.addResource(
+        "zh",
+        "translation",
+        "editor.frontmatter.title",
+        "实例 B 属性",
+      );
+      const editors = [await mountEditor(scopes[0]!), await mountEditor(scopes[1]!)] as const;
+      await vi.waitFor(() => {
+        expect(editors[0].summary()?.textContent).toBe("实例 A 属性");
+        expect(editors[1].summary()?.textContent).toBe("实例 B 属性");
+      });
+      const probe0 = () => inspectCodeMirrorEditorForTesting(editors[0].ports!);
+      const probe1 = () => inspectCodeMirrorEditorForTesting(editors[1].ports!);
+      const countB0 = probe1().wysiwyg.fullProjectionBuildCount;
+
+      // Updating instance A refreshes only editor A; editor B keeps its own projection.
+      await act(async () => {
+        scopes[0]!.instance.addResource(
+          "zh",
+          "translation",
+          "editor.frontmatter.title",
+          "实例 A 更新",
+        );
+        await Promise.resolve();
+      });
+      await vi.waitFor(() => expect(editors[0].summary()?.textContent).toBe("实例 A 更新"));
+      await flushMicrotasks();
+      expect(editors[1].summary()?.textContent).toBe("实例 B 属性");
+      expect(probe1().wysiwyg.fullProjectionBuildCount).toBe(countB0);
+      const countA1 = probe0().wysiwyg.fullProjectionBuildCount;
+
+      // Updating instance B refreshes only editor B.
+      await act(async () => {
+        scopes[1]!.instance.addResource(
+          "zh",
+          "translation",
+          "editor.frontmatter.title",
+          "实例 B 更新",
+        );
+        await Promise.resolve();
+      });
+      await vi.waitFor(() => expect(editors[1].summary()?.textContent).toBe("实例 B 更新"));
+      await flushMicrotasks();
+      expect(editors[0].summary()?.textContent).toBe("实例 A 更新");
+      expect(probe0().wysiwyg.fullProjectionBuildCount).toBe(countA1);
+      expect(Object.hasOwn(scopes[0]!.instance.store, "addResource")).toBe(true);
+      expect(Object.hasOwn(scopes[1]!.instance.store, "addResource")).toBe(true);
+
+      const first = unmountFirst;
+      const remaining = 1 - unmountFirst;
+      await unmountRoot(editors[first].root, editors[first].container);
+      // Unmounting one editor restores only its own store wrapper and keeps the other live.
+      expect(Object.hasOwn(scopes[first]!.instance.store, "addResource")).toBe(false);
+      expect(Object.hasOwn(scopes[remaining]!.instance.store, "addResource")).toBe(true);
+
+      const remainingLabel = editors[remaining].summary()?.textContent;
+      const remainingCount = inspectCodeMirrorEditorForTesting(editors[remaining].ports!).wysiwyg
+        .fullProjectionBuildCount;
+      await act(async () => {
+        scopes[first]!.instance.addResource(
+          "zh",
+          "translation",
+          "editor.frontmatter.title",
+          "已卸载实例",
+        );
+        await Promise.resolve();
+      });
+      await flushMicrotasks();
+      expect(editors[remaining].summary()?.textContent).toBe(remainingLabel);
+      expect(
+        inspectCodeMirrorEditorForTesting(editors[remaining].ports!).wysiwyg
+          .fullProjectionBuildCount,
+      ).toBe(remainingCount);
+
+      await act(async () => {
+        scopes[remaining]!.instance.addResource(
+          "zh",
+          "translation",
+          "editor.frontmatter.title",
+          "剩余实例更新",
+        );
+        await Promise.resolve();
+      });
+      await vi.waitFor(() =>
+        expect(editors[remaining].summary()?.textContent).toBe("剩余实例更新"),
+      );
+
+      await unmountRoot(editors[remaining].root, editors[remaining].container);
+      expect(Object.hasOwn(scopes[remaining]!.instance.store, "addResource")).toBe(false);
+    }
   });
 });

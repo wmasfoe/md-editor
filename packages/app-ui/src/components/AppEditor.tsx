@@ -45,12 +45,16 @@ export function AppEditor({
   explicitLanguageRef.current = language;
   const committedLanguageRef = useRef(effectiveLanguage);
   const refreshPendingRef = useRef(false);
+  // Monotonic mirror of `translationRevision` requests; pending is consumed only
+  // after the render carrying that revision passes the callback to the child.
+  const pendingRevisionRef = useRef(0);
   const subscriptionRef = useRef<EditorTranslationSubscription | null>(null);
   const previousI18nRef = useRef<typeof i18n | null>(null);
   const previousUsedDefaultRef = useRef<boolean | null>(null);
 
   const requestTranslationRefresh = useCallback(() => {
     refreshPendingRef.current = true;
+    pendingRevisionRef.current += 1;
     setTranslationRevision((revision) => revision + 1);
   }, []);
 
@@ -62,7 +66,12 @@ export function AppEditor({
     previousUsedDefaultRef.current = usesDefaultTranslator;
     const switchedToDefault = previousUsedDefault === false;
     const instanceChanged = previousUsedDefault !== null && previousI18n !== currentI18n;
-    if (usesDefaultTranslator && (switchedToDefault || instanceChanged)) {
+    // A language change is already delivered through CodeMirrorEditor's language
+    // effect with the callback from this render; rotating it again would leave
+    // an unconsumed callback identity for the next ordinary input transaction.
+    const languageWillChange =
+      (explicitLanguageRef.current ?? i18n?.language) !== committedLanguageRef.current;
+    if (usesDefaultTranslator && (switchedToDefault || instanceChanged) && !languageWillChange) {
       requestTranslationRefresh();
     }
     if (!usesDefaultTranslator || !i18n) return;
@@ -85,6 +94,9 @@ export function AppEditor({
       return;
     }
     if (!refreshPendingRef.current) return;
+    // Consume pending only once the render carrying the rotated callback has
+    // committed; the child has already written that callback into its ref.
+    if (translationRevision < pendingRevisionRef.current) return;
     if (languageChanged) {
       // CodeMirrorEditor's existing language effect already dispatched setLanguage
       // with the updated translator ref during this commit; avoid a duplicate.

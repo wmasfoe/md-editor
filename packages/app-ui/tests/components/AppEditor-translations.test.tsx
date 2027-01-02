@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDocumentState } from "@md-editor/core";
 import type { CodeMirrorEditorPorts } from "@md-editor/editor";
-import { createI18nScope, I18nextProvider } from "@md-editor/i18n";
+import { inspectCodeMirrorEditorForTesting } from "@md-editor/editor/react/testing";
+import { createI18nScope, I18nextProvider, resources as bundledResources } from "@md-editor/i18n";
 import { AppEditor } from "../../src/components/AppEditor";
 
 const MARKDOWN = ["---", "title: Hello", "---", "", "# Heading", "", "Paragraph", ""].join("\n");
@@ -28,22 +29,34 @@ afterEach(async () => {
 
 async function createScope(language: "zh" | "en") {
   const scope = createI18nScope();
+  // i18next ResourceStore keeps the init resources object by reference; clone it
+  // so independently created scopes do not share mutable dictionaries.
+  await scope.instance.init({
+    resources: JSON.parse(JSON.stringify(bundledResources)) as typeof bundledResources,
+    lng: language,
+    fallbackLng: "en",
+    interpolation: { escapeValue: false },
+    react: { useSuspense: false },
+  });
   await scope.changeLanguage(language);
   return scope;
 }
 
-async function mount(scope: ReturnType<typeof createI18nScope>) {
+async function mount(
+  scope: ReturnType<typeof createI18nScope>,
+  initialProps: Record<string, unknown> = {},
+) {
   const documentState = createDocumentState({ markdown: MARKDOWN, mode: "wysiwyg" });
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   roots.push({ root, container });
   let ports: CodeMirrorEditorPorts | null = null;
-  const render = async (props: Record<string, unknown> = {}) =>
+  const render = async (props: Record<string, unknown> = {}, nextScope = scope) =>
     act(() =>
       root.render(
         createElement(
           I18nextProvider,
-          { i18n: scope.instance },
+          { i18n: nextScope.instance },
           createElement(AppEditor, {
             document: documentState,
             onRendererPortsChange: (next: CodeMirrorEditorPorts | null) => {
@@ -54,7 +67,7 @@ async function mount(scope: ReturnType<typeof createI18nScope>) {
         ),
       ),
     );
-  await render();
+  await render(initialProps);
   const summary = () =>
     container.querySelector<HTMLElement>(".cm-md-frontmatter-properties > summary");
   const fold = () => container.querySelector<HTMLElement>(".cm-md-fold-toggle");
@@ -72,6 +85,23 @@ async function mount(scope: ReturnType<typeof createI18nScope>) {
     summary,
     fold,
   };
+}
+
+async function pressEnter(container: HTMLElement): Promise<void> {
+  const content = container.querySelector<HTMLElement>(".cm-content");
+  expect(content).not.toBeNull();
+  await act(async () => {
+    content!.focus();
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      code: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(event, "keyCode", { value: 13 });
+    content!.dispatchEvent(event);
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  });
 }
 
 describe("AppEditor translation refresh without input", () => {
@@ -188,5 +218,103 @@ describe("AppEditor translation refresh without input", () => {
       ),
     );
     await vi.waitFor(() => expect(summary()?.textContent).toBe("属性二"));
+  });
+
+  it("does not rebuild projection on the next ordinary input after switching from a custom translator to the default", async () => {
+    const scope = await createScope("zh");
+    scope.instance.addResource("zh", "translation", "editor.frontmatter.title", "属性");
+    const editor = await mount(scope, { translateEditorMessage: customTranslator });
+    await vi.waitFor(() => expect(editor.summary()?.textContent).toBe("自定义属性"));
+
+    const paragraphEnd = MARKDOWN.indexOf("Paragraph") + "Paragraph".length;
+    editor.ports?.setSelection(paragraphEnd, paragraphEnd);
+    const selectionBefore = editor.ports?.getSelectionSnapshot();
+    const undoDepthBefore = inspectCodeMirrorEditorForTesting(editor.ports!).undoDepth;
+
+    await editor.render({});
+    await vi.waitFor(() => expect(editor.summary()?.textContent).toBe("属性"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const probeAfterSwitch = inspectCodeMirrorEditorForTesting(editor.ports!);
+    expect(editor.documentState.getSnapshot().markdown).toBe(MARKDOWN);
+    expect(editor.ports?.getSelectionSnapshot()).toEqual(selectionBefore);
+    expect(probeAfterSwitch.undoDepth).toBe(undoDepthBefore);
+    const countAfterSwitch = probeAfterSwitch.wysiwyg.fullProjectionBuildCount;
+
+    await pressEnter(editor.container);
+    const probeAfterInput = inspectCodeMirrorEditorForTesting(editor.ports!);
+    expect(probeAfterInput.markdown).not.toBe(MARKDOWN);
+    expect(probeAfterInput.wysiwyg.fullProjectionBuildCount).toBe(countAfterSwitch);
+    expect(probeAfterInput.undoDepth).toBe(undoDepthBefore + 1);
+
+    await act(async () => {
+      expect(editor.ports?.undo()).toBe(true);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(editor.documentState.getSnapshot().markdown).toBe(MARKDOWN));
+    expect(editor.summary()?.textContent).toBe("属性");
+  });
+
+  it("does not rebuild projection on the next ordinary input after a same-language instance replacement", async () => {
+    const first = await createScope("zh");
+    first.instance.addResource("zh", "translation", "editor.frontmatter.title", "属性一");
+    const second = await createScope("zh");
+    second.instance.addResource("zh", "translation", "editor.frontmatter.title", "属性二");
+    const editor = await mount(first);
+    await vi.waitFor(() => expect(editor.summary()?.textContent).toBe("属性一"));
+
+    const paragraphEnd = MARKDOWN.indexOf("Paragraph") + "Paragraph".length;
+    editor.ports?.setSelection(paragraphEnd, paragraphEnd);
+    const selectionBefore = editor.ports?.getSelectionSnapshot();
+    const undoDepthBefore = inspectCodeMirrorEditorForTesting(editor.ports!).undoDepth;
+
+    await editor.render({}, second);
+    await vi.waitFor(() => expect(editor.summary()?.textContent).toBe("属性二"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const probeAfterSwitch = inspectCodeMirrorEditorForTesting(editor.ports!);
+    expect(editor.documentState.getSnapshot().markdown).toBe(MARKDOWN);
+    expect(editor.ports?.getSelectionSnapshot()).toEqual(selectionBefore);
+    expect(probeAfterSwitch.undoDepth).toBe(undoDepthBefore);
+    const countAfterSwitch = probeAfterSwitch.wysiwyg.fullProjectionBuildCount;
+
+    await pressEnter(editor.container);
+    const probeAfterInput = inspectCodeMirrorEditorForTesting(editor.ports!);
+    expect(probeAfterInput.markdown).not.toBe(MARKDOWN);
+    expect(probeAfterInput.wysiwyg.fullProjectionBuildCount).toBe(countAfterSwitch);
+    expect(probeAfterInput.undoDepth).toBe(undoDepthBefore + 1);
+  });
+
+  it("does not rebuild projection on the next ordinary input after an instance replacement that changes language", async () => {
+    const first = await createScope("zh");
+    first.instance.addResource("zh", "translation", "editor.frontmatter.title", "属性");
+    const second = await createScope("en");
+    second.instance.addResource("en", "translation", "editor.frontmatter.title", "Properties B");
+    const editor = await mount(first);
+    await vi.waitFor(() => expect(editor.summary()?.textContent).toBe("属性"));
+
+    const paragraphEnd = MARKDOWN.indexOf("Paragraph") + "Paragraph".length;
+    editor.ports?.setSelection(paragraphEnd, paragraphEnd);
+    const selectionBefore = editor.ports?.getSelectionSnapshot();
+    const undoDepthBefore = inspectCodeMirrorEditorForTesting(editor.ports!).undoDepth;
+
+    await editor.render({}, second);
+    await vi.waitFor(() => expect(editor.summary()?.textContent).toBe("Properties B"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const probeAfterSwitch = inspectCodeMirrorEditorForTesting(editor.ports!);
+    expect(editor.documentState.getSnapshot().markdown).toBe(MARKDOWN);
+    expect(editor.ports?.getSelectionSnapshot()).toEqual(selectionBefore);
+    expect(probeAfterSwitch.undoDepth).toBe(undoDepthBefore);
+    const countAfterSwitch = probeAfterSwitch.wysiwyg.fullProjectionBuildCount;
+
+    await pressEnter(editor.container);
+    const probeAfterInput = inspectCodeMirrorEditorForTesting(editor.ports!);
+    expect(probeAfterInput.markdown).not.toBe(MARKDOWN);
+    expect(probeAfterInput.wysiwyg.fullProjectionBuildCount).toBe(countAfterSwitch);
+    expect(probeAfterInput.undoDepth).toBe(undoDepthBefore + 1);
   });
 });

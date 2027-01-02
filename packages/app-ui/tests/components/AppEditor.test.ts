@@ -238,10 +238,16 @@ describe("AppEditor application integration", () => {
     expect(harness.props?.translateEditorMessage).toBe(customB);
     expect(refreshCalls()).toBe(0);
 
-    // Switching back to the default translator rotates identity and refreshes once.
+    // Switching back to the default translator rotates identity and refreshes once
+    // with the final callback after the revision render has reached the editor.
+    const callbacksAtRefresh: Array<CodeMirrorEditorProps["translateEditorMessage"]> = [];
+    harness.ports[REFRESH_CHANNEL].mockImplementation(() => {
+      callbacksAtRefresh.push(harness.props?.translateEditorMessage);
+    });
     await renderWithProvider(scope.instance, { document });
     expect(harness.props?.translateEditorMessage).not.toBe(customB);
     expect(refreshCalls()).toBe(1);
+    expect(callbacksAtRefresh).toEqual([harness.props?.translateEditorMessage]);
   });
 
   it("cleans up subscriptions on instance replacement and unmount, and avoids language-switch duplicates", async () => {
@@ -271,11 +277,17 @@ describe("AppEditor application integration", () => {
     const afterMutation = harness.props?.translateEditorMessage;
     expect(afterMutation).not.toBe(initialCallback);
 
-    // Same-language instance replacement rotates identity and refreshes once.
+    // Same-language instance replacement rotates identity and refreshes once
+    // with the callback that has already been written into the editor ref.
+    const callbacksAtInstanceRefresh: Array<CodeMirrorEditorProps["translateEditorMessage"]> = [];
+    harness.ports[REFRESH_CHANNEL].mockImplementation(() => {
+      callbacksAtInstanceRefresh.push(harness.props?.translateEditorMessage);
+    });
     await renderWithProvider(second.instance, { document });
     expect(harness.props?.language).toBe("en");
     expect(harness.props?.translateEditorMessage).not.toBe(afterMutation);
     expect(refreshCalls()).toBe(2);
+    expect(callbacksAtInstanceRefresh).toEqual([harness.props?.translateEditorMessage]);
     const afterSwitch = harness.props?.translateEditorMessage;
 
     // Old instance listener was disposed; old mutations neither refresh nor rotate.
