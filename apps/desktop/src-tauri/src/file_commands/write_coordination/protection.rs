@@ -101,7 +101,7 @@ pub(crate) async fn set_document_protection(
     path: Option<String>,
 ) -> Result<(), String> {
     let label = window.label().to_owned();
-    if !crate::platform_contract::is_main_webview(&label) {
+    if !crate::platform_contract::is_editor_webview(&label) {
         return Err("non-main-webview".into());
     }
     tauri::async_runtime::spawn_blocking(move || {

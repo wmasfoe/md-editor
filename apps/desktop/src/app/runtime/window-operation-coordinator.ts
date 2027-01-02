@@ -27,12 +27,13 @@ export function createWindowOperationCoordinator(readWorkspaceSession: () => num
   const writeOwners = new Set<string>();
   const idleWaiters = new Set<() => void>();
   let exclusive = false;
+  let frozen = false;
   let settling = false;
   let nextSaveBatch = 0;
   let saves: { id: number; generation: number; pending: number } | null = null;
 
   function busy() {
-    return exclusive || settling || saves !== null || writeOwners.size > 0;
+    return frozen || exclusive || settling || saves !== null || writeOwners.size > 0;
   }
 
   function publishIdle() {
@@ -59,9 +60,23 @@ export function createWindowOperationCoordinator(readWorkspaceSession: () => num
       return busy() ? new Promise((resolve) => idleWaiters.add(resolve)) : Promise.resolve();
     },
     tryAcquireExclusive,
+    isFrozen: () => frozen,
+    tryFreeze(): Release | null {
+      if (busy()) return null;
+      frozen = true;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        frozen = false;
+        publishIdle();
+      };
+    },
     isSaving: () => saves !== null,
-    tryAcquireSave(generation: number) {
-      if (saves ? saves.generation !== generation : busy()) return null;
+    tryAcquireSave(generation: number, forExit = false) {
+      if (frozen !== forExit) return null;
+      if (saves ? saves.generation !== generation : exclusive || settling || writeOwners.size > 0)
+        return null;
       const batch = (saves ??= { id: ++nextSaveBatch, generation, pending: 0 });
       batch.pending++;
       let held = true;
@@ -82,7 +97,7 @@ export function createWindowOperationCoordinator(readWorkspaceSession: () => num
       return tryAcquireExclusive();
     },
     tryAcquireSettlement(): Release | null {
-      if (exclusive || settling || saves) return null;
+      if (frozen || exclusive || settling || saves) return null;
       settling = true;
       let held = true;
       return () => {
@@ -97,7 +112,8 @@ export function createWindowOperationCoordinator(readWorkspaceSession: () => num
     },
     tryAcquireWrite(paths: readonly string[]): Release | null {
       const keys = new Set(paths.map(writePathKey));
-      if (exclusive || saves || [...keys].some((key) => writeOwners.has(key))) return null;
+      if (frozen || exclusive || saves || [...keys].some((key) => writeOwners.has(key)))
+        return null;
       for (const key of keys) writeOwners.add(key);
       let held = true;
       return () => {

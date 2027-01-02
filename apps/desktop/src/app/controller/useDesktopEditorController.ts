@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { isTauri, invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "@md-editor/i18n";
 import type { CommandContext, EditorActionHandlers, EditorMode } from "@md-editor/core";
 import type { SuggestionItem } from "@md-editor/editor";
@@ -22,13 +21,14 @@ import { bindBrowserDirtyDocumentGuard, bindTauriCloseGuard } from "../events/wi
 import { bindWindowComposition } from "../events/window-composition";
 import { openAboutWindowWithToast } from "../../desktop/about-window";
 import { areDocumentPathsEquivalent } from "../../desktop/file-adapter";
-import { useSystemFileOpen } from "./use-system-file-open";
+import { useEditorWindowOpens } from "./use-editor-window-opens";
+import { newEditorWindow } from "../../desktop/editor-window-routing";
+import { finishAppUpdate, prepareAppUpdate, useAppExit } from "./use-app-exit";
 import { APP_DISPLAY_NAME } from "../../lib/app-name";
 import { mdxComponents, runtime } from "../runtime/editor-runtime";
 import { useDocumentSourceNavigation } from "./use-document-source-navigation";
 import { useWysiwygLinkNavigation } from "./use-wysiwyg-link-navigation";
 import { recentFilesStore } from "./recent-files-store";
-import { isDiscardProtectionRequired } from "@md-editor/core";
 import {
   ensureDraftProtection,
   RECOVERY_REFRESH_EVENT,
@@ -36,7 +36,7 @@ import {
   verifyDraftReceipt,
 } from "./document-recovery";
 import { runAtDocumentExit } from "./document-exit";
-import { settleDocumentInput, settleDocumentInputNow } from "./settle-document-input";
+import { settleDocumentInputNow } from "./settle-document-input";
 import { useDesktopDraftCheckpoints } from "./use-desktop-recovery";
 import { useDocumentActionsController } from "./useDocumentActionsController";
 import { useWorkspaceSearchWindow } from "./use-workspace-search-window";
@@ -82,6 +82,7 @@ import { LOCK_DOCUMENT, UNLOCK_DOCUMENT } from "../runtime/document-lock-command
 import { useDocumentEditLock, withDocumentLockCommands } from "./use-document-edit-lock";
 import {
   applicationWorkspaceOperations,
+  windowOperations,
   type WorkspaceFolderRefreshProof,
 } from "../runtime/workspace-operations";
 
@@ -154,6 +155,7 @@ export function useDesktopEditorController({
     openDocument,
     openDocumentFromTree,
     openFolder,
+    loadRoutedOpen,
     openRecentDocument,
     openRecentFile,
     openWorkspaceDocumentAtPath,
@@ -756,7 +758,19 @@ export function useDesktopEditorController({
 
   const dispatchCommand = useCallback(
     async (id: string) => {
-      if (hasPendingConfirmation()) return;
+      if (hasPendingConfirmation() || windowOperations.isFrozen()) return;
+      if (id === "window.new" || id === "window.close" || id === "window.quit") {
+        if (isTauri()) {
+          try {
+            if (id === "window.new") await newEditorWindow();
+            else if (id === "window.close") await invoke("request_editor_window_close");
+            else await invoke("request_app_quit");
+          } catch (error) {
+            showToast(error instanceof Error ? error.message : String(error));
+          }
+        }
+        return;
+      }
       const access = getRendererPorts();
       if (access.status === "available" && id !== LOCK_DOCUMENT && id !== UNLOCK_DOCUMENT) {
         access.ports.flushPendingEdits?.();
@@ -769,7 +783,7 @@ export function useDesktopEditorController({
         console.warn(`[dispatchCommand] command was not handled: ${id}`);
       }
     },
-    [getCommandContext, getRendererPorts, hasPendingConfirmation],
+    [getCommandContext, getRendererPorts, hasPendingConfirmation, showToast],
   );
 
   const reportDraftRetirementFailure = useCallback(() => {
@@ -792,19 +806,6 @@ export function useDesktopEditorController({
       nextStatus = result;
     }
 
-    if (!(await settleDocumentInput(runtime.document, getRendererPorts))) {
-      showToast(t("draftRecovery.inputPending"));
-      return;
-    }
-    const before = runtime.document.getSnapshot();
-    if (!(await persistDraft(before))) {
-      showToast(t("draftRecovery.checkpointFailed"));
-      return;
-    }
-    if (runtime.document.getSnapshot() !== before || isDiscardProtectionRequired(before)) {
-      showToast(t("draftRecovery.saveBeforeUpdate"));
-      return;
-    }
     const restarting = nextStatus.state === "installed";
     const choice = await requestConfirmation(
       restarting
@@ -820,17 +821,37 @@ export function useDesktopEditorController({
           },
     );
     if (choice !== "confirm") return;
-    const applied = await runAtDocumentExit(before, getRendererPorts, async () => {
-      if (restarting || (await applyDownloadedUpdate()).state === "installed")
-        await relaunchUpdate();
-    });
-    if (applied === "retirement-blocked") reportDraftRetirementFailure();
-    else if (applied === "busy") showToast(t("draftRecovery.saveBeforeUpdate"));
+    try {
+      if (!isTauri()) {
+        const document = runtime.document.getSnapshot();
+        const applied = await runAtDocumentExit(document, getRendererPorts, async () => {
+          if (restarting || (await applyDownloadedUpdate()).state === "installed")
+            await relaunchUpdate();
+        });
+        if (applied === "retirement-blocked") reportDraftRetirementFailure();
+        else if (applied === "busy") showToast(t("draftRecovery.saveBeforeUpdate"));
+        return;
+      }
+      const transaction = await prepareAppUpdate();
+      if (!transaction) return;
+      if (restarting) {
+        await finishAppUpdate(transaction, true);
+      } else {
+        try {
+          await applyDownloadedUpdate(transaction);
+        } finally {
+          // The native task owns an admitted installation. This cancellation
+          // only releases a transaction that did not reach installation.
+          await finishAppUpdate(transaction, false);
+        }
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
   }, [
     applyDownloadedUpdate,
     downloadUpdate,
     getRendererPorts,
-    persistDraft,
     relaunchUpdate,
     reportDraftRetirementFailure,
     requestConfirmation,
@@ -849,7 +870,8 @@ export function useDesktopEditorController({
   });
 
   // --- lifecycle bindings ---
-  useSystemFileOpen(openRecentFile, showToast);
+  useEditorWindowOpens(loadRoutedOpen, { getRendererPorts, jumpToMarkdownFragment }, showToast);
+  useAppExit(getRendererPorts, decideDiscard);
   const windowComposition = useRef<ReturnType<typeof bindWindowComposition>>(null);
   useEffect(() => {
     // Native inputs can stay in composition when a document snapshot rebinds shortcuts.
@@ -926,8 +948,7 @@ export function useDesktopEditorController({
     [openRecentFile, showToast],
   );
 
-  // 设置窗口的「安装并重启」转交这里：主窗口才持有更新包，也只有这里能确认未保存文档。
-  // 先把主窗口带到前台，确认弹窗才不会藏在设置窗口后面。
+  // Rust captures and focuses the editor that receives a settings update request.
   // runEditorUpdateAction 随下载进度频繁变化，经 ref 读取最新版本，订阅只建立一次，
   // 避免重订阅的异步间隙里丢掉 apply 命令。
   const runEditorUpdateActionRef = useRef(runEditorUpdateAction);
@@ -936,11 +957,6 @@ export function useDesktopEditorController({
     () =>
       listenUpdateCommands((command) => {
         if (command !== "apply") return;
-        const window = getCurrentWindow();
-        void window
-          .show()
-          .then(() => window.setFocus())
-          .catch((error: unknown) => console.warn("主窗口前置失败", error));
         void runEditorUpdateActionRef.current();
       }),
     [],

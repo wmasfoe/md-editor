@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
 import { normalizeLineEndings } from "@md-editor/shared";
 import type {
@@ -37,6 +38,7 @@ import {
   type SearchViewport,
 } from "./workspace-search-viewport";
 import type { DocumentActionsController } from "./useDocumentActionsController";
+import { openInEditorWindow } from "../../desktop/editor-window-routing";
 
 interface Origin {
   readonly session: number;
@@ -245,6 +247,31 @@ export function useWorkspaceSearchNavigation(deps: Dependencies) {
       startTracking();
       try {
         if (group.source.kind === "disk" && group.source.filePath !== before.filePath) {
+          if (isTauri()) {
+            startSlowHint();
+            const source = await search.resolve(generation, group, request.signal);
+            if (
+              !still(before) ||
+              !isMember(group.path, session) ||
+              source.kind !== "disk" ||
+              !source.isCurrent() ||
+              source.document.version !== group.source.version ||
+              !matchIsAt(source.document.markdown, match)
+            )
+              return false;
+            const { line, from, to, context } = match;
+            const target = await openInEditorWindow(
+              "document",
+              group.path ?? source.document.filePath,
+              {
+                kind: "search",
+                version: group.source.version,
+                match: { line, from, to, context },
+              },
+            );
+            positioned = target.outcome === "positioned";
+            return positioned;
+          }
           if (before.filePath === null)
             finishFirstSave = search.beginFirstSaveHandoff(generation, intentCurrent);
           savingOrConfirming = true;

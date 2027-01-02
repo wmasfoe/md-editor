@@ -10,8 +10,8 @@ vi.mock("@tauri-apps/api/core", () => ({
   isTauri: tauri.isTauri,
 }));
 
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: tauri.listen,
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: tauri.listen }),
 }));
 
 describe("desktop menu events", () => {

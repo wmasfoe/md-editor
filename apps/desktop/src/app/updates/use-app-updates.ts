@@ -38,7 +38,9 @@ import {
 } from "./presentation";
 import { readReleaseNotesEntry } from "./release-notes";
 import {
+  listenNativeUpdateState,
   listenUpdateCommands,
+  listenUpdateOwner,
   listenUpdateSnapshot,
   publishUpdateSnapshot,
   sendUpdateCommand,
@@ -63,7 +65,7 @@ export interface AppUpdatesValue {
   readonly checkForUpdate: () => Promise<UpdateStatus>;
   readonly downloadUpdate: () => Promise<UpdateStatus>;
   /** 安装已下载的更新；只在主窗口有效，调用方负责未保存文档确认与重启 */
-  readonly applyDownloadedUpdate: () => Promise<UpdateStatus>;
+  readonly applyDownloadedUpdate: (transaction?: string) => Promise<UpdateStatus>;
   readonly relaunchUpdate: () => Promise<void>;
   readonly resolveUpdateNotice: (choice: UpdateNoticeChoice, version: string) => Promise<void>;
   /** 跳过当前最新版本：之后不再自动提示/自动下载该版本（手动检查仍可见） */
@@ -83,7 +85,12 @@ export function useAppUpdates({
   hasLoadedSettings,
   showToast,
 }: UseAppUpdatesInput): AppUpdatesValue {
-  const isUpdateOwner = surface === "main";
+  const isEditor = surface === "main";
+  const [isUpdateOwner, setIsUpdateOwner] = useState(isEditor && !isTauri());
+  useEffect(() => {
+    if (!isEditor || !isTauri()) return undefined;
+    return listenUpdateOwner(setIsUpdateOwner);
+  }, [isEditor]);
 
   // 状态与 ref 同步写入：异步流程里读 ref 必须拿到最新值，不能等 effect 回填。
   // E2E 构建允许直接注入状态（见 `e2e-update-status`），以便不联网也能渲染「有可用更新」。
@@ -275,19 +282,22 @@ export function useAppUpdates({
     return runDownload({ manual: true });
   }, [isUpdateOwner, runDownload]);
 
-  const applyDownloadedUpdate = useCallback(async () => {
-    const current = updateStatusRef.current;
-    setUpdateStatus({ ...current, state: "installing" });
-    const result = await installDownloadedUpdate();
-    if (result.state === "error") {
-      console.warn("安装更新失败", result.error);
-      setUpdateStatus(current);
-      showToast(t("settings.updates.toasts.installFailed", { error: result.error ?? "" }));
+  const applyDownloadedUpdate = useCallback(
+    async (transaction?: string) => {
+      const current = updateStatusRef.current;
+      setUpdateStatus({ ...current, state: "installing" });
+      const result = await installDownloadedUpdate(transaction);
+      if (result.state === "error") {
+        console.warn("安装更新失败", result.error);
+        setUpdateStatus(current);
+        showToast(t("settings.updates.toasts.installFailed", { error: result.error ?? "" }));
+        return result;
+      }
+      setUpdateStatus(result);
       return result;
-    }
-    setUpdateStatus(result);
-    return result;
-  }, [setUpdateStatus, showToast]);
+    },
+    [setUpdateStatus, showToast],
+  );
 
   const relaunchUpdate = useCallback(async () => {
     await relaunchAfterUpdate();
@@ -337,7 +347,7 @@ export function useAppUpdates({
     publishUpdateSnapshot({ status: updateStatus, lastCheckedAt });
   }, [isUpdateOwner, lastCheckedAt, updateStatus]);
 
-  // 主窗口：执行设置窗口转交的动作（「安装并重启」由编辑器控制器处理，它负责未保存文档确认）。
+  // 更新负责人执行设置窗口转交的动作；非负责人既不得执行也不得发布过期状态。
   useEffect(() => {
     if (!isUpdateOwner) return;
     return listenUpdateCommands((command) => {
@@ -362,6 +372,8 @@ export function useAppUpdates({
       setLastCheckedAt(snapshot.lastCheckedAt);
     });
   }, [isUpdateOwner, setLastCheckedAt, setUpdateStatus]);
+
+  useEffect(() => listenNativeUpdateState(setUpdateStatus), [setUpdateStatus]);
 
   /** 写入提示簿记的唯一入口：ref 与 state 必须同步更新。 */
   const commitPromptState = useCallback((next: UpdatePromptState) => {

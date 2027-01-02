@@ -4,9 +4,17 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 export const MAIN_WINDOW_LABEL = "main";
 export const SETTINGS_WINDOW_LABEL = "settings";
 export const ABOUT_WINDOW_LABEL = "about";
+export type EditorWindowLabel = typeof MAIN_WINDOW_LABEL | `editor-${string}`;
+
+export function isEditorWindowLabel(label: string): label is EditorWindowLabel {
+  return (
+    label === MAIN_WINDOW_LABEL ||
+    /^editor-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(label)
+  );
+}
 
 export type DesktopWindowSurface =
-  | typeof MAIN_WINDOW_LABEL
+  | EditorWindowLabel
   | typeof SETTINGS_WINDOW_LABEL
   | typeof ABOUT_WINDOW_LABEL
   | { readonly kind: "unknown"; readonly label: string };
@@ -17,7 +25,7 @@ export function resolveDesktopWindowSurface(search = window.location.search): De
     : (new URLSearchParams(search).get("window") ?? MAIN_WINDOW_LABEL);
 
   if (
-    label === MAIN_WINDOW_LABEL ||
+    isEditorWindowLabel(label) ||
     label === SETTINGS_WINDOW_LABEL ||
     label === ABOUT_WINDOW_LABEL
   ) {

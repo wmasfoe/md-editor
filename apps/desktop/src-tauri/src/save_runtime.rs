@@ -10,7 +10,9 @@
 //! - **关键区追踪（Critical Jobs Tracking）**：追踪正在执行文件落盘的关键区作业，确保原子提交与诊断。
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -18,7 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::file_commands::save_target::ConfirmedSave;
-use crate::platform_contract::is_main_webview;
+use crate::platform_contract::is_editor_webview;
 
 const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const TOKEN_ID_SEED_MODULUS: u64 = u32::MAX as u64;
@@ -28,6 +30,45 @@ const TOKEN_ID_SEED_MODULUS: u64 = u32::MAX as u64;
 #[derive(Clone)]
 pub(crate) struct SaveCommitGate {
     inner: Arc<Mutex<SaveGateState>>,
+    retired: Arc<AtomicBool>,
+}
+
+/// Each editor owns its own ordering watermark and same-batch commit evidence.
+pub(crate) struct WindowSaveRuntimes {
+    windows: Mutex<HashMap<String, SaveCommitGate>>,
+    next_token: AtomicU64,
+}
+
+impl Default for WindowSaveRuntimes {
+    fn default() -> Self {
+        Self {
+            windows: Mutex::default(),
+            next_token: AtomicU64::new(first_token_id(process_nonce())),
+        }
+    }
+}
+
+impl WindowSaveRuntimes {
+    pub(crate) fn attach(&self, label: &str) -> Result<SaveCommitGate, String> {
+        let mut windows = self.windows.lock().map_err(|error| error.to_string())?;
+        Ok(windows.entry(label.to_owned()).or_default().clone())
+    }
+
+    pub(crate) fn gate(&self, label: &str) -> Option<SaveCommitGate> {
+        self.windows.lock().ok()?.get(label).cloned()
+    }
+
+    pub(crate) fn next_token(&self) -> u64 {
+        self.next_token.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn release_window(&self, label: &str) {
+        if let Ok(mut windows) = self.windows.lock() {
+            if let Some(gate) = windows.remove(label) {
+                gate.retired.store(true, Ordering::Release);
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -175,6 +216,7 @@ impl Default for SaveCommitGate {
 impl SaveCommitGate {
     fn new(process_nonce: u64) -> Self {
         Self {
+            retired: Arc::new(AtomicBool::new(false)),
             inner: Arc::new(Mutex::new(SaveGateState {
                 process_nonce,
                 current_epoch: 0,
@@ -189,10 +231,22 @@ impl SaveCommitGate {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn attach_blocking(&self) -> AttachSaveRuntimeResult {
+        self.attach_with_token(None)
+    }
+
+    pub(crate) fn attach_with_token(&self, token: Option<u64>) -> AttachSaveRuntimeResult {
         let mut state = self.lock_recovering_poison();
+        if self.retired.load(Ordering::Acquire) {
+            return AttachSaveRuntimeResult::Rejected {
+                reason: "editor-generation-retired",
+            };
+        }
         mark_critical_job_started(&mut state);
-        let next_token_id = if state.current_token_id == 0 {
+        let next_token_id = if token.is_some() {
+            token
+        } else if state.current_token_id == 0 {
             Some(first_token_id(state.process_nonce))
         } else {
             state.current_token_id.checked_add(1)
@@ -252,6 +306,13 @@ impl SaveCommitGate {
         save: impl FnOnce(&mut Option<ConfirmedSave>, &[u8]) -> NativeSaveResult,
     ) -> NativeSaveResult {
         let mut state = self.lock_recovering_poison();
+        if self.retired.load(Ordering::Acquire) {
+            return not_committed(
+                token.runtime_sequence,
+                "validation",
+                "editor-generation-retired",
+            );
+        }
         run_save_job_with_state(&mut state, token, markdown_lf, save)
     }
 
@@ -304,13 +365,13 @@ impl NativeSaveResult {
 }
 
 pub(crate) fn reject_non_main_attach(label: &str) -> Option<AttachSaveRuntimeResult> {
-    (!is_main_webview(label)).then_some(AttachSaveRuntimeResult::Rejected {
+    (!is_editor_webview(label)).then_some(AttachSaveRuntimeResult::Rejected {
         reason: "non-main-webview",
     })
 }
 
 pub(crate) fn reject_non_main_save(label: &str, runtime_sequence: u64) -> Option<NativeSaveResult> {
-    (!is_main_webview(label)).then(|| NativeSaveResult::rejected_non_main(runtime_sequence))
+    (!is_editor_webview(label)).then(|| NativeSaveResult::rejected_non_main(runtime_sequence))
 }
 
 fn run_save_job_with_state(
@@ -470,6 +531,42 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn attaching_or_closing_a_second_window_preserves_the_first_save_chain() {
+        let runtimes = WindowSaveRuntimes::default();
+        let first = runtimes.attach("main").unwrap();
+        let second = runtimes.attach("editor-test").unwrap();
+        let first_id = runtimes.next_token();
+        let second_id = runtimes.next_token();
+        assert_eq!(
+            first.attach_with_token(Some(first_id)),
+            attached(1, first_id)
+        );
+        assert_eq!(
+            second.attach_with_token(Some(second_id)),
+            attached(1, second_id)
+        );
+        assert!(matches!(
+            run_success(&second, token(1, first_id, 1), "/tmp/foreign.md"),
+            NativeSaveResult::SupersededBeforeCommit { .. }
+        ));
+        assert!(matches!(
+            run_success(&first, token(1, first_id, 1), "/tmp/main.md"),
+            NativeSaveResult::Committed { .. }
+        ));
+        runtimes.release_window("editor-test");
+        assert!(runtimes.gate("editor-test").is_none());
+        assert!(matches!(
+            run_success(&second, token(1, second_id, 1), "/tmp/retired.md"),
+            NativeSaveResult::NotCommitted { error_code: Some(error), .. }
+                if error == "editor-generation-retired"
+        ));
+        assert!(matches!(
+            run_success(&first, token(1, first_id, 2), "/tmp/main.md"),
+            NativeSaveResult::Committed { .. }
+        ));
+    }
 
     #[test]
     fn attach_retires_the_previous_epoch_and_resets_sequence_watermarks() {

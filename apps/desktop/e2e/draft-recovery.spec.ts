@@ -49,6 +49,10 @@ async function installRecoveryHost(
       } = {},
     ) => {
       switch (command) {
+        case "editor_window_ready":
+          return { label: "main", generation: 1 };
+        case "plugin:event|listen":
+          return 1;
         case "load_app_settings":
           return { language: "en", theme: { mode }, update: { autoCheck: false } };
         case "list_recovery_drafts":
@@ -239,15 +243,20 @@ test("restoring history offers a direct recovery entry for the previous edits", 
   await installRecoveryHost(page, drafts, "light", { path, markdown: disk });
   await expect.poll(() => page.evaluate(() => !!window.__MD_EDITOR_E2E__)).toBe(true);
   await page.evaluate(
-    async ({ fixturePath, savedText, draftText }) => {
+    ({ fixturePath, savedText }) => {
       const editor = window.__MD_EDITOR_E2E__!;
       editor.setWorkspaceFiles({ [fixturePath]: savedText });
-      await editor.openFolder();
-      editor.applyExternalEdit(draftText);
-      await editor.dispatchCommand("file.history");
+      // This mocked host covers history and recovery IPC. Seed the document without a native picker.
+      editor.replaceDocument(savedText, fixturePath);
     },
-    { fixturePath: path, savedText: disk, draftText: unsaved },
+    { fixturePath: path, savedText: disk },
   );
+  await expect(page.locator(".cm-content")).toHaveText(disk);
+  await page.evaluate(async (draftText) => {
+    const editor = window.__MD_EDITOR_E2E__!;
+    editor.applyExternalEdit(draftText);
+    await editor.dispatchCommand("file.history");
+  }, unsaved);
   const history = page.getByRole("dialog", { name: "版本历史" });
   await history.getByRole("button", { name: "恢复此版本" }).click();
   await expect(history).toBeHidden();

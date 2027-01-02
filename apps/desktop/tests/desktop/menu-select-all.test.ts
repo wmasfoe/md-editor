@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listen } from "@tauri-apps/api/event";
 import { bindDesktopSelectAllMenuAction } from "../../src/desktop/menu-events";
 
+const listen = vi.hoisted(() =>
+  vi.fn(
+    async (
+      _event: string,
+      _handler: (event: { event: string; id: number; payload: null }) => void,
+    ) => vi.fn(),
+  ),
+);
+
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => vi.fn()),
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen }),
 }));
 
 function selectAll(): void {

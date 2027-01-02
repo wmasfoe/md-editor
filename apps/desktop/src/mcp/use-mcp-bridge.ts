@@ -11,6 +11,9 @@
 import { useEffect, useRef } from "react";
 import { useEditorUiActions } from "@md-editor/app-ui";
 import { create } from "zustand";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { windowOperations } from "../app/runtime/workspace-operations";
 import { runtime } from "../app/runtime/editor-runtime";
 import { MCP_BRIDGE_STOPPED, type McpBridgeStatus } from "./status";
 
@@ -44,11 +47,10 @@ export function useMcpBridgeActivation(enabled: boolean): void {
   rendererPortsRef.current = getRendererPorts;
 
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !isTauri()) {
       setStatus(MCP_BRIDGE_STOPPED);
       // 关闭时也要让可能已加载的实现收尾（清空授权/对话框）。
       void import("./session").then(({ resetMcpBridgeSession }) => resetMcpBridgeSession());
-      void import("./transport").then(({ stopMcpBridge }) => stopMcpBridge());
       return;
     }
 
@@ -59,40 +61,40 @@ export function useMcpBridgeActivation(enabled: boolean): void {
       const [{ createAppMcpHost, createInkpointMcpServer, resetMcpBridgeSession }, transport] =
         await Promise.all([import("./session"), import("./transport")]);
       if (disposed) return;
-      const host = createAppMcpHost(() => {
-        const access = rendererPortsRef.current();
-        return access.status === "available"
-          ? { status: "available", ports: access.ports }
-          : { status: "unavailable", ports: null };
-      });
+      const host = createAppMcpHost(
+        () => {
+          const access = rendererPortsRef.current();
+          return access.status === "available" &&
+            document.hasFocus() &&
+            !windowOperations.isFrozen()
+            ? { status: "available", ports: access.ports }
+            : { status: "unavailable", ports: null };
+        },
+        { windowLabel: getCurrentWebviewWindow().label },
+      );
       const server = createInkpointMcpServer(host);
-      const status = await transport.startMcpBridge();
-      if (disposed) {
-        await transport.stopMcpBridge();
-        return;
-      }
-      setStatus(status);
-      if (!status.running) return;
       const dispose = await transport.listenToMcpBridgeRequests((payload) =>
         server.handlePayload(payload),
       );
       if (disposed) {
         dispose();
-        await transport.stopMcpBridge();
         return;
       }
+      window.addEventListener("blur", resetMcpBridgeSession);
       unlisten = () => {
         dispose();
+        window.removeEventListener("blur", resetMcpBridgeSession);
         resetMcpBridgeSession();
       };
-    })();
+      const status = await transport.readMcpBridgeStatus();
+      if (!disposed) setStatus(status);
+    })().catch(console.error);
 
     return () => {
       disposed = true;
       unlisten?.();
       unlisten = null;
       void import("./session").then(({ resetMcpBridgeSession }) => resetMcpBridgeSession());
-      void import("./transport").then(({ stopMcpBridge }) => stopMcpBridge());
     };
   }, [enabled, setStatus]);
 

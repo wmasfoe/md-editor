@@ -14,7 +14,7 @@ use crate::{
     document_sync::content_version,
     session_storage::{
         atomic_write, data_root, ensure_directory, lease_is_held, lock, optional_read, run,
-        sync_directory, window_leases, WindowLeases,
+        sync_directory, window_leases, LeaseOwner, WindowLeases,
     },
 };
 
@@ -120,12 +120,20 @@ impl StoredHistoryIndex {
 struct HistoryOwner<'a> {
     leases: &'a WindowLeases,
     window: &'a str,
+    generation: u64,
 }
 
-fn history_window(window: &WebviewWindow) -> Result<String, String> {
-    if !crate::platform_contract::is_main_webview(window.label()) {
+impl HistoryOwner<'_> {
+    fn lease_owner(&self) -> LeaseOwner {
+        LeaseOwner::new(self.window, self.generation)
+    }
+}
+
+fn history_window(window: &WebviewWindow, generation: u64) -> Result<String, String> {
+    if !crate::platform_contract::is_editor_webview(window.label()) {
         return Err(history_error("History commands require the editor window"));
     }
+    crate::editor_windows::require_current_generation(window, generation)?;
     Ok(window.label().to_owned())
 }
 
@@ -767,7 +775,7 @@ impl HistoryDirectory {
             let mine = match owner {
                 Some(owner) => owner
                     .leases
-                    .owns(&lease, owner.window)
+                    .owns(&lease, &owner.lease_owner())
                     .map_err(history_error)?,
                 None => false,
             };
@@ -784,7 +792,7 @@ impl HistoryDirectory {
         if let Some(owner) = owner {
             owner
                 .leases
-                .release(&lease, owner.window, false)
+                .release(&lease, &owner.lease_owner(), false)
                 .map_err(history_error)?;
         }
         if !lease_is_held(&lease).map_err(history_error)? {
@@ -865,7 +873,7 @@ impl HistoryDirectory {
         if let Some(owner) = owner {
             if !owner
                 .leases
-                .claim(&lease, owner.window)
+                .claim(&lease, &owner.lease_owner())
                 .map_err(history_error)?
             {
                 return Err(history_error("Snapshot write is still active"));
@@ -924,11 +932,12 @@ pub(crate) async fn load_history_index_versioned(
 #[tauri::command]
 pub(crate) async fn compare_and_swap_history_index(
     window: WebviewWindow,
+    generation: u64,
     document_path: String,
     expected_version: String,
     next_index: HistoryIndex,
 ) -> Result<bool, String> {
-    let label = history_window(&window)?;
+    let label = history_window(&window, generation)?;
     run(move || {
         HistoryDirectory::new(document_path)?.compare_and_swap(
             &expected_version,
@@ -936,6 +945,7 @@ pub(crate) async fn compare_and_swap_history_index(
             Some(HistoryOwner {
                 leases: window_leases(),
                 window: &label,
+                generation,
             }),
         )
     })
@@ -953,11 +963,12 @@ pub(crate) async fn load_history_snapshot(
 #[tauri::command]
 pub(crate) async fn save_history_snapshot(
     window: WebviewWindow,
+    generation: u64,
     document_path: String,
     snapshot_id: String,
     content: String,
 ) -> Result<(), String> {
-    let label = history_window(&window)?;
+    let label = history_window(&window, generation)?;
     run(move || {
         HistoryDirectory::new(document_path)?.write_snapshot(
             &snapshot_id,
@@ -965,6 +976,7 @@ pub(crate) async fn save_history_snapshot(
             Some(HistoryOwner {
                 leases: window_leases(),
                 window: &label,
+                generation,
             }),
         )
     })
@@ -974,16 +986,18 @@ pub(crate) async fn save_history_snapshot(
 #[tauri::command]
 pub(crate) async fn delete_history_snapshot(
     window: WebviewWindow,
+    generation: u64,
     document_path: String,
     snapshot_id: String,
 ) -> Result<(), String> {
-    let label = history_window(&window)?;
+    let label = history_window(&window, generation)?;
     run(move || {
         HistoryDirectory::new(document_path)?.delete_snapshot(
             &snapshot_id,
             Some(HistoryOwner {
                 leases: window_leases(),
                 window: &label,
+                generation,
             }),
         )
     })
@@ -1782,6 +1796,75 @@ mod tests {
     }
 
     #[test]
+    fn reload_after_snapshot_claim_lets_new_generation_clean_prune_and_cas() {
+        let root = crate::session_storage::test_directory("history-reload-claim");
+        let history = directory(&root.0);
+        let leases = WindowLeases::default();
+        let old = HistoryOwner {
+            leases: &leases,
+            window: "main",
+            generation: 1,
+        };
+        let new = HistoryOwner {
+            leases: &leases,
+            window: "main",
+            generation: 2,
+        };
+        history.write_snapshot("old", b"old", Some(old)).unwrap();
+        let (_, old_lease) = history.markers("old").unwrap();
+        assert!(lease_is_held(&old_lease).unwrap());
+        leases.advance_generation("main", 2);
+        assert!(!lease_is_held(&old_lease).unwrap());
+        assert!(history.write_snapshot("old", b"old", Some(old)).is_err());
+        assert!(!lease_is_held(&old_lease).unwrap());
+
+        // Reload happened after the old page claimed this snapshot but before CAS/finish.
+        history.delete_snapshot("old", Some(new)).unwrap();
+        assert!(!history.snapshot_path("old").unwrap().exists());
+        assert!(!old_lease.exists());
+
+        history.write_snapshot("keep", b"keep", Some(new)).unwrap();
+        let (_, keep_lease) = history.markers("keep").unwrap();
+        assert!(lease_is_held(&keep_lease).unwrap());
+        assert!(leases
+            .release(&keep_lease, &LeaseOwner::new("main", 1), false)
+            .is_err());
+        assert!(lease_is_held(&keep_lease).unwrap());
+        assert!(history
+            .compare_and_swap("0", index(&["keep"]), Some(new))
+            .unwrap());
+        assert_eq!(
+            history.read_snapshot("keep").unwrap().as_deref(),
+            Some("keep")
+        );
+        assert!(!keep_lease.exists());
+
+        history.write_snapshot("next", b"next", Some(new)).unwrap();
+        assert!(history
+            .compare_and_swap("1", index(&["next"]), Some(new))
+            .unwrap());
+        assert!(history
+            .read_locked()
+            .unwrap()
+            .retired
+            .retired_snapshots
+            .contains("keep"));
+        history.delete_snapshot("keep", Some(new)).unwrap();
+        assert!(!history.snapshot_path("keep").unwrap().exists());
+        assert!(history
+            .compare_and_swap("2", index(&["next"]), Some(new))
+            .unwrap());
+        assert!(!history.read_locked().unwrap().retired.contains("keep"));
+        assert_eq!(
+            history.read_snapshot("next").unwrap().as_deref(),
+            Some("next")
+        );
+        assert!(history
+            .write_snapshot("stale", b"stale", Some(old))
+            .is_err());
+    }
+
+    #[test]
     fn recovery_distinguishes_active_interrupted_retired_and_unmarked_bodies() {
         let root = crate::session_storage::test_directory("history-pending");
         let history = directory(&root.0);
@@ -1789,6 +1872,7 @@ mod tests {
         let owner = HistoryOwner {
             leases: &leases,
             window: "writer",
+            generation: 1,
         };
         history
             .write_snapshot("published", b"committed", Some(owner))
@@ -2200,6 +2284,7 @@ mod tests {
         let owner = HistoryOwner {
             leases: &leases,
             window: &id,
+            generation: 1,
         };
         history
             .write_snapshot(&id, id.as_bytes(), Some(owner))

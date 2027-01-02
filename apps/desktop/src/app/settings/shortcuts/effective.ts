@@ -6,6 +6,7 @@ import {
   CONTINUE_WRITING_ALIAS,
   MAC_MENU_ONLY_SHORTCUTS,
 } from "./defaults";
+import { WINDOW_SHORTCUTS } from "./window-shortcuts";
 import { shortcutIdentity } from "./keys";
 import type { ShortcutSetting } from "./types";
 
@@ -65,7 +66,13 @@ export function resolveDesktopShortcuts(
   const dynamic = registered.filter(
     (item) => !Object.hasOwn(overrides, item.id) && !fixedIds.has(item.id),
   );
-  const candidates = [...configured, ...fixed, ...dynamic];
+  const windowKeys = WINDOW_SHORTCUTS.map(({ id, key }) => ({
+    id,
+    key,
+    commandId: id,
+    reservedOnly: isMacPlatform(),
+  }));
+  const candidates = [...windowKeys, ...configured, ...fixed, ...dynamic];
   const owners = new Map<string, DesktopBinding>();
   for (const item of candidates) {
     const key = shortcutIdentity(item.key);

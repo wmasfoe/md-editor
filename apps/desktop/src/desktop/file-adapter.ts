@@ -4,7 +4,7 @@
  * @description
  * Tauri 桌面端文件系统桥接适配器。
  *
- * 将前端文件树操作、Markdown 打开/读取、图片保存以及文件夹实时监听
+ * 将前端文件树操作、Markdown 打开/读取和图片保存
  * 映射为底层的 Tauri IPC 命令调用（`invoke(...)`），实现与 Rust 后端 `file_commands` 的协议交互。
  */
 
@@ -307,34 +307,6 @@ export function areDocumentPathsEquivalent(left: string, right: string): Promise
 export async function readDocumentDiskSnapshot(path: string): Promise<DocumentDiskSnapshot | null> {
   assertDesktopRuntime();
   return invoke<DocumentDiskSnapshot | null>("read_markdown_document_version", { path });
-}
-
-/**
- * 监听当前打开文档的磁盘变更（独立文档与工作区文件同一机制）。
- */
-export async function watchDocument(path: string): Promise<void> {
-  if (!isTauri()) {
-    return;
-  }
-  try {
-    await invoke("watch_markdown_document", { path });
-  } catch (error) {
-    console.debug("Failed to watch document:", path, error);
-  }
-}
-
-/**
- * 停止监听当前文档。
- */
-export async function unwatchDocument(): Promise<void> {
-  if (!isTauri()) {
-    return;
-  }
-  try {
-    await invoke("unwatch_markdown_document");
-  } catch (error) {
-    console.debug("Failed to unwatch document:", error);
-  }
 }
 
 /**

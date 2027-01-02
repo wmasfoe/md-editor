@@ -73,9 +73,17 @@ async function mountNavigation(filePath: string | null, markdown = MARKDOWN) {
       return landed;
     },
     getRendererPorts: () =>
-      ({ status: "available", ports: { scrollToLine } }) as ReturnType<
-        DocumentSourceNavigationDeps["getRendererPorts"]
-      >,
+      ({
+        status: "available",
+        ports: {
+          scrollToLine,
+          isComposing: () => false,
+          getSelectionSnapshot: () => ({
+            documentGeneration: snapshot.documentGeneration,
+            contentRevision: snapshot.contentRevision,
+          }),
+        },
+      }) as unknown as ReturnType<DocumentSourceNavigationDeps["getRendererPorts"]>,
     getSnapshot: () => snapshot,
     arePathsEquivalent,
   };

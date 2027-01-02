@@ -1,10 +1,13 @@
 use tauri::{Emitter, Manager};
 
 mod about_window;
+mod app_exit;
 mod app_menu;
+mod app_updater;
 mod dictation;
 mod document_sync;
 mod document_watcher;
+mod editor_windows;
 mod file_commands;
 mod file_identity;
 mod file_lock;
@@ -33,6 +36,7 @@ mod style_learning;
 mod system_info;
 mod text_substitutions;
 mod update_prompt;
+mod watcher_registry;
 mod webview_snapshot;
 #[cfg(target_os = "macos")]
 mod window_chrome;
@@ -70,15 +74,13 @@ use local_ai_runtime_pack::{
     cancel_local_ai_runtime_download, check_local_ai_runtime_update, delete_local_ai_runtime,
     download_local_ai_runtime, get_local_ai_runtime_status, LocalAiRuntimePackState,
 };
-use mcp_bridge::{
-    mcp_bridge_respond, mcp_bridge_status, start_mcp_bridge, stop_mcp_bridge, McpBridgeState,
-};
+use mcp_bridge::{mcp_bridge_respond, mcp_bridge_status, McpBridgeState};
 use plugin_storage::{
     external_plugins_safe_start, load_external_plugins, remove_external_plugin,
     save_external_plugin,
 };
 use recent_files::{load_recent_files, save_recent_files};
-use save_runtime::SaveCommitGate;
+use save_runtime::WindowSaveRuntimes;
 use session::{
     compare_and_swap_history_index, delete_history_snapshot, load_history_index_versioned,
     load_history_snapshot, save_history_snapshot,
@@ -88,7 +90,7 @@ use settings_window::{close_settings_window, open_settings_window};
 use style_learning::{
     clear_style_learning_document, get_style_learning_root, load_style_learning_document,
     read_style_learning_sample, save_style_learning_document, scan_style_learning_samples,
-    set_workspace_style_scope, StyleLearningScope,
+    set_workspace_style_scope, StyleLearningScopes,
 };
 use system_info::get_system_specs;
 use update_prompt::{load_update_prompt_state, save_update_prompt_state};
@@ -109,21 +111,46 @@ pub fn run() {
     // Rust 只保留桌面能力边界：菜单、弹窗、文件访问授权和持久化；Markdown 编辑语义在 TS 层。
     // 在 macOS 上使用原生应用菜单（显示在屏幕顶部系统栏）；Windows / Linux 不挂载原生窗口菜单栏，
     // 保持极简一体化现代化窗口布局，操作均由命令面板、快捷键与编辑器内控件承接。
-    let builder = tauri::Builder::default();
+    // Register single-instance forwarding before other plugins attach.
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            if !file_open::enqueue_args(
+                app,
+                argv.into_iter().skip(1).map(Into::into),
+                std::path::Path::new(&cwd),
+            ) {
+                file_open::activate(app);
+            }
+        }));
 
     #[cfg(target_os = "macos")]
     let builder = builder.menu(build_app_menu);
 
     let builder = builder.on_menu_event(|app, event| {
         let action = event.id().as_ref();
+        let focused = app
+            .webview_windows()
+            .into_values()
+            .find(|window| window.is_focused().unwrap_or(false));
         if action == SELECT_ALL_MENU_ITEM {
-            // The active native window owns the text selection, including settings fields.
-            if let Some(window) = app
-                .webview_windows()
-                .into_values()
-                .find(|window| window.is_focused().unwrap_or(false))
-            {
-                let _ = app.emit_to(window.label(), SELECT_ALL_MENU_EVENT, ());
+            if let Some(window) = focused {
+                let _ = app.emit_to(
+                    tauri::EventTarget::webview_window(window.label()),
+                    SELECT_ALL_MENU_EVENT,
+                    (),
+                );
+            }
+            return;
+        }
+        if action == "md-editor:quit" {
+            app_exit::request_quit(app);
+            return;
+        }
+        if action == "md-editor:close-window" {
+            if let Some(window) = focused {
+                if let Err(error) = window.close() {
+                    file_open::report_error(app, &error.to_string());
+                }
             }
             return;
         }
@@ -146,23 +173,50 @@ pub fn run() {
             });
             return;
         }
-        if action.starts_with("md-editor:") {
-            // Tauri v2 这里广播给所有 webview，避免依赖固定窗口 label。
-            let _ = app.emit(MENU_ACTION_EVENT, action);
+        if file_commands::route_file_tree_menu_action(app, action) {
+            return;
+        }
+        if !action.starts_with("md-editor:") {
+            return;
+        }
+        if action == "md-editor:new-window" {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = editor_windows::create_independent_from_app(&app).await {
+                    file_open::report_error(&app, &error);
+                }
+            });
+            return;
+        }
+        if let Some(window) = focused
+            .as_ref()
+            .filter(|window| platform_contract::is_editor_webview(window.label()))
+        {
+            if let Err(error) = app.emit_to(
+                tauri::EventTarget::webview_window(window.label()),
+                MENU_ACTION_EVENT,
+                action,
+            ) {
+                file_open::report_error(app, &error.to_string());
+            }
+        } else if focused.is_none() && action == "md-editor:new" {
+            file_open::activate(app);
         }
     });
 
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(SaveCommitGate::default())
+        .manage(WindowSaveRuntimes::default())
+        .manage(app_exit::AppExit::default())
+        .manage(app_updater::AppUpdater::default())
+        .manage(editor_windows::EditorWindows::default())
         .manage(dictation::create_state())
-        .manage(file_open::PendingFileOpens::default())
+        .manage(file_open::SystemOpenQueue::default())
         .manage(FolderWatcherState::default())
         .manage(DocumentWatcherState::default())
-        .manage(StyleLearningScope::default())
+        .manage(StyleLearningScopes::default())
         .manage(local_ai_runtime::LocalAiRuntimeState::default())
         .manage(LocalAiRuntimePackState::default())
         // 本地 MCP 桥：仅当用户在设置中显式开启时由前端启动（Rust 不持久化开关）。
@@ -170,19 +224,13 @@ pub fn run() {
         // D-2：View 菜单勾选态镜像状态（app_menu::set_mode_menu_checked 写入，build_app_menu 读取）
         .manage(ModeMenuState::default())
         .setup(|_app| {
-            #[cfg(not(target_os = "macos"))]
-            {
-                if let Ok(cwd) = std::env::current_dir() {
-                    if let Some(pending) = _app.try_state::<file_open::PendingFileOpens>() {
-                        file_open::enqueue_cli_arguments(
-                            &pending,
-                            std::env::args_os().skip(1),
-                            &cwd,
-                        );
-                    }
-                }
+            editor_windows::register_main(_app.handle()).map_err(std::io::Error::other)?;
+            if let Ok(cwd) = std::env::current_dir() {
+                file_open::enqueue_args(_app.handle(), std::env::args_os().skip(1), &cwd);
             }
-            let initial_theme = settings::resolved_window_theme(&settings::load_app_settings());
+            let settings = settings::load_app_settings();
+            mcp_bridge::sync_bridge_setting(_app.handle(), &settings);
+            let initial_theme = settings::resolved_window_theme(&settings);
             if let Some(main_window) = _app.get_webview_window(platform_contract::MAIN_WINDOW_LABEL)
             {
                 let _ = main_window.set_theme(initial_theme);
@@ -194,9 +242,27 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             quicklook::register_quicklook_extension_if_needed();
 
+            file_open::start(_app.handle());
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started
+                && platform_contract::is_editor_webview(webview.label())
+            {
+                let app = webview.app_handle();
+                app_exit::window_changed(app, webview.label());
+                mcp_bridge::abandon_window_requests(app, webview.label());
+            }
+            editor_windows::on_page_load(webview, payload);
+        })
         .on_window_event(|window, event| {
+            editor_windows::on_window_event(window, event);
+            if matches!(
+                event,
+                tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Destroyed
+            ) {
+                mcp_bridge::abandon_window_requests(window.app_handle(), window.label());
+            }
             // 原生听写仅在 macOS 采集：失焦或销毁时立即取消，禁止后台继续采集。
             // 非 macOS 没有可运行的会话，避免每次窗口事件都白做一次 spawn_blocking。
             #[cfg(target_os = "macos")]
@@ -213,23 +279,52 @@ pub fn run() {
                 }
             }
 
-            // 主窗口销毁时主动清理隐藏的设置/关于辅助窗口，防止热复用隐藏窗挂住整个进程退出。
-            if window.label() == platform_contract::MAIN_WINDOW_LABEL
+            if platform_contract::is_editor_webview(window.label())
                 && matches!(event, tauri::WindowEvent::Destroyed)
             {
-                session_storage::window_leases().release_window(window.label());
-                for label in [
-                    settings_window::SETTINGS_WINDOW_LABEL,
-                    about_window::ABOUT_WINDOW_LABEL,
-                ] {
-                    if let Some(auxiliary) = window.app_handle().get_webview_window(label) {
-                        let _ = auxiliary.destroy();
+                let app = window.app_handle();
+                app_exit::window_changed(app, window.label());
+                app.state::<app_updater::AppUpdater>()
+                    .release_window(window.label());
+                let _ = app.emit("md-editor:editor-window-closed", ());
+
+                session_storage::window_leases().close_window(window.label());
+                app.state::<WindowSaveRuntimes>()
+                    .release_window(window.label());
+                app.state::<ModeMenuState>().release_window(window.label());
+                app.state::<StyleLearningScopes>()
+                    .release_window(window.label());
+                document_watcher::cleanup_window(app, window.label());
+                folder_watcher::cleanup_window(app, window.label());
+                #[cfg(not(target_os = "macos"))]
+                if !app.webview_windows().into_values().any(|candidate| {
+                    candidate.label() != window.label()
+                        && (platform_contract::is_editor_webview(candidate.label())
+                            || candidate.is_visible().unwrap_or(false))
+                }) {
+                    for label in [
+                        settings_window::SETTINGS_WINDOW_LABEL,
+                        about_window::ABOUT_WINDOW_LABEL,
+                    ] {
+                        if let Some(auxiliary) = app.get_webview_window(label) {
+                            let _ = auxiliary.destroy();
+                        }
                     }
                 }
             }
 
             #[cfg(target_os = "macos")]
-            window_chrome::refresh_main_window_traffic_lights_after_layout_event(window, event);
+            {
+                window_chrome::refresh_main_window_traffic_lights_after_layout_event(window, event);
+                if matches!(event, tauri::WindowEvent::Focused(true)) {
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = reapply_app_menu(app) {
+                            eprintln!("Failed to refresh the active window menu: {error}");
+                        }
+                    });
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             history_diff::diff_history_lines,
@@ -241,7 +336,29 @@ pub fn run() {
             are_document_paths_equivalent,
             read_workspace_markdown_file,
             read_workspace_search_file,
-            file_open::take_pending_file_open,
+            file_open::pick_editor_open_path,
+            editor_windows::editor_window_ready,
+            editor_windows::editor_window_update,
+            editor_windows::editor_window_take_open,
+            editor_windows::editor_window_reserve_document,
+            editor_windows::editor_window_begin_apply,
+            editor_windows::editor_window_verify_navigation_target,
+            editor_windows::editor_window_complete_open,
+            editor_windows::editor_window_open,
+            editor_windows::editor_window_new,
+            app_updater::check_app_update,
+            app_updater::download_app_update,
+            app_updater::install_app_update,
+            app_updater::read_app_update_status,
+            app_updater::is_app_update_owner,
+            app_updater::send_app_update_command,
+            app_exit::reply_app_exit,
+            app_exit::wait_for_editor_start,
+            app_exit::request_app_quit,
+            app_exit::prepare_app_update,
+            app_exit::finish_app_update,
+            request_editor_window_close,
+            destroy_editor_window,
             open_markdown_folder,
             refresh_markdown_folder,
             inspect_workspace_root_presence,
@@ -310,8 +427,6 @@ pub fn run() {
             open_external_target,
             write_exported_files,
             export_html_to_pdf,
-            start_mcp_bridge,
-            stop_mcp_bridge,
             mcp_bridge_status,
             mcp_bridge_respond,
             recovery::checkpoint_recovery_draft,
@@ -339,47 +454,54 @@ pub fn run() {
 
     app.run(|app_handle, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Opened { urls } => {
-            if let Some(pending) = app_handle.try_state::<file_open::PendingFileOpens>() {
-                file_open::enqueue_opened_urls(app_handle, urls, &pending);
-            }
-        }
+        tauri::RunEvent::Opened { urls } => file_open::enqueue_urls(app_handle, urls),
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => file_open::activate(app_handle),
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            // App-menu quit goes through the same awaited document guard as the close button.
-            // Updater relaunch is admitted by the editor before calling the process plugin.
-            if code != Some(tauri::RESTART_EXIT_CODE) {
-                if let Some(main) =
-                    app_handle.get_webview_window(platform_contract::MAIN_WINDOW_LABEL)
-                {
-                    api.prevent_exit();
-                    if let Err(error) = main.close() {
-                        eprintln!("Failed to request a safe desktop exit: {error}");
-                    }
-                }
+            let exit = app_handle.state::<app_exit::AppExit>();
+            if exit.admitted() {
+                return;
+            }
+            if exit.active() || code.is_some() || !app_handle.webview_windows().is_empty() {
+                api.prevent_exit();
+                app_exit::request_quit(app_handle);
+            } else {
+                // On macOS the Dock can reopen an editor after the last window closes.
+                #[cfg(target_os = "macos")]
+                api.prevent_exit();
             }
         }
         tauri::RunEvent::Exit => {
             dictation::shutdown_for_app(app_handle);
+            app_handle.state::<McpBridgeState>().stop();
             if let Some(runtime_state) =
                 app_handle.try_state::<local_ai_runtime::LocalAiRuntimeState>()
             {
                 local_ai_runtime::terminate_all_runtimes(&runtime_state);
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        tauri::RunEvent::WindowEvent {
-            event: tauri::WindowEvent::Destroyed,
-            ..
-        } => {
-            let has_windows = !app_handle.webview_windows().is_empty();
-            if !has_windows {
-                if let Some(runtime_state) =
-                    app_handle.try_state::<local_ai_runtime::LocalAiRuntimeState>()
-                {
-                    local_ai_runtime::terminate_all_runtimes(&runtime_state);
-                }
-            }
-        }
         _ => {}
     });
+}
+
+fn recent_editor_label(app: &tauri::AppHandle) -> Option<String> {
+    editor_windows::most_recent_editor(app).map(|window| window.label().to_owned())
+}
+
+#[tauri::command]
+fn request_editor_window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    if !platform_contract::is_editor_webview(window.label()) {
+        return Err("This command applies to editor windows.".into());
+    }
+    window.close().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn destroy_editor_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    if !platform_contract::is_editor_webview(window.label())
+        || window.state::<app_exit::AppExit>().active()
+    {
+        return Err("This editor window cannot close during application exit preparation.".into());
+    }
+    window.destroy().map_err(|error| error.to_string())
 }

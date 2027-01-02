@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
-use std::{ffi::c_void, fmt, ptr::NonNull, sync::Mutex, thread, time::Duration};
+use std::{
+    collections::HashMap, ffi::c_void, fmt, ptr::NonNull, sync::Mutex, thread, time::Duration,
+};
 
 #[cfg(target_os = "macos")]
 use block2::{DynBlock, RcBlock};
@@ -16,7 +18,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter};
 use tauri::Manager;
 
 #[cfg(target_os = "macos")]
-use crate::platform_contract::MAIN_WINDOW_LABEL;
+use crate::platform_contract::{is_editor_webview, MAIN_WINDOW_LABEL};
 
 #[cfg(target_os = "macos")]
 pub(crate) const APP_MAIN_TRAFFIC_LIGHT_LEFT: f64 = 9.0;
@@ -40,7 +42,7 @@ const SCALE_FACTOR_TRAFFIC_LIGHT_REFRESH_DELAY_MS: u64 = 120;
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct MainWindowTrafficLightObserverState {
-    live_resize_observer: Mutex<Option<LiveResizeTrafficLightObserver>>,
+    live_resize_observer: Mutex<HashMap<String, LiveResizeTrafficLightObserver>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -56,7 +58,16 @@ pub(crate) fn install_initial_main_window_traffic_light_refresh<R: tauri::Runtim
         return;
     };
 
-    install_main_window_live_resize_observer(app, &window);
+    install_editor_traffic_light_refresh(&window);
+}
+
+#[cfg(target_os = "macos")]
+fn install_editor_traffic_light_refresh<R: tauri::Runtime + 'static>(
+    window: &tauri::WebviewWindow<R>,
+) {
+    if !install_main_window_live_resize_observer(window.app_handle(), window) {
+        return;
+    }
 
     // `pnpm tauri dev` 刚启动时，页面首帧绘制前可能先露出 AppKit 默认按钮位置。
     // 这里先用配置基线修正一次，再覆盖早期 Tao/Wry titlebar layout 可能产生的回写。
@@ -74,6 +85,25 @@ pub(crate) fn refresh_main_window_traffic_lights_after_layout_event<R: tauri::Ru
     window: &tauri::Window<R>,
     event: &tauri::WindowEvent,
 ) {
+    if !is_editor_webview(window.label()) {
+        return;
+    }
+    if matches!(event, tauri::WindowEvent::Focused(true)) {
+        if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+            install_editor_traffic_light_refresh(&webview);
+        }
+    }
+    if matches!(event, tauri::WindowEvent::Destroyed) {
+        if let Some(state) = window
+            .app_handle()
+            .try_state::<MainWindowTrafficLightObserverState>()
+        {
+            if let Ok(mut observers) = state.live_resize_observer.lock() {
+                observers.remove(window.label());
+            }
+        }
+        return;
+    }
     if !should_refresh_main_window_traffic_lights(window.label(), event) {
         return;
     }
@@ -91,23 +121,27 @@ pub(crate) fn refresh_main_window_traffic_lights_after_layout_event<R: tauri::Ru
 fn install_main_window_live_resize_observer<R: tauri::Runtime + 'static>(
     app: &tauri::AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
-) {
-    let state = app.state::<MainWindowTrafficLightObserverState>();
+) -> bool {
+    let Some(state) = app.try_state::<MainWindowTrafficLightObserverState>() else {
+        return false;
+    };
     let mut live_resize_observer = state
         .live_resize_observer
         .lock()
         .expect("traffic-light observer mutex should not be poisoned");
 
-    if live_resize_observer.is_some() {
-        return;
+    if live_resize_observer.contains_key(window.label()) {
+        return false;
     }
 
     match create_main_window_live_resize_observer(window.clone()) {
         Ok(observer) => {
-            live_resize_observer.replace(observer);
+            live_resize_observer.insert(window.label().to_owned(), observer);
+            true
         }
         Err(error) => {
             eprintln!("Failed to install macOS live-resize traffic-light observer: {error}");
+            false
         }
     }
 }
@@ -435,7 +469,7 @@ pub(crate) fn should_refresh_main_window_traffic_lights(
     label: &str,
     event: &tauri::WindowEvent,
 ) -> bool {
-    label == MAIN_WINDOW_LABEL && matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. })
+    is_editor_webview(label) && matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. })
 }
 
 #[cfg(all(test, target_os = "macos"))]

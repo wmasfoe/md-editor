@@ -37,7 +37,7 @@ export interface AppSettingsContextValue {
   readonly checkForUpdate: () => Promise<UpdateStatus>;
   readonly relaunchUpdate: () => Promise<void>;
   readonly downloadUpdate: () => Promise<UpdateStatus>;
-  readonly applyDownloadedUpdate: () => Promise<UpdateStatus>;
+  readonly applyDownloadedUpdate: (transaction?: string) => Promise<UpdateStatus>;
   /** 需要展示「本次更新内容」时非 null；同版本处理后不再出现 */
   readonly updateNotice: UpdateNotice | null;
   readonly resolveUpdateNotice: (choice: UpdateNoticeChoice, version: string) => Promise<void>;

@@ -20,13 +20,15 @@ const native = vi.hoisted(() => ({
   listener: null as null | ((event: { payload: string }) => void),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke, isTauri: () => native.enabled }));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (_name: string, callback: typeof native.listener) => {
-    native.listener = callback;
-    return () => {
-      native.listener = null;
-    };
-  },
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({
+    listen: async (_name: string, callback: typeof native.listener) => {
+      native.listener = callback;
+      return () => {
+        native.listener = null;
+      };
+    },
+  }),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

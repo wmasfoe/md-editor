@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { safeUnlisten } from "./safe-unlisten";
 
 export const MENU_ACTION_EVENT = "md-editor-menu-action";
@@ -18,9 +18,10 @@ function listenToDesktopEvent<T>(
 
   // Tauri resolves listener registration asynchronously. Keep a stable cleanup
   // closure so React can unmount safely even if registration finishes later.
-  void listen<T>(eventName, (event) => {
-    handler(event.payload);
-  })
+  void getCurrentWebviewWindow()
+    .listen<T>(eventName, (event) => {
+      handler(event.payload);
+    })
     .then((dispose) => {
       if (disposed) {
         safeUnlisten(dispose);

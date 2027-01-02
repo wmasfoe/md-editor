@@ -15,7 +15,7 @@ use crate::{
     file_identity::FileId,
     session_storage::{
         atomic_write, data_root, inspect_lease, lock, optional_read, run, sync_directory,
-        window_leases, LeaseStatus, WindowLeases,
+        window_leases, LeaseOwner, LeaseStatus, WindowLeases,
     },
 };
 
@@ -181,20 +181,22 @@ fn claim_recovery_lease(
     directory: &Path,
     leases: &WindowLeases,
     owner: &str,
+    generation: u64,
     recorded: Option<FileId>,
     may_initialize: bool,
 ) -> Result<Option<FileId>, String> {
+    let lease_owner = LeaseOwner::new(owner, generation);
     let path = directory.join(".active");
     if let Some(expected) = expected_lease(directory, recorded)? {
         return Ok(leases
-            .identity(&path, owner)
+            .identity(&path, &lease_owner)
             .map_err(as_error)?
             .filter(|value| *value == expected));
     }
-    if !may_initialize || !leases.claim(&path, owner).map_err(as_error)? {
+    if !may_initialize || !leases.claim(&path, &lease_owner).map_err(as_error)? {
         return Ok(None);
     }
-    let Some(identity) = leases.identity(&path, owner).map_err(as_error)? else {
+    let Some(identity) = leases.identity(&path, &lease_owner).map_err(as_error)? else {
         return Ok(None);
     };
     // The ownership evidence must survive a crash before the first payload is published.
@@ -207,13 +209,17 @@ fn owns_recovery_lease(
     directory: &Path,
     leases: &WindowLeases,
     owner: &str,
+    generation: u64,
     recorded: Option<FileId>,
 ) -> Result<bool, String> {
     let Some(expected) = expected_lease(directory, recorded)? else {
         return Ok(false);
     };
     Ok(leases
-        .identity(&directory.join(".active"), owner)
+        .identity(
+            &directory.join(".active"),
+            &LeaseOwner::new(owner, generation),
+        )
         .map_err(as_error)?
         == Some(expected))
 }
@@ -225,7 +231,7 @@ fn checkpoint(root: &Path, draft: Draft) -> Result<bool, String> {
 fn checkpoint_for(
     root: &Path,
     mut draft: Draft,
-    owner: Option<(&WindowLeases, &str)>,
+    owner: Option<(&WindowLeases, &str, u64)>,
     cursor_sequence: Option<u64>,
 ) -> Result<bool, String> {
     if draft.version != VERSION {
@@ -255,12 +261,18 @@ fn checkpoint_for(
     if latest.is_some_and(|latest| revision < latest) {
         return Ok(false);
     }
-    let owner_lease = if let Some((leases, window)) = owner {
+    let owner_lease = if let Some((leases, window, generation)) = owner {
         let recorded = latest
             .and_then(|value| read_record(&directory, &draft.document_id, value).ok())
             .and_then(|record| record.owner_lease);
-        let Some(identity) =
-            claim_recovery_lease(&directory, leases, window, recorded, latest.is_none())?
+        let Some(identity) = claim_recovery_lease(
+            &directory,
+            leases,
+            window,
+            generation,
+            recorded,
+            latest.is_none(),
+        )?
         else {
             return Ok(false);
         };
@@ -340,7 +352,7 @@ fn retire_for(
     id: &str,
     revision: u64,
     exact: bool,
-    owner: Option<(&WindowLeases, &str)>,
+    owner: Option<(&WindowLeases, &str, u64)>,
 ) -> Result<bool, String> {
     let directory = recovery_directory(root, id)?;
     let _guard = lock(&directory).map_err(as_error)?;
@@ -364,7 +376,7 @@ fn retire_for(
             _ => return Ok(false),
         }
     } else {
-        if let Some((leases, window)) = owner {
+        if let Some((leases, window, generation)) = owner {
             if index.retired_through.is_some_and(|fence| fence >= revision) && affected.is_empty() {
                 // The requested retirement may have committed before the caller lost its reply.
                 sync_directory(&directory).map_err(as_error)?;
@@ -397,15 +409,19 @@ fn retire_for(
             }
             // An issued checkpoint may have failed before creating any draft. Fence that empty
             // identity under the same lock, without adopting an existing unowned record.
-            if !(owns_recovery_lease(&directory, leases, window, recorded)?
+            if !(owns_recovery_lease(&directory, leases, window, generation, recorded)?
                 || (revisions.is_empty()
                     && index.published_revision.is_none()
                     && (leases
-                        .identity(&directory.join(".active"), window)
+                        .identity(
+                            &directory.join(".active"),
+                            &LeaseOwner::new(window, generation),
+                        )
                         .map_err(as_error)?
                         .is_some()
                         || recovery_lease(&directory, None)?.is_none())
-                    && claim_recovery_lease(&directory, leases, window, None, true)?.is_some()))
+                    && claim_recovery_lease(&directory, leases, window, generation, None, true)?
+                        .is_some()))
             {
                 return Ok(false);
             }
@@ -461,6 +477,7 @@ fn verify_owned(
     markdown: &str,
     leases: &WindowLeases,
     owner: &str,
+    generation: u64,
 ) -> Result<bool, String> {
     let directory = recovery_directory(root, id)?;
     let _guard = lock(&directory).map_err(as_error)?;
@@ -478,14 +495,24 @@ fn verify_owned(
         return Ok(false);
     };
     Ok(record.draft.markdown == markdown
-        && owns_recovery_lease(&directory, leases, owner, record.owner_lease)?)
+        && owns_recovery_lease(&directory, leases, owner, generation, record.owner_lease)?)
 }
 
-fn release_owner(root: &Path, id: &str, leases: &WindowLeases, owner: &str) -> Result<(), String> {
+fn release_owner(
+    root: &Path,
+    id: &str,
+    leases: &WindowLeases,
+    owner: &str,
+    generation: u64,
+) -> Result<(), String> {
     let directory = recovery_directory(root, id)?;
     let _guard = lock(&directory).map_err(as_error)?;
     leases
-        .release(&directory.join(".active"), owner, true)
+        .release(
+            &directory.join(".active"),
+            &LeaseOwner::new(owner, generation),
+            true,
+        )
         .map_err(as_error)
 }
 
@@ -758,26 +785,28 @@ fn import_detached_history(root: &Path, legacy_root: &Path) -> Result<usize, Str
     Ok(unreadable)
 }
 
-fn window_owner(window: &WebviewWindow) -> Result<String, String> {
+fn window_owner(window: &WebviewWindow, generation: u64) -> Result<String, String> {
     let label = window.label();
-    if !crate::platform_contract::is_main_webview(label) {
+    if !crate::platform_contract::is_editor_webview(label) {
         return Err(as_error("Draft commands require the editor window"));
     }
+    crate::editor_windows::require_current_generation(window, generation)?;
     Ok(label.to_owned())
 }
 
 #[tauri::command]
 pub(crate) async fn checkpoint_recovery_draft(
     window: WebviewWindow,
+    generation: u64,
     draft: Draft,
     cursor_sequence: Option<u64>,
 ) -> Result<bool, String> {
-    let owner = window_owner(&window)?;
+    let owner = window_owner(&window, generation)?;
     run(move || {
         checkpoint_for(
             &data_root()?.join("sessions/recovery-v2"),
             draft,
-            Some((window_leases(), &owner)),
+            Some((window_leases(), owner.as_str(), generation)),
             cursor_sequence,
         )
     })
@@ -796,18 +825,19 @@ pub(crate) async fn list_recovery_drafts() -> Result<RecoveryList, String> {
 #[tauri::command]
 pub(crate) async fn retire_recovery_draft(
     window: WebviewWindow,
+    generation: u64,
     document_id: String,
     revision: u64,
     exact: bool,
 ) -> Result<bool, String> {
-    let owner = window_owner(&window)?;
+    let owner = window_owner(&window, generation)?;
     run(move || {
         retire_for(
             &data_root()?.join("sessions/recovery-v2"),
             &document_id,
             revision,
             exact,
-            Some((window_leases(), &owner)),
+            Some((window_leases(), owner.as_str(), generation)),
         )
     })
     .await
@@ -816,11 +846,12 @@ pub(crate) async fn retire_recovery_draft(
 #[tauri::command]
 pub(crate) async fn verify_recovery_draft(
     window: WebviewWindow,
+    generation: u64,
     document_id: String,
     revision: u64,
     markdown: String,
 ) -> Result<bool, String> {
-    let owner = window_owner(&window)?;
+    let owner = window_owner(&window, generation)?;
     run(move || {
         verify_owned(
             &data_root()?.join("sessions/recovery-v2"),
@@ -829,6 +860,7 @@ pub(crate) async fn verify_recovery_draft(
             &markdown,
             window_leases(),
             &owner,
+            generation,
         )
     })
     .await
@@ -837,15 +869,17 @@ pub(crate) async fn verify_recovery_draft(
 #[tauri::command]
 pub(crate) async fn release_recovery_draft(
     window: WebviewWindow,
+    generation: u64,
     document_id: String,
 ) -> Result<(), String> {
-    let owner = window_owner(&window)?;
+    let owner = window_owner(&window, generation)?;
     run(move || {
         release_owner(
             &data_root()?.join("sessions/recovery-v2"),
             &document_id,
             window_leases(),
             &owner,
+            generation,
         )
     })
     .await
@@ -879,7 +913,7 @@ mod tests {
         let fixture = crate::session_storage::test_directory("recovery-caret-order");
         let root = &fixture.0;
         let leases = WindowLeases::default();
-        let owner = Some((&leases, "main"));
+        let owner = Some((&leases, "main", 1));
         let initial = draft(FIRST, 1, "still the same draft");
         let directory = recovery_directory(root, FIRST).unwrap();
         let path = revision_path(&directory, 1);
@@ -895,8 +929,8 @@ mod tests {
         assert!(checkpoint_for(root, moved(5), owner, Some(3)).is_err());
         assert!(checkpoint_for(root, draft(FIRST, 1, "different bytes"), owner, Some(4)).is_err());
         assert_eq!(fs::read(&path).unwrap(), body);
-        assert!(verify_owned(root, FIRST, 1, &initial.markdown, &leases, "main").unwrap());
-        release_owner(root, FIRST, &leases, "main").unwrap();
+        assert!(verify_owned(root, FIRST, 1, &initial.markdown, &leases, "main", 1).unwrap());
+        release_owner(root, FIRST, &leases, "main", 1).unwrap();
         assert_eq!(
             list(root, &root.join("absent")).unwrap().drafts,
             [moved(12)]
@@ -914,7 +948,7 @@ mod tests {
             ..latest.clone()
         };
         assert!(checkpoint_for(root, late, owner, Some(2)).unwrap());
-        release_owner(root, SECOND, &leases, "main").unwrap();
+        release_owner(root, SECOND, &leases, "main", 1).unwrap();
         assert!(list(root, &root.join("absent"))
             .unwrap()
             .drafts
@@ -926,7 +960,7 @@ mod tests {
         let fixture = crate::session_storage::test_directory("recovery-pre-history-restore");
         let root = &fixture.0;
         let leases = WindowLeases::default();
-        let owner = Some((&leases, "main"));
+        let owner = Some((&leases, "main", 1));
         let pre_restore = Draft {
             baseline_version: None,
             source: Some(DraftSource::BeforeHistoryRestore),
@@ -934,17 +968,46 @@ mod tests {
         };
         assert!(checkpoint_for(root, draft(FIRST, 1, "before"), owner, None).unwrap());
         assert!(checkpoint_for(root, pre_restore.clone(), owner, None).unwrap());
-        assert!(verify_owned(root, SECOND, 1, "", &leases, "main").unwrap());
+        assert!(verify_owned(root, SECOND, 1, "", &leases, "main", 1).unwrap());
         assert!(list(root, &root.join("absent")).unwrap().drafts.is_empty());
         assert!(retire_for(root, FIRST, 1, false, owner).unwrap());
-        release_owner(root, SECOND, &leases, "main").unwrap();
+        release_owner(root, SECOND, &leases, "main", 1).unwrap();
         drop(leases);
 
         let next = WindowLeases::default();
         let reopened = list(root, &root.join("absent")).unwrap().drafts;
         assert_eq!(reopened, [pre_restore]);
-        assert!(retire_for(root, SECOND, 1, true, Some((&next, "main"))).unwrap());
+        assert!(retire_for(root, SECOND, 1, true, Some((&next, "main", 1))).unwrap());
         assert!(list(root, &root.join("absent")).unwrap().drafts.is_empty());
+    }
+
+    #[test]
+    fn quitting_after_an_installer_panic_keeps_both_verified_drafts_recoverable() {
+        let directory = crate::session_storage::test_directory("recovery-update-unknown");
+        let root = &directory.0;
+        let leases = WindowLeases::default();
+        let first = draft(FIRST, 1, "first window draft");
+        let second = draft(SECOND, 2, "second window draft");
+        for (label, draft) in [("main", &first), ("editor-other", &second)] {
+            assert!(checkpoint_for(root, draft.clone(), Some((&leases, label, 1)), None).unwrap());
+            assert!(verify_owned(
+                root,
+                &draft.document_id,
+                draft.revision,
+                &draft.markdown,
+                &leases,
+                label,
+                1
+            )
+            .unwrap());
+        }
+
+        crate::app_exit::tests::simulate_unknown_install_and_quit();
+        drop(leases);
+        let recovered = list(root, &root.join("missing-legacy")).unwrap().drafts;
+        assert_eq!(recovered.len(), 2);
+        assert!(recovered.contains(&first));
+        assert!(recovered.contains(&second));
     }
 
     #[test]
@@ -1103,37 +1166,41 @@ mod tests {
         assert!(checkpoint_for(
             root,
             draft(FIRST, 1, "online"),
-            Some((&first, "main")),
+            Some((&first, "main", 1)),
             None
         )
         .unwrap());
         assert!(list(root, &legacy).unwrap().drafts.is_empty());
-        assert!(!retire_for(root, FIRST, 1, true, Some((&second, "main"))).unwrap());
-        assert!(!retire_for(root, FIRST, 1, false, Some((&second, "main"))).unwrap());
-        assert!(verify_owned(root, FIRST, 1, "online", &first, "main").unwrap());
-        assert!(!verify_owned(root, FIRST, 1, "wrong", &first, "main").unwrap());
+        assert!(!retire_for(root, FIRST, 1, true, Some((&second, "main", 1))).unwrap());
+        assert!(!retire_for(root, FIRST, 1, false, Some((&second, "main", 1))).unwrap());
+        assert!(verify_owned(root, FIRST, 1, "online", &first, "main", 1).unwrap());
+        assert!(!verify_owned(root, FIRST, 1, "wrong", &first, "main", 1).unwrap());
         fs::write(
             revision_path(&recovery_directory(root, FIRST).unwrap(), 1),
             "broken",
         )
         .unwrap();
-        assert!(!verify_owned(root, FIRST, 1, "online", &first, "main").unwrap());
+        assert!(!verify_owned(root, FIRST, 1, "online", &first, "main", 1).unwrap());
         assert!(checkpoint_for(
             root,
             draft(FIRST, 2, "longer"),
-            Some((&first, "main")),
+            Some((&first, "main", 1)),
             None
         )
         .unwrap());
-        release_owner(root, FIRST, &first, "main").unwrap();
-        assert!(
-            !checkpoint_for(root, draft(FIRST, 3, "late"), Some((&first, "main")), None).unwrap()
-        );
+        release_owner(root, FIRST, &first, "main", 1).unwrap();
+        assert!(!checkpoint_for(
+            root,
+            draft(FIRST, 3, "late"),
+            Some((&first, "main", 1)),
+            None
+        )
+        .unwrap());
         assert_eq!(
             list(root, &legacy).unwrap().drafts,
             [draft(FIRST, 2, "longer")]
         );
-        assert!(retire_for(root, FIRST, 2, true, Some((&second, "main"))).unwrap());
+        assert!(retire_for(root, FIRST, 2, true, Some((&second, "main", 1))).unwrap());
     }
 
     #[test]
@@ -1141,18 +1208,20 @@ mod tests {
         let fixture = crate::session_storage::test_directory("recovery-no-draft-retirement");
         let root = &fixture.0;
         let active = WindowLeases::default();
-        let owner = Some((&active, "main"));
+        let owner = Some((&active, "main", 1));
         assert!(retire_for(root, FIRST, 1, false, owner).unwrap());
         assert!(!checkpoint_for(root, draft(FIRST, 1, "delayed"), owner, None).unwrap());
         assert!(checkpoint_for(root, draft(FIRST, 2, "newer"), owner, None).unwrap());
         assert!(retire_for(root, FIRST, 1, false, owner).unwrap());
-        assert!(verify_owned(root, FIRST, 2, "newer", &active, "main").unwrap());
+        assert!(verify_owned(root, FIRST, 2, "newer", &active, "main", 1).unwrap());
         assert!(retire_for(root, FIRST, 2, false, owner).unwrap());
         assert!(retire_for(root, FIRST, 2, false, owner).unwrap());
         let partial = recovery_directory(root, SECOND).unwrap();
         // Simulate a first checkpoint whose lease was acquired before metadata could be synced.
         fs::create_dir_all(&partial).unwrap();
-        assert!(active.claim(&partial.join(".active"), "main").unwrap());
+        assert!(active
+            .claim(&partial.join(".active"), &LeaseOwner::new("main", 1))
+            .unwrap());
         assert!(retire_for(root, SECOND, 3, false, owner).unwrap());
         assert!(!checkpoint_for(root, draft(SECOND, 3, "late"), owner, None).unwrap());
         assert!(list(root, &root.join("absent")).unwrap().drafts.is_empty());
@@ -1163,7 +1232,7 @@ mod tests {
         let fixture = crate::session_storage::test_directory("recovery-invalid-retirement");
         let root = &fixture.0;
         let active = WindowLeases::default();
-        let owner = Some((&active, "main"));
+        let owner = Some((&active, "main", 1));
         assert!(checkpoint_for(root, draft(FIRST, 1, "confirmed edit"), owner, None).unwrap());
         let directory = recovery_directory(root, FIRST).unwrap();
         let payload = revision_path(&directory, 1);
@@ -1226,10 +1295,12 @@ mod tests {
             let legacy = root.join("absent");
             let checkpoint = draft(FIRST, 1, "last live edit");
             assert!(
-                checkpoint_for(root, checkpoint.clone(), Some((&before, "main")), None).unwrap()
+                checkpoint_for(root, checkpoint.clone(), Some((&before, "main", 1)), None).unwrap()
             );
             if verify_first {
-                assert!(verify_owned(root, FIRST, 1, "last live edit", &before, "main").unwrap());
+                assert!(
+                    verify_owned(root, FIRST, 1, "last live edit", &before, "main", 1).unwrap()
+                );
             }
             let directory = recovery_directory(root, FIRST).unwrap();
             let payload = revision_path(&directory, 1);
@@ -1246,7 +1317,7 @@ mod tests {
             if replace {
                 fs::write(&lease, b"replacement").unwrap();
             }
-            assert!(!verify_owned(root, FIRST, 1, "last live edit", &before, "main").unwrap());
+            assert!(!verify_owned(root, FIRST, 1, "last live edit", &before, "main", 1).unwrap());
             let recovery = list(root, &legacy).unwrap();
             assert_eq!(recovery.preserved_unreadable, 1);
             assert_eq!(recovery.drafts.len(), 1);
@@ -1254,25 +1325,93 @@ mod tests {
             assert_ne!(detached.document_id, FIRST);
             assert_eq!(detached.markdown, "last live edit");
             assert!(detached.file_path.is_none());
-            assert!(!retire_for(root, FIRST, 1, true, Some((&other, "main"))).unwrap());
-            assert!(!retire_for(root, FIRST, 1, false, Some((&before, "main"))).unwrap());
+            assert!(!retire_for(root, FIRST, 1, true, Some((&other, "main", 1))).unwrap());
+            assert!(!retire_for(root, FIRST, 1, false, Some((&before, "main", 1))).unwrap());
             assert!(!checkpoint_for(
                 root,
                 draft(FIRST, 2, "injected"),
-                Some((&other, "main")),
+                Some((&other, "main", 1)),
                 None
             )
             .unwrap());
-            assert!(
-                retire_for(root, &detached.document_id, 1, true, Some((&other, "main"))).unwrap()
-            );
+            assert!(retire_for(
+                root,
+                &detached.document_id,
+                1,
+                true,
+                Some((&other, "main", 1))
+            )
+            .unwrap());
             assert!(list(root, &legacy).unwrap().drafts.is_empty());
             assert_eq!(fs::read(&payload).unwrap(), original);
             fs::rename(directory.join("renamed-active"), &lease).unwrap();
-            assert!(verify_owned(root, FIRST, 1, "last live edit", &before, "main").unwrap());
-            assert!(retire_for(root, FIRST, 1, false, Some((&before, "main"))).unwrap());
+            assert!(verify_owned(root, FIRST, 1, "last live edit", &before, "main", 1).unwrap());
+            assert!(retire_for(root, FIRST, 1, false, Some((&before, "main", 1))).unwrap());
             assert!(!payload.exists());
         }
+    }
+
+    #[test]
+    fn released_window_cannot_reoccupy_a_new_lease_or_disturb_other_windows() {
+        let fixture = crate::session_storage::test_directory("recovery-reloaded-window");
+        let root = &fixture.0;
+        let legacy = root.join("absent");
+        let leases = WindowLeases::default();
+        assert!(checkpoint_for(
+            root,
+            draft(FIRST, 1, "old window draft"),
+            Some((&leases, "main", 1)),
+            None
+        )
+        .unwrap());
+        assert!(checkpoint_for(
+            root,
+            draft(SECOND, 1, "other window draft"),
+            Some((&leases, "editor-two", 1)),
+            None
+        )
+        .unwrap());
+        leases.advance_generation("main", 2);
+        assert_eq!(
+            list(root, &legacy).unwrap().drafts,
+            [draft(FIRST, 1, "old window draft")]
+        );
+        assert!(!verify_owned(root, FIRST, 1, "old window draft", &leases, "main", 1).unwrap());
+        assert!(verify_owned(
+            root,
+            SECOND,
+            1,
+            "other window draft",
+            &leases,
+            "editor-two",
+            1
+        )
+        .unwrap());
+        // A delayed IPC from the released page must not acquire a fresh recovery lease.
+        let third = "b167efff-621c-495f-9182-756de59c4cc4";
+        assert!(!checkpoint_for(
+            root,
+            draft(third, 1, "late old page draft"),
+            Some((&leases, "main", 1)),
+            None
+        )
+        .unwrap());
+        assert!(checkpoint_for(
+            root,
+            draft(third, 1, "new page draft"),
+            Some((&leases, "main", 2)),
+            None
+        )
+        .unwrap());
+        assert!(verify_owned(root, third, 1, "new page draft", &leases, "main", 2).unwrap());
+        let new_lease = recovery_directory(root, third).unwrap().join(".active");
+        assert!(leases
+            .release(&new_lease, &LeaseOwner::new("main", 1), true)
+            .is_err());
+        assert!(verify_owned(root, third, 1, "new page draft", &leases, "main", 2).unwrap());
+        assert!(leases
+            .release(&new_lease, &LeaseOwner::new("main", 2), true)
+            .is_ok());
     }
 
     #[test]
@@ -1284,14 +1423,14 @@ mod tests {
         assert!(checkpoint_for(
             root,
             draft(FIRST, 1, "normal exit"),
-            Some((&owner, "main")),
+            Some((&owner, "main", 1)),
             None
         )
         .unwrap());
         assert!(checkpoint_for(
             root,
             draft(SECOND, 1, "crash"),
-            Some((&owner, "main")),
+            Some((&owner, "main", 1)),
             None
         )
         .unwrap());
@@ -1302,7 +1441,7 @@ mod tests {
                 .join("lease-identity.json"),
         )
         .unwrap();
-        release_owner(root, FIRST, &owner, "main").unwrap();
+        release_owner(root, FIRST, &owner, "main", 1).unwrap();
         assert_eq!(
             list(root, &legacy).unwrap().drafts,
             [draft(FIRST, 1, "normal exit")]

@@ -34,9 +34,8 @@ describe("update check wiring", () => {
     expect(settingsControllerSource).toContain("await checkForUpdate()");
   });
 
-  it("only lets the main window drive the updater; the settings window forwards commands", () => {
-    // 插件按 webview 隔离更新包：两个窗口各自调用会各下一份、各装一次。
-    expect(updatesHookSource).toContain('const isUpdateOwner = surface === "main"');
+  it("elects one editor for automatic checks and routes commands from settings", () => {
+    expect(updatesHookSource).toContain("listenUpdateOwner(setIsUpdateOwner)");
     expect(updatesHookSource).toContain('sendUpdateCommand("check")');
     expect(updatesHookSource).toContain('sendUpdateCommand("download")');
     expect(updatesHookSource).toContain("publishUpdateSnapshot(");
@@ -48,12 +47,12 @@ describe("update check wiring", () => {
     );
   });
 
-  it("treats a failed check as up to date and bounds the download time", () => {
+  it("treats a failed check as up to date and delegates downloads to the native owner", () => {
     expect(updaterSource).not.toContain("checkForUpdates(");
     expect(updaterSource).toMatch(
-      /catch \(error\) \{[\s\S]{0,200}return \{ status: upToDate, checkFailed: reason \};/u,
+      /catch \(error\) \{[\s\S]{0,200}return \{ status: upToDate, checkFailed: formatUpdateError\(error\) \};/u,
     );
-    expect(updaterSource).toContain("timeout: DOWNLOAD_TIMEOUT_MS");
+    expect(updaterSource).toContain('invoke<UpdateStatus>("download_app_update")');
   });
 });
 

@@ -1,6 +1,5 @@
 import {
   ABOUT_WINDOW_LABEL,
-  MAIN_WINDOW_LABEL,
   SETTINGS_WINDOW_LABEL,
   type DesktopWindowSurface,
 } from "../desktop/window-labels";
@@ -49,7 +48,7 @@ export async function bootstrapDesktopPlatform<TRegistration, TFileService>(
     return;
   }
 
-  if (input.surface !== MAIN_WINDOW_LABEL) {
+  if (typeof input.surface === "object") {
     input.renderInitializationError(
       new DesktopPlatformInitializationError(
         "UNKNOWN_WINDOW",

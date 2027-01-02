@@ -114,11 +114,7 @@ vi.mock("../../../src/desktop/document-watcher-events", () => ({
     mocks.documentChangedListener = listener;
     return mocks.disposeDocumentChanged;
   },
-}));
-
-// 原生文档监听的切换走假适配器：测试要断言切文件/关文档/卸载时的**调用顺序**。
-vi.mock("../../../src/desktop/file-adapter", () => ({
-  areDocumentPathsEquivalent: async () => false,
+  // 测试通过假适配器控制监听 IPC 的完成顺序。
   watchDocument: (path: string) => {
     mocks.watcherCalls.push(`watch:${path}`);
     if (!mocks.holdWatch) return Promise.resolve();
@@ -131,6 +127,10 @@ vi.mock("../../../src/desktop/file-adapter", () => ({
     mocks.watcherCalls.push("unwatch");
     return Promise.resolve();
   },
+}));
+
+vi.mock("../../../src/desktop/file-adapter", () => ({
+  areDocumentPathsEquivalent: async () => false,
   watchFolder: async () => undefined,
   unwatchFolder: async () => undefined,
   readDocumentDiskSnapshot: async () => null,
@@ -190,10 +190,11 @@ vi.mock("../../../src/desktop/folder-watcher-events", async (importOriginal) => 
   listenToFolderChanged: vi.fn(),
   listenToFolderMissing: vi.fn(),
 }));
-vi.mock("../../../src/desktop/file-open-events", () => ({
-  listenToDesktopFileOpens: (listener: (filePath: string) => void) => {
-    mocks.openFromSystem = listener;
-    return () => undefined;
+vi.mock("../../../src/app/controller/use-editor-window-opens", () => ({
+  useEditorWindowOpens: (load: (kind: string, path: string) => Promise<unknown>) => {
+    mocks.openFromSystem = (path) => {
+      void load("document", path);
+    };
   },
 }));
 vi.mock("../../../src/app/updates/update-bridge", () => ({ listenUpdateCommands: vi.fn() }));

@@ -33,7 +33,7 @@ pub(crate) use assets::{
     pick_theme_css_file, read_theme_css_file, save_pasted_image,
 };
 pub(crate) use bulk_edit::{apply_workspace_text_edits, prepare_workspace_text_edit};
-pub(crate) use context_menu::show_file_tree_context_menu;
+pub(crate) use context_menu::{route_file_tree_menu_action, show_file_tree_context_menu};
 pub(crate) use document::{
     are_document_paths_equivalent, attach_save_runtime, export_html_to_pdf, open_markdown_document,
     open_markdown_document_at_path, read_workspace_markdown_file, save_markdown_document_ordered,

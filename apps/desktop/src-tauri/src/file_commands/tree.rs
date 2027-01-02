@@ -18,7 +18,7 @@ use super::{
     },
     types::{MarkdownFileTreeNode, MarkdownFileTreeNodeKind, MarkdownFolder},
 };
-use crate::style_learning::StyleLearningScope;
+use crate::style_learning::StyleLearningScopes;
 
 /// 目录递归的深度上限：超过后只保留目录节点本身，不再向下扫描。
 ///
@@ -98,13 +98,16 @@ pub(crate) fn classify_workspace_root(
 #[tauri::command]
 pub(crate) async fn inspect_workspace_root_presence(
     window: tauri::WebviewWindow,
-    style_scope: tauri::State<'_, StyleLearningScope>,
+    style_scopes: tauri::State<'_, StyleLearningScopes>,
     expected_root: String,
 ) -> Result<WorkspaceRootPresence, &'static str> {
-    if !crate::platform_contract::is_main_webview(window.label()) {
+    if !crate::platform_contract::is_editor_webview(window.label()) {
         return Ok(WorkspaceRootPresence::Unknown);
     }
-    let Ok(root) = style_scope.expect_root(&expected_root) else {
+    let Ok(root) = style_scopes
+        .existing(window.label())
+        .and_then(|scope| scope.expect_root(&expected_root))
+    else {
         return Ok(WorkspaceRootPresence::Unknown);
     };
     let status = tauri::async_runtime::spawn_blocking(move || {
@@ -112,7 +115,11 @@ pub(crate) async fn inspect_workspace_root_presence(
     })
     .await
     .unwrap_or(WorkspaceRootPresence::Unknown);
-    if style_scope.expect_root(&expected_root).is_err() {
+    if style_scopes
+        .existing(window.label())
+        .and_then(|scope| scope.expect_root(&expected_root))
+        .is_err()
+    {
         return Ok(WorkspaceRootPresence::Unknown);
     }
     Ok(status)

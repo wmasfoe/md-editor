@@ -54,6 +54,7 @@ export interface InkpointEditorAccess {
 }
 
 export interface DesktopInkpointMcpHostDeps {
+  readonly windowLabel?: string;
   readonly getSnapshot: () => DocumentSnapshot;
   readonly getEditSignal?: () => AbortSignal | undefined;
   readonly getEditorPorts: () => InkpointEditorAccess;
@@ -95,11 +96,12 @@ function documentTitle(snapshot: DocumentSnapshot): string {
 }
 
 function buildScope(
+  windowLabel: string,
   documentId: string,
   selection: ReturnType<CodeMirrorEditorPorts["getSelectionSnapshot"]>,
 ): SelectionAuthorizationScope {
   return {
-    windowLabel: MCP_EDITOR_WINDOW_LABEL,
+    windowLabel,
     documentId,
     clientId: selection.clientId,
     documentGeneration: selection.documentGeneration,
@@ -299,7 +301,11 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       if (selection.text.length === 0) {
         return noSelection();
       }
-      const requestedScope = buildScope(documentIdFor(snapshot), selection);
+      const requestedScope = buildScope(
+        deps.windowLabel ?? MCP_EDITOR_WINDOW_LABEL,
+        documentIdFor(snapshot),
+        selection,
+      );
       const editSignal = deps.getEditSignal?.();
 
       const opened = deps.dialogs.open<"allowed" | "denied">({
@@ -348,7 +354,11 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       }
       const approvedSnapshot = deps.getSnapshot();
       const approvedSelection = approvedAccess.ports.getSelectionSnapshot();
-      const approvedScope = buildScope(documentIdFor(approvedSnapshot), approvedSelection);
+      const approvedScope = buildScope(
+        deps.windowLabel ?? MCP_EDITOR_WINDOW_LABEL,
+        documentIdFor(approvedSnapshot),
+        approvedSelection,
+      );
       if (
         !sameScope(requestedScope, approvedScope) ||
         selection.editAccessToken !== approvedSelection.editAccessToken ||
@@ -410,7 +420,11 @@ export function createDesktopInkpointMcpHost(deps: DesktopInkpointMcpHostDeps): 
       // 一个真提议时只能重新走一遍读取审批。
       const snapshot = deps.getSnapshot();
       const selection = access.ports.getSelectionSnapshot();
-      const currentScope = buildScope(documentIdFor(snapshot), selection);
+      const currentScope = buildScope(
+        deps.windowLabel ?? MCP_EDITOR_WINDOW_LABEL,
+        documentIdFor(snapshot),
+        selection,
+      );
       const check = deps.authorizations.validate(input.authorizationId, currentScope, now());
       if (!check.ok) {
         return {

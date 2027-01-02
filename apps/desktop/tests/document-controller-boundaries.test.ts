@@ -53,8 +53,10 @@ describe("desktop document controller boundaries", () => {
     expect(recent).toContain("sourcePath: filePath");
     const folder = part("const openFolder =", "const openWorkspaceDocumentAtPath =");
     expect(folder).toContain("navigateWorkspace(");
-    expect(folder).toContain("fileService.openDocumentAtPath(candidatePath)");
-    expect(folder).toContain("sourcePath = candidatePath");
+    const loader = part("const loadFolder =", "const openFolder =");
+    expect(loader).toContain("fileService.openDocumentAtPath(candidatePath)");
+    expect(loader).toContain("sourcePath = candidatePath");
+    expect(folder).toContain("loadRoutedOpen");
     const tree = part("const openDocumentFromTree =", "  return {");
     expect(tree).toContain("openWorkspaceDocumentAtPath(filePath)");
     expect(desktopControllerSource).toContain("useWysiwygLinkNavigation({");
@@ -110,8 +112,10 @@ describe("desktop document controller boundaries", () => {
     expect(windowGuardsSource).toContain("await closeDocument(");
     expect(desktopControllerSource).toMatch(/runAtDocumentExit\(\s*decision\.document/u);
     expect(desktopControllerSource).toMatch(/verifyDraftReceipt\(\s*decision\.draftReceipt/u);
-    expect(desktopControllerSource).toContain("isDiscardProtectionRequired(before)");
-    expect(desktopControllerSource).toContain("runAtDocumentExit(before");
+    expect(desktopControllerSource).toContain("useAppExit(getRendererPorts, decideDiscard)");
+    expect(desktopControllerSource).toMatch(
+      /await prepareAppUpdate\(\)[\s\S]+applyDownloadedUpdate\(transaction\)/u,
+    );
     expect(settingsPageSource).not.toContain("relaunchUpdate");
     // 设置页的「安装并重启」必须回到编辑器控制器（内嵌页走 onApplyUpdate，独立窗口走 apply 命令），
     // 由它统一做未保存文档确认。
@@ -152,7 +156,7 @@ describe("desktop document controller boundaries", () => {
 
     // dispatchCommand must flush pending edits before dispatching runtime commands
     expect(desktopControllerSource).toMatch(
-      /const dispatchCommand = useCallback\([\s\S]{0,250}access\.ports\.flushPendingEdits\?\.[\s\S]{0,120}runtime\.commands\.dispatch/u,
+      /const dispatchCommand = useCallback\([\s\S]{0,1100}access\.ports\.flushPendingEdits\?\.[\s\S]{0,120}runtime\.commands\.dispatch/u,
     );
   });
 

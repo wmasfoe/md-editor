@@ -12,7 +12,7 @@
  */
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { McpHttpResponse } from "./protocol";
 import { MCP_BRIDGE_STOPPED, type McpBridgeStatus } from "./status";
 
@@ -28,25 +28,6 @@ interface McpBridgeRequestEvent {
 
 function emptyStatus(error: string): McpBridgeStatus {
   return { running: false, endpoint: null, token: null, error };
-}
-
-/** 启动（或复用）本地桥。非 Tauri 环境（Web 预览）直接返回停止态。 */
-export async function startMcpBridge(): Promise<McpBridgeStatus> {
-  if (!isTauri()) return MCP_BRIDGE_STOPPED;
-  try {
-    return await invoke<McpBridgeStatus>("start_mcp_bridge");
-  } catch (error) {
-    return emptyStatus(error instanceof Error ? error.message : String(error));
-  }
-}
-
-export async function stopMcpBridge(): Promise<McpBridgeStatus> {
-  if (!isTauri()) return MCP_BRIDGE_STOPPED;
-  try {
-    return await invoke<McpBridgeStatus>("stop_mcp_bridge");
-  } catch (error) {
-    return emptyStatus(error instanceof Error ? error.message : String(error));
-  }
 }
 
 export async function readMcpBridgeStatus(): Promise<McpBridgeStatus> {
@@ -72,22 +53,25 @@ export async function listenToMcpBridgeRequests(
   handlePayload: (payload: string) => Promise<McpHttpResponse>,
 ): Promise<() => void> {
   if (!isTauri()) return () => {};
-  const dispose = await listen<McpBridgeRequestEvent>(MCP_BRIDGE_REQUEST_EVENT, (event) => {
-    const { requestId, body } = event.payload;
-    void handlePayload(body)
-      .then((response) => respond(requestId, response))
-      .catch(async (error: unknown) => {
-        const message = error instanceof Error ? error.message : "unknown error";
-        await respond(requestId, {
-          status: 500,
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32000, message: `Inkpoint failed to handle the request: ${message}` },
-          }),
-        }).catch(() => undefined);
-      });
-  });
+  const dispose = await getCurrentWebviewWindow().listen<McpBridgeRequestEvent>(
+    MCP_BRIDGE_REQUEST_EVENT,
+    (event) => {
+      const { requestId, body } = event.payload;
+      void handlePayload(body)
+        .then((response) => respond(requestId, response))
+        .catch(async (error: unknown) => {
+          const message = error instanceof Error ? error.message : "unknown error";
+          await respond(requestId, {
+            status: 500,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32000, message: `Inkpoint failed to handle the request: ${message}` },
+            }),
+          }).catch(() => undefined);
+        });
+    },
+  );
   return () => {
     void dispose();
   };
