@@ -69,6 +69,9 @@ export {
   createGlassBeamRenderer,
   getGlassBeamRenderer,
   invalidateGlassBeamRenderer,
+  startGlassBeamRenderer,
   type GlassBeamRenderState,
   type GlassBeamRenderer,
+  type GlassBeamRendererInitStatus,
+  type GlassBeamRendererStart,
 } from "./glass-shader";
