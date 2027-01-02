@@ -110,9 +110,15 @@ vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(() => false), invoke: vi
 // 这两个函数必须是**稳定引用**：每次渲染都返回新对象会让 `commandActions` 的 useMemo
 // 每轮都重算，那样这条用例就测不到「依赖表是否漏项」了。
 const getViewModeState = () => ({ focus: false, typewriter: false });
-let ports: Pick<
-  CodeMirrorEditorPorts,
-  "runDocumentLint" | "getViewModeState" | "getDocumentMetrics"
+let ports: Partial<
+  Pick<
+    CodeMirrorEditorPorts,
+    | "runDocumentLint"
+    | "getViewModeState"
+    | "getDocumentMetrics"
+    | "isComposing"
+    | "settlePendingEdits"
+  >
 > | null = null;
 const stableGetRendererPorts = () =>
   ports ? { status: "available", ports } : { status: "unavailable" };
@@ -670,7 +676,12 @@ describe("file.checkLinks", () => {
           result === "issues" ? [{ from: 0, to: 1, severity: "error", message: "broken" }] : [],
         );
 
-      ports = { getViewModeState, runDocumentLint };
+      ports = {
+        getViewModeState,
+        runDocumentLint,
+        isComposing: () => false,
+        settlePendingEdits: () => true,
+      };
       await act(async () => {
         await controller!.dispatchCommand("file.save");
       });

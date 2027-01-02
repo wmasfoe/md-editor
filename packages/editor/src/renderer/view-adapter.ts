@@ -274,6 +274,11 @@ export class DomRendererViewAdapter implements RendererViewAdapter {
   }
 
   settlePendingEdits(): boolean {
+    if (this.isComposing) return false;
+    // A host can request a checkpoint before CodeMirror's DOM observer gets its turn.
+    // Flush that input before settling table cells so both edits reach the same document snapshot.
+    const view = this.#view as unknown as { observer?: { forceFlush?: () => void } };
+    view.observer?.forceFlush?.();
     return settleActiveTableCells(this.#view);
   }
 

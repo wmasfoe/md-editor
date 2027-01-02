@@ -1,3 +1,4 @@
+import { draftRecoveryZhHant } from "./partials/draft-recovery/zh-Hant";
 import type { TranslationSchema } from "./zh";
 import { imagePasteZhHant } from "./partials/image-paste/zh-Hant";
 import { settingsAiZhHant } from "./partials/settings-ai/zh-Hant";
@@ -5,6 +6,7 @@ import { sidebarZhHant } from "./partials/sidebar/zh-Hant";
 
 export const zhHant: TranslationSchema = {
   imagePaste: imagePasteZhHant,
+  draftRecovery: draftRecoveryZhHant,
   documentEditLock: {
     locked: "已鎖定編輯。",
     unlocked: "已解鎖編輯。",

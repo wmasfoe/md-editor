@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     isDirty: false,
     mode: "wysiwyg",
     documentGeneration: 1,
+    persistenceStatus: { kind: "verified" },
   },
 }));
 
@@ -33,7 +34,9 @@ vi.mock("../../../src/app/controller/useDocumentActionsController", () => ({
 }));
 vi.mock("../../../src/app/document-store", () => ({ useDocumentSnapshot: () => mocks.snapshot }));
 vi.mock("../../../src/app/runtime/editor-runtime", () => ({
-  runtime: { document: { getSnapshot: () => mocks.snapshot } },
+  runtime: {
+    document: { getSnapshot: () => mocks.snapshot, subscribeTransitions: () => () => {} },
+  },
 }));
 vi.mock("../../../src/app/settings-context", () => ({
   useAppSettings: () => ({ settings, updateStatus: { state: "idle" } }),

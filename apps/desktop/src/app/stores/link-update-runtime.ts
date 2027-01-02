@@ -725,6 +725,11 @@ async function applyPendingPlan(
     });
     if (!isWorkspaceCurrent()) return null;
 
+    const failureNotice =
+      outcome.failure?.code === "target-hard-linked-use-save-as"
+        ? t("draftRecovery.hardLinkedSave")
+        : outcome.failure &&
+          t("toasts.saveFailed", { error: `${outcome.failure.path}: ${outcome.failure.code}` });
     if (outcome.failure && !retry) {
       const nextFrozen = new Set(useLinkUpdateStore.getState().frozenSourcePaths);
       for (const source of outcome.unrecoveredSources ?? []) {
@@ -743,13 +748,10 @@ async function applyPendingPlan(
       if (outcome.reconfirmationRequired?.length) {
         useToastStore.getState().showToast(t("linksRepair.reconfirmUnrecovered"));
       } else {
-        const errorText = t("toasts.saveFailed", {
-          error: `${outcome.failure.path}: ${outcome.failure.code}`,
-        });
         const warning = outcome.unrecoveredSources?.length
           ? ` ${t("linksRepair.unrecoveredDiskChanges", { documents: outcome.unrecoveredSources.length })}`
           : "";
-        useToastStore.getState().showToast(`${errorText}${warning}`);
+        useToastStore.getState().showToast(`${failureNotice}${warning}`);
       }
       return outcome.stats;
     }
@@ -856,7 +858,7 @@ async function applyPendingPlan(
       useToastStore
         .getState()
         .showToast(
-          t("toasts.saveFailed", { error: `${outcome.failure.path}: ${outcome.failure.code}` }),
+          failureNotice ?? t("common.error"),
           nextBatch && nextBatch !== previousBatch
             ? { label: t("linksRepair.undo"), run: () => void undoLastRepair(nextBatch) }
             : undefined,

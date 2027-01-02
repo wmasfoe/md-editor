@@ -22,6 +22,7 @@ pub(crate) mod search;
 pub(crate) mod tree;
 pub(crate) mod types;
 mod workspace_access;
+mod write_coordination;
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +44,7 @@ pub(crate) use mutations::{
     delete_markdown_tree_item, move_markdown_tree_item, open_external_target,
     rename_markdown_tree_item, reveal_file_tree_item_in_finder,
 };
+// Command registration belongs to the desktop application.
 pub(crate) use tree::{
     inspect_workspace_root_presence, open_markdown_folder, refresh_markdown_folder,
 };
@@ -51,4 +53,9 @@ pub(crate) use types::{
     CreateTreeItemKind, FileTreeContextMenuAction, FileTreeMutationResult, LinkedFileKind,
     LinkedFileTarget, MarkdownDocumentFile, MarkdownFileTreeNode, MarkdownFileTreeNodeKind,
     MarkdownFolder, PastedImageFile, ThemeCssFile, FILE_TREE_MENU_PREFIX,
+};
+#[allow(unused_imports)]
+pub(crate) use write_coordination::{
+    __cmd__set_document_protection, __tauri_command_name_set_document_protection,
+    set_document_protection,
 };

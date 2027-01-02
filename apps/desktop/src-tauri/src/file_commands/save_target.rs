@@ -1,6 +1,6 @@
 //! Identity protection for the main window's ordered save command.
 
-mod atomic_entry;
+pub(super) mod atomic_entry;
 
 use std::{
     fs::{self, File},
@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::{
     document_sync::content_version,
+    file_identity::{file_id, has_multiple_links, FileId},
     save_runtime::{SaveCommitResult, SaveWarning},
 };
 
@@ -19,6 +20,7 @@ use super::{
     document::{temporary_save_path, write_save_temporary},
     path_utils::{path_to_string, strip_verbatim_prefix},
     workspace_access::{open_for_inspection, opened_path},
+    write_coordination::{Affected, ProtectedPath, Route, WriteGuard},
 };
 use atomic_entry::AtomicEntry;
 
@@ -30,49 +32,6 @@ pub(crate) struct OrderedSaveContext {
     pub(super) source_path: Option<PathBuf>,
     protected_paths: Vec<PathBuf>,
     previous_confirmed_sequence: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileId(u64, u64);
-
-#[cfg(unix)]
-fn file_id(file: &File) -> io::Result<FileId> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata()?;
-    Ok(FileId(metadata.dev(), metadata.ino()))
-}
-
-#[cfg(windows)]
-fn file_id(file: &File) -> io::Result<FileId> {
-    use std::{
-        mem::MaybeUninit,
-        os::windows::io::{AsRawHandle, RawHandle},
-    };
-    #[repr(C)]
-    struct FileInformation {
-        attributes: u32,
-        times: [u32; 6],
-        volume: u32,
-        size: [u32; 2],
-        link_count: u32,
-        index_high: u32,
-        index_low: u32,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetFileInformationByHandle(file: RawHandle, info: *mut FileInformation) -> i32;
-    }
-    let mut info = MaybeUninit::uninit();
-    // SAFETY: the handle is live and info points to storage for BY_HANDLE_FILE_INFORMATION.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the API initialized the complete structure on success.
-    let info = unsafe { info.assume_init() };
-    Ok(FileId(
-        u64::from(info.volume),
-        (u64::from(info.index_high) << 32) | u64::from(info.index_low),
-    ))
 }
 
 struct Entry {
@@ -128,6 +87,15 @@ impl Entry {
         })
     }
 
+    fn version(&self) -> io::Result<Option<String>> {
+        let Some(mut file) = self.file.as_ref() else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(content_version(&bytes)))
+    }
+
     fn same_entry(&self, other: &Self) -> bool {
         self.path == other.path
             && self.parent_id == other.parent_id
@@ -160,18 +128,18 @@ impl<'a> CapturedEntry<'a> {
                 && self.file_id == entry.file_id
         })
     }
-
-    fn can_alias(&self, target: &Entry) -> bool {
-        self.path == target.path
-            || self.file_id.is_some_and(|id| target.file_id == Some(id))
-            // Two absent names in the same directory cannot be distinguished on every volume.
-            || (self.file_id.is_none() && target.file_id.is_none() && self.parent_id == target.parent_id)
-    }
 }
 
 pub(super) struct SaveProtection<'a> {
     source: Option<CapturedEntry<'a>>,
-    protected: Vec<CapturedEntry<'a>>,
+    protected: Vec<ProtectedPath<'a>>,
+    window: Option<&'a str>,
+    prompt: Option<PromptTarget>,
+}
+
+struct PromptTarget {
+    entry: Entry,
+    version: Option<String>,
 }
 
 impl<'a> SaveProtection<'a> {
@@ -186,20 +154,53 @@ impl<'a> SaveProtection<'a> {
             protected: context
                 .protected_paths
                 .iter()
-                .map(|path| CapturedEntry::capture(path))
+                .map(|path| ProtectedPath::capture(path))
                 .collect::<io::Result<_>>()?,
+            window: None,
+            prompt: None,
         })
     }
 
-    fn validate(&self, target: &Entry) -> Result<(), SaveCommitResult> {
-        if self.protected.iter().any(|locked| locked.can_alias(target)) {
+    pub(super) fn set_window(&mut self, window: &'a str) {
+        self.window = Some(window);
+    }
+
+    /// Capture the exact destination before asking for replacement consent.
+    /// Keep its handle so an old file ID cannot be recycled during the prompt.
+    pub(super) fn capture_prompt(
+        &mut self,
+        path: &Path,
+        extension_added: bool,
+    ) -> Result<bool, SaveCommitResult> {
+        let entry = Entry::inspect(path, true).map_err(|_| rejected("save-target-unverifiable"))?;
+        let version = entry
+            .version()
+            .map_err(|_| rejected("save-target-unverifiable"))?;
+        if extension_added && version.is_some() {
+            return Err(rejected("save-target-extension-collision"));
+        }
+        let replacement = version.is_some();
+        #[cfg(windows)]
+        let entry = Entry {
+            file: None,
+            ..entry
+        };
+        self.prompt = Some(PromptTarget { entry, version });
+        Ok(replacement)
+    }
+
+    fn validate(&self, target: &Route) -> Result<(), SaveCommitResult> {
+        if self
+            .protected
+            .iter()
+            .any(|locked| locked.overlaps_current(target))
+        {
             return Err(rejected("save-target-locked"));
         }
         if self
             .source
             .as_ref()
             .is_some_and(|source| !source.still_current())
-            || self.protected.iter().any(|locked| !locked.still_current())
         {
             return Err(rejected("save-target-identity-changed"));
         }
@@ -210,17 +211,45 @@ impl<'a> SaveProtection<'a> {
 #[derive(Debug)]
 pub(crate) struct ConfirmedSave {
     sequence: u64,
+    through_sequence: u64,
     batch_id: u64,
     generation: u64,
+    source_path: Option<PathBuf>,
     path: PathBuf,
     parent_id: FileId,
     file_id: FileId,
-    _file: File,
+    file: Option<File>,
     requested_version: Option<String>,
     version: String,
 }
 
 impl ConfirmedSave {
+    fn same_document(&self, context: &OrderedSaveContext) -> bool {
+        self.batch_id == context.batch_id
+            && self.generation == context.document_generation
+            && self.source_path == context.source_path
+    }
+
+    fn proves_next(&self, sequence: u64, context: &OrderedSaveContext) -> bool {
+        Some(self.sequence) == context.previous_confirmed_sequence
+            && self.through_sequence.checked_add(1) == Some(sequence)
+            && self.file.is_some()
+    }
+
+    fn matches_entry(&self, target: &Entry) -> bool {
+        self.path == target.path
+            && self.parent_id == target.parent_id
+            && Some(self.file_id) == target.file_id
+    }
+
+    fn recheck_entry_after_failed_publish(&mut self) {
+        let verified = Entry::inspect(&self.path, true).ok().filter(|entry| {
+            self.matches_entry(entry)
+                && entry.version().ok().flatten().as_deref() == Some(self.version.as_str())
+        });
+        self.file = verified.and_then(|entry| entry.file);
+    }
+
     fn version_for<'a>(
         &'a self,
         sequence: u64,
@@ -228,22 +257,33 @@ impl ConfirmedSave {
         target: &Entry,
         expected: &str,
     ) -> Result<Option<&'a str>, SaveCommitResult> {
-        if self.batch_id != context.batch_id
-            || self.generation != context.document_generation
+        if !self.same_document(context)
             || self.path != target.path
             || (self.requested_version.as_deref() != Some(expected) && self.version != expected)
         {
             return Ok(None);
         }
-        if Some(self.sequence) != context.previous_confirmed_sequence
-            || self.sequence.checked_add(1) != Some(sequence)
-        {
+        if !self.proves_next(sequence, context) {
             return Err(rejected("save-predecessor-unconfirmed"));
         }
-        if self.parent_id != target.parent_id || Some(self.file_id) != target.file_id {
+        if !self.matches_entry(target) {
             return Err(rejected("save-target-identity-changed"));
         }
         Ok(Some(&self.version))
+    }
+}
+
+pub(super) fn retain_confirmed_after_no_write(
+    previous: &mut Option<ConfirmedSave>,
+    context: &OrderedSaveContext,
+    sequence: u64,
+) {
+    match previous.as_mut() {
+        Some(save) if save.same_document(context) && save.proves_next(sequence, context) => {
+            // Only native-confirmed non-commits extend the predecessor one sequence at a time.
+            save.through_sequence = sequence;
+        }
+        _ => *previous = None,
     }
 }
 
@@ -257,19 +297,53 @@ pub(super) fn commit_ordered_save(
 ) -> SaveCommitResult {
     let (path, expected, extension_added) = destination;
     let (context, sequence, previous) = chain;
-    let earlier = previous.take();
+    let mut earlier = previous.take();
+    let mut same_target = false;
     let result = (|| {
         // Resolve a leaf alias for lock comparison, but publish only to the selected entry.
-        protection.validate(
-            &Entry::inspect(path, false).map_err(|_| rejected("save-target-unverifiable"))?,
-        )?;
+        let inspect_route =
+            |path| Route::inspect(path).map_err(|_| rejected("save-target-unverifiable"));
+        let route = inspect_route(path)?;
+        protection.validate(&route)?;
         let mut target =
             Entry::inspect(path, true).map_err(|_| rejected("save-target-unverifiable"))?;
-        protection.validate(&target)?;
         if extension_added && target.file.is_some() {
             // The picker did not confirm replacement of the different, suffixed name.
             return Err(rejected("save-target-extension-collision"));
         }
+        let source_route = protection
+            .source
+            .as_ref()
+            .map(|source| inspect_route(source.requested))
+            .transpose()?;
+        let routes: Vec<_> = std::iter::once(&route).chain(source_route.iter()).collect();
+        let mut guard = WriteGuard::acquire(&routes)
+            .map_err(|error| io_failure("validation", "save-target-coordination-failed", error))?;
+        route
+            .still_current(path)
+            .map_err(|_| target_conflict(&target))?;
+        if let Some((source, route)) = protection.source.as_ref().zip(source_route.as_ref()) {
+            route
+                .still_current(source.requested)
+                .map_err(|_| rejected("save-target-identity-changed"))?;
+        }
+        guard
+            .protect_check(
+                &[Affected {
+                    route: &route,
+                    descendants: false,
+                }],
+                &protection.protected,
+                protection.window.zip(source_route.as_ref()),
+            )
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    rejected("save-target-locked")
+                } else {
+                    io_failure("validation", "save-target-protection-unverifiable", error)
+                }
+            })?;
+
         #[cfg(windows)]
         let _ancestors = atomic_entry::pin_ancestors(target.path.parent().unwrap())
             .map_err(|_| rejected("save-target-unverifiable"))?;
@@ -284,6 +358,29 @@ pub(super) fn commit_ordered_save(
                 .or(Some(expected)),
             _ => expected,
         };
+        if let Some(prompt) = &protection.prompt {
+            if !target.same_entry(&prompt.entry) {
+                return Err(target_conflict(&target));
+            }
+        }
+        let observed = Entry::inspect(path, true)
+            .and_then(|entry| entry.version())
+            .map_err(|_| target_conflict(&target))?;
+        let baseline = baseline
+            .or_else(|| {
+                protection
+                    .prompt
+                    .as_ref()
+                    .and_then(|prompt| prompt.version.as_deref())
+            })
+            .or(observed.as_deref());
+        if observed.as_deref() != baseline {
+            return Err(target_conflict(&target));
+        }
+        check_single_link(&target)?;
+        same_target = earlier
+            .as_ref()
+            .is_some_and(|save| save.matches_entry(&target));
         let temporary_path =
             temporary_save_path(&target.path).map_err(|error_code| SaveCommitResult::Failed {
                 phase: "temp-write",
@@ -292,6 +389,9 @@ pub(super) fn commit_ordered_save(
         let mut temporary = AtomicEntry::create(&target.parent, &temporary_path)
             .map_err(|error| io_failure("temp-write", "temp-create-failed", error))?;
         write_save_temporary(&mut temporary.file, bytes, sync)?;
+        guard
+            .hold_staged_file(&temporary.file)
+            .map_err(|error| io_failure("validation", "save-target-coordination-failed", error))?;
         let written_identity =
             file_id(&temporary.file).map_err(|_| rejected("save-target-unverifiable"))?;
         let written_file = temporary
@@ -302,65 +402,70 @@ pub(super) fn commit_ordered_save(
         let recheck_target = || {
             let latest =
                 Entry::inspect(path, true).map_err(|_| rejected("save-target-unverifiable"))?;
-            protection.validate(&latest)?;
+            protection.validate(&inspect_route(path)?)?;
             if !latest.same_entry(&target)
+                || route.still_current(path).is_err()
                 || opened_path(&target.parent).ok().as_deref() != target.path.parent()
             {
                 return Err(rejected("save-target-identity-changed"));
             }
             Ok(latest)
         };
-        if let Some(expected) = baseline {
-            let latest = recheck_target()?;
-            // Read the verified handle so route changes cannot redirect the version check.
-            let reason = match latest.file {
-                None => Some("target-missing"),
-                Some(mut file) => {
-                    let mut current = Vec::new();
-                    (file.read_to_end(&mut current).is_err()
-                        || content_version(&current) != expected)
-                        .then_some("target-changed")
-                }
-            };
-            if let Some(reason) = reason {
-                return Err(SaveCommitResult::Conflict {
-                    file_path: path_to_string(&strip_verbatim_prefix(&target.path)),
-                    reason,
-                });
-            }
+        let latest = recheck_target()?;
+        if latest
+            .version()
+            .map_err(|_| target_conflict(&latest))?
+            .as_deref()
+            != baseline
+        {
+            return Err(target_conflict(&latest));
         }
         // Hashing a large file can take time. Check the entry again at the publish boundary.
-        recheck_target()?;
-        drop(earlier);
+        check_single_link(&recheck_target()?)?;
+        drop(latest);
         // Windows cannot replace some existing entries while a reader still holds them open.
         // The directory remains pinned and rename operates on the checked entry name.
         let replace = target.file.take().is_some();
         if !temporary.is_current() {
             return Err(rejected("save-target-identity-changed"));
         }
-        temporary
-            .publish(&target.path, replace)
-            .map_err(|error| io_failure("rename", "atomic-rename-failed", error))?;
+        #[cfg(windows)]
+        if let Some(save) = earlier.as_mut() {
+            drop(save.file.take());
+        }
+        if let Err(error) = temporary.publish(&target.path, replace) {
+            if let Some(save) = earlier.as_mut().filter(|_| same_target) {
+                // A failed publish can carry proof only if its previous entry still has the same bytes.
+                save.recheck_entry_after_failed_publish();
+            }
+            return Err(io_failure("rename", "atomic-rename-failed", error));
+        }
 
         let version = content_version(bytes);
         let clean_path = strip_verbatim_prefix(&target.path);
-        *previous = Some(ConfirmedSave {
+        let verify = |path| {
+            Entry::inspect(path, true).is_ok_and(|entry| {
+                entry.path == target.path
+                    && entry.parent_id == target.parent_id
+                    && entry.file_id == Some(written_identity)
+            })
+        };
+        let verified = verify(path) && verify(&clean_path);
+        *previous = verified.then_some(ConfirmedSave {
             sequence,
+            through_sequence: sequence,
             batch_id: context.batch_id,
             generation: context.document_generation,
+            source_path: context.source_path.clone(),
             path: target.path.clone(),
             parent_id: target.parent_id,
             file_id: written_identity,
-            _file: written_file,
+            file: Some(written_file),
             requested_version: expected.map(str::to_owned),
             version: version.clone(),
         });
         // Do not grant assets to a path whose directory no longer denotes the committed directory.
-        let allowed = if Entry::inspect(&clean_path, true).is_ok_and(|entry| {
-            entry.path == target.path
-                && entry.parent_id == target.parent_id
-                && entry.file_id == Some(written_identity)
-        }) {
+        let allowed = if verified {
             allow(&clean_path)
         } else {
             Err("Saved file could no longer be verified for asset access.".to_string())
@@ -379,7 +484,39 @@ pub(super) fn commit_ordered_save(
             warnings,
         })
     })();
+    if same_target
+        && matches!(
+            &result,
+            Err(SaveCommitResult::Failed {
+                phase: "temp-write" | "temp-sync" | "rename",
+                ..
+            })
+        )
+    {
+        retain_confirmed_after_no_write(&mut earlier, context, sequence);
+        *previous = earlier;
+    }
     result.unwrap_or_else(|failure| failure)
+}
+
+fn check_single_link(target: &Entry) -> Result<(), SaveCommitResult> {
+    if let Some(file) = &target.file {
+        if has_multiple_links(file).map_err(|_| rejected("save-target-unverifiable"))? {
+            return Err(rejected("save-target-hard-linked-use-save-as"));
+        }
+    }
+    Ok(())
+}
+
+fn target_conflict(target: &Entry) -> SaveCommitResult {
+    SaveCommitResult::Conflict {
+        file_path: path_to_string(&strip_verbatim_prefix(&target.path)),
+        reason: if target.file.is_some() {
+            "target-changed"
+        } else {
+            "target-missing"
+        },
+    }
 }
 
 fn io_failure(phase: &'static str, code: &str, error: io::Error) -> SaveCommitResult {
@@ -398,3 +535,34 @@ fn rejected(error_code: &str) -> SaveCommitResult {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn save_test_worker(path: &Path, markdown: &str, sync: impl FnOnce(), result: &Path) {
+    let baseline = content_version(b"baseline");
+    let context = OrderedSaveContext {
+        batch_id: 1,
+        document_generation: 1,
+        source_path: Some(path.to_path_buf()),
+        protected_paths: vec![],
+        previous_confirmed_sequence: None,
+    };
+    let mut protection = SaveProtection::capture(&context).unwrap();
+    protection.set_window("main");
+    let save = commit_ordered_save(
+        (path, Some(&baseline), false),
+        markdown.as_bytes(),
+        &protection,
+        (&context, 1, &mut None),
+        |file| {
+            sync();
+            file.sync_all()
+        },
+        |_| Ok(()),
+    );
+    let state = match &save {
+        SaveCommitResult::Committed { .. } => "committed",
+        SaveCommitResult::Conflict { .. } => "conflict",
+        SaveCommitResult::Failed { error_code, .. } => error_code,
+    };
+    fs::write(result, state).unwrap();
+}

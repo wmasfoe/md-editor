@@ -9,6 +9,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { DocumentHistoryEntry } from "@md-editor/file-system";
 import { runtime } from "../../app/runtime/editor-runtime";
+import { t } from "@md-editor/i18n";
+import {
+  RECOVERY_OPEN_EVENT,
+  RECOVERY_REFRESH_EVENT,
+} from "../../app/controller/document-recovery";
+import type { ToastAction } from "../../app/stores/toast-store";
+import { DesktopHistoryIndexUnreadableError } from "../../desktop/session-adapter";
 import { historyStore, revertToHistorySnapshot } from "../../app/controller/session-controller";
 import { computeLineDiff, materializeLineDiff, type DiffRange, type DiffResult } from "./line-diff";
 import { cx } from "../../lib/cx";
@@ -19,7 +26,7 @@ export interface HistoryDrawerProps {
   readonly open: boolean;
   readonly filePath: string | null;
   readonly onClose: () => void;
-  readonly onShowToast?: (message: string) => void;
+  readonly onShowToast?: (message: string, action?: ToastAction) => void;
 }
 
 function formatRelativeTime(timestamp: number): string {
@@ -37,6 +44,12 @@ function formatRelativeTime(timestamp: number): string {
   });
 }
 
+function historyReadMessage(error: unknown, fallback: string): string {
+  if (!(error instanceof DesktopHistoryIndexUnreadableError)) return fallback;
+  window.dispatchEvent(new Event(RECOVERY_REFRESH_EVENT));
+  return t("draftRecovery.historyUnreadable");
+}
+
 export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryDrawerProps) {
   const { getRendererPorts } = useEditorUiActions();
   const editLocked = useDocumentEditLocked();
@@ -51,6 +64,8 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isDiffLoading, setIsDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
+  const [isRestoring, setIsRestoring] = useState(false);
+  const restoreRequest = useRef<AbortController | null>(null);
   const previewRequest = useRef(0);
   const [diffResult, setDiffResult] = useState<DiffResult>({
     lines: [],
@@ -62,6 +77,19 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
 
   // 小屏幕模式下的 Tab 切换 (列表 vs 详情)
   const [mobileTab, setMobileTab] = useState<"list" | "detail">("detail");
+
+  useEffect(() => {
+    setIsRestoring(false);
+    return () => {
+      restoreRequest.current?.abort();
+      restoreRequest.current = null;
+    };
+  }, [open, filePath]);
+
+  const closeDrawer = useCallback(() => {
+    restoreRequest.current?.abort();
+    onClose();
+  }, [onClose]);
 
   // 加载快照列表与当前编辑器内容
   useEffect(() => {
@@ -106,9 +134,9 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
           if (active && requestId === previewRequest.current) setPreviewContent(content);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (active && requestId === previewRequest.current)
-          setErrorMessage("无法加载历史版本，请稍后重试");
+          setErrorMessage(historyReadMessage(error, "无法加载历史版本，请稍后重试"));
       })
       .finally(() => {
         if (active && requestId === previewRequest.current) {
@@ -135,8 +163,9 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
         if (requestId !== previewRequest.current) return;
         setPreviewContent(content);
         setMobileTab("detail");
-      } catch {
-        if (requestId === previewRequest.current) setErrorMessage("无法读取该历史版本，请重新选择");
+      } catch (error) {
+        if (requestId === previewRequest.current)
+          setErrorMessage(historyReadMessage(error, "无法读取该历史版本，请重新选择"));
       } finally {
         if (requestId === previewRequest.current) setIsPreviewLoading(false);
       }
@@ -145,13 +174,52 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
   );
 
   const handleRevert = async (snapshotId: string) => {
-    if (!filePath) return;
-    const access = getRendererPorts();
-    if (access.status !== "available") return;
-    const ok = await revertToHistorySnapshot(filePath, snapshotId, access.ports);
-    if (ok) {
-      onShowToast?.("已恢复至该版本（按 Cmd+Z 可撤销）");
-      onClose();
+    if (!filePath || restoreRequest.current) return;
+    const request = new AbortController();
+    restoreRequest.current = request;
+    setIsRestoring(true);
+    setErrorMessage(null);
+    try {
+      const outcome = await revertToHistorySnapshot(
+        filePath,
+        snapshotId,
+        getRendererPorts,
+        request.signal,
+      );
+      if (request.signal.aborted) return;
+      if (outcome.status === "restored") {
+        if (outcome.keptDraft) {
+          onShowToast?.(
+            t(
+              outcome.releasePending
+                ? "draftRecovery.historyRestoredDraftPending"
+                : "draftRecovery.historyRestoredDraftKept",
+            ),
+            {
+              label: t("draftRecovery.open"),
+              run: () => window.dispatchEvent(new Event(RECOVERY_OPEN_EVENT)),
+            },
+          );
+        } else {
+          onShowToast?.(t("draftRecovery.historyRestored"));
+        }
+        onClose();
+      } else {
+        const message = {
+          changed: "historyRestoreChanged",
+          "draft-unconfirmed": "historyRestoreDraftFailed",
+          "input-pending": "inputPending",
+        } as const;
+        setErrorMessage(t(`draftRecovery.${message[outcome.status]}`));
+      }
+    } catch (error) {
+      if (!request.signal.aborted)
+        setErrorMessage(historyReadMessage(error, "无法读取该历史版本，请重新选择"));
+    } finally {
+      if (restoreRequest.current === request) {
+        restoreRequest.current = null;
+        setIsRestoring(false);
+      }
     }
   };
 
@@ -169,10 +237,10 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
 
   // 键盘快捷键支持：Escape 关闭，ArrowUp / ArrowDown 切换版本快照
   useEffect(() => {
-    if (!open || snapshots.length === 0) return;
+    if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        closeDrawer();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         const currentIndex = snapshots.findIndex((s) => s.id === selectedSnapshotId);
@@ -189,7 +257,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose, snapshots, selectedSnapshotId, handleSelectSnapshot]);
+  }, [open, closeDrawer, snapshots, selectedSnapshotId, handleSelectSnapshot]);
 
   // Diff runs in Rust off the UI thread; ignore late results after selection/content changes.
   useEffect(() => {
@@ -247,7 +315,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
       className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 md:p-8 bg-black/40 animate-in fade-in duration-150 select-none"
     >
       {/* 遮罩背景点击退出 */}
-      <div className="absolute inset-0" onClick={onClose} aria-hidden />
+      <div className="absolute inset-0" onClick={closeDrawer} aria-hidden />
 
       {/* 居中悬浮极简工作台面板 */}
       <div className="relative z-10 flex flex-col w-[min(920px,calc(100vw-32px))] h-[min(620px,calc(100vh-48px))] rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface)] shadow-2xl overflow-hidden animate-in zoom-in-[0.98] duration-150">
@@ -344,7 +412,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
                 <button
                   type="button"
                   onClick={() => void handleRevert(activeSnapshot.id)}
-                  disabled={editLocked}
+                  disabled={editLocked || isPreviewLoading || isRestoring}
                   className="inline-flex items-center rounded-lg bg-[var(--theme-primary)] hover:opacity-90 active:scale-[0.98] px-3 py-1 text-[12px] font-medium text-white transition-[opacity,transform]"
                 >
                   恢复此版本
@@ -355,7 +423,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
             {/* 关闭 */}
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeDrawer}
               aria-label="关闭"
               className="ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-[var(--theme-muted)] hover:bg-[var(--theme-control-hover)] hover:text-[var(--theme-title)] transition-colors"
             >
@@ -383,7 +451,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
           >
             {isLoading ? (
               <div className="py-16 text-center text-xs text-[var(--theme-muted)]">加载中...</div>
-            ) : snapshots.length === 0 ? (
+            ) : errorMessage && snapshots.length === 0 ? null : snapshots.length === 0 ? (
               <div className="py-16 text-center text-xs text-[var(--theme-muted)] leading-relaxed">
                 暂无历史版本记录
               </div>
@@ -448,7 +516,7 @@ export function HistoryDrawer({ open, filePath, onClose, onShowToast }: HistoryD
             {errorMessage ? (
               <div
                 role="alert"
-                className="flex-1 flex items-center justify-center text-xs text-[var(--theme-muted)]"
+                className="flex flex-1 items-center justify-center break-words px-4 text-center text-xs text-[var(--theme-muted)]"
               >
                 {errorMessage}
               </div>

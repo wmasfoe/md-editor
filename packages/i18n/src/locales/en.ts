@@ -1,3 +1,4 @@
+import { draftRecoveryEn } from "./partials/draft-recovery/en";
 import type { TranslationSchema } from "./zh";
 import { imagePasteEn } from "./partials/image-paste/en";
 import { linksRepairEn } from "./partials/links-repair/en";
@@ -6,6 +7,7 @@ import { sidebarEn } from "./partials/sidebar/en";
 
 export const en: TranslationSchema = {
   imagePaste: imagePasteEn,
+  draftRecovery: draftRecoveryEn,
   documentEditLock: {
     locked: "Editing locked.",
     unlocked: "Editing unlocked.",

@@ -1,135 +1,21 @@
-/**
- * @file session-controller.ts
- * @module apps/desktop/app/controller/session-controller
- * @description
- * 桌面端 Hot Exit 会话恢复与文档历史控制器。
- */
-
 import {
   createHistoryStore,
-  createSessionStore,
-  generateDraftId,
+  calculateContentHash,
+  HistoryCommitOutcomeUnknownError,
   type HistorySnapshotTrigger,
   type HistoryStore,
-  type SessionStore,
 } from "@md-editor/file-system";
-import { restoreDraftToDocument, type DocumentSnapshot } from "@md-editor/core";
-import type { CodeMirrorEditorPorts } from "@md-editor/editor";
-import {
-  createDesktopHistoryStorageAdapter,
-  createDesktopSessionStorageAdapter,
-} from "../../desktop/session-adapter.ts";
+import type { EditorUiActionsContextValue } from "@md-editor/app-ui";
+import { isDiscardProtectionRequired } from "@md-editor/core";
+import { t } from "@md-editor/i18n";
+import { useToastStore } from "../stores/toast-store";
+import { createDesktopHistoryStorageAdapter } from "../../desktop/session-adapter.ts";
 import { runtime } from "../runtime/editor-runtime.ts";
-
-export interface PendingDraftInfo {
-  readonly draftId: string;
-  readonly filePath: string | null;
-  readonly draftContent: string;
-  /** 缺省表示宿主未能记录光标（旧会话或退出时编辑器未挂载） */
-  readonly cursorOffset?: number;
-  readonly lastModifiedAt: number;
-}
-
-export const sessionStore: SessionStore = createSessionStore(createDesktopSessionStorageAdapter());
+import { windowOperations } from "../runtime/workspace-operations";
+import { preserveBeforeHistoryRestore } from "./document-recovery";
+import { settleDocumentInput, settleDocumentInputNow } from "./settle-document-input";
 
 export const historyStore: HistoryStore = createHistoryStore(createDesktopHistoryStorageAdapter());
-
-/**
- * 在应用退出（Cmd+Q、窗口关闭）时毫秒级静默暂存当前活动文档与草稿
- */
-export async function saveHotExitSession(
-  snapshot: DocumentSnapshot,
-  /**
-   * 用户离开时的光标偏移。`null` 表示“宿主未能提供”（例如编辑器未挂载）。
-   *
-   * 未知时**不写入字段**，而不是伪造成 `0`：`0` 是一个真实位置（光标在文档开头），
-   * 两者恢复语义不同（未知 → 文档末尾，0 → 回到开头）。
-   */
-  cursorOffset: number | null = null,
-): Promise<void> {
-  // 只有 dirty 文档或有内容的未命名文档才需要暂存草稿
-  if (!snapshot.isDirty && snapshot.filePath !== null) {
-    await sessionStore.clearActiveSession();
-    return;
-  }
-
-  if (snapshot.filePath === null && !snapshot.markdown.trim()) {
-    await sessionStore.clearActiveSession();
-    return;
-  }
-
-  const draftId = generateDraftId(snapshot.filePath);
-  await sessionStore.saveActiveSession({
-    doc: {
-      filePath: snapshot.filePath,
-      isUntitled: snapshot.filePath === null,
-      draftId,
-      // 未知时不写字段：省略与 `0` 是不同语义，不能被写成同一个值。
-      ...(cursorOffset === null ? {} : { cursorOffset }),
-      mode: snapshot.mode,
-      lastModifiedAt: Date.now(),
-    },
-    draftMarkdown: snapshot.markdown,
-  });
-}
-
-/**
- * 检查当前打开文档是否存在比磁盘内容更新的未保存草稿
- */
-export async function checkPendingDraft(filePath: string | null): Promise<PendingDraftInfo | null> {
-  const sessionData = await sessionStore.loadActiveSession();
-  if (!sessionData || !sessionData.draftMarkdown) {
-    return null;
-  }
-
-  const activeDoc = sessionData.session.activeDocument;
-  if (!activeDoc) {
-    return null;
-  }
-
-  // 必须匹配目标文档路径（针对新建未命名文档，filePath 均为 null）
-  if (activeDoc.filePath !== filePath) {
-    return null;
-  }
-
-  return {
-    draftId: activeDoc.draftId,
-    filePath: activeDoc.filePath,
-    draftContent: sessionData.draftMarkdown,
-    // 旧会话或未知情况没有该字段，保持 undefined 交由文档模型回退。
-    cursorOffset: activeDoc.cursorOffset,
-    lastModifiedAt: activeDoc.lastModifiedAt,
-  };
-}
-
-/**
- * 恢复未保存草稿至当前活动文档模型。
- *
- * 返回 `cursorOffset` 表示应该写入的选区位置；`undefined` 表示草稿里没有可靠的光标记录
- * （旧会话或退出时编辑器未挂载），此时调用方应保留文档模型的默认光标，
- * 而不是把它强行放到末尾或开头。
- */
-export function restorePendingDraft(info: PendingDraftInfo): {
-  readonly restored: boolean;
-  readonly cursorOffset: number | undefined;
-} {
-  if (runtime.document.getEditSignal?.()?.aborted)
-    return { restored: false, cursorOffset: undefined };
-  const result = restoreDraftToDocument(runtime.document, info.draftContent, {
-    cursorOffset: info.cursorOffset,
-  });
-  return {
-    restored: result.status === "applied" || result.status === "noop",
-    cursorOffset: info.cursorOffset === undefined ? undefined : result.cursorOffset,
-  };
-}
-
-/**
- * 丢弃草稿并清理会话缓存
- */
-export async function discardPendingDraft(draftId: string): Promise<void> {
-  await sessionStore.discardDraft(draftId);
-}
 
 /**
  * 记录文档历史快照（在保存成功或特定事件时调用）
@@ -146,29 +32,97 @@ export async function recordDocumentHistory(
     await historyStore.recordSnapshot(filePath, markdown, trigger);
   } catch (error) {
     console.warn("[HistoryStore] 记录历史快照失败", error);
+    if (error instanceof HistoryCommitOutcomeUnknownError) {
+      try {
+        const fingerprint = calculateContentHash(markdown);
+        const candidates = (await historyStore.listSnapshots(filePath)).filter(
+          (entry) => entry.contentSha256 === fingerprint,
+        );
+        for (const candidate of candidates) {
+          if ((await historyStore.loadSnapshotContent(filePath, candidate.id)) === markdown) return;
+        }
+      } catch (readError) {
+        console.warn("Could not verify the history snapshot", readError);
+      }
+      if (trigger === "manual-save")
+        useToastStore.getState().showToast(t("draftRecovery.historyUncertain"));
+    }
   }
 }
 
-/**
- * 将当前文档回滚到指定历史快照
- */
+type HistoryRestoreResult =
+  | {
+      readonly status: "restored";
+      readonly keptDraft: boolean;
+      readonly releasePending?: true;
+    }
+  | { readonly status: "changed" | "input-pending" | "draft-unconfirmed" };
+
 export async function revertToHistorySnapshot(
   filePath: string,
   snapshotId: string,
-  ports: CodeMirrorEditorPorts,
-): Promise<boolean> {
+  getRenderer: EditorUiActionsContextValue["getRendererPorts"],
+  request: AbortSignal,
+): Promise<HistoryRestoreResult> {
   const document = runtime.document;
+  const initial = document.getSnapshot();
+  if (initial.filePath !== filePath || windowOperations.busy() || request.aborted) {
+    return { status: "changed" };
+  }
+  const input = getRenderer();
+  const settled =
+    input.status === "available" && input.ports.isComposing()
+      ? await settleDocumentInput(document, getRenderer)
+      : settleDocumentInputNow(document, getRenderer);
+  if (!settled) return { status: "input-pending" };
+
   const current = document.getSnapshot();
   const signal = document.getEditSignal?.();
-  if (current.filePath !== filePath || signal?.aborted || ports.isReadOnly?.()) return false;
-  const content = await historyStore.loadSnapshotContent(filePath, snapshotId);
+  const access = getRenderer();
   if (
-    content === null ||
-    signal?.aborted ||
-    document.getEditSignal?.() !== signal ||
-    document.getSnapshot().filePath !== filePath
-  )
-    return false;
+    current.documentGeneration !== initial.documentGeneration ||
+    current.filePath !== filePath ||
+    access.status !== "available"
+  ) {
+    return { status: "changed" };
+  }
+  const { ports } = access;
+  const isCurrent = () => {
+    const latest = document.getSnapshot();
+    const renderer = getRenderer();
+    return (
+      !request.aborted &&
+      !signal?.aborted &&
+      document.getEditSignal?.() === signal &&
+      latest.documentGeneration === current.documentGeneration &&
+      latest.stateRevision === current.stateRevision &&
+      renderer.status === "available" &&
+      renderer.ports === ports &&
+      !ports.isReadOnly?.() &&
+      !windowOperations.busy()
+    );
+  };
+  if (!isCurrent()) return { status: "changed" };
+  const content = await historyStore.loadSnapshotContent(filePath, snapshotId);
+  if (content === null || !isCurrent()) return { status: "changed" };
+  if (content === current.markdown) return { status: "restored", keptDraft: false };
+
+  let releaseBackup: (() => Promise<void>) | undefined;
+  if (isDiscardProtectionRequired(current)) {
+    try {
+      releaseBackup = await preserveBeforeHistoryRestore(
+        current,
+        ports.getSelectionSnapshot().head,
+      );
+    } catch (error) {
+      console.warn("Could not verify the draft before restoring history", error);
+      return { status: "draft-unconfirmed" };
+    }
+  }
+  if (!isCurrent()) return { status: "changed" };
+  if (!settleDocumentInputNow(document, getRenderer)) return { status: "input-pending" };
+  if (!isCurrent()) return { status: "changed" };
+
   const submission = ports.applyExternalEdit({
     operationId: `history:${crypto.randomUUID()}`,
     expectedGeneration: current.documentGeneration,
@@ -178,8 +132,21 @@ export async function revertToHistorySnapshot(
     ...(signal ? { signal } : {}),
   });
   const result = submission.status === "queued-composition" ? await submission.settled : submission;
-  if (result.status !== "applied") return false;
-  // Preserve the original only after a confirmed commit. A refused operation adds no history.
-  await recordDocumentHistory(filePath, current.markdown, "pre-restore");
-  return true;
+  if (result.status !== "applied") return { status: "changed" };
+  const released = releaseBackup
+    ? await releaseBackup().then(
+        () => true,
+        (error: unknown) => {
+          console.warn("Could not release the pre-restore recovery draft", error);
+          return false;
+        },
+      )
+    : true;
+  // Only previously committed disk contents belong in history.
+  await recordDocumentHistory(filePath, current.savedMarkdown, "pre-restore");
+  return {
+    status: "restored",
+    keptDraft: !!releaseBackup,
+    ...(!released && { releasePending: true }),
+  };
 }

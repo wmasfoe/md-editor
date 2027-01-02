@@ -18,6 +18,8 @@ import { createDictationE2eHarness, type DictationE2eApi } from "./dictation-e2e
 import type { DesktopEditorActions } from "../app/context/DesktopEditorActionsContext";
 import { selectAllInWebview } from "../desktop/menu-events";
 import { runtime } from "../app/runtime/editor-runtime";
+import { documentDiskBaseline } from "../app/controller/document-disk-sync";
+import { historyStore } from "../app/controller/session-controller";
 import { getWorkspaceSession } from "../app/runtime/workspace-operations";
 import { pasteImageInput, type PasteImageRuntime } from "../lib/paste-image";
 import { useAiActivityStore } from "../app/ai/ai-activity-store";
@@ -46,6 +48,7 @@ export interface EditorE2eDiagnostics {
   readonly proseMirrorCount: number;
   readonly renderer: ReturnType<typeof inspectCodeMirrorEditorForTesting> | null;
   readonly snapshot: ReturnType<typeof runtime.document.getSnapshot>;
+  readonly diskBaseline: ReturnType<typeof documentDiskBaseline>;
   readonly transitionCounts: Readonly<Record<string, number>>;
   readonly platform: ReturnType<typeof getE2ePlatformDiagnostics>;
   readonly workspaceSession: ReturnType<typeof getWorkspaceSession>;
@@ -114,6 +117,7 @@ export interface EditorE2eBridge {
   save(forceDialog?: boolean): Promise<void>;
   enqueueSaveBehavior(behavior: E2eSaveBehavior): void;
   readPersistedMarkdown(path: string): string | null;
+  readManualSaveHistory(path: string): Promise<readonly (string | null)[]>;
   /** 注入/清除「有可用更新」等状态（仅 e2e 构建），用于验证标题栏更新入口 */
   setUpdateStatusOverride(status: UpdateStatus | null): void;
   /** 仅 e2e：模拟 macOS 听写原生通道与权限状态（不触碰真实麦克风）。 */
@@ -160,6 +164,7 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
         proseMirrorCount: document.querySelectorAll(".ProseMirror").length,
         renderer: ports ? inspectCodeMirrorEditorForTesting(ports) : null,
         snapshot: runtime.document.getSnapshot(),
+        diskBaseline: documentDiskBaseline(),
         transitionCounts: Object.freeze({ ...transitionCounts }),
         platform: getE2ePlatformDiagnostics(),
         workspaceSession: getWorkspaceSession(),
@@ -335,6 +340,12 @@ export function installEditorE2eBridge(_fileService: RuntimeFileService): Editor
     },
     readPersistedMarkdown(path: string) {
       return readE2eMarkdown(path);
+    },
+    async readManualSaveHistory(path: string) {
+      const entries = (await historyStore.listSnapshots(path)).filter(
+        ({ trigger }) => trigger === "manual-save",
+      );
+      return Promise.all(entries.map(({ id }) => historyStore.loadSnapshotContent(path, id)));
     },
     /**
      * 注入标题栏可见的更新状态（不联网、不碰真实 updater）。

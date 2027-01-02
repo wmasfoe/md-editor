@@ -65,7 +65,16 @@ import {
   type DocumentDiskSyncResult,
 } from "./document-disk-sync";
 import { desktopDiskSyncPorts } from "./desktop-disk-sync-ports";
-import { checkPendingDraft, recordDocumentHistory, sessionStore } from "./session-controller";
+import { recordDocumentHistory } from "./session-controller";
+import {
+  checkpointDraft,
+  confirmDraftRevision,
+  draftInstance,
+  ensureDraftProtection,
+  releaseDraftProtection,
+  verifyDraftReceipt,
+} from "./document-recovery";
+import { settleDocumentInput, settleDocumentInputNow } from "./settle-document-input";
 import { useDocumentUiStore } from "../stores/document-ui-store";
 import {
   beginWorkspaceNavigation,
@@ -229,7 +238,10 @@ export function useDocumentActionsController({
 
       isSwitchingModeRef.current = true;
       try {
-        access.ports.flushPendingEdits?.();
+        if (!(await settleDocumentInput(runtime.document, getRendererPorts))) {
+          showToast(t("draftRecovery.inputPending"));
+          return;
+        }
 
         const result = switchEditorModeSafely(runtime.document, mode, {
           operationId: createDesktopOperationId("mode"),
@@ -254,7 +266,13 @@ export function useDocumentActionsController({
         return undefined;
       }
 
-      const currentFilePath = runtime.document.getSnapshot().filePath;
+      const before = runtime.document.getSnapshot();
+      if (
+        !settleDocumentInputNow(runtime.document, getRendererPorts) ||
+        runtime.document.getSnapshot() !== before
+      )
+        return undefined;
+      const currentFilePath = before.filePath;
       const replaced = runtime.document.replaceDocument(
         {
           markdown: document.markdown,
@@ -281,22 +299,17 @@ export function useDocumentActionsController({
       showToast(null);
       setOpenedAsset(null);
       setHasActiveDocument(true);
-      // Start recent-file persistence and draft reads after the synchronous window guard releases.
-      queueMicrotask(() => {
-        rememberRecentDocument(document);
-        void checkPendingDraft(document.filePath).then((draft) => {
-          const current = runtime.document.getSnapshot();
-          if (
-            current.documentGeneration === opened.documentGeneration &&
-            current.filePath === opened.filePath
-          ) {
-            useDocumentUiStore.getState().setPendingDraft(draft);
-          }
-        });
-      });
+      queueMicrotask(() => rememberRecentDocument(document));
       return replaced;
     },
-    [onOpenedSource, rememberRecentDocument, setHasActiveDocument, setOpenedAsset, showToast],
+    [
+      getRendererPorts,
+      onOpenedSource,
+      rememberRecentDocument,
+      setHasActiveDocument,
+      setOpenedAsset,
+      showToast,
+    ],
   );
 
   /**
@@ -308,20 +321,11 @@ export function useDocumentActionsController({
       { kind: "command", commandId: "file.new" },
     );
     if (result.status !== "applied" && result.status !== "noop") return false;
-    const opened = runtime.document.getSnapshot();
     clearDocumentDiskBaseline();
     showToast(null);
     setOpenedAsset(null);
     setHasActiveDocument(true);
 
-    queueMicrotask(() => {
-      void checkPendingDraft(null).then((draft) => {
-        const current = runtime.document.getSnapshot();
-        if (current.documentGeneration === opened.documentGeneration && current.filePath === null) {
-          useDocumentUiStore.getState().setPendingDraft(draft);
-        }
-      });
-    });
     return true;
   }, [setHasActiveDocument, setOpenedAsset, showToast]);
 
@@ -388,6 +392,35 @@ export function useDocumentActionsController({
     [enableMarkdownLint, getRendererPorts, showToast],
   );
 
+  const persistDraftReceipt = useCallback(
+    async (current: DocumentSnapshot) => {
+      try {
+        const access = getRendererPorts();
+        const offset =
+          access.status === "available"
+            ? (access.ports.getSelectionSnapshot?.().head ?? null)
+            : null;
+        const receipt = await checkpointDraft(
+          current,
+          offset,
+          useDocumentUiStore.getState().hasActiveDocument,
+          true,
+        );
+        if (runtime.document.getSnapshot() === current && (await ensureDraftProtection(current))) {
+          return { receipt };
+        }
+      } catch (error) {
+        console.warn("Could not persist the current draft", error);
+      }
+      return null;
+    },
+    [getRendererPorts],
+  );
+  const persistDraft = useCallback(
+    async (current: DocumentSnapshot) => Boolean(await persistDraftReceipt(current)),
+    [persistDraftReceipt],
+  );
+
   /**
    * 执行当前文档的保存或另存为流水线。
    *
@@ -449,8 +482,16 @@ export function useDocumentActionsController({
           let execution: DocumentSaveExecution;
           let externalChangeDropped = false;
           try {
+            const input = getRendererPorts();
+            const inputSettled =
+              input.status === "available" && input.ports.isComposing()
+                ? await settleDocumentInput(runtime.document, getRendererPorts)
+                : settleDocumentInputNow(runtime.document, getRendererPorts);
+            if (!inputSettled) {
+              showToast(t("draftRecovery.inputPending"));
+              return;
+            }
             const access = getRendererPorts();
-            if (access.status === "available") access.ports.flushPendingEdits?.();
             const current = runtime.document.getSnapshot();
             if (
               imageSave &&
@@ -463,26 +504,35 @@ export function useDocumentActionsController({
               return;
             }
             if (current.documentGeneration !== generation) return;
+            const instance = draftInstance(current);
             const sourcePath = current.filePath;
             const destination = desktopSaveDestination(sourcePath, forceDialog, expectedVersionFor);
             const protectedPaths = Object.freeze(documentEditLock.protectedSavePaths(sourcePath));
             const save = createDesktopSavePort(fileService, {
-              onCommitted: (record) => committedSavesRef.current.set(record.checkpointId, record),
+              onCommitted: (record) => {
+                committedSavesRef.current.set(record.checkpointId, record);
+                void recordDocumentHistory(record.filePath, record.markdown, "manual-save");
+              },
             });
             execution = await executeDocumentSave(
               runtime.document,
               async (checkpoint) => {
+                // Capture and enqueue in the same turn. Native admission awaits draft protection
+                // in the FIFO slot, after the editor is already free to accept newer changes.
+                const persisted = persistDraft(current);
+                const isCurrent = () => {
+                  const latest = runtime.document.getSnapshot();
+                  return latest.documentGeneration === generation && latest.filePath === sourcePath;
+                };
                 const unregister = registerDesktopSaveRequest(checkpoint.id, {
                   batchId: admission.batchId,
                   documentGeneration: generation,
                   sourcePath,
                   protectedPaths,
-                  isCurrent: () => {
-                    const latest = runtime.document.getSnapshot();
-                    return (
-                      latest.documentGeneration === generation && latest.filePath === sourcePath
-                    );
-                  },
+                  isCurrent,
+                  prepare: async () =>
+                    (await persisted) ||
+                    (isCurrent() && (await ensureDraftProtection(runtime.document.getSnapshot()))),
                 });
                 try {
                   return await save(checkpoint);
@@ -493,6 +543,33 @@ export function useDocumentActionsController({
               destination,
             );
             adoptSettlementBaseline(execution);
+            if (execution.outcome.status === "succeeded") {
+              const latest = runtime.document.getSnapshot();
+              // Store any edits made during Save As with the new path and baseline before cleanup.
+              const newerIsSafe = latest === current || (await persistDraft(latest));
+              if (newerIsSafe) {
+                try {
+                  await confirmDraftRevision(instance, current.stateRevision);
+                } catch (error) {
+                  console.warn("Could not retire a confirmed draft revision", error);
+                  showToast(t("draftRecovery.checkpointFailed"));
+                }
+              }
+              const settled = runtime.document.getSnapshot();
+              if (
+                settled.documentGeneration === generation &&
+                !settled.isDirty &&
+                settled.persistenceStatus.kind === "verified" &&
+                !(await releaseDraftProtection(settled))
+              )
+                showToast(t("draftRecovery.checkpointFailed"));
+              if (!newerIsSafe) showToast(t("draftRecovery.checkpointFailed"));
+            } else if (execution.outcome.status === "indeterminate") {
+              const latest = runtime.document.getSnapshot();
+              if (latest.documentGeneration === generation && !(await persistDraft(latest))) {
+                showToast(t("draftRecovery.checkpointFailed"));
+              }
+            }
           } finally {
             // 保存期间到达的外部变更事件会因为 `save-in-flight` 让路：结算后必须重判一次，
             // 否则编辑器会一直停在改动前的内容上，直到下一次外部写入。
@@ -541,8 +618,6 @@ export function useDocumentActionsController({
               revision: latest.contentRevision,
               path: latest.filePath,
             };
-            void sessionStore.clearActiveSession();
-            useDocumentUiStore.getState().setPendingDraft(null);
           }
 
           const authoritativePath = latest.filePath;
@@ -551,7 +626,6 @@ export function useDocumentActionsController({
             (settlement.status === "applied" || settlement.status === "promoted")
           ) {
             rememberRecentPath(authoritativePath);
-            void recordDocumentHistory(authoritativePath, latest.markdown, "manual-save");
             void checkLinks(true);
             if (
               shouldRefreshFolderAfterSave({
@@ -668,6 +742,7 @@ export function useDocumentActionsController({
       fileService,
       getRendererPorts,
       notifyDiskSyncResult,
+      persistDraft,
       refreshFolderForDocumentPath,
       rememberRecentPath,
       runFileAction,
@@ -700,12 +775,24 @@ export function useDocumentActionsController({
       if (discardDecisionPending.current) return { kind: "failed" } as const;
       discardDecisionPending.current = true;
       try {
-        return await resolveDiscardDecision({
-          snapshot: () => {
-            const access = getRendererPorts();
-            if (access.status === "available") access.ports.flushPendingEdits?.();
-            return runtime.document.getSnapshot();
-          },
+        if (!(await settleDocumentInput(runtime.document, getRendererPorts))) {
+          showToast(t("draftRecovery.inputPending"));
+          return { kind: "failed" } as const;
+        }
+        const before = runtime.document.getSnapshot();
+        const durable = await persistDraftReceipt(before);
+        if (!durable) {
+          showToast(t("draftRecovery.checkpointFailed"));
+          return { kind: "failed" } as const;
+        }
+        if (runtime.document.getSnapshot() !== before || !isStillCurrent())
+          return { kind: "cancelled" } as const;
+        if (before.persistenceStatus.kind === "verification-required") {
+          showToast(t("toasts.saveUncertain"));
+          return { kind: "failed" } as const;
+        }
+        const decision = await resolveDiscardDecision({
+          snapshot: runtime.document.getSnapshot,
           confirm: (current) =>
             requestConfirmation({
               title:
@@ -716,18 +803,26 @@ export function useDocumentActionsController({
                 description ??
                 (current.persistenceStatus.kind === "verification-required"
                   ? t("dialogs.saveUnconfirmedDesc")
-                  : t("dialogs.saveDiscardDesc")),
+                  : t("draftRecovery.saveOrKeep")),
               confirmLabel: t("dialogs.saveAndContinue"),
-              secondaryLabel: t("dialogs.dontSave"),
+              secondaryLabel: t("draftRecovery.keepDraft"),
             }),
           save: () => saveDocument(false),
-          isCurrent: isStillCurrent,
+          isCurrent: () =>
+            isStillCurrent() && settleDocumentInputNow(runtime.document, getRendererPorts),
         });
+        if (!("document" in decision)) return decision;
+        const draftReceipt = decision.kind === "saved" ? null : durable.receipt;
+        if (draftReceipt && !(await verifyDraftReceipt(draftReceipt, before.markdown))) {
+          showToast(t("draftRecovery.checkpointFailed"));
+          return { kind: "failed" } as const;
+        }
+        return { ...decision, draftReceipt };
       } finally {
         discardDecisionPending.current = false;
       }
     },
-    [getRendererPorts, requestConfirmation, saveDocument, showToast],
+    [getRendererPorts, persistDraftReceipt, requestConfirmation, saveDocument, showToast],
   );
 
   const ensureDiscardAllowed = useCallback(
@@ -750,24 +845,15 @@ export function useDocumentActionsController({
     ): Promise<DocumentSnapshot | null> => {
       const intent = options.intent ?? beginWorkspaceNavigation();
       const currentIntent = () => !options.signal?.aborted && ownsWorkspaceNavigation(intent);
-      const flush = () => {
-        const renderer = getRendererPorts();
-        if (renderer.status === "available") renderer.ports.flushPendingEdits?.();
-        return runtime.document.getSnapshot();
-      };
+      const settled = () => settleDocumentInputNow(runtime.document, getRendererPorts);
       try {
         if (!currentIntent()) return null;
-        const before = flush();
-        if (!(await ensureDiscardAllowed(undefined, currentIntent)) || !currentIntent())
-          return null;
-        const authorized = flush();
-        if (
-          authorized.documentGeneration !== before.documentGeneration ||
-          authorized.contentRevision !== before.contentRevision
-        )
-          return null;
+        const decision = await decideDiscard(undefined, currentIntent);
+        if (!("document" in decision) || !currentIntent()) return null;
+        const authorized = decision.document;
         const canLand = () => {
-          const latest = flush();
+          if (!settled()) return false;
+          const latest = runtime.document.getSnapshot();
           return (
             currentIntent() &&
             latest.documentGeneration === authorized.documentGeneration &&
@@ -850,7 +936,7 @@ export function useDocumentActionsController({
     },
     [
       commitNavigation,
-      ensureDiscardAllowed,
+      decideDiscard,
       fileService,
       getRendererPorts,
       onOpenedSource,
@@ -952,6 +1038,7 @@ export function useDocumentActionsController({
     saveDocument,
     saveForImageInsertion,
     ensureDiscardAllowed,
+    persistDraft,
     decideDiscard,
     createNewDocument,
     openDocument,

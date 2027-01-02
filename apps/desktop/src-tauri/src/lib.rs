@@ -6,6 +6,8 @@ mod dictation;
 mod document_sync;
 mod document_watcher;
 mod file_commands;
+mod file_identity;
+mod file_lock;
 mod file_open;
 mod folder_watcher;
 mod haptics;
@@ -21,8 +23,10 @@ mod process_utils;
 #[cfg(target_os = "macos")]
 mod quicklook;
 mod recent_files;
+mod recovery;
 mod save_runtime;
 mod session;
+mod session_storage;
 mod settings;
 mod settings_window;
 mod style_learning;
@@ -76,9 +80,8 @@ use plugin_storage::{
 use recent_files::{load_recent_files, save_recent_files};
 use save_runtime::SaveCommitGate;
 use session::{
-    clear_persisted_session, delete_draft_file, delete_history_snapshot, list_draft_files,
-    load_draft_file, load_history_index, load_history_snapshot, load_persisted_session,
-    save_draft_file, save_history_index, save_history_snapshot, save_persisted_session,
+    compare_and_swap_history_index, delete_history_snapshot, load_history_index_versioned,
+    load_history_snapshot, save_history_snapshot,
 };
 use settings::{command_palette_pins, load_app_settings};
 use settings_window::{close_settings_window, open_settings_window};
@@ -214,6 +217,7 @@ pub fn run() {
             if window.label() == platform_contract::MAIN_WINDOW_LABEL
                 && matches!(event, tauri::WindowEvent::Destroyed)
             {
+                session_storage::window_leases().release_window(window.label());
                 for label in [
                     settings_window::SETTINGS_WINDOW_LABEL,
                     about_window::ABOUT_WINDOW_LABEL,
@@ -257,6 +261,7 @@ pub fn run() {
             delete_markdown_tree_item,
             attach_save_runtime,
             save_markdown_document_ordered,
+            file_commands::set_document_protection,
             save_pasted_image,
             inspect_markdown_link_targets,
             check_path_exists,
@@ -309,15 +314,13 @@ pub fn run() {
             stop_mcp_bridge,
             mcp_bridge_status,
             mcp_bridge_respond,
-            load_persisted_session,
-            save_persisted_session,
-            clear_persisted_session,
-            load_draft_file,
-            save_draft_file,
-            delete_draft_file,
-            list_draft_files,
-            load_history_index,
-            save_history_index,
+            recovery::checkpoint_recovery_draft,
+            recovery::list_recovery_drafts,
+            recovery::retire_recovery_draft,
+            recovery::verify_recovery_draft,
+            recovery::release_recovery_draft,
+            load_history_index_versioned,
+            compare_and_swap_history_index,
             load_history_snapshot,
             save_history_snapshot,
             delete_history_snapshot,
@@ -341,7 +344,21 @@ pub fn run() {
                 file_open::enqueue_opened_urls(app_handle, urls, &pending);
             }
         }
-        tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            // App-menu quit goes through the same awaited document guard as the close button.
+            // Updater relaunch is admitted by the editor before calling the process plugin.
+            if code != Some(tauri::RESTART_EXIT_CODE) {
+                if let Some(main) =
+                    app_handle.get_webview_window(platform_contract::MAIN_WINDOW_LABEL)
+                {
+                    api.prevent_exit();
+                    if let Err(error) = main.close() {
+                        eprintln!("Failed to request a safe desktop exit: {error}");
+                    }
+                }
+            }
+        }
+        tauri::RunEvent::Exit => {
             dictation::shutdown_for_app(app_handle);
             if let Some(runtime_state) =
                 app_handle.try_state::<local_ai_runtime::LocalAiRuntimeState>()

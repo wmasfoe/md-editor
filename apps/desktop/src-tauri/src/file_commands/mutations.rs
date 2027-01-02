@@ -2,19 +2,26 @@
 //!
 //! 提供工作区文件与目录的增、删、改、移动、路径复制以及系统级定位（在 Finder / 资源管理器中打开）。
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+    process::Command,
+};
 
 use super::{
-    document::write_atomically,
+    document::{temporary_save_path, write_atomically},
     path_utils::{
         canonicalize_existing_path, ensure_markdown_extension, ensure_path_inside_root,
         file_tree_relative_path, is_markdown_path, normalize_path_without_fs,
         path_is_same_or_child, path_to_string, resolve_rename_target_path, reveal_target_path,
         strip_verbatim_prefix, valid_child_name,
     },
+    save_target::atomic_entry::{rename_no_replace, unlink_file},
     tree::build_markdown_folder,
     types::{CreateTreeItemKind, FileTreeMutationResult},
-    workspace_access::WorkspaceAccess,
+    workspace_access::{open_for_inspection, opened_path, WorkspaceAccess},
+    write_coordination::{Affected, ProtectedPath, Route, WriteGuard},
 };
 
 /// 在工作区指定父目录下创建新的 Markdown 文件或子文件夹。
@@ -72,6 +79,7 @@ pub(crate) fn rename_markdown_tree_item(
     root_path: String,
     path: String,
     name: String,
+    protected_paths: Option<Vec<String>>,
 ) -> Result<FileTreeMutationResult, String> {
     let root = canonicalize_existing_path(&root_path, "root folder")?;
     let current_path = canonicalize_existing_path(&path, "tree item")?;
@@ -93,26 +101,31 @@ pub(crate) fn rename_markdown_tree_item(
         parent.join(valid_child_name(&name)?)
     };
 
-    // 只改大小写的改名在大小写不敏感文件系统上是一次「同一位置」的重命名：
-    // 目标路径看起来已存在（其实就是当前项本身），一步 rename 无法落地。
-    let case_only_rename = is_case_only_path_change(&current_path, &next_path);
-
-    if next_path.exists()
-        && !(case_only_rename && is_same_directory_entry(&current_path, &next_path))
-    {
-        return Err(format!("{} already exists.", next_path.display()));
-    }
-
-    if case_only_rename {
-        rename_through_temporary_name(&current_path, &next_path)?;
+    let next = TreeMutation::prepare(
+        &root,
+        Path::new(&path),
+        &current_path,
+        Some(&next_path),
+        protected_paths.as_deref(),
+    )?;
+    let (next_route, next_parent) = next.destination.as_ref().expect("rename has a destination");
+    if next_route.is_present() {
+        let case_only = is_case_only_path_change(&current_path, &next_path)
+            && is_same_directory_entry(&current_path, &next_path);
+        if !case_only {
+            return Err(format!("{} already exists.", next_path.display()));
+        }
+        rename_through_temporary_name(&next.source_parent, &current_path, &next_path)?;
     } else {
-        fs::rename(&current_path, &next_path).map_err(|error| {
-            format!(
-                "Failed to rename {} to {}: {error}",
-                current_path.display(),
-                next_path.display()
-            )
-        })?;
+        rename_no_replace(&next.source_parent, &current_path, next_parent, &next_path).map_err(
+            |error| {
+                format!(
+                    "Failed to rename {} to {}: {error}",
+                    current_path.display(),
+                    next_path.display()
+                )
+            },
+        )?;
     }
 
     Ok(FileTreeMutationResult {
@@ -131,6 +144,7 @@ pub(crate) fn move_markdown_tree_item(
     root_path: String,
     path: String,
     parent_path: String,
+    protected_paths: Option<Vec<String>>,
 ) -> Result<FileTreeMutationResult, String> {
     let root = canonicalize_existing_path(&root_path, "root folder")?;
     let current_path = canonicalize_existing_path(&path, "tree item")?;
@@ -172,18 +186,26 @@ pub(crate) fn move_markdown_tree_item(
         });
     }
 
-    // 同名项已存在一律拒绝：大小写不敏感平台上的同名别名也会在这里命中。
-    if next_path.exists() {
+    let edit = TreeMutation::prepare(
+        &root,
+        Path::new(&path),
+        &current_path,
+        Some(&next_path),
+        protected_paths.as_deref(),
+    )?;
+    let (next_route, next_parent) = edit.destination.as_ref().expect("move has a destination");
+    if next_route.is_present() {
         return Err(format!("{} already exists.", next_path.display()));
     }
-
-    fs::rename(&current_path, &next_path).map_err(|error| {
-        format!(
-            "Failed to move {} to {}: {error}",
-            current_path.display(),
-            next_path.display()
-        )
-    })?;
+    rename_no_replace(&edit.source_parent, &current_path, next_parent, &next_path).map_err(
+        |error| {
+            format!(
+                "Failed to move {} to {}: {error}",
+                current_path.display(),
+                next_path.display()
+            )
+        },
+    )?;
 
     Ok(FileTreeMutationResult {
         folder: build_markdown_folder(&root)?,
@@ -200,57 +222,127 @@ fn is_case_only_path_change(current: &Path, next: &Path) -> bool {
 ///
 /// 只有认出「目标就是自己」，才能把只改大小写的改名和真正的同名冲突区分开。
 fn is_same_directory_entry(left: &Path, right: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match (fs::metadata(left), fs::metadata(right)) {
-            (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
-            _ => false,
+    matches!((fs::canonicalize(left), fs::canonicalize(right)), (Ok(left), Ok(right)) if left == right)
+}
+
+/// Keep case-only changes from replacing a different directory entry on any retry.
+fn rename_through_temporary_name(parent: &File, current: &Path, next: &Path) -> Result<(), String> {
+    let temporary = temporary_save_path(&current.with_file_name("inkpoint-tree"))?;
+    rename_no_replace(parent, current, parent, &temporary)
+        .map_err(|error| format!("Failed to stage rename of {}: {error}", current.display()))?;
+    rename_no_replace(parent, &temporary, parent, next).map_err(|error| {
+        match rename_no_replace(parent, &temporary, parent, current) {
+            Ok(()) => format!(
+                "Failed to rename {} to {}: {error}",
+                current.display(),
+                next.display()
+            ),
+            Err(restore) => format!(
+                "Failed to rename {} to {}: {error}. Original retained at {}: {restore}",
+                current.display(),
+                next.display(),
+                temporary.display()
+            ),
         }
+    })
+}
+
+struct TreeMutation {
+    _coordination: WriteGuard,
+    source_parent: File,
+    source: Route,
+    destination: Option<(Route, File)>,
+    #[cfg(windows)]
+    _ancestors: Vec<File>,
+}
+
+impl TreeMutation {
+    fn prepare(
+        root: &Path,
+        requested: &Path,
+        source: &Path,
+        destination: Option<&Path>,
+        protected_paths: Option<&[String]>,
+    ) -> Result<Self, String> {
+        Self::open(
+            root,
+            requested,
+            source,
+            destination,
+            protected_paths.unwrap_or_default(),
+        )
+        .map_err(|error| error.to_string())
     }
 
-    #[cfg(not(unix))]
-    {
-        match (fs::canonicalize(left), fs::canonicalize(right)) {
-            (Ok(left), Ok(right)) => left == right,
-            _ => false,
+    fn open(
+        root: &Path,
+        requested: &Path,
+        source: &Path,
+        destination: Option<&Path>,
+        protected_paths: &[String],
+    ) -> io::Result<Self> {
+        let workspace = WorkspaceAccess::open(root)?;
+        let supplied = Route::inspect(requested)?;
+        let source_route = Route::inspect(source)?;
+        let source_parent = checked_parent(&workspace, source)?;
+        let destination_route = destination.map(Route::inspect).transpose()?;
+        let destination_parent = destination
+            .map(|path| checked_parent(&workspace, path))
+            .transpose()?;
+        let paths: Vec<_> = [&supplied, &source_route]
+            .into_iter()
+            .chain(destination_route.iter())
+            .collect();
+        let coordination = WriteGuard::acquire(&paths)?;
+        let affected: Vec<_> = paths
+            .into_iter()
+            .map(|route| Affected {
+                route,
+                descendants: source_route.is_dir,
+            })
+            .collect();
+        let protected = protected_paths
+            .iter()
+            .map(|path| ProtectedPath::capture(Path::new(path)))
+            .collect::<io::Result<Vec<_>>>()?;
+        coordination.protect_check(&affected, &protected, None)?;
+        #[cfg(windows)]
+        let ancestors = {
+            use super::save_target::atomic_entry::pin_ancestors;
+            let mut pinned = pin_ancestors(&opened_path(&source_parent)?)?;
+            if let Some(parent) = &destination_parent {
+                pinned.extend(pin_ancestors(&opened_path(parent)?)?);
+            }
+            pinned
+        };
+        if !supplied.same_identity(&source_route) {
+            return Err(io::Error::other("tree-source-changed"));
         }
+        supplied.still_current(requested)?;
+        source_route.still_current(source)?;
+        workspace.checked_path(&source_parent)?;
+        if let Some((path, (route, parent))) =
+            destination.zip(destination_route.as_ref().zip(destination_parent.as_ref()))
+        {
+            route.still_current(path)?;
+            workspace.checked_path(parent)?;
+        }
+        Ok(Self {
+            _coordination: coordination,
+            source_parent,
+            source: source_route,
+            destination: destination_route.zip(destination_parent),
+            #[cfg(windows)]
+            _ancestors: ancestors,
+        })
     }
 }
 
-/// 只改大小写的改名：先落到同目录隐藏临时名，再从临时名落到目标名。
-///
-/// 临时名以 `.` 开头，目录树扫描会跳过它，用户看不到中间状态；
-/// 第二步失败时把临时名改回原名，不把文件停在隐藏名上。
-fn rename_through_temporary_name(current: &Path, next: &Path) -> Result<(), String> {
-    let file_name = current
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .ok_or_else(|| format!("Cannot resolve the name of {}", current.display()))?;
-    let temporary = current.with_file_name(format!(".{file_name}.rename-{}", std::process::id()));
-
-    fs::rename(current, &temporary).map_err(|error| {
-        format!(
-            "Failed to rename {} to a temporary name: {error}",
-            current.display()
-        )
-    })?;
-
-    fs::rename(&temporary, next).map_err(|error| match fs::rename(&temporary, current) {
-        Ok(()) => format!(
-            "Failed to rename {} to {}: {error}",
-            current.display(),
-            next.display()
-        ),
-        Err(restore_error) => format!(
-            "Failed to rename {} to {}: {error}; the item is left at {}: {restore_error}",
-            current.display(),
-            next.display(),
-            temporary.display()
-        ),
-    })?;
-
-    Ok(())
+fn checked_parent(workspace: &WorkspaceAccess, path: &Path) -> io::Result<File> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = open_for_inspection(parent)?;
+    workspace.checked_path(&parent)?;
+    Ok(parent)
 }
 
 /// 从工作区删除目标文件或目录（包含其所有子项）。
@@ -258,6 +350,7 @@ fn rename_through_temporary_name(current: &Path, next: &Path) -> Result<(), Stri
 pub(crate) fn delete_markdown_tree_item(
     root_path: String,
     path: String,
+    protected_paths: Option<Vec<String>>,
 ) -> Result<FileTreeMutationResult, String> {
     let root = canonicalize_existing_path(&root_path, "root folder")?;
     let target = canonicalize_existing_path(&path, "tree item")?;
@@ -267,11 +360,34 @@ pub(crate) fn delete_markdown_tree_item(
         return Err("Cannot delete the opened root folder.".to_string());
     }
 
-    if target.is_dir() {
-        fs::remove_dir_all(&target)
-            .map_err(|error| format!("Failed to delete folder {}: {error}", target.display()))?;
+    let edit = TreeMutation::prepare(
+        &root,
+        Path::new(&path),
+        &target,
+        None,
+        protected_paths.as_deref(),
+    )?;
+    if edit.source.is_dir {
+        // Detach the directory in one operation. A recursive removal can partially
+        // succeed on a permission error, so it must not run against the live name.
+        let hidden = temporary_save_path(&target.with_file_name("inkpoint-tree"))?;
+        rename_no_replace(&edit.source_parent, &target, &edit.source_parent, &hidden)
+            .map_err(|error| format!("Failed to delete {}: {error}", target.display()))?;
+        let scoped_hidden = opened_path(&edit.source_parent)
+            .map(|parent| parent.join(hidden.file_name().expect("temporary entry has a name")));
+        if let Err(error) = scoped_hidden.and_then(|path| {
+            if !Route::inspect(&path)?.same_identity(&edit.source) {
+                return Err(io::Error::other("staged directory changed"));
+            }
+            fs::remove_dir_all(path)
+        }) {
+            eprintln!(
+                "Deleted directory left cleanup data at {}: {error}",
+                hidden.display()
+            );
+        }
     } else {
-        fs::remove_file(&target)
+        unlink_file(&edit.source_parent, &target)
             .map_err(|error| format!("Failed to delete file {}: {error}", target.display()))?;
     }
 

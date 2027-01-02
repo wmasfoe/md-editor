@@ -646,6 +646,7 @@ fn moving_a_markdown_file_reports_the_new_path_and_refreshes_the_tree() {
         path_to_string(&root),
         path_to_string(&root.join("notes/a.md")),
         path_to_string(&root.join("archive")),
+        None,
     )
     .unwrap();
 
@@ -675,6 +676,7 @@ fn moving_a_tree_item_into_its_own_subtree_is_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("notes")),
         path_to_string(&root.join("notes/sub")),
+        None,
     );
     assert!(rejected.is_err(), "moving a folder into itself must fail");
 
@@ -683,6 +685,7 @@ fn moving_a_tree_item_into_its_own_subtree_is_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("notes")),
         path_to_string(&root.join("notes")),
+        None,
     );
     assert!(rejected_self.is_err());
     assert!(root.join("notes/sub/a.md").exists());
@@ -699,6 +702,7 @@ fn moving_the_opened_root_folder_is_rejected() {
         path_to_string(&root),
         path_to_string(&root),
         path_to_string(&root.join("notes")),
+        None,
     );
 
     assert!(rejected.is_err());
@@ -719,6 +723,7 @@ fn moving_onto_an_existing_name_is_rejected_without_touching_the_source() {
         path_to_string(&root),
         path_to_string(&root.join("notes/a.md")),
         path_to_string(&root.join("archive")),
+        None,
     );
 
     assert!(rejected.is_err());
@@ -748,6 +753,7 @@ fn moving_paths_outside_the_workspace_is_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("notes/a.md")),
         path_to_string(&outside),
+        None,
     );
     assert!(outside_target.is_err());
 
@@ -757,6 +763,7 @@ fn moving_paths_outside_the_workspace_is_rejected() {
         path_to_string(&root),
         path_to_string(&outside.join("secret.md")),
         path_to_string(&root.join("notes")),
+        None,
     );
     assert!(outside_source.is_err());
 
@@ -778,6 +785,7 @@ fn moving_a_folder_preserves_its_internal_structure() {
         path_to_string(&root),
         path_to_string(&root.join("notes/sub")),
         path_to_string(&root.join("archive")),
+        None,
     )
     .unwrap();
 
@@ -809,6 +817,7 @@ fn renaming_only_the_case_uses_a_temporary_name() {
         path_to_string(&root),
         path_to_string(&root.join("A.md")),
         "a.md".to_string(),
+        None,
     )
     .unwrap();
     let renamed = root.join("a.md");
@@ -842,6 +851,7 @@ fn renaming_onto_a_different_existing_file_is_still_rejected() {
             path_to_string(&root),
             path_to_string(&root.join("A.md")),
             "other.md".to_string(),
+            None,
         );
         assert!(rejected.is_err());
         assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "# Upper\n");
@@ -856,6 +866,7 @@ fn renaming_onto_a_different_existing_file_is_still_rejected() {
             path_to_string(&root),
             path_to_string(&root.join("A.md")),
             "a.md".to_string(),
+            None,
         );
         assert!(rejected.is_err());
         assert_eq!(fs::read_to_string(root.join("A.md")).unwrap(), "# Upper\n");
@@ -875,6 +886,7 @@ fn renaming_an_image_asset_reports_the_new_path_and_keeps_its_type() {
         path_to_string(&root),
         path_to_string(&root.join("assets/photo.png")),
         "cover.png".to_string(),
+        None,
     )
     .unwrap();
 
@@ -906,6 +918,7 @@ fn renaming_an_image_asset_without_an_extension_reuses_the_current_one() {
         path_to_string(&root),
         path_to_string(&root.join("assets/photo.PNG")),
         "cover".to_string(),
+        None,
     )
     .unwrap();
 
@@ -930,6 +943,7 @@ fn renaming_an_image_asset_to_a_name_with_a_trailing_dot_appends_the_extension()
         path_to_string(&root),
         path_to_string(&root.join("assets/photo.png")),
         "cover.".to_string(),
+        None,
     )
     .unwrap();
 
@@ -956,6 +970,7 @@ fn renaming_an_image_asset_onto_an_existing_file_is_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("assets/img.png")),
         "other.png".to_string(),
+        None,
     )
     // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
     .err()
@@ -989,6 +1004,7 @@ fn renaming_an_image_asset_through_a_case_only_change_uses_a_temporary_name() {
         path_to_string(&root),
         path_to_string(&root.join("assets/photo.png")),
         "photo.PNG".to_string(),
+        None,
     )
     .unwrap();
 
@@ -1019,6 +1035,7 @@ fn renaming_an_image_asset_may_change_only_the_extension_case() {
         path_to_string(&root),
         path_to_string(&root.join("assets/photo.png")),
         "cover.PNG".to_string(),
+        None,
     )
     .unwrap();
 
@@ -1047,6 +1064,7 @@ fn renaming_an_image_asset_to_another_type_is_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("assets/photo.png")),
         "cover.svg".to_string(),
+        None,
     )
     // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
     .err()
@@ -1065,6 +1083,7 @@ fn renaming_an_image_asset_to_another_type_is_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("assets/photo.png")),
         "cover.md".to_string(),
+        None,
     )
     // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
     .err()
@@ -1087,6 +1106,7 @@ fn renaming_a_markdown_file_without_an_extension_still_adds_md() {
         path_to_string(&root),
         path_to_string(&root.join("notes.md")),
         "journal".to_string(),
+        None,
     )
     .unwrap();
 
@@ -1110,6 +1130,7 @@ fn renaming_a_markdown_file_to_a_non_markdown_extension_is_still_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("notes.md")),
         "notes.txt".to_string(),
+        None,
     )
     // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
     .err()
@@ -1136,6 +1157,7 @@ fn renaming_a_file_that_is_neither_markdown_nor_an_image_is_rejected() {
         path_to_string(&root),
         path_to_string(&root.join("notes.txt")),
         "notes.md".to_string(),
+        None,
     )
     // `FileTreeMutationResult` 只用于序列化、没有 `Debug`，所以取错误走 `err()` 而不是 `unwrap_err`。
     .err()
@@ -1167,6 +1189,7 @@ fn moving_the_open_document_folder_yields_a_path_the_open_document_can_follow() 
         path_to_string(&root),
         previous_path.clone(),
         path_to_string(&root.join("archive")),
+        None,
     )
     .unwrap();
 
@@ -1194,6 +1217,7 @@ fn moved_items_leave_no_node_at_the_previous_path() {
         path_to_string(&root),
         previous.clone(),
         path_to_string(&root.join("archive")),
+        None,
     )
     .unwrap();
 
@@ -1217,6 +1241,7 @@ fn move_command_is_callable_from_the_command_surface() {
         path_to_string(&root),
         path_to_string(&root.join("notes/a.md")),
         path_to_string(&root),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1522,7 +1547,14 @@ fn workspace_bulk_edit_writes_every_file_and_reports_new_versions() {
     )
     .unwrap();
 
-    assert!(result.failure.is_none());
+    assert!(
+        result.failure.is_none(),
+        "{:?}",
+        result
+            .failure
+            .as_ref()
+            .map(|failure| (&failure.path, &failure.phase, &failure.code))
+    );
     assert!(result.rollback.is_none());
     assert_eq!(result.applied.len(), 2);
     assert_eq!(result.applied[0].path, path_to_string(&first));
@@ -1537,7 +1569,7 @@ fn workspace_bulk_edit_writes_every_file_and_reports_new_versions() {
 }
 
 #[test]
-fn workspace_bulk_edit_rolls_back_every_written_file_when_a_baseline_changed() {
+fn workspace_bulk_edit_rejects_stale_baselines_before_writing_any_file() {
     let root = canonical_test_directory("bulk-edit-conflict");
     let first = root.join("a.md");
     let second = root.join("b.md");
@@ -1561,13 +1593,9 @@ fn workspace_bulk_edit_rolls_back_every_written_file_when_a_baseline_changed() {
     assert_eq!(failure.phase, "conflict");
     assert_eq!(failure.code, "target-changed");
     assert!(result.applied.is_empty());
-    let rollback = result
-        .rollback
-        .expect("a partially written batch must report");
-    assert_eq!(rollback.restored, vec![path_to_string(&first)]);
-    assert!(rollback.failed.is_empty());
+    assert!(result.rollback.is_none());
 
-    // 已写文件回到旧字节，冲突文件从未被覆盖。
+    // 已知基线冲突在任何文件被替换前就拒绝。
     assert_eq!(fs::read_to_string(&first).unwrap(), "# A\n");
     assert_eq!(fs::read_to_string(&second).unwrap(), "# B\r\n");
     assert_no_temporary_files(&root);
@@ -1744,7 +1772,14 @@ fn workspace_bulk_edit_writes_identical_content_as_a_no_op_success() {
     )
     .unwrap();
 
-    assert!(result.failure.is_none());
+    assert!(
+        result.failure.is_none(),
+        "{:?}",
+        result
+            .failure
+            .as_ref()
+            .map(|failure| (&failure.path, &failure.phase, &failure.code))
+    );
     assert_eq!(result.applied[0].version, content_version(b"# A\n"));
     assert_eq!(fs::read_to_string(&path).unwrap(), "# A\n");
 
@@ -1770,7 +1805,14 @@ fn workspace_bulk_edit_preserves_utf8_bom_and_large_bodies() {
     )
     .unwrap();
 
-    assert!(result.failure.is_none());
+    assert!(
+        result.failure.is_none(),
+        "{:?}",
+        result
+            .failure
+            .as_ref()
+            .map(|failure| (&failure.path, &failure.phase, &failure.code))
+    );
     let written = fs::read(&path).unwrap();
     assert_eq!(written, body.as_bytes());
     // BOM 必须逐字节保持：读取层不发呆地「规范化」用户文件。
@@ -1795,6 +1837,7 @@ fn workspace_bulk_edit_command_runs_off_the_calling_thread() {
             Some(&content_version(b"# A\n")),
             "# A2\n",
         )],
+        None,
     ))
     .unwrap();
 
@@ -2170,5 +2213,29 @@ fn canonical_workspace_directory_validates_canonical_directory_identity() {
         );
     }
 
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_bulk_edit_rejects_a_protected_target_before_applying_any_edit() {
+    let root = canonical_test_directory("bulk-edit-protected");
+    let ordinary = root.join("ordinary.md");
+    let protected = root.join("draft.md");
+    fs::write(&ordinary, "ordinary").unwrap();
+    fs::write(&protected, "protected").unwrap();
+    let edits = vec![
+        text_edit(&root, &ordinary, None, "repaired"),
+        text_edit(&root, &protected, None, "repaired"),
+    ];
+    let result = tauri::async_runtime::block_on(apply_workspace_text_edits(
+        path_to_string(&root),
+        edits,
+        Some(vec![path_to_string(&protected)]),
+    ))
+    .unwrap();
+    assert!(result.applied.is_empty());
+    assert_eq!(result.failure.unwrap().code, "target-has-unsaved-document");
+    assert_eq!(fs::read(&ordinary).unwrap(), b"ordinary");
+    assert_eq!(fs::read(&protected).unwrap(), b"protected");
     fs::remove_dir_all(root).unwrap();
 }
