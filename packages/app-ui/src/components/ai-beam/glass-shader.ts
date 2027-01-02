@@ -314,34 +314,8 @@ export interface GlassBeamRenderer {
   setBackdrop(backdrop: AiActivationBeamBackdrop | null): void;
   clearBackdrop(): void;
   clear(): void;
-}
-
-const rendererByCanvas = new WeakMap<HTMLCanvasElement, GlassBeamRenderer | null>();
-
-/**
- * 按 canvas 缓存 WebGL 渲染器；无 WebGL 环境或编译失败时返回 `null`（不抛异常）。
- *
- * 已编译的 program / VBO 在组件 idle 时保持存活，下次触发零冷启动复用。
- */
-export function getGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRenderer | null {
-  if (rendererByCanvas.has(canvas)) return rendererByCanvas.get(canvas) ?? null;
-  let renderer: GlassBeamRenderer | null = null;
-  try {
-    renderer = createGlassBeamRenderer(canvas);
-  } catch {
-    renderer = null;
-  }
-  rendererByCanvas.set(canvas, renderer);
-  return renderer;
-}
-
-/**
- * 使 canvas 关联的缓存渲染器失效（webglcontextlost 后调用）。
- *
- * 下一次 `getGlassBeamRenderer` 或下一次渲染会重新创建并编译 renderer。
- */
-export function invalidateGlassBeamRenderer(canvas: HTMLCanvasElement): void {
-  rendererByCanvas.delete(canvas);
+  /** 释放 program / buffer 等底层资源；用于取消或彻底销毁未交接的 renderer。 */
+  dispose?(): void;
 }
 
 interface TailBorderGeometry {
@@ -374,39 +348,105 @@ function buildTailBorderGeometry(width: number, height: number): TailBorderGeome
   return { width, height, border, vertices };
 }
 
-/** 创建 WebGL 渲染器；任何上下文 / 编译 / 链接失败均返回 `null`。 */
-export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRenderer | null {
+const rendererByCanvas = new WeakMap<HTMLCanvasElement, GlassBeamRenderer | null>();
+
+const GLASS_BEAM_CONTEXT_ATTRIBUTES = {
+  alpha: true,
+  premultipliedAlpha: true,
+  antialias: false,
+  depth: false,
+  stencil: false,
+  preserveDrawingBuffer: false,
+  powerPreference: "high-performance",
+} as const;
+
+/** KHR_parallel_shader_compile 的 COMPLETION_STATUS_KHR 枚举；扩展对象通常暴露该字段。 */
+const PARALLEL_SHADER_COMPILE_STATUS_FALLBACK = 0x91b1;
+
+/** 初始化状态：pending 时不得同步查询链接/编译状态或绘制。 */
+export type GlassBeamRendererInitStatus = "pending" | "ready" | "failed";
+
+/** 一次 WebGL renderer 启动：无扩展走同步路径，有扩展走按帧非阻塞轮询路径。 */
+export interface GlassBeamRendererStart {
+  /** "sync" = 无 KHR_parallel_shader_compile，沿用既有同步编译/链接查询；"parallel" = 扩展可用。 */
+  readonly mode: "sync" | "parallel";
+  readonly status: GlassBeamRendererInitStatus;
+  readonly renderer: GlassBeamRenderer | null;
+  /** 每帧最多调用一次；parallel 路径仅轮询 COMPLETION_STATUS_KHR，完成后才查询 LINK_STATUS 并装配资源。 */
+  poll(): GlassBeamRendererInitStatus;
+  /** 取消 / 卸载时清理尚未交接的 program、shader 与 buffer；不触碰已交接的 renderer。 */
+  dispose(): void;
+}
+
+interface ParallelCompileExtension {
+  readonly completionStatus: number;
+}
+
+function acquireGlassBeamContext(canvas: HTMLCanvasElement): WebGLRenderingContext | null {
   let gl: WebGLRenderingContext | null = null;
   try {
-    gl = canvas.getContext("webgl", {
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      preserveDrawingBuffer: false,
-      powerPreference: "high-performance",
-    }) as WebGLRenderingContext | null;
+    gl = canvas.getContext("webgl", GLASS_BEAM_CONTEXT_ATTRIBUTES) as WebGLRenderingContext | null;
   } catch {
     gl = null;
   }
-  if (!gl) return null;
-  const context = gl;
+  return gl;
+}
 
-  const compileShader = (type: number, source: string): WebGLShader | null => {
-    const shader = context.createShader(type);
-    if (!shader) return null;
-    context.shaderSource(shader, source);
-    context.compileShader(shader);
-    if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) {
-      context.deleteShader(shader);
-      return null;
-    }
-    return shader;
-  };
+function getParallelCompileExtension(
+  context: WebGLRenderingContext,
+): ParallelCompileExtension | null {
+  if (typeof context.getExtension !== "function") return null;
+  try {
+    const extension = context.getExtension("KHR_parallel_shader_compile") as {
+      readonly COMPLETION_STATUS_KHR?: unknown;
+    } | null;
+    if (!extension) return null;
+    const completionStatus =
+      typeof extension.COMPLETION_STATUS_KHR === "number"
+        ? extension.COMPLETION_STATUS_KHR
+        : PARALLEL_SHADER_COMPILE_STATUS_FALLBACK;
+    return { completionStatus };
+  } catch {
+    return null;
+  }
+}
 
-  const vertexShader = compileShader(context.VERTEX_SHADER, GLASS_BEAM_VERTEX_SHADER);
-  const fragmentShader = compileShader(context.FRAGMENT_SHADER, GLASS_BEAM_FRAGMENT_SHADER);
+function createShaderResource(
+  context: WebGLRenderingContext,
+  type: number,
+  source: string,
+): WebGLShader | null {
+  const shader = context.createShader(type);
+  if (!shader) return null;
+  context.shaderSource(shader, source);
+  context.compileShader(shader);
+  return shader;
+}
+
+function compileShaderSync(
+  context: WebGLRenderingContext,
+  type: number,
+  source: string,
+): WebGLShader | null {
+  const shader = createShaderResource(context, type, source);
+  if (!shader) return null;
+  if (!context.getShaderParameter(shader, context.COMPILE_STATUS)) {
+    context.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function createGlassBeamRendererFromContext(
+  context: WebGLRenderingContext,
+  canvas: HTMLCanvasElement,
+): GlassBeamRenderer | null {
+  const vertexShader = compileShaderSync(context, context.VERTEX_SHADER, GLASS_BEAM_VERTEX_SHADER);
+  const fragmentShader = compileShaderSync(
+    context,
+    context.FRAGMENT_SHADER,
+    GLASS_BEAM_FRAGMENT_SHADER,
+  );
   if (!vertexShader || !fragmentShader) {
     if (vertexShader) context.deleteShader(vertexShader);
     if (fragmentShader) context.deleteShader(fragmentShader);
@@ -428,7 +468,209 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
     context.deleteProgram(program);
     return null;
   }
+  return assembleGlassBeamRenderer(context, canvas, program);
+}
 
+function createSyncGlassBeamStart(renderer: GlassBeamRenderer | null): GlassBeamRendererStart {
+  const status: GlassBeamRendererInitStatus = renderer ? "ready" : "failed";
+  return {
+    mode: "sync",
+    status,
+    renderer,
+    poll: () => status,
+    dispose: () => {},
+  };
+}
+
+function createParallelGlassBeamStart(
+  canvas: HTMLCanvasElement,
+  context: WebGLRenderingContext,
+  extension: ParallelCompileExtension,
+): GlassBeamRendererStart {
+  let vertexShader: WebGLShader | null = null;
+  let fragmentShader: WebGLShader | null = null;
+  let program: WebGLProgram | null = null;
+  let renderer: GlassBeamRenderer | null = null;
+  let status: GlassBeamRendererInitStatus = "pending";
+  let disposed = false;
+  let shadersDeleted = false;
+
+  const cleanupResources = (): void => {
+    try {
+      if (!shadersDeleted) {
+        if (vertexShader) context.deleteShader(vertexShader);
+        if (fragmentShader) context.deleteShader(fragmentShader);
+        shadersDeleted = true;
+      }
+      if (program && typeof context.deleteProgram === "function") {
+        context.deleteProgram(program);
+        program = null;
+      }
+    } catch {
+      // 上下文可能已丢失，清理错误静默忽略。
+    }
+  };
+
+  const failCached = (): GlassBeamRendererInitStatus => {
+    status = "failed";
+    renderer = null;
+    cleanupResources();
+    rendererByCanvas.set(canvas, null);
+    return status;
+  };
+
+  try {
+    vertexShader = createShaderResource(context, context.VERTEX_SHADER, GLASS_BEAM_VERTEX_SHADER);
+    fragmentShader = createShaderResource(
+      context,
+      context.FRAGMENT_SHADER,
+      GLASS_BEAM_FRAGMENT_SHADER,
+    );
+    if (!vertexShader || !fragmentShader) {
+      failCached();
+      return createSyncGlassBeamStart(null);
+    }
+    program = context.createProgram();
+    if (!program) {
+      failCached();
+      return createSyncGlassBeamStart(null);
+    }
+    context.attachShader(program, vertexShader);
+    context.attachShader(program, fragmentShader);
+    context.linkProgram(program);
+  } catch {
+    failCached();
+    return createSyncGlassBeamStart(null);
+  }
+
+  return {
+    mode: "parallel",
+    get status() {
+      return status;
+    },
+    get renderer() {
+      return renderer;
+    },
+    poll(): GlassBeamRendererInitStatus {
+      if (status !== "pending" || disposed) return status;
+      const activeProgram = program;
+      if (!activeProgram) return failCached();
+      let complete = false;
+      try {
+        complete = Boolean(context.getProgramParameter(activeProgram, extension.completionStatus));
+      } catch {
+        return failCached();
+      }
+      if (!complete) return "pending";
+      let linked = false;
+      try {
+        linked = Boolean(context.getProgramParameter(activeProgram, context.LINK_STATUS));
+      } catch {
+        linked = false;
+      }
+      if (!linked) return failCached();
+      try {
+        if (!shadersDeleted) {
+          if (vertexShader) context.deleteShader(vertexShader);
+          if (fragmentShader) context.deleteShader(fragmentShader);
+          shadersDeleted = true;
+        }
+      } catch {
+        // 着色器删除失败不阻断后续装配；上下文丢失会在后续检查中降级。
+      }
+      let built: GlassBeamRenderer | null = null;
+      try {
+        built = assembleGlassBeamRenderer(context, canvas, activeProgram);
+      } catch {
+        built = null;
+      }
+      if (!built) {
+        return failCached();
+      }
+      renderer = built;
+      status = "ready";
+      program = null; // 所有权已交给 renderer 闭包，不再由初始化器删除
+      rendererByCanvas.set(canvas, built);
+      return status;
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      if (status === "ready" && renderer) {
+        renderer.dispose?.();
+        rendererByCanvas.delete(canvas);
+        renderer = null;
+        status = "failed";
+      } else {
+        cleanupResources();
+        if (status === "pending") status = "failed";
+      }
+    },
+  };
+}
+
+/**
+ * 按 canvas 缓存同步 WebGL 渲染器；无 WebGL 环境或编译失败时返回 `null`（不抛异常）。
+ *
+ * 该入口保持既有同步行为，供不关心并行编译的调用方与兼容测试使用。
+ */
+export function getGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRenderer | null {
+  if (rendererByCanvas.has(canvas)) return rendererByCanvas.get(canvas) ?? null;
+  let renderer: GlassBeamRenderer | null = null;
+  try {
+    renderer = createGlassBeamRenderer(canvas);
+  } catch {
+    renderer = null;
+  }
+  rendererByCanvas.set(canvas, renderer);
+  return renderer;
+}
+
+/**
+ * 使 canvas 关联的缓存渲染器失效（webglcontextlost 后调用）。
+ *
+ * 下一次 `getGlassBeamRenderer` / `startGlassBeamRenderer` 或下一次渲染会重新创建并编译 renderer。
+ */
+export function invalidateGlassBeamRenderer(canvas: HTMLCanvasElement): void {
+  rendererByCanvas.delete(canvas);
+}
+
+/**
+ * 启动真实激活所需的 WebGL renderer：
+ * - 扩展 `KHR_parallel_shader_compile` 可用：只提交 compile/link，返回 pending；调用方每帧调用 `poll()`，
+ *   完成前不查询 LINK_STATUS/COMPILE_STATUS、不装配资源、不绘制；完成的那一帧才同步校验并装配。
+ * - 扩展不可用：保持既有同步创建路径（会同步查询 COMPILE_STATUS/LINK_STATUS）并返回 ready/failed；
+ *   不在此处用延迟查询或永久 2D 降级伪装非阻塞。
+ */
+export function startGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRendererStart {
+  if (rendererByCanvas.has(canvas)) {
+    return createSyncGlassBeamStart(rendererByCanvas.get(canvas) ?? null);
+  }
+  const context = acquireGlassBeamContext(canvas);
+  if (!context) {
+    rendererByCanvas.set(canvas, null);
+    return createSyncGlassBeamStart(null);
+  }
+  const extension = getParallelCompileExtension(context);
+  if (!extension) {
+    let renderer: GlassBeamRenderer | null = null;
+    try {
+      renderer = createGlassBeamRendererFromContext(context, canvas);
+    } catch {
+      renderer = null;
+    }
+    rendererByCanvas.set(canvas, renderer);
+    return createSyncGlassBeamStart(renderer);
+  }
+  return createParallelGlassBeamStart(canvas, context, extension);
+}
+
+/** 在 program 已确认链接成功后装配 buffer / attrib / uniform 与渲染闭包。 */
+function assembleGlassBeamRenderer(
+  context: WebGLRenderingContext,
+  canvas: HTMLCanvasElement,
+  program: WebGLProgram,
+): GlassBeamRenderer | null {
   const quadBuffer = context.createBuffer();
   if (!quadBuffer) {
     context.deleteProgram(program);
@@ -681,5 +923,26 @@ export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRen
       context.clearColor(0, 0, 0, 0);
       context.clear(context.COLOR_BUFFER_BIT);
     },
+
+    dispose(): void {
+      clearBackdrop();
+      if (isContextLost()) return;
+      try {
+        if (typeof context.deleteBuffer === "function") {
+          context.deleteBuffer(quadBuffer);
+          context.deleteBuffer(borderBuffer);
+        }
+        if (typeof context.deleteProgram === "function") context.deleteProgram(program);
+      } catch {
+        // 上下文失效或环境不支持清理时静默忽略。
+      }
+    },
   };
+}
+
+/** 创建 WebGL 渲染器；任何上下文 / 编译 / 链接失败均返回 `null`。 */
+export function createGlassBeamRenderer(canvas: HTMLCanvasElement): GlassBeamRenderer | null {
+  const context = acquireGlassBeamContext(canvas);
+  if (!context) return null;
+  return createGlassBeamRendererFromContext(context, canvas);
 }

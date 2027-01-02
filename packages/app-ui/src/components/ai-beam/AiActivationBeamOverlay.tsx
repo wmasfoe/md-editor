@@ -4,9 +4,9 @@
  * 单圈强凸面液态玻璃环（WebGL）+ 窗口四周液态彩虹流光 + 边缘保护的 SVG 文本折射滤镜。
  *
  * 设计要点：
- * - 常驻挂载复用：idle 时仅 `visibility: hidden; opacity: 0`，保留 canvas 与已编译 WebGL renderer，
- *   RAF 全停、无 filter、不绘制；下次触发零冷启动；
- * - 挂载后空闲预热 WebGL renderer + 预解码位移图/蒙版，未解码完成前不挂 `style.filter`，避免黑屏闪帧；
+ * - 常驻挂载复用：idle 时仅 `visibility: hidden; opacity: 0`，保留 canvas；首次真实触发时按需初始化
+ *   WebGL renderer 与折射资源，之后复用，RAF 全停、无 filter、不绘制；
+ * - 首次真实需要显示光束时才初始化 WebGL renderer 与位移图/蒙版，未解码完成前不挂 `style.filter`，避免黑屏闪帧；
  * - 尺寸由 ResizeObserver 缓存，逐帧渲染不再调用 `getBoundingClientRect()`；
  * - 主波结束后仅绘制四周 160px 流光条带（8 triangles），中部大片区域跳过 fragment shader；
  * - `prefers-reduced-motion: reduce` 跳过 WebGL 与 SVG 位移，仅播放主题色细边 + 柔光淡入淡出；
@@ -25,6 +25,12 @@ import {
 import { releaseBeamBackdrop, takeBeamBackdrop } from "./backdrop-store";
 import { AiBeamRefractionFilter } from "./AiBeamRefractionFilter";
 import {
+  buildInstantHaloStyle,
+  computeInstantHaloLayout,
+  INSTANT_HALO_GROW_MS,
+  type InstantHaloLayout,
+} from "./beam-instant-halo";
+import {
   createBeamPerfTracker,
   type AiBeamRefractionBackend,
   type BeamFirstFrameInfo,
@@ -41,7 +47,6 @@ import {
   measureCanvasSize,
   readDevicePixelRatio,
   scheduleFrame,
-  scheduleIdleTask,
   setSvgAttribute,
   setSvgHref,
   smoothstep,
@@ -67,7 +72,10 @@ import {
   GLASS_BEAM_SUBTLE_WAVE_DURATION_SEC,
   getGlassBeamRenderer,
   invalidateGlassBeamRenderer,
+  startGlassBeamRenderer,
   type GlassBeamRenderer,
+  type GlassBeamRendererInitStatus,
+  type GlassBeamRendererStart,
 } from "./glass-shader";
 
 /** 光束主题：宣纸浅色 / 炭焙深色。 */
@@ -125,6 +133,12 @@ interface BeamRuntime {
   backdropCleared: boolean;
   filterMounted: boolean;
   filterApplied: boolean;
+  wantsFilter: boolean;
+  pendingFilterMount: boolean;
+  init: GlassBeamRendererStart | null;
+  rendererResolved: boolean;
+  instantHalo: boolean;
+  pendingBackdrop: AiActivationBeamBackdrop | null;
   completed: boolean;
   frame: FrameHandle | null;
   renderer: GlassBeamRenderer | null;
@@ -134,12 +148,17 @@ interface BeamRuntime {
   readonly perf: BeamPerfTracker | null;
 }
 
+interface ActiveInstantHalo extends InstantHaloLayout {
+  readonly startsInMs: number;
+}
+
 /** React 渲染所需的轻量活动视图状态。 */
 interface ActiveBeamView {
   readonly triggerId: string;
   readonly intensity: AiActivationBeamIntensity;
   readonly reducedMotion: boolean;
   readonly filterMounted: boolean;
+  readonly instantHalo: ActiveInstantHalo | null;
 }
 
 interface CanvasSize {
@@ -184,6 +203,7 @@ export function AiActivationBeamOverlay({
   const lastCancelTokenRef = useRef<number | undefined>(cancelToken);
   const sizeRef = useRef<CanvasSize | null>(null);
   const rendererRef = useRef<GlassBeamRenderer | null>(null);
+  const instantHaloRef = useRef<HTMLDivElement | null>(null);
 
   const reducedMotion = useMediaPreference(REDUCED_MOTION_MEDIA_QUERY);
   const reducedTransparency = useMediaPreference(REDUCED_TRANSPARENCY_MEDIA_QUERY);
@@ -230,7 +250,9 @@ export function AiActivationBeamOverlay({
 
   /** 立即释放当前运行期绑定的 GPU 底图显存纹理。 */
   const releaseRuntimeBackdrop = useCallback((runtime: BeamRuntime | null) => {
-    if (!runtime || runtime.backdropCleared) return;
+    if (!runtime) return;
+    runtime.pendingBackdrop = null;
+    if (runtime.backdropCleared) return;
     runtime.backdropCleared = true;
     runtime.usingGpuBackdrop = false;
     runtime.renderer?.clearBackdrop();
@@ -261,6 +283,18 @@ export function AiActivationBeamOverlay({
       if (runtime.frame) {
         cancelScheduledFrame(runtime.frame);
         runtime.frame = null;
+      }
+      const pendingInit = runtime.init;
+      runtime.init = null;
+      pendingInit?.dispose();
+      runtime.pendingBackdrop = null;
+      if (runtime.instantHalo) {
+        runtime.instantHalo = false;
+        const halo = instantHaloRef.current;
+        if (halo) {
+          halo.style.opacity = "0";
+          halo.style.visibility = "hidden";
+        }
       }
       if (runtime.completed) return;
       runtime.completed = true;
@@ -325,6 +359,70 @@ export function AiActivationBeamOverlay({
         }
         runtime.frame = scheduleFrame((next) => stepRuntime(runtime, next));
         return;
+      }
+
+      // KHR_parallel_shader_compile 路径：完成前只做非阻塞 COMPLETION_STATUS_KHR 轮询与轻量 CSS 光环，
+      // 同步状态查询、资源装配、滤镜编码与绘制都推迟到链接完成的那一帧。
+      if (!runtime.rendererResolved) {
+        const halo = instantHaloRef.current;
+        const opacityFactor =
+          (props.theme === "dark" ? 0.9 : 0.96) * (reducedTransparencyRef.current ? 0.62 : 1);
+        if (runtime.cancelStartedAt !== null) {
+          if (halo) halo.style.opacity = String(clamp01(cancelFade * opacityFactor));
+          runtime.frame = scheduleFrame((next) => stepRuntime(runtime, next));
+          return;
+        }
+        if (elapsedMs < 0) {
+          if (halo) halo.style.opacity = "0";
+          runtime.frame = scheduleFrame((next) => stepRuntime(runtime, next));
+          return;
+        }
+        if (halo) {
+          const grow = easeOutQuart(clamp01(elapsedMs / INSTANT_HALO_GROW_MS));
+          const scale = 0.86 + 0.14 * grow;
+          halo.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+          halo.style.opacity = String(clamp01(opacityFactor));
+        }
+        const status: GlassBeamRendererInitStatus = runtime.init ? runtime.init.poll() : "failed";
+        if (status === "pending") {
+          runtime.frame = scheduleFrame((next) => stepRuntime(runtime, next));
+          return;
+        }
+        if (status === "ready" && runtime.init && runtime.init.renderer) {
+          runtime.renderer = runtime.init.renderer;
+          rendererRef.current = runtime.renderer;
+          runtime.rendererResolved = true;
+          runtime.init = null;
+          const pendingBackdrop = runtime.pendingBackdrop;
+          runtime.pendingBackdrop = null;
+          if (pendingBackdrop && isValidBeamBackdrop(pendingBackdrop)) {
+            const uploadStartedAt = currentTimeMs();
+            runtime.renderer.setBackdrop(pendingBackdrop);
+            props.onBackdropUpload?.({
+              triggerId: runtime.triggerId,
+              width: pendingBackdrop.width,
+              height: pendingBackdrop.height,
+              elapsedMs: Math.max(0, currentTimeMs() - uploadStartedAt),
+            });
+            runtime.usingGpuBackdrop = true;
+            runtime.backdropCleared = false;
+          } else {
+            runtime.usingGpuBackdrop = false;
+            runtime.backdropCleared = true;
+          }
+        } else {
+          const failedInit = runtime.init;
+          runtime.init = null;
+          failedInit?.dispose();
+          runtime.renderer = null;
+          runtime.rendererResolved = true;
+          runtime.usingGpuBackdrop = false;
+          runtime.backdropCleared = true;
+          runtime.pendingBackdrop = null;
+          if (runtime.intensity === "full" && props.refractionMode !== "off") {
+            runtime.wantsFilter = true;
+          }
+        }
       }
 
       const durationMs =
@@ -420,8 +518,43 @@ export function AiActivationBeamOverlay({
         renderEndNowMs,
       );
 
+      // WebGL / 2D 首帧已经绘制到 canvas 后，再隐藏 CSS 光环并在下一帧挂载折射滤镜，避免接管闪烁。
+      if (runtime.instantHalo) {
+        const halo = instantHaloRef.current;
+        if (halo) {
+          halo.style.opacity = "0";
+          halo.style.visibility = "hidden";
+          halo.dataset.aiBeamHaloHidden = "true";
+        }
+        runtime.instantHalo = false;
+        runtime.pendingFilterMount = runtime.wantsFilter;
+        setActiveBeam((previous) =>
+          previous && previous.triggerId === runtime.triggerId
+            ? { ...previous, instantHalo: null, filterMounted: false }
+            : previous,
+        );
+      } else if (runtime.pendingFilterMount && runtime.cancelStartedAt === null) {
+        runtime.pendingFilterMount = false;
+        runtime.filterMounted = true;
+        setActiveBeam((previous) =>
+          previous && previous.triggerId === runtime.triggerId
+            ? { ...previous, filterMounted: true }
+            : previous,
+        );
+      }
+
       // === 折射控制：GPU 底图模式彻底跳过 SVG；waveDur 后立刻释放显存纹理 ===
-      if (runtime.usingGpuBackdrop) {
+      if (runtime.cancelStartedAt !== null) {
+        if (runtime.filterApplied || runtime.filterMounted) {
+          detachRefraction();
+          runtime.filterMounted = false;
+          setActiveBeam((previous) =>
+            previous && previous.triggerId === runtime.triggerId && previous.filterMounted
+              ? { ...previous, filterMounted: false }
+              : previous,
+          );
+        }
+      } else if (runtime.usingGpuBackdrop) {
         if (elapsedSec >= waveDurSec || props.refractionMode === "off") {
           if (strictModeBackdropCacheRef.current?.triggerId === runtime.triggerId) {
             strictModeBackdropCacheRef.current = null;
@@ -450,6 +583,8 @@ export function AiActivationBeamOverlay({
             );
           }
         }
+      } else if (!runtime.filterMounted) {
+        if (runtime.filterApplied) detachRefraction();
       } else if (!isBeamRefractionAssetsReady(width, height)) {
         // 位移图与蒙版尚未预解码完成：先播 GPU 玻璃环，完成后的下一帧再挂滤镜防黑屏闪帧。
         void prewarmBeamRefractionAssets(width, height);
@@ -540,6 +675,24 @@ export function AiActivationBeamOverlay({
         runtime.backdropCleared = true;
         runtime.usingGpuBackdrop = false;
         runtime.renderer = null;
+        runtime.pendingBackdrop = null;
+        const pendingInit = runtime.init;
+        runtime.init = null;
+        pendingInit?.dispose();
+        runtime.rendererResolved = true;
+        if (runtime.instantHalo) {
+          runtime.instantHalo = false;
+          const halo = instantHaloRef.current;
+          if (halo) {
+            halo.style.opacity = "0";
+            halo.style.visibility = "hidden";
+          }
+          setActiveBeam((previous) =>
+            previous && previous.triggerId === runtime.triggerId
+              ? { ...previous, instantHalo: null }
+              : previous,
+          );
+        }
       }
       invalidateGlassBeamRenderer(canvas);
       rendererRef.current = null;
@@ -589,26 +742,6 @@ export function AiActivationBeamOverlay({
     };
   }, []);
 
-  // 空闲预热：常驻挂载后编译 WebGL renderer 并预解码位移图/蒙版，降低首次触发的冷启动顿挫。
-  useEffect(() => {
-    if (reducedMotion) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    return scheduleIdleTask(
-      () => {
-        if (!canvasRef.current || reducedMotionRef.current) return;
-        if (!rendererRef.current) rendererRef.current = getGlassBeamRenderer(canvas);
-        const runtime = runtimeRef.current;
-        if (runtime && !runtime.renderer && !runtime.reducedMotion) {
-          runtime.renderer = rendererRef.current;
-        }
-        const size = sizeRef.current;
-        if (size) void prewarmBeamRefractionAssets(size.width, size.height);
-      },
-      { timeout: 1500, fallbackDelayMs: 250 },
-    );
-  }, [reducedMotion]);
-
   // 触发开始 / 替换 / 清空（常驻组件在 trigger=null 时保持 idle 隐藏，不重复创建 renderer）。
   useEffect(() => {
     if (!trigger) {
@@ -626,10 +759,23 @@ export function AiActivationBeamOverlay({
     const isReducedMotion = reducedMotion;
     const delayMs = Number.isFinite(trigger.delayMs) ? Math.max(0, trigger.delayMs ?? 0) : 0;
 
+    const canvas = canvasRef.current;
     let renderer: GlassBeamRenderer | null = null;
-    if (!isReducedMotion && canvasRef.current) {
-      if (!rendererRef.current) rendererRef.current = getGlassBeamRenderer(canvasRef.current);
-      renderer = rendererRef.current;
+    let pendingInit: GlassBeamRendererStart | null = null;
+    let rendererResolved = true;
+    if (!isReducedMotion && canvas) {
+      if (rendererRef.current) {
+        renderer = rendererRef.current;
+      } else {
+        const started = startGlassBeamRenderer(canvas);
+        if (started.mode === "parallel" && started.status === "pending") {
+          pendingInit = started;
+          rendererResolved = false;
+        } else {
+          renderer = started.renderer;
+          if (renderer) rendererRef.current = renderer;
+        }
+      }
     }
 
     const allowsRefraction =
@@ -654,7 +800,10 @@ export function AiActivationBeamOverlay({
     }
 
     const canUseGpuBackdrop =
-      allowsRefraction && renderer !== null && isValidBeamBackdrop(backdrop);
+      rendererResolved && allowsRefraction && renderer !== null && isValidBeamBackdrop(backdrop);
+    const expectsGpuBackdrop =
+      !rendererResolved && allowsRefraction && isValidBeamBackdrop(backdrop);
+    const pendingBackdrop = expectsGpuBackdrop ? backdrop : null;
 
     const triggerId = trigger.id;
     if (canUseGpuBackdrop && renderer && backdrop) {
@@ -672,17 +821,31 @@ export function AiActivationBeamOverlay({
 
     const wouldMountFilter =
       !canUseGpuBackdrop &&
+      !expectsGpuBackdrop &&
       trigger.intensity === "full" &&
       refractionMode !== "off" &&
       !isReducedMotion;
 
-    const refractionBackend: AiBeamRefractionBackend = canUseGpuBackdrop
-      ? "gpu-backdrop"
-      : wouldMountFilter
-        ? refractionMode === "single"
-          ? "svg-single"
-          : "svg-rgb"
-        : "none";
+    const refractionBackend: AiBeamRefractionBackend =
+      canUseGpuBackdrop || expectsGpuBackdrop
+        ? "gpu-backdrop"
+        : wouldMountFilter
+          ? refractionMode === "single"
+            ? "svg-single"
+            : "svg-rgb"
+          : "none";
+
+    const canvasSize =
+      sizeRef.current ?? (canvas ? measureCanvasSize(canvas) : { width: 1, height: 1 });
+    const instantHaloLayout = pendingInit
+      ? computeInstantHaloLayout({
+          originX: trigger.originX,
+          originY: trigger.originY,
+          width: canvasSize.width,
+          height: canvasSize.height,
+          intensity: trigger.intensity,
+        })
+      : null;
 
     const runtime: BeamRuntime = {
       triggerId,
@@ -695,8 +858,14 @@ export function AiActivationBeamOverlay({
       cancelStartedAt: null,
       usingGpuBackdrop: canUseGpuBackdrop,
       backdropCleared: !canUseGpuBackdrop,
-      filterMounted: wouldMountFilter,
+      filterMounted: rendererResolved ? wouldMountFilter : false,
       filterApplied: false,
+      wantsFilter: wouldMountFilter,
+      pendingFilterMount: false,
+      init: pendingInit,
+      rendererResolved,
+      instantHalo: instantHaloLayout !== null,
+      pendingBackdrop,
       completed: false,
       frame: null,
       renderer,
@@ -717,7 +886,8 @@ export function AiActivationBeamOverlay({
       triggerId: trigger.id,
       intensity: trigger.intensity,
       reducedMotion: isReducedMotion,
-      filterMounted: wouldMountFilter,
+      filterMounted: runtime.filterMounted,
+      instantHalo: instantHaloLayout ? { ...instantHaloLayout, startsInMs: delayMs } : null,
     });
 
     runtime.frame = scheduleFrame((time) => stepRuntime(runtime, time));
@@ -739,8 +909,12 @@ export function AiActivationBeamOverlay({
     const runtime = runtimeRef.current;
     if (!runtime || runtime.completed || runtime.cancelStartedAt !== null) return;
     runtime.cancelStartedAt = currentTimeMs();
+    runtime.pendingBackdrop = null;
     strictModeBackdropCacheRef.current = null;
     releaseRuntimeBackdrop(runtime);
+    const pendingInit = runtime.init;
+    runtime.init = null;
+    pendingInit?.dispose();
     if (runtime.filterMounted) {
       runtime.filterMounted = false;
       setActiveBeam((current) =>
@@ -759,6 +933,10 @@ export function AiActivationBeamOverlay({
         cancelScheduledFrame(runtime.frame);
         runtime.frame = null;
       }
+      const pendingInit = runtime.init;
+      runtime.init = null;
+      pendingInit?.dispose();
+      runtime.pendingBackdrop = null;
       runtime.completed = true;
       runtime.filterMounted = false;
       runtime.filterApplied = false;
@@ -810,6 +988,25 @@ export function AiActivationBeamOverlay({
           display: "block",
         }}
       />
+
+      {activeBeam?.instantHalo ? (
+        <div
+          key={activeBeam.triggerId}
+          ref={instantHaloRef}
+          aria-hidden="true"
+          data-ai-beam-instant-halo=""
+          data-ai-beam-halo-theme={theme}
+          data-ai-beam-halo-intensity={activeBeam.intensity}
+          style={buildInstantHaloStyle({
+            layout: activeBeam.instantHalo,
+            theme,
+            intensity: activeBeam.intensity,
+            reducedTransparency,
+            opacity: activeBeam.instantHalo.startsInMs > 0 ? 0 : 1,
+            scale: 0.86,
+          })}
+        />
+      ) : null}
 
       {showFilter ? (
         <AiBeamRefractionFilter
