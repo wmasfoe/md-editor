@@ -1,5 +1,12 @@
 # @md-editor/editor
 
+## 0.15.2
+
+### Patch Changes
+
+- 204e1ef: Keep editor UI translations live without rebuilding projections on ordinary React renders, refreshing existing projections once after real host dictionary changes.
+- 1f094ea: Commit pending CodeMirror input when the host settles an editor checkpoint, preserving the last edit across save and document transitions.
+
 ## 0.15.1
 
 ### Patch Changes
